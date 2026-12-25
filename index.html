@@ -12,7 +12,9 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <div id="app"></div>
+  <!-- LocalKit takes the place of these words. The second sentence appears after 20 seconds (src/style.css). -->
+  <div id="app"><p class="first-load" role="status">Loading LocalKit… <span>This takes long. Check that the LocalKit server is running and that this device reaches it, then load the page again.</span></p></div>
+  <noscript><p class="first-load">LocalKit needs JavaScript, because all tools run in this browser.</p></noscript>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

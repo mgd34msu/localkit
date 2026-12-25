@@ -8,7 +8,7 @@ import { changeStored, currentProfile, isStored, load, save, saveProblem, encryp
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters, countCharacters, countWords, fileName } from './shared/words.js';
-import { loadProblem, showLoadProblem, workerProblem } from './shared/loading.js';
+import { loadProblem, showLoading, showLoadProblem, workerProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
@@ -375,6 +375,7 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
         host.querySelector('[role=status]').textContent = text;
       };
       const restored = new Promise(done => {
+        setTimeout(() => { if (!cancelled && !inner) showLoading(host); }, 400);
         const load = () => Promise.resolve()
           .then(() => Promise.all([loadModule(), prepareAutosave('autosave-' + widget.replace(/-(suite|editor)$/, ''), wait)]))
           .then(([module]) => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host, app); enhanceDockPanels(host); } done(inner?.restored); })
@@ -1251,7 +1252,7 @@ function mountHabitTracker(host) {
     shown = data.list || [];
     showRows(list, shown.map((habit, index) => {
       const done = ticksOf(data, habit.id);
-      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}">Delete</button></div>`;
+      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${esc(habit.name)}, ${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}">Delete</button></div>`;
     }).join('') || '<p class="muted">No habits yet.</p>');
   };
   // The page can stay open over midnight.
@@ -2754,13 +2755,14 @@ function mountSnake(host) {
 function mountMinesweeper(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Difficulty <select data-diff aria-label="Difficulty"><option value="9,9,10">Easy 9×9</option><option value="16,16,40">Medium 16×16</option><option value="16,30,99">Expert 16×30</option></select></label>
-    <div class="widget-controls"><button class="button primary-button" data-new>New game</button></div>
+    <div class="widget-controls"><button class="button primary-button" data-new>New game</button><button type="button" class="button secondary-button" data-flags aria-pressed="false">Place flags</button></div>
     <p data-clock></p><p role="status"></p><div class="mine-grid" role="grid" aria-label="Minesweeper board"></div>
-    <p>Left-click reveals. Right-click flags. On the keyboard, arrow keys move, Enter or Space reveals and F flags.</p></div>`;
+    <p>Click or tap reveals. Right-click flags, or turn on “Place flags” to flag with every click or tap. On the keyboard, arrow keys move, Enter or Space reveals and F flags.</p></div>`;
   const grid = host.querySelector('.mine-grid');
   const clock = host.querySelector('[data-clock]');
   const status = host.querySelector('[role=status]');
   const diffSelect = host.querySelector('[data-diff]');
+  const flagging = host.querySelector('[data-flags]');
   let wide = 9, tall = 9, mines = 10, board = [], revealed = 0, flags = 0, over = false, startedAt = 0, timer = null, placed = false, current = 0;
   const neighbors = (x, y) => {
     const list = [];
@@ -2784,6 +2786,8 @@ function mountMinesweeper(host) {
     clearInterval(timer);
     timer = setInterval(() => { if (!over) showClock(); }, 500);
     grid.style.setProperty('--cols', wide);
+    // The small board fits on a phone. The others are scrolled there, with cells that a finger can hit.
+    grid.style.setProperty('--least', wide > 9 ? '34px' : '24px');
     render();
     showClock();
     status.textContent = `${mines} mines. Click a cell.`;
@@ -2806,7 +2810,7 @@ function mountMinesweeper(host) {
   showFocused(grid);
   const cellOf = event => event.target.closest('.mine-cell');
   grid.addEventListener('focusin', event => { const cell = cellOf(event); if (cell && Number(cell.dataset.index) !== current) goTo(Number(cell.dataset.index)); });
-  grid.addEventListener('click', event => { const cell = cellOf(event); if (cell) { goTo(Number(cell.dataset.index)); reveal(current); } });
+  grid.addEventListener('click', event => { const cell = cellOf(event); if (cell) { goTo(Number(cell.dataset.index)); if (flagging.getAttribute('aria-pressed') === 'true') toggleFlag(current); else reveal(current); } });
   grid.addEventListener('contextmenu', event => { const cell = cellOf(event); if (cell) { event.preventDefault(); goTo(Number(cell.dataset.index)); toggleFlag(current); } });
   grid.addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey || !cellOf(event)) return;
@@ -2866,6 +2870,7 @@ function mountMinesweeper(host) {
     status.textContent = `${mines - flags} mines left.`;
   };
   host.querySelector('[data-new]').addEventListener('click', newGame);
+  flagging.addEventListener('click', () => flagging.setAttribute('aria-pressed', flagging.getAttribute('aria-pressed') !== 'true'));
   diffSelect.addEventListener('change', newGame);
   newGame();
   return () => clearInterval(timer);
@@ -2941,7 +2946,7 @@ function mountSubscriptions(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Name <input type="text" data-name placeholder="Music streaming"></label>
     <label>Cost <input type="number" data-cost min="0" step="0.01" placeholder="9.99"></label>
-    <label>Every <select data-period aria-label="Period">${Object.keys(PERIODS).map(period => `<option>${period}</option>`).join('')}</select></label>
+    <label>Every <select data-period>${Object.keys(PERIODS).map(period => `<option>${period}</option>`).join('')}</select></label>
     <div class="widget-controls"><button class="button primary-button" data-add>Add subscription</button></div>
     <p role="status"></p><ul class="subs-list"></ul></div>`;
   const nameInput = host.querySelector('[data-name]');

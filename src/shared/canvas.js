@@ -2,6 +2,7 @@
 // also work in browsers without canvas filters, and helpers for pictures with transparent parts.
 // filterPixels(), flattenPixels() and formatOf() work on plain bytes, so Node can test them.
 import { clamp } from '../tools/schema.js';
+import { cannotLoad } from './loading.js';
 
 export const fitsCanvas = (width, height) => width >= 1 && height >= 1 && width * height <= 64000000 && width <= 16384 && height <= 16384;
 export function canvasOf(width, height) {
@@ -100,6 +101,16 @@ export function sizeInFile(width, height, format) {
   const scale = format === 'WebP' ? Math.min(1, 16383 / width, 16383 / height) : 1;
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
+// The bundled encoders. Each keeps a failed start for good, so it is started here, and once more after a failure.
+const encoders = { AVIF: () => import('@jsquash/avif/encode.js'), WebP: () => import('@jsquash/webp/encode.js') }, started = {};
+async function encoderFor(format) {
+  const { default: encode, init } = await encoders[format]();
+  try { await (started[format] ||= init()); } catch (error) {
+    delete started[format];
+    throw new Error(cannotLoad(`The encoder for ${format} pictures`), { cause: error });
+  }
+  return encode;
+}
 // Saves a canvas as 'PNG', 'JPEG', 'WebP' or 'AVIF'. JPEG gets the background color behind transparent parts.
 // The file has the size that sizeInFile() gives.
 // Browsers answer with a PNG when they cannot write a format; the bundled encoders take over for WebP and AVIF.
@@ -115,7 +126,7 @@ export async function imageBlob(canvas, format = 'PNG', quality = 90, background
   if (!output) throw new Error(`The browser could not save a ${format} picture of ${canvas.width} × ${canvas.height} pixels. Choose a smaller size.`);
   if (formatOf(new Uint8Array(await output.slice(0, 32).arrayBuffer())) !== format) {
     if (!['AVIF', 'WebP'].includes(format)) throw new Error('This browser does not support ' + format + ' export.');
-    const { default: encode } = format === 'AVIF' ? await import('@jsquash/avif/encode.js') : await import('@jsquash/webp/encode.js');
+    const encode = await encoderFor(format);
     const pixels = source.getContext('2d').getImageData(0, 0, source.width, source.height);
     output = new Blob([await encode(pixels, { quality })], { type: mime });
   }

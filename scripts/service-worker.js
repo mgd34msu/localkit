@@ -58,17 +58,23 @@ self.addEventListener('fetch', event => {
   const { origin, pathname } = new URL(request.url);
   if (origin !== self.location.origin) return;
   if (request.method === 'POST' && pathname === '/share') { receiveShare(event); return; }
-  if (request.method !== 'GET' || neverStored.includes(pathname) || pathname.startsWith('/api/')) return;
+  // A tool that asks whether this server answers wants the server and not a kept copy. It sends 'no-store'.
+  if (request.method !== 'GET' || request.cache === 'no-store' || neverStored.includes(pathname) || pathname.startsWith('/api/')) return;
   event.respondWith(request.mode === 'navigate' ? openPage(event, pathname) : openFile(event, pathname));
 });
-// Pages come from the server while it answers, so that a new version shows at once.
+// Pages come from the server while it answers, so that a new version shows at once. A server out of reach often does not
+// refuse the connection but stays silent. Then the kept page opens after a few seconds.
+const PATIENCE = 3000;
 async function openPage(event, pathname) {
-  const response = await fetch(event.request).catch(() => null);
-  if (response && response.status < 500) {
-    if (pathname === '/' && storable(response) && response.headers.get('Content-Type')?.startsWith('text/html')) event.waitUntil(store('/', response.clone()));
-    return response;
+  const asked = fetch(event.request).catch(() => null);
+  if (pathname === '/') {
+    event.waitUntil(asked.then(response => {
+      if (response && storable(response) && response.headers.get('Content-Type')?.startsWith('text/html')) return store('/', response.clone());
+    }));
   }
-  return await read(pathname) || await read('/') || response || Response.error();
+  const kept = await read(pathname) || await read('/');
+  const response = await (kept ? Promise.race([asked, new Promise(done => setTimeout(done, PATIENCE, null))]) : asked);
+  return response && response.status < 500 ? response : kept || response || Response.error();
 }
 async function openFile(event, pathname) {
   const stored = await read(pathname);

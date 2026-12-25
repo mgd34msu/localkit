@@ -33,7 +33,7 @@ export function loadProblem(error, leftOut, again) {
 
 // The error for the `error` event of a worker. Browsers send the event without a message when a file of the worker could not
 // be loaded. `name` says what the worker is. src/main.js hears of it in the way in which Vite reports a failed import, and
-// loads the page again when an update has replaced the files.
+// offers to load the page again when an update has replaced the files.
 export function workerProblem({ message } = {}, name) {
   const problem = message ? loadProblem(message) : cannotLoad(name), error = new Error(problem || `${name} stopped with an error. ${message}`);
   if (problem) globalThis.dispatchEvent?.(Object.assign(new Event('vite:preloadError'), { payload: error }));
@@ -63,6 +63,10 @@ export async function needFiles(name, paths) {
     response?.body?.cancel().catch(() => {});
     if (!response?.ok) throw new Error(cannotLoad(name, pageBuild().leftOut));
   }));
+}
+// Fills the place of a Studio or widget while its code is on the way, unless something is there already.
+export function showLoading(host) {
+  if (!host.firstElementChild) host.innerHTML = '<div class="widget-panel" data-studio-wait><p role="status">Loading…</p></div>';
 }
 // Puts the reason and a button into the empty place of a Studio or widget. `retry` loads it again.
 // Some browsers remember a failed script until the page is loaded again, so a second try does that,

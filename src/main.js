@@ -29,7 +29,7 @@ import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeF
 import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { anyDate, fileText, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
-import { loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
+import { loadProblem, needFiles, pageBuild, serverBuild, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
 
@@ -167,7 +167,7 @@ const tabStore = {
 let secretsRemoved = false;
 try { secretsRemoved = removeStoredSecrets(localStorage, id => definitions[id]?.fields); } catch { /* storage unavailable */ }
 const app = document.querySelector('#app');
-const DEFAULT_PREFS = { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, pinnedTools: [], dropRules: [], keepResults: true };
+const DEFAULT_PREFS = { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, letterKeys: true, pinnedTools: [], dropRules: [], keepResults: true };
 // Everything that the pages show from browser storage.
 const storedState = () => ({
   favorites: load('favorites', []), history: load('history', []), recent: rowsOf('recent'),
@@ -300,13 +300,13 @@ async function exportProfile(passphrase) {
     toast(loadProblem(error) || 'The profile could not be exported. Try again without the stored files.', 8000);
   }
 }
-// The storage notice stays, so pages and the side menu end above it (--notice-room in src/style.css).
+// Some notices stay, so pages and the side menu end above them (--notice-room in src/style.css).
 const noticeRoom = new ResizeObserver(() => {
-  const node = document.querySelector('#storage-notice');
-  document.documentElement.style.setProperty('--notice-room', node ? `calc(${getComputedStyle(node).height} + 24px)` : '0px');
+  const heights = [...document.querySelectorAll('.staying-notice')].map(node => getComputedStyle(node).height);
+  document.documentElement.style.setProperty('--notice-room', heights.length ? `calc(${heights.join(' + ')} + ${16 + 8 * heights.length}px)` : '0px');
 });
-// Toasts and the storage notice stack in one corner, so that neither covers the other. Toasts come first, so that the
-// notice keeps its place.
+// Toasts and the notices that stay stack in one corner, so that none covers another. Toasts come first, so that the
+// others keep their place.
 function noticeArea() {
   let area = document.querySelector('#notices');
   if (!area) {
@@ -332,18 +332,32 @@ function toast(message, duration = Math.min(Math.max(3800, String(message).lengt
   node.hidden = false;
   notifier = setTimeout(() => { node.hidden = true; }, duration);
 }
-// Stays until it is dismissed or everything is saved again.
-onSaveProblem(message => {
-  document.querySelector('#storage-notice')?.remove();
-  if (!message) return;
+// A notice that stays until it is dismissed. A newer one with the same id takes its place.
+function showNotice(id, role, text, control) {
+  document.getElementById(id)?.remove();
   const node = document.createElement('div');
-  node.id = 'storage-notice';
-  node.className = 'toast';
-  node.innerHTML = `<p>${esc(message)} Your last change or file copy was not saved.</p><div class="widget-controls"><a class="button secondary-button" href="#/settings">Open Settings</a><button type="button" class="button secondary-button">Dismiss</button></div>`;
-  node.querySelector('button').addEventListener('click', () => node.remove());
-  node.setAttribute('role', 'alert');
+  node.id = id;
+  node.className = 'toast staying-notice';
+  node.setAttribute('role', role);
+  node.innerHTML = `<p>${esc(text)}</p><div class="widget-controls">${control}<button type="button" class="button secondary-button" data-dismiss>Dismiss</button></div>`;
+  node.querySelector('[data-dismiss]').addEventListener('click', () => node.remove());
   noticeArea().append(node);
+  return node;
+}
+// Also goes when everything is saved again.
+onSaveProblem(message => {
+  if (!message) { document.querySelector('#storage-notice')?.remove(); return; }
+  showNotice('storage-notice', 'alert', `${message} Your last change or file copy was not saved.`, '<a class="button secondary-button" href="#/settings">Open Settings</a>');
 });
+// The server has another version than this page. Loading the page again takes away chosen files and text that is not
+// stored, so that is left to the user. `isNeeded`: a part of the version of this page is gone from the server.
+function offerReload(isNeeded) {
+  if (!isNeeded && document.querySelector('#update-notice')) return;
+  const node = showNotice('update-notice', 'status', isNeeded
+    ? 'LocalKit was updated on the server, and this page needs a part that only its own version had. Copy text that you still need, then reload the page.'
+    : 'LocalKit was updated. Reload the page to use the new version. Files that you chose have to be chosen again.', '<button type="button" class="button primary-button" data-reload>Reload</button>');
+  node.querySelector('[data-reload]').addEventListener('click', () => location.reload());
+}
 // Changes preferences and stores them. If that fails, the user is told, and the change is taken back. With `keep` it
 // stays in use until the page closes.
 let prefsStored = true;
@@ -423,6 +437,7 @@ function shell(view, arg, activeTool) {
       <tr><td><kbd>?</kbd></td><td>This shortcuts list</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Close dialogs and menus</td></tr>
     </tbody><tbody data-own-shortcuts></tbody></table>
+    <p class="muted">J, K, R and ? can be turned off in Settings.</p>
   </dialog>`;
 }
 
@@ -467,7 +482,7 @@ function home() {
   const trayHtml = tray.length ? `<section class="section"><div class="section-head"><div><h2>${icon('file', 20)} File tray</h2><p>Saved copies kept in this browser. Tick files and open them in a tool.</p></div></div><div class="tray-list">${tray.map(row => `<label class="tray-row"><input type="checkbox" data-tray-check value="${esc(row.id)}"><span><strong>${esc(row.name)}</strong><small>${size(row.size)}</small></span></label>`).join('')}</div><button type="button" class="button primary-button" data-action="tray-open">Open ticked files</button></section>` : '';
   const pipelineCards = allPipelines().map(p => `<button type="button" class="tool-card compact-card pipeline-card" data-action="pipeline" data-recipe="${esc(p.id)}"><span class="card-link"><span class="glyph ${esc(p.glyph || 'lime')}">${icon(p.icon || 'layers', 19)}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></span></span></button>`).join('');
   const toolChoices = predicate => catalog.filter(predicate).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
-  const recipeBuilder = `<div class="recipe-builder"><label class="recipe-field">Name<input data-recipe-name placeholder="Recipe name"></label><label class="recipe-field recipe-field-main">First tool<select data-recipe-step1 aria-label="First tool">${toolChoices(t => t.fields?.some(f => f.type === 'files'))}</select></label><span class="recipe-arrow" aria-hidden="true">→</span><label class="recipe-field recipe-field-main">Then<select data-recipe-step2 aria-label="Second tool">${toolChoices(t => t.fields?.some(f => f.type === 'textarea' || f.type === 'files'))}</select></label><label class="recipe-field recipe-field-kind">Pass on<select data-recipe-kind aria-label="What to pass on"><option value="text">text result</option><option value="files">result files</option></select></label><button type="button" class="button secondary-button" data-action="save-recipe">Save recipe</button></div>${(state.prefs.recipes || []).map(r => `<p class="muted">${esc(r.title)} <button type="button" class="text-button" data-action="delete-recipe" data-recipe-id="${esc(r.id)}">delete</button></p>`).join('')}`;
+  const recipeBuilder = `<div class="recipe-builder"><label class="recipe-field">Name<input data-recipe-name placeholder="Recipe name"></label><label class="recipe-field recipe-field-main">First tool<select data-recipe-step1>${toolChoices(t => t.fields?.some(f => f.type === 'files'))}</select></label><span class="recipe-arrow" aria-hidden="true">→</span><label class="recipe-field recipe-field-main">Then<select data-recipe-step2>${toolChoices(t => t.fields?.some(f => f.type === 'textarea' || f.type === 'files'))}</select></label><label class="recipe-field recipe-field-kind">Pass on<select data-recipe-kind aria-label="What to pass on"><option value="text">text result</option><option value="files">result files</option></select></label><button type="button" class="button secondary-button" data-action="save-recipe">Save recipe</button></div>${(state.prefs.recipes || []).map(r => `<p class="muted">${esc(r.title)} <button type="button" class="text-button" data-action="delete-recipe" data-recipe-id="${esc(r.id)}">delete</button></p>`).join('')}`;
   const services = state.prefs.services || [];
   const servicesHtml = services.length ? `<section class="section"><div class="section-head"><div><h2>${icon('network', 20)} Services</h2><p>Your homelab shortcuts. Dots show reachability from this browser.</p></div><a class="subtle-link" href="#/settings">Manage</a></div><div class="category-grid">${services.map(service => `<a class="category-card" href="${esc(service.url)}" target="_blank" rel="noreferrer">${glyph('homelab')}<div><h3>${esc(service.name)}</h3><p>${esc(service.url.replace(/^https?:\/\//, ''))}</p></div><span class="service-dot" data-service-url="${esc(service.url)}" title="Checking…"></span></a>`).join('')}</div></section>` : '';
   const pinnedTools = (state.prefs.pinnedTools || []).map(id => byID.get(id)).filter(Boolean);
@@ -570,7 +585,7 @@ function settings() {
   const services = state.prefs.services || [];
   return `${heading('Settings', 'Preferences and history belong to this browser profile.')}<div class="settings-list">
   <section><div><h2>Theme</h2><p>Choose the workspace appearance.</p></div><label><span class="sr-only">Theme</span><select data-preference="theme">${['dark', 'light', 'contrast', 'system'].map(option => `<option ${option === theme ? 'selected' : ''}>${option}</option>`).join('')}</select></label></section>
-  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1 and disconnects other devices; “Local network” opens it on 0.0.0.0. Upload a PEM certificate and key to enable HTTPS. Favorites, files and drafts belong to the address you open, so export a profile backup before you change a port.</p><p data-server-saving></p><div data-setup-code-section hidden><p>No server password is set, so a change from another device needs the setup code. The server shows it in its log when it starts. In Docker, run <code>docker compose logs</code> or <code>docker logs</code> with the container name.</p><div class="settings-controls"><label class="settings-field">Setup code<input data-setup-code autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX"></label></div></div><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button upload-button"><span>Certificate<span data-chosen></span></span><input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file></label><label class="button secondary-button upload-button"><span>Key<span data-chosen></span></span><input type="file" accept=".pem,.key" data-tls-key-file></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="server-notice" data-server-notice role="status"></p><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
+  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1 and disconnects other devices; “Local network” opens it on 0.0.0.0. Upload a PEM certificate and key to enable HTTPS. Favorites, files and drafts belong to the address you open, so export a profile backup before you change a port.</p><p data-server-saving></p><div data-setup-code-section hidden><p>No server password is set, so a change from another device needs the setup code. The server shows it in its log when it starts. In Docker, run <code>docker compose logs</code> or <code>docker logs</code> with the container name.</p><div class="settings-controls"><label class="settings-field">Setup code<input data-setup-code autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX"></label></div></div><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button upload-button"><span>Certificate<span data-chosen></span></span><input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file></label><label class="button secondary-button upload-button"><span>Key<span data-chosen></span></span><input type="file" accept=".pem,.key" data-tls-key-file></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="server-notice" data-server-notice role="status"></p><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
   <section class="watch-section"><div><h2>Profile</h2><p>Separate favorites, presets, settings and history per profile. Stored only in this browser.</p><div class="settings-controls"><label class="settings-field">Active<select data-profile-select aria-label="Active profile">${listProfiles().map(name => `<option ${name === currentProfile() ? 'selected' : ''} value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label> <input data-profile-name placeholder="New profile name" aria-label="New profile name"><button type="button" class="button secondary-button" data-action="create-profile">Create and switch</button></div></div></section>
   <section><div><h2>Interface size</h2><p>Scale text and controls.</p></div><label><span class="sr-only">Interface size</span><select data-preference="uiScale">${['90', '100', '110', '125'].map(value => `<option value="${value}" ${String(state.prefs.uiScale || '100') === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></section>
   <section><div><h2>Motion</h2><p>Follow the system, or always show or reduce animation.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
@@ -587,6 +602,7 @@ function settings() {
   <section><div><h2>Home layout</h2><p>Order of sections on the home page.</p></div><label><span class="sr-only">Home section order</span><select data-preference="homeOrder">${[['default', 'Default order'], ['categories-first', 'Categories first'], ['recent-first', 'Recent first'], ['favorites-first', 'Favorites first']].map(([value, label]) => `<option value="${value}" ${(state.prefs.homeOrder || 'default') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
   <section><div><h2>Simple mode</h2><p>Hide onboarding, pipelines, collections, the file tray, and services on the home page.</p></div><label class="switch"><input aria-label="Simple mode" data-preference="simpleMode" type="checkbox" ${state.prefs.simpleMode ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Focus mode</h2><p>Fade the sidebar and footer so the current tool gets the stage.</p></div><label class="switch"><input aria-label="Focus mode" data-preference="focusMode" type="checkbox" ${state.prefs.focusMode ? 'checked' : ''}><span></span></label></section>
+  <section><div><h2>Single-letter shortcuts</h2><p>R opens a random tool, J and K move between tool cards, and ? lists all shortcuts. Turn them off if you use voice input or often press keys by accident.</p></div><label class="switch"><input aria-label="Single-letter shortcuts" data-preference="letterKeys" type="checkbox" ${state.prefs.letterKeys ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Keep screen awake</h2><p>Keep the screen on while LocalKit is open and visible. The browser can still turn it off to save power.</p>${blockedNote('wakeLock')}</div><label class="switch"><input aria-label="Keep screen awake" data-preference="wakeLock" type="checkbox" ${isOn('wakeLock') ? 'checked' : ''}><span></span></label></section>
   <section class="watch-section"><div><h2>Drop rules</h2><p>Force a tool for a file type when dropped, one rule per line as extension=tool-id. Rules beat the automatic routing. Several files dropped together follow a rule if it fits all of them and its tool takes several files. Find tool ids in the catalog or search.</p><div class="settings-controls"><textarea class="settings-textarea" data-drop-rules rows="3" aria-label="Drop rules">${esc(dropRulesText())}</textarea><button type="button" class="button secondary-button" data-action="save-drop-rules">Save rules</button></div></div></section>
   <section class="watch-section"><div><h2>Browser storage</h2><p>Everything stored in this profile, by size, with the files that belong to it. Deleting a key removes that data and its files.</p><div class="settings-controls"><button class="button secondary-button" data-action="storage-info">Show storage inventory</button></div><div id="storage-info" role="status"></div></div></section>
@@ -834,7 +850,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
     <button class="button secondary-button" data-action="pin-tool" aria-pressed="${pinnedTool}" title="Pin this tool to the home page">${icon('pin', 17)}<span>${pinnedTool ? 'Pinned' : 'Pin to home'}</span></button>
     <button class="button secondary-button" data-action="popout" title="Open this tool in a separate window">${icon('external', 17)}<span>Pop out</span></button>
     <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${esc(item.id)}" aria-pressed="${saved}" aria-label="${saved ? 'Saved' : 'Favorite'}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
-  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${receiverOptions(nextId)}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}<button type="button" class="button secondary-button" data-action="save-chain-recipe" ${nextId ? '' : 'hidden'}>Save chain as recipe</button></div>` : ''}
+  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}"><option value="">None</option>${receiverOptions(nextId)}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}<button type="button" class="button secondary-button" data-action="save-chain-recipe" ${nextId ? '' : 'hidden'}>Save chain as recipe</button></div>` : ''}
   ${paneIndex ? '' : dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
@@ -906,9 +922,9 @@ function recipesPage() {
     <div class="recipe-row">
       <div class="recipe-row-main"><strong>${esc(recipe.title)}</strong><span class="muted">${esc(recipeTextOf(recipe))}</span></div>
       <span class="recipe-row-actions">
-        <button type="button" class="button secondary-button" data-recipe-run="${esc(recipe.id)}">Run</button>
-        <button type="button" class="button secondary-button" data-recipe-load="${esc(recipe.id)}">Edit</button>
-        ${customIds.has(recipe.id) ? `<button type="button" class="text-button" data-recipe-delete="${esc(recipe.id)}">Delete</button>` : ''}
+        <button type="button" class="button secondary-button" data-recipe-run="${esc(recipe.id)}" aria-label="Run ${esc(recipe.title)}">Run</button>
+        <button type="button" class="button secondary-button" data-recipe-load="${esc(recipe.id)}" aria-label="Edit ${esc(recipe.title)}">Edit</button>
+        ${customIds.has(recipe.id) ? `<button type="button" class="text-button" data-recipe-delete="${esc(recipe.id)}" aria-label="Delete ${esc(recipe.title)}">Delete</button>` : ''}
       </span>
     </div>`).join('');
   return `<div data-recipes-page>
@@ -2129,10 +2145,10 @@ function libraryRow(entry) {
     <div class="library-meta"><h3 data-lib-name="${esc(entry.id)}">${esc(entry.name)}</h3>
     <p><a href="${toolHref(entry.tool)}" data-lib-tool="${esc(entry.id)}">${esc(byID.get(entry.tool)?.name || entry.toolName || entry.tool)}</a> · ${size(entry.size || 0)} · ${new Date(entry.time).toLocaleString()}</p></div>
     <div class="library-actions">
-      <button type="button" class="button secondary-button" data-action="lib-open" data-id="${esc(entry.id)}">Open</button>
-      <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${esc(entry.id)}">Open with…</button>
-      <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${esc(entry.id)}">Rename</button>
-      <a class="button secondary-button" data-library-download data-lib-download="${esc(entry.id)}" href="#" download="${esc(entry.name)}">Download</a>
+      <button type="button" class="button secondary-button" data-action="lib-open" data-id="${esc(entry.id)}" aria-label="Open ${esc(entry.name)}">Open</button>
+      <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${esc(entry.id)}" aria-label="Open with… ${esc(entry.name)}">Open with…</button>
+      <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${esc(entry.id)}" aria-label="Rename ${esc(entry.name)}">Rename</button>
+      <a class="button secondary-button" data-library-download data-lib-download="${esc(entry.id)}" href="#" download="${esc(entry.name)}" aria-label="Download ${esc(entry.name)}">Download</a>
       <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${esc(entry.id)}" title="Delete file" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
     </div>
   </article>`;
@@ -2585,6 +2601,15 @@ async function feedNextPane(pane, { pressed = false, keep = false, added = false
   void next.feed({ ...passed, keep, added, secret: holdsSecret(pane), from: pane.item.name, outdated: Boolean(pane.outdated) });
   if (pressed) next.root.scrollIntoView({ behavior: 'auto', block: 'start' });
 }
+// On a narrow screen the result is below the form.
+const resultPanel = pane => pane.result.closest('.output-panel');
+const isBelow = pane => resultPanel(pane).getBoundingClientRect().top > innerHeight - 160;
+// The page moves to a result that is out of sight, unless the user has scrolled or gone to another field since the start.
+function showBelow(pane, { scrolled, focused }) {
+  const now = document.activeElement;
+  if (!isBelow(pane) || Math.abs(window.scrollY - scrolled) > 2 || now !== focused && now?.matches('input, select, textarea, [contenteditable="true"]')) return;
+  resultPanel(pane).scrollIntoView({ block: 'start' });
+}
 // Studios and widgets take files. They open the result of a run that the user started. Any other result, for example
 // after typing or choosing the Studio in 'Send output to', is offered in a line above them, because opening it can
 // replace what is being edited there, and Studios save that by themselves. A widget that was only just added is empty.
@@ -2592,6 +2617,7 @@ function wireWidget(pane, files) {
   const host = pane.root.querySelector('#tool-widget');
   // Ends when the widget is there, also if that takes a 'Try again'. What is given to it until then waits.
   const mounted = new Promise(done => {
+    setTimeout(() => { if (!pane.closed) showLoading(host); }, 400);
     const load = () => import('./widgets.js').then(module => {
       if (!pane.closed) {
         host.replaceChildren();
@@ -2746,7 +2772,7 @@ function wireForm(pane, pending) {
     pane.refocus ||= pressed && document.activeElement === button;
     while (reading.size) await Promise.allSettled(reading.values());
     if (!current()) return;
-    let failed = '';
+    let failed = '', start = null;
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
       const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
@@ -2756,8 +2782,10 @@ function wireForm(pane, pending) {
         if (pressed) controlOf(form, unusable)?.focus();
         if (pressed && invalid) invalid.reportValidity();
         pane.refocus = false;
+        if (pressed && !invalid && isBelow(pane)) toast(missing.map(entry => entry.message).join(' '));
         throw new Error(invalid ? `${label ? label + ': ' : ''}${invalid.validationMessage}` : missing.map(entry => entry.message).join(' '));
       }
+      if (pressed) start = { scrolled: window.scrollY, focused: document.activeElement };
       button.disabled = !item.live;
       form.setAttribute('aria-busy', 'true');
       shown = false;
@@ -2818,6 +2846,7 @@ function wireForm(pane, pending) {
         // Disabling the button took the keyboard focus away from it.
         if (pane.refocus && [null, document.body].includes(document.activeElement)) button.focus({ preventScroll: true });
         pane.refocus = false;
+        if (start && !panes[pane.index + 1]) showBelow(pane, start);
         ended(failed ? 'failed' : 'done', failed);
       }
     }
@@ -4412,16 +4441,9 @@ addEventListener('afterprint', () => { for (const node of document.querySelector
 // The text of an error. When a part of LocalKit could not be loaded, it names the part.
 function explainFailure(error, again) {
   const problem = loadProblem(error, pageBuild().leftOut, again);
-  if (problem) void reloadIfReplaced();
+  // A new release can remove the files that an open tab still needs.
+  if (problem) void isReplaced().then(yes => { if (yes) offerReload(true); });
   return problem || String(error?.message || error);
-}
-// A new release can remove the files that an open tab still needs. Only then the page is loaded again,
-// because that clears the chosen files.
-async function reloadIfReplaced() {
-  let last = 0;
-  try { last = Number(sessionStorage.getItem('lk-chunk-reload')); } catch { return; } // Nothing would stop it from loading again and again.
-  if (Date.now() - last < 60000 || !await isReplaced()) return;
-  if (tabStore.put('lk-chunk-reload', String(Date.now())) && tabStore.put('lk-reloaded', '1')) location.reload();
 }
 async function isReplaced() {
   const { version } = pageBuild();
@@ -4429,7 +4451,7 @@ async function isReplaced() {
   return Boolean(offered && offered !== version);
 }
 // Vite reports every import that fails here before the code that asked for it gets the error.
-// What the user did not ask for must not load the page again.
+// What the user did not ask for needs no message.
 const failedParts = new Set();
 window.addEventListener('vite:preloadError', ({ payload }) => {
   if (loadsUnasked) return;
@@ -4441,6 +4463,7 @@ window.addEventListener('keydown', event => {
   const target = event.target;
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable;
   if (typing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || layerOpen() || state.mobileNav) return;
+  if (!state.prefs.letterKeys) return;
   const view = currentRoute()[0];
   if ((event.key === 'j' || event.key === 'k') && ['', 'browse', 'category', 'favorites', 'recent'].includes(view)) {
     const cards = [...document.querySelectorAll('#main .card-link, #main .category-card')].filter(el => el.offsetParent !== null);
@@ -4480,22 +4503,37 @@ function takeShare() {
 }
 function openShare({ title = '', text = '', url = '', files = [] }) {
   if (files.length) { void intake(files); return; }
+  // Android has no field for an address. It arrives as the text.
+  if (!url && /^\s*https?:\/\/\S+\s*$/i.test(text)) { url = text.trim(); text = ''; }
   if (url && !text.trim()) { navigate('url-parser', { text: url }); return; }
   // Some apps repeat the title or the address in the text.
   const all = [text.includes(title) ? '' : title, text, text.includes(url) ? '' : url].filter(part => part.trim()).join('\n');
   if (all) navigate('text-analyzer', { text: all });
 }
+// The place in each page of this tab's history. Browsers go back to it before the page is drawn again, which leaves
+// a long list at its top.
+const places = new Map();
+let historyEntry, historyEntries = 0, leaving = false;
+function placeInHistory() {
+  historyEntry = history.state?.entry;
+  if (!historyEntry) history.replaceState({ ...history.state, entry: historyEntry = `${pageId}.${++historyEntries}` }, '');
+  leaving = false;
+  return currentRoute()[0] === 'tool' ? 0 : places.get(historyEntry);
+}
+window.addEventListener('popstate', () => { leaving = true; });
+window.addEventListener('scroll', () => { if (!leaving) places.set(historyEntry, window.scrollY); }, { passive: true });
 // Shows the page that the address names. The focus moves to its start, unless a control outside the page or on the
 // new page has it.
-function openPage() {
+function openPage(place = 0) {
   render();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, place);
   if (!document.activeElement || document.activeElement === document.body) document.querySelector('#main').focus({ preventScroll: true });
 }
 window.addEventListener('hashchange', () => {
   for (const dialog of document.querySelectorAll('body > dialog[open]')) dialog.close('cancel');
   setNav(false);
-  if (!updateChain()) openPage();
+  const place = placeInHistory();
+  if (!updateChain()) openPage(place);
 });
 // The menu also closes when its link leads to the page that is already open.
 app.addEventListener('click', event => { if (event.target.closest('.sidebar a')) setNav(false); });
@@ -4544,6 +4582,7 @@ try {
     if (handle && await handle.queryPermission({ mode: 'read' }) === 'granted') await startWatching(handle, false);
   } catch { /* no saved watch folder */ }
 })();
+placeInHistory();
 render();
 const news = secretsRemoved ? ['Passwords and keys are no longer stored. They were removed from your presets and recipes.'] : [];
 const message = tabStore.take('lk-message');
@@ -4552,7 +4591,7 @@ if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : unde
 {
   const query = new URLSearchParams(location.search);
   if (['shared', 'title', 'text', 'url'].some(name => query.has(name))) {
-    history.replaceState({}, '', location.pathname + location.hash);
+    history.replaceState(history.state, '', location.pathname + location.hash);
     if (query.has('shared')) void takeShare().then(share => share ? openShare(share) : toast('Nothing arrived. Please share it again.'));
     else openShare(Object.fromEntries(query));
   }
@@ -4565,14 +4604,13 @@ if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : unde
     });
   }
 }
-if (tabStore.take('lk-reloaded')) toast('LocalKit was updated, so this page was loaded again. If you had chosen files, choose them again.');
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const keepForOffline = () => navigator.serviceWorker.ready.then(({ active }) => active.postMessage('keep'));
   navigator.serviceWorker.addEventListener('controllerchange', async () => {
     void keepForOffline();
     if (!await isReplaced()) return;
     navigator.setAppBadge?.(1).catch(() => {});
-    toast('LocalKit was updated. Reload the page to use the new version.');
+    offerReload(false);
   });
   navigator.serviceWorker.register('/sw.js').then(keepForOffline).catch(() => {});
 }

@@ -8,6 +8,7 @@ import { askServer, serverRequest } from '../target.mjs';
 
 // A server of its own in front of the tested one, so that a check can stop it, remove files from it
 // or let it offer another release. `rules.answer(path)` returns { status, type, body } or nothing.
+// With `rules.silent` it takes requests and never answers, like a server behind a firewall or out of reach.
 async function standIn(origin) {
   const rules = { answer: () => {}, asked: [] };
   const { host } = new URL(origin);
@@ -16,6 +17,7 @@ async function standIn(origin) {
     new Promise((done) => {
       server = createServer((request, response) => {
         rules.asked.push(request.url);
+        if (rules.silent) return;
         const own = rules.answer(request.url.split('?')[0]);
         if (own) {
           response.writeHead(own.status || 200, { 'Content-Type': own.type || 'text/plain', 'Cache-Control': 'no-store', 'Content-Security-Policy': own.policy || '' });
@@ -70,6 +72,18 @@ const until = async (page, question, arg) => {
     if (Date.now() > end) assert.fail(`still not true after 60 seconds: ${question}`);
   }
 };
+// The answers of a server that has another release than the page.
+async function anotherRelease(front) {
+  const profile = await (await fetch(front.url + '/build-profile.json')).json();
+  const response = await fetch(front.url + '/');
+  const home = await response.text(), policy = response.headers.get('content-security-policy');
+  return (path) => {
+    if (path === '/build-profile.json') return { type: 'application/json', body: JSON.stringify({ ...profile, version: 'next' }) };
+    if (path === '/healthz') return { type: 'application/json', body: JSON.stringify({ ok: true, version: 'next' }) };
+    if (path === '/') return { type: 'text/html; charset=utf-8', policy, body: home.replace(profile.version, 'next') };
+    return undefined;
+  };
+}
 const go = async (page, id) => {
   await page.evaluate((hash) => (location.hash = hash), '#/tool/' + id);
   await page.waitForFunction((id) => location.hash.includes(id) && document.querySelector('#tool-form, #tool-widget'), id);
@@ -302,31 +316,134 @@ export const checks = [
     }),
   },
   {
-    name: 'LK-320 an open tab moves to the new release when its own files are gone, and says so',
+    name: 'LK-320 an open tab whose files are gone after an update keeps text and files, says why, and reloads when asked',
+    run: withStandIn(async ({ open, front }) => {
+      const { page } = await open();
+      await page.goto(front.url + '/#/tool/openpgp-tool');
+      await page.waitForSelector('#tool-form');
+      await page.evaluate(() => (window.sameLoad = true));
+      // LocalKit does not store the text of this tool, so a reload would lose it.
+      await page.fill('#tool-form textarea', 'A long private letter');
+      await page.fill('#tool-form input[type=password]', 'pass phrase');
+      const next = await anotherRelease(front);
+      front.rules.answer = (path) => next(path) || (/^\/assets\/openpgp/.test(path) ? missing : undefined);
+      assert.match(await run(page), /could not be loaded/);
+      const notice = page.locator('#update-notice');
+      await notice.waitFor();
+      assert.match(await notice.innerText(), /was updated on the server.*Copy text that you still need/);
+      await page.waitForTimeout(700);
+      assert.ok(await page.evaluate(() => window.sameLoad), 'the page stays');
+      assert.equal(await page.inputValue('#tool-form textarea'), 'A long private letter');
+      // The end of the page stays in reach above the notice.
+      await page.setViewportSize({ width: 390, height: 700 });
+      await page.waitForTimeout(300);
+      const covers = await page.evaluate(() => {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        return document.querySelector('.workspace > footer, footer').getBoundingClientRect().bottom - document.querySelector('#update-notice').getBoundingClientRect().top;
+      });
+      assert.ok(covers <= 1, `the notice covers ${covers} pixels of the end of the page`);
+      front.rules.answer = next;
+      await notice.getByRole('button', { name: 'Reload' }).click();
+      await page.waitForFunction(() => !window.sameLoad && document.querySelector('#tool-form'));
+      assert.equal(await notice.count(), 0);
+      await page.fill('#tool-form textarea', 'A long private letter');
+      await page.fill('#tool-form input[type=password]', 'pass phrase');
+      assert.match(await run(page), /BEGIN PGP MESSAGE/);
+    }),
+  },
+  {
+    name: 'a missing file of the same release brings no notice about an update',
+    run: withStandIn(async ({ open, front }) => {
+      const { page } = await open();
+      await page.goto(front.url + '/#/tool/openpgp-tool');
+      await page.waitForSelector('#tool-form');
+      await page.fill('#tool-form input[type=password]', 'pass phrase');
+      front.rules.answer = (path) => (/^\/assets\/openpgp/.test(path) ? missing : undefined);
+      assert.match(await run(page), /could not be loaded/);
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator('#update-notice').count(), 0);
+    }),
+  },
+  {
+    name: 'an open tab says that LocalKit was updated until the user has seen it',
+    run: withStandIn(async ({ open, front }) => {
+      const { page } = await openApp(open, front, { kept: false });
+      const next = await anotherRelease(front), worker = (await (await fetch(front.url + '/sw.js')).text()).replace(/^const cacheName = "[^"]*"/m, 'const cacheName = "localkit-next"');
+      front.rules.answer = (path) => next(path) || (path === '/sw.js' ? { type: 'text/javascript', body: worker } : undefined);
+      await page.evaluate(() => navigator.serviceWorker.getRegistration().then((it) => it.update()));
+      const notice = page.locator('#update-notice');
+      await notice.waitFor();
+      await page.waitForTimeout(6000);
+      assert.match(await notice.innerText(), /LocalKit was updated\. Reload the page/);
+      await notice.getByRole('button', { name: 'Dismiss' }).click();
+      assert.equal(await notice.count(), 0);
+    }),
+  },
+  {
+    name: 'after one visit, LocalKit opens and its tools run when the server takes requests but does not answer',
+    run: withStandIn(async ({ open, front }) => {
+      const { page, errors } = await openApp(open, front);
+      front.rules.silent = true;
+      const begun = Date.now();
+      await page.goto(front.url + '/', { waitUntil: 'commit' });
+      await page.waitForSelector('.sidebar a');
+      assert.ok(Date.now() - begun < 15000, `the page took ${Date.now() - begun} ms`);
+      await go(page, 'word-counter');
+      await page.fill('#tool-form textarea', 'three short words');
+      assert.match(await run(page), /Words\s*3/);
+      await go(page, 'text-suite');
+      await page.waitForSelector('#tool-widget textarea, #tool-widget [contenteditable]');
+      assert.deepEqual(errors, []);
+    }),
+  },
+  {
+    name: 'tools that ask an address reach the server itself and not the copy for offline use',
+    run: withStandIn(async ({ open, front }) => {
+      const { page } = await openApp(open, front);
+      const ask = async () => {
+        await go(page, 'url-status-batch');
+        await page.fill('#tool-form textarea', front.url + '/');
+        return run(page);
+      };
+      assert.match(await ask(), /Reachable\s*1/);
+      await front.stop();
+      assert.match(await ask(), /Reachable\s*0/);
+      await front.start();
+    }),
+  },
+  {
+    name: 'without its encoder, a tool that writes AVIF pictures says so, and works when the server is back',
     run: withStandIn(async ({ open, fixtures, front }) => {
       const folder = await fixtures();
       const { page } = await open();
-      await page.goto(front.url + '/#/tool/pdf-to-text');
+      await page.goto(front.url + '/#/tool/image-convert');
       await page.waitForSelector('#tool-form');
-      await page.evaluate(() => (window.sameLoad = true));
-      await page.setInputFiles('#tool-form input[type=file]', join(folder, 'document.pdf'));
-      const profile = await (await fetch(front.url + '/build-profile.json')).json();
-      const home = await (await fetch(front.url + '/')).text();
-      const policy = (await fetch(front.url + '/')).headers.get('content-security-policy');
-      front.rules.answer = (path) => {
-        if (path === '/build-profile.json') return { type: 'application/json', body: JSON.stringify({ ...profile, version: 'next' }) };
-        if (path === '/healthz') return { type: 'application/json', body: JSON.stringify({ ok: true, version: 'next' }) };
-        if (path === '/') return { type: 'text/html; charset=utf-8', policy, body: home.replace(profile.version, 'next') };
-        return path.startsWith('/assets/pdf') ? missing : undefined;
-      };
-      await page.click('#tool-form #run');
-      await page.waitForFunction(() => !window.sameLoad && document.querySelector('#tool-form'));
-      assert.match(await page.locator('#notice').innerText(), /updated/);
-      await page.evaluate(() => (window.sameLoad = true));
-      await page.setInputFiles('#tool-form input[type=file]', join(folder, 'document.pdf'));
-      assert.match(await run(page), /could not be loaded/, 'the page is up to date now');
-      await page.waitForTimeout(400);
-      assert.ok(await page.evaluate(() => window.sameLoad));
+      await page.setInputFiles('#tool-form input[type=file]', join(folder, 'chart.png'));
+      await page.locator('#tool-form select').filter({ hasText: 'AVIF' }).selectOption('AVIF');
+      front.rules.answer = (path) => (/avif_enc.*\.wasm$/.test(path) ? missing : undefined);
+      assert.match(await run(page), /The encoder for AVIF pictures could not be loaded\. Check that the LocalKit server is running/);
+      front.rules.answer = () => {};
+      assert.match(await run(page), /\.avif/);
+    }),
+  },
+  {
+    name: 'on a slow connection, the first page and a Studio say that they are loading',
+    run: withStandIn(async ({ open, front }) => {
+      const { page } = await open();
+      const release = [];
+      const hold = (pattern) => page.route(pattern, (route) => new Promise((done) => release.push(() => done(route.continue()))));
+      await hold(/\/assets\/index-[^/]*\.js$/);
+      await page.goto(front.url + '/#/tool/vector-suite', { waitUntil: 'commit' });
+      await page.getByText('Loading LocalKit…').waitFor();
+      assert.equal(await page.getByText('This takes long').isVisible(), false);
+      await page.unroute(/\/assets\/index-[^/]*\.js$/, () => {});
+      await hold(/\/assets\/suite-vector-[^/]*\.js$/);
+      release.splice(0).forEach((go) => go());
+      await page.locator('#tool-widget').getByText('Loading…').waitFor();
+      assert.equal(await page.getByText('Loading LocalKit…').count(), 0);
+      release.splice(0).forEach((go) => go());
+      await page.waitForSelector('#tool-widget svg');
+      assert.equal(await page.locator('#tool-widget [data-studio-wait]').count(), 0);
     }),
   },
   {
@@ -376,6 +493,8 @@ export const checks = [
       const url = 'https://example.com/a?b=1';
       assert.deepEqual(await share({ title: 'My page', url }), ['url-parser', url]);
       assert.deepEqual(await share({ url }), ['url-parser', url]);
+      // Android gives the address as the text.
+      assert.deepEqual(await share({ title: 'My page', text: url }), ['url-parser', url]);
       assert.deepEqual(await share({ title: 'My page', text: 'Look here', url }), ['text-analyzer', `My page\nLook here\n${url}`]);
       assert.deepEqual(await share({ text: `Look at ${url}`, url }), ['text-analyzer', `Look at ${url}`]);
       assert.deepEqual(await share({ title: 'My page', text: '  if (a)\n    b();' }), ['text-analyzer', 'My page\n  if (a)\n    b();']);
