@@ -118,7 +118,20 @@ const dropLeft = () => {
   try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ }
   for (const key of leftKeys('localkit-left:')) try { if (localStorage.getItem(prefixFor(key.split(':')[1]) + 'vault-suite-blob') === null) localStorage.removeItem(key); } catch { /* storage is blocked */ }
 };
-export function announceChange() { dropLeft(); forgetAll(); try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
+export function announceChange() {
+  dropLeft();
+  for (const key of [...ownChanges.keys()]) if (textOf(key) === null) resetHere(key, null);
+  try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ }
+}
+// Stores a text from a backup under its full key. The white space at its end tells the other tabs that this text counts, and
+// not what they have just changed in the old one. It also makes the text differ from every earlier one. A Studio compares the
+// texts of its projects, so those stay as they are.
+const isImported = text => /\s/.test(text?.at(-1) || '');
+export function storeImported(name, text) {
+  const { profile, name: key } = splitKey(name), changed = key.startsWith('autosave-') ? text : text.trimEnd() + (localStorage.getItem(name)?.endsWith('\n') ? ' ' : '\n');
+  localStorage.setItem(name, changed);
+  if (profile === profileName) resetHere(key, changed);
+}
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
@@ -140,7 +153,7 @@ const knownSteps = new Map(); // key -> [{ id, page, from, to }] of this tab and
 const otherTexts = new Map(); // key -> [{ text }] stored by other tabs while this one has changes of its own
 const settling = new Set(); // keys that are looked at in a moment
 const redoing = new Set(); // keys with a change that takes time
-const replaced = new Map(); // keys that were erased in the last moment, and '*' after an import -> which time it was
+const resets = new Map(); // key -> { text, mark, old } of a value that was erased or imported in the last moment
 const watchers = new Map(); // key -> set of listeners
 let changes = 0;
 // Tells two texts apart. The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
@@ -169,20 +182,49 @@ function addRecent(map, key, entry, old) {
   const drop = () => { const left = (map.get(key) || []).filter(item => item !== entry); if (left.length) map.set(key, left); else map.delete(key); };
   soon(() => soon(drop, GRACE), KEPT);
 }
-// After an import or after erasing: what was changed before must not come back.
-function forgetAll() { for (const map of [ownChanges, knownSteps, otherTexts]) map.clear(); noteReplaced('*'); }
-function noteReplaced(key) {
-  const time = {};
-  replaced.set(key, time);
-  soon(() => { if (replaced.get(key) === time) replaced.delete(key); }, KEPT);
-}
-// The same for one value that was erased. What is in the text already was changed after that.
-function forget(key) {
-  const own = ownChanges.get(key) || [], { steps, ids } = wayTo(knownSteps.get(key) || [], fingerprint(textOf(key)));
-  noteReplaced(key);
+// After an import or after erasing, what was changed before must not come back. `old` is the fingerprint of the text before.
+function noteReset(key, reset) {
+  resets.set(key, reset);
   otherTexts.delete(key);
-  if (steps.length) knownSteps.set(key, steps); else knownSteps.delete(key);
-  if (own.some(({ id }) => ids.has(id))) ownChanges.set(key, own.filter(({ id }) => ids.has(id))); else ownChanges.delete(key);
+  soon(() => soon(() => { if (resets.get(key) === reset) resets.delete(key); }, GRACE), KEPT);
+}
+function resetHere(key, text) {
+  for (const entry of ownChanges.get(key) || []) entry.isPast = true;
+  noteReset(key, { text, mark: fingerprint(text), old: '' });
+}
+// Another tab has erased or imported the value. This tab can have changed the old one in the same moment, so that its change
+// was stored last. What the user has changed here meanwhile is kept, but not what repairChanges() has applied once more.
+function resetElsewhere(key, text, old) {
+  const reset = { text, mark: fingerprint(text), old: fingerprint(old) };
+  // The other tab only puts the value back in giveWay().
+  if (resets.get(key)?.mark === reset.mark) return;
+  noteReset(key, reset);
+  const own = ownChanges.get(key), steps = knownSteps.get(key) || [], here = wayTo(steps, fingerprint(textOf(key))), before = wayTo(steps, reset.old);
+  if (!own) return;
+  const isAfter = text === null ? !shared(here, before, true) : here.marks.has(reset.mark), isMine = steps.some(({ page, to }) => page === pageId && here.end === to);
+  const last = new Set(here.steps.slice(here.steps.findLastIndex(({ page }) => page !== pageId) + 1).map(({ id }) => id));
+  const kept = text === null ? new Set() : new Set(steps.filter(({ to }) => wayTo(steps, to).marks.has(reset.mark)).map(({ id }) => id));
+  for (const entry of own) entry.isPast = !(kept.has(entry.id) || (isAfter && here.ids.has(entry.id)) || (isMine && last.has(entry.id) && !before.ids.has(entry.id) && !entry.isRepeated));
+  reset.isOpen = isMine;
+  giveWay(key);
+  // repairChanges() tries again while the steps to the text are not known yet.
+  reset.isOpen &&= !here.marks.has('');
+}
+// Whether both ways have a text in common. Every list begins with an empty storage, so that says nothing about an erased value.
+const shared = (one, other, isErased) => [...one.marks].some(mark => !(isErased && !mark) && other.marks.has(mark));
+// Puts an erased or imported value back when this tab has overwritten it with a change of the old one.
+function giveWay(key) {
+  const reset = resets.get(key), steps = knownSteps.get(key) || [], here = wayTo(steps, fingerprint(textOf(key)));
+  if (!reset || reset.isDone || (reset.text === null && !reset.isOpen) || !steps.some(({ page, to }) => page === pageId && here.end === to)) return false;
+  const before = wayTo(steps, reset.old);
+  if ((reset.mark && here.marks.has(reset.mark)) || !shared(here, before, !reset.mark)) return false;
+  reset.isDone = true;
+  try { if (reset.text === null) localStorage.removeItem(prefix + key); else localStorage.setItem(prefix + key, reset.text); } catch { return false; }
+  const own = ownChanges.get(key) || [];
+  for (const entry of own) if (before.ids.has(entry.id)) entry.isPast = true;
+  tellWatchers(key);
+  for (const entry of own) if (!entry.isPast) applyChange(key, entry);
+  return true;
 }
 const tellWatchers = key => { for (const listener of [...watchers.get(key) || []]) listener(); };
 
@@ -205,7 +247,7 @@ function storeChange(key, entry, before, value, again) {
   if (isNew && value === undefined) return false;
   if (isNew && !saveText(key, text)) return false;
   const step = { id: entry.id, page: pageId, from: fingerprint(before), to: fingerprint(text) };
-  addRecent(ownChanges, key, { ...entry }, entry);
+  addRecent(ownChanges, key, { ...entry, isRepeated: again || entry.isRepeated }, entry);
   addRecent(knownSteps, key, step);
   try { channel?.postMessage({ key, profile: profileName, ...step }); } catch { /* no channel */ }
   if (isNew) tellWatchers(key);
@@ -216,7 +258,7 @@ function storeChange(key, entry, before, value, again) {
 // When `change` is async, so is the result; it starts again when the value changes meanwhile.
 export function changeStored(key, fallback, change) {
   // The value was erased on this page.
-  if (ownChanges.has(key) && textOf(key) === null) forget(key);
+  if (textOf(key) === null && ownChanges.get(key)?.some(({ isPast }) => !isPast)) resetHere(key, null);
   return applyChange(key, { id: `${pageId}.${++changes}`, change, fallback });
 }
 // Everything that led to a text: the steps, the ids of the changes that are in it, and the texts before.
@@ -229,18 +271,18 @@ function wayTo(steps, end) {
     marks.add(step.from);
     open.push({ mark: step.from, next: step });
   });
-  return { steps: steps.filter(step => found.has(step)), ids: new Set([...found].map(({ id }) => id)), marks };
+  return { end, steps: steps.filter(step => found.has(step)), ids: new Set([...found].map(({ id }) => id)), marks };
 }
 function repairChanges(key) {
   settling.delete(key);
   const own = ownChanges.get(key), steps = knownSteps.get(key), now = fingerprint(textOf(key));
   // Without a step to it the value was imported or erased, and that counts.
-  if (!own || redoing.has(key) || !steps?.some(({ to }) => to === now)) return;
+  if (!own || redoing.has(key) || !steps?.some(({ to }) => to === now) || giveWay(key)) return;
   const here = wayTo(steps, now), isBeside = step => !here.ids.has(step.id) && [...wayTo(steps, step.to).marks].some(mark => here.marks.has(mark));
-  const lost = own.find(({ id }) => steps.some(step => step.id === id && isBeside(step)));
+  const lost = own.find(({ id, isPast }) => !isPast && steps.some(step => step.id === id && isBeside(step)));
   if (lost) { redo(key, lost); return; }
   // What other tabs changed before an import looks the same as what they changed after it.
-  if (replaced.has(key) || replaced.has('*')) return;
+  if (resets.has(key)) return;
   // Changes of other tabs that are missing, although those tabs had the time to apply them once more.
   const missing = steps.filter(step => step.page !== pageId && !step.isTried && isBeside(step));
   for (const step of missing) {
@@ -272,17 +314,17 @@ function checkChanges(key) {
   soonWithNews(() => repairChanges(key), SETTLED);
 }
 channel?.addEventListener('message', ({ data }) => {
-  if (data?.key === '*') { dropLeft(); forgetAll(); }
+  if (data?.key === '*') dropLeft();
   if (!data?.to || data.profile !== profileName) return;
   const { key, id, page, from, to } = data;
   addRecent(knownSteps, key, { id, page, from, to });
   checkChanges(key);
 });
-globalThis.addEventListener?.('storage', ({ key: name, newValue }) => {
-  if (name === null) { forgetAll(); [...watchers.keys()].forEach(tellWatchers); return; }
+globalThis.addEventListener?.('storage', ({ key: name, newValue, oldValue }) => {
+  if (name === null) { [...ownChanges.keys()].forEach(key => resetHere(key, null)); [...watchers.keys()].forEach(tellWatchers); return; }
   if (!name.startsWith('localkit:') || splitKey(name).profile !== profileName) return;
   const key = splitKey(name).name;
-  if (newValue === null) forget(key);
+  if (newValue === null || isImported(newValue)) resetElsewhere(key, newValue, oldValue);
   else if (ownChanges.has(key)) addRecent(otherTexts, key, { text: newValue });
   checkChanges(key);
   tellWatchers(key);

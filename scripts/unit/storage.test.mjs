@@ -373,3 +373,19 @@ test('LK-707 what the autosave notes in the database is no file, and goes with t
   assert.deepEqual([...idb.keys()], ['main:autosave:image2-leaving']);
   emptyFiles();
 });
+
+test('an imported value is marked by the white space at its end, and a backup leaves that out', async () => {
+  emptyStorage();
+  emptyFiles();
+  const { createBackup, restoreBackup } = await import('../../src/backup.js');
+  const backup = { 'localkit:snippets': '[{"name":"a","body":"b"}]', 'localkit:autosave-text': '{"savedAt":1,"projectTitle":"Note","text":"x"}' };
+  stored['localkit:snippets'] = backup['localkit:snippets'];
+  // The text is a new one each time, also when nothing in it has changed. A Studio compares the text of its project.
+  for (const end of ['\n', ' ', '\n']) {
+    await restoreBackup(backup);
+    assert.deepEqual({ ...stored }, { ...backup, 'localkit:snippets': backup['localkit:snippets'] + end });
+  }
+  assert.deepEqual((await createBackup()).profile, backup);
+  assert.deepEqual(storage.load('snippets', []), [{ name: 'a', body: 'b' }]);
+  emptyStorage();
+});

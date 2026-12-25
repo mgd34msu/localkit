@@ -41,13 +41,13 @@ const storedFiles = (page) =>
     return found;
   });
 const names = async (page) => Object.keys(await storedFiles(page));
-// A file is stored a moment after its result is shown, and then entered in the list. This waits until `count` files are there.
+// A file is stored a moment after its result is shown, or after it was chosen, and then entered in the list. This waits until `count` files are there.
 const filesStored = async (page, count) => {
   let found = {};
   for (const end = Date.now() + 30000; Date.now() < end; await wait(100)) {
     found = await storedFiles(page);
-    const lists = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.endsWith('your-files')).map((key) => localStorage.getItem(key)).join());
-    const ready = Object.keys(found).filter((name) => found[name] && (!name.includes(':library:') || lists.includes(name.split(':library:')[1])));
+    const lists = await page.evaluate(() => Object.keys(localStorage).filter((key) => /:(your-files|recent)$/.test(key)).map((key) => localStorage.getItem(key)).join());
+    const ready = Object.keys(found).filter((name) => found[name] && (!/:(library|recent):/.test(name) || lists.includes(name.replace(/^.*?:(library|recent):/, ''))));
     if (ready.length >= count) return;
   }
   assert.fail(`${count} files should be stored, but there are only these: ${JSON.stringify(found)}`);
@@ -1380,7 +1380,7 @@ export const checks = [
           input.files = transfer.files;
           input.dispatchEvent(new Event('change', { bubbles: true }));
         }, { name: file.name, text: file.buffer.toString(), lastModified: file.lastModified || 1766400000001 });
-        await page.waitForFunction((name) => JSON.parse(localStorage.getItem((localStorage.getItem('localkit:active-profile') === '"kid"' ? 'localkit:p:kid:' : 'localkit:') + 'recent')).some((row) => row.name === name), file.name);
+        await page.waitForFunction((name) => JSON.parse(localStorage.getItem((localStorage.getItem('localkit:active-profile') === '"kid"' ? 'localkit:p:kid:' : 'localkit:') + 'recent')).some((row) => row.name === name && row.saved), file.name);
       };
       await session.openTool('file-hash');
       await choose(shared);
@@ -1495,4 +1495,54 @@ export const checks = [
       assert.match(JSON.stringify(await stored(page, 'p:work:autosave-text')), /work text/);
     },
   },
+  ...[false, true].map((plainHttp) => ({
+    tool: 'subscriptions-tracker',
+    name: `an imported or erased list stays while another tab changes the old one, and what is added there afterwards does too${plainHttp ? ', over plain HTTP' : ''}`,
+    timeout: 60000,
+    async run({ open }) {
+      const session = await open({ plainHttp }), page = await openPage(session, 'settings'), other = await session.context.newPage();
+      const item = (name) => ({ name, cost: 1, periodsPerYear: 12, label: 'monthly' }), key = 'widget:subscriptions';
+      const listed = async () => ((await stored(page, key)) || []).map(({ name }) => name);
+      await store(page, { [key]: [item('old')] });
+      await other.goto(session.origin + '/#/tool/subscriptions-tracker');
+      await other.waitForSelector('#tool-widget [data-add]');
+      // Adds an entry every few milliseconds until it is told to stop.
+      const addMany = () => other.evaluate(() => {
+        window.added = 0;
+        window.adding = setInterval(() => {
+          document.querySelector('#tool-widget [data-name]').value = `new ${++window.added}`;
+          document.querySelector('#tool-widget [data-cost]').value = '1';
+          document.querySelector('#tool-widget [data-add]').click();
+        }, 7);
+      });
+      const stop = () => other.evaluate(() => { clearInterval(window.adding); return window.added; });
+      const holds = async (first, last) => {
+        await wait(1500);
+        const names = await listed();
+        assert.ok(!names.includes('old'), 'an entry from before is back');
+        assert.deepEqual(names.slice(0, first.length), first);
+        assert.equal(names.at(-1), `new ${last}`);
+        assert.equal(new Set(names).size, names.length, 'an entry is there twice');
+        // Entries from before the import are not in it, and none is missing after the first one that is.
+        const numbers = names.slice(first.length).map((name) => Number(name.slice(4)));
+        assert.ok(numbers[0] > 1, 'an entry from before is back');
+        assert.deepEqual(numbers, Array.from({ length: last - numbers[0] + 1 }, (_, i) => numbers[0] + i));
+      };
+      const backup = JSON.stringify({ [`localkit:${key}`]: JSON.stringify([item('imported')]) });
+      await addMany();
+      await other.waitForFunction(() => window.added > 20);
+      await Promise.all([page.waitForEvent('load'), page.setInputFiles('#profile-import', { name: 'p.json', mimeType: 'application/json', buffer: Buffer.from(backup) })]);
+      await toast(page, /^Profile imported/);
+      await holds(['imported'], await stop());
+
+      await store(page, { [key]: [item('old')] });
+      await page.reload();
+      await page.click('[data-action="storage-info"]');
+      await addMany();
+      await other.waitForFunction(() => window.added > 20);
+      await page.click(`[data-action="delete-storage-key"][data-key="localkit:${key}"]`);
+      await toast(page, /^Deleted /);
+      await holds([], await stop());
+    },
+  })),
 ];

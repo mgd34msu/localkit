@@ -145,7 +145,7 @@ export const checks = [
       // In the file the sheet has got more to it, so nothing here is lost.
       const profile = { 'localkit:autosave-data': sheet.replace('"activeSheet"', '"note":1,"activeSheet"'), 'localkit:scratchpad': '"hello"' };
       await page.setInputFiles('#profile-import', { name: 'localkit-profile.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(profile)) });
-      await page.waitForFunction(() => localStorage.getItem('localkit:scratchpad') === '"hello"', null, { timeout: 60000 });
+      await page.waitForFunction(() => localStorage.getItem('localkit:scratchpad')?.trimEnd() === '"hello"', null, { timeout: 60000 });
       await page.waitForFunction(() => document.querySelector('#notice:not([hidden])')?.textContent.includes('Profile imported.'));
       const { asked, longest } = await page.evaluate(() => ({ asked: sessionStorage.getItem('asked'), longest: Number(sessionStorage.getItem('longest')) }));
       assert.equal(asked, null);

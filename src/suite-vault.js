@@ -79,10 +79,8 @@ export function mountVaultSuite(host) {
     <div class="editor-menubar" data-menubar>
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
-      <span class="menubar-actions">
-        <button type="button" class="button secondary-button" data-lock-top>Lock now</button>
-        <button type="button" class="button primary-button" data-export-backup-top>Download encrypted backup</button>
-      </span>
+      <button type="button" class="button secondary-button" data-lock-top>Lock now</button>
+      <button type="button" class="button primary-button" data-export-backup-top>Download encrypted backup</button>
     </div>
     <div class="editor-contextbar" data-contextbar>
       <span class="muted" data-vault-summary>Locked</span>

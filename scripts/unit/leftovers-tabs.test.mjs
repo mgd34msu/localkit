@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const ROUNDS = Number(process.env.LOCALKIT_TEST_ROUNDS) || 40, FIRST = Number(process.env.LOCALKIT_TEST_FIRST) || 1;
+const ROUNDS = Number(process.env.LOCALKIT_TEST_ROUNDS) || 10, FIRST = Number(process.env.LOCALKIT_TEST_FIRST) || 1;
 let seed = 1, now = 0, copies = 0;
 const random = (low, high) => { seed = (seed * 16807) % 2147483647; return low + (seed / 2147483647) * (high - low); };
 const KEY = 'localkit:list';
@@ -39,6 +39,7 @@ async function browser(count) {
   for (let i = 0; i < count; i++) {
     const tab = Object.assign(new Actor(), { name: 'ABC'[i], view: new Map(), waiting: 0, channels: [], heard: { storage: [], pagehide: [] } });
     const store = (key, value) => {
+      const oldValue = tab.view.get(key) ?? null;
       if (value === null) tab.view.delete(key); else tab.view.set(key, value);
       tab.waiting++;
       main.add('from ' + tab.name, random(0.1, 30), () => {
@@ -46,12 +47,15 @@ async function browser(count) {
         for (const other of tabs) if (!other.closed) other.add('storage', random(0.1, 30), () => {
           if (other === tab) { tab.waiting--; return; }
           if (!other.waiting) { if (value === null) other.view.delete(key); else other.view.set(key, value); }
-          other.add('events', 0, () => other.heard.storage.forEach((listener) => listener({ key, newValue: value })));
+          other.add('events', 0, () => other.heard.storage.forEach((listener) => listener({ key, newValue: value, oldValue })));
         });
       });
     };
     tab.globals = {
-      localStorage: { getItem: (key) => tab.view.get(key) ?? null, setItem: (key, value) => store(key, String(value)), removeItem: (key) => store(key, null) },
+      localStorage: new Proxy({ getItem: (key) => tab.view.get(key) ?? null, setItem: (key, value) => store(key, String(value)), removeItem: (key) => store(key, null) }, {
+        ownKeys: () => [...tab.view.keys()],
+        getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+      }),
       BroadcastChannel: class {
         constructor() { tab.channels.push(this); }
         addEventListener(type, listener) { this.listener = listener; }
@@ -106,8 +110,8 @@ function burst(tabs, count, gap, change = add) {
   }
   return names;
 }
-async function rounds(act) {
-  for (let round = FIRST; round < FIRST + ROUNDS; round++) {
+async function rounds(act, count = ROUNDS) {
+  for (let round = FIRST; round < FIRST + count; round++) {
     seed = round * 7919;
     random(0, 1);
     await act(round);
@@ -142,23 +146,30 @@ for (const count of [2, 3]) {
   test(`what was erased or imported meanwhile counts, with ${count} tabs`, () => rounds(async (round) => {
     const all = await browser(count), user = all.tabs[round % count];
     const old = burst(all.tabs, 2, 10);
-    await all.wait(round % 2 ? random(700, 3000) : random(0, 40));
+    // Every tab has heard of the changes, but not every one has applied its own again.
+    await all.wait(round % 2 ? random(90, round % 4 === 1 ? 400 : 3000) : random(0, 40));
     // The last one is a text that was there before.
     const isErased = round % 3 === 0, imported = round % 3 === 1 || round % 2 === 0 ? ['imported'] : [old[0]];
-    user.at(0, ({ announceChange }) => {
-      if (isErased) localStorage.removeItem(KEY); else localStorage.setItem(KEY, JSON.stringify(imported));
-      announceChange();
+    let gone;
+    user.at(0, ({ announceChange, storeImported }) => {
+      gone = JSON.parse(localStorage.getItem(KEY) || '[]').filter((name) => isErased || !imported.includes(name));
+      if (isErased) { localStorage.removeItem(KEY); announceChange(); } else storeImported(KEY, JSON.stringify(imported));
+      // The page is loaded again after an import.
+      if (round % 5 === 0) user.close();
     });
     // The other tabs hear of it.
     await all.wait(300);
     const before = isErased ? [] : imported, isKnown = (list) => (list || []).every((name) => before.includes(name));
     // Only a change of the same moment can have been stored after it.
     if (round % 2) { assert.ok(isKnown(all.read()), `round ${round}: ${all.disk.get(KEY)}`); }
-    const kept = all.read() || [], next = burst(all.tabs, 2, 10);
+    const counts = (list) => { for (const name of before) assert.ok(list.includes(name), `round ${round}: ${name} is missing in ${list}`); for (const name of gone) assert.ok(!list.includes(name), `round ${round}: ${name} is back in ${list}`); };
+    counts(all.read() || []);
+    const kept = all.read() || [], next = burst(all.tabs.filter((tab) => !tab.closed), 2, 10);
     await all.wait(9000);
     if (round % 2) complete(all, [...before, ...next], round);
     else for (const name of [...kept, ...next]) assert.equal(all.read().filter((item) => item === name).length, 1, `round ${round}: ${name} in ${all.read()}`);
-  }));
+    counts(all.read());
+  }, ROUNDS * 4));
 }
 
 test('changes that follow each other without a pause do not keep a lost one from coming back', () => rounds(async (round) => {

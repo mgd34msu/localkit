@@ -4,7 +4,7 @@
 import { toBase64, fromBase64 } from './tools/schema.js';
 import { faultIn, usablePart } from './shared/stored.js';
 import { isOwnName, studioFiles, wholeText } from './shared/studio-files.js';
-import { cachedFile, copyName, currentProfile, deleteFiles, fileInfo, fileName, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
+import { cachedFile, copyName, currentProfile, deleteFiles, fileInfo, fileName, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles, storeImported } from './storage.js';
 
 // More would need over a gigabyte of memory while an encrypted backup is read.
 export const BACKUP_FILES_LIMIT = 50 * 1024 ** 2;
@@ -60,7 +60,7 @@ export async function createBackup(withFiles = true) {
     // The list of profiles is made again from the keys.
     if (owner && (isLost || usable !== value)) unreadable.add(inProfile((isLost ? '' : 'part of ') + partName(name), owner));
     if (isLost) return false;
-    profile[key] = usable === value ? text : JSON.stringify(usable);
+    profile[key] = usable === value ? text.trimEnd() : JSON.stringify(usable);
     return true;
   });
   const newest = [], earlier = [], seen = new Set();
@@ -258,10 +258,10 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
   const oldFiles = new Map(), oldValues = new Map([...values.keys()].map(key => [key, localStorage.getItem(key)]));
   // Writes over the old values, because an open tab takes a key that is gone for erased. What gets shorter comes first, so
   // that this never needs more room than the old values or the new ones.
-  const writeValues = map => {
+  const writeValues = (map, store) => {
     const growth = ([key, value]) => (value?.length || 0) - (localStorage.getItem(key)?.length || 0);
     for (const [[key, value]] of [...map].map(entry => [entry, growth(entry)]).sort((a, b) => a[1] - b[1])) {
-      if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value);
+      if (value == null) localStorage.removeItem(key); else store(key, value);
     }
   };
   try {
@@ -270,9 +270,9 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
       oldFiles.set(name, old && new Blob([await old.arrayBuffer()], { type: old.type }));
       await cachedFile('put', name, blob);
     }
-    writeValues(values);
+    writeValues(values, storeImported);
   } catch (error) {
-    writeValues(oldValues);
+    writeValues(oldValues, (key, value) => localStorage.setItem(key, value));
     for (const [name, old] of oldFiles) await (old ? cachedFile('put', name, old) : cachedFile('delete', name)).catch(() => {});
     throw new Error(isStorageFull(error) ? 'Browser storage does not have enough space for this backup. Nothing was imported.' : 'This browser could not store the backup. Nothing was imported.');
   }

@@ -96,7 +96,7 @@ test('an import writes over the old values and never needs more room than before
   fill(before);
   state.room = used() + 20;
   await restoreBackup(next);
-  assert.deepEqual([stored['localkit:snippets'], stored['localkit:scratchpad'], state.gone], [next['localkit:snippets'], '"short"', []]);
+  assert.deepEqual([stored['localkit:snippets'].trimEnd(), stored['localkit:scratchpad'].trimEnd(), state.gone], [next['localkit:snippets'], '"short"', []]);
   // What does not fit leaves everything as it was, and no key is gone in between except those that were not there.
   fill(before);
   state.room = used() + 100;
