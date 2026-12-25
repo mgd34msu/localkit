@@ -335,28 +335,67 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
 }
 
 // The files that the engine makes from WebVTT are 384 units wide and 288 high, with letters of size 16 and margins of 10.
-const vttWide = 384, vttHigh = 288, vttLine = 16 * enlarge;
-// The place that the settings of a WebVTT cue ask for, as { align, margins }: the place as on a number pad and the margins
-// on the left, on the right and above or below in the units of that file, where 0 stands for the usual ones. Without such
-// settings this returns nothing, and neither for vertical text, for which the settings mean something else.
-export function vttPlace({ settings = '', text = '' }) {
+// A line of WebVTT in a player is as high as this part of the picture, in percent.
+const vttWide = 384, vttHigh = 288, vttLine = 16 * enlarge, vttRow = 16 / 3;
+// The words of a WebVTT cue without tags, with one sign for each entity.
+const vttWords = text => text.replace(cueTags.VTT, '').replace(/&(?:#\w+|\w+);/g, '\u00a0').trim();
+const wideSign = new RegExp(`[${UNSPACED}]|\\p{Extended_Pictographic}`, 'gu');
+// Where the settings of a WebVTT cue put it, or nothing for vertical text, for which they mean something else: `side` of the
+// text as in the bottom row of a number pad, the margins `left` and `right`, `y` and `tall` of its lines, and `from` and `to`,
+// about where its letters begin and end, all in the units of that file. `order` says how far down it was meant to be, in
+// percent. Players of WebVTT have lower lines, so cues that are apart there can come too close here. `usual` cues have no settings.
+function vttBox({ settings = '', text = '' }) {
   const set = new Map(Array.from(settings.matchAll(/(?:^|\s)(line|position|size|align|vertical):(\S+)/g), ([, key, value]) => [key, value]));
+  if (set.has('vertical')) return;
   const percent = key => { const [, value] = set.get(key)?.match(/^(\d+(?:\.\d+)?)%(?:,|$)/) || []; return value <= 100 ? Number(value) : undefined; };
-  const side = { start: rightToLeft(text) ? 3 : 1, end: rightToLeft(text) ? 1 : 3, left: 1, right: 3 }[set.get('align')] || 2;
+  const words = vttWords(text), rtl = rightToLeft(words), lines = words.split('\n');
+  const side = { start: rtl ? 3 : 1, end: rtl ? 1 : 3, left: 1, right: 3 }[set.get('align')] || 2;
   const at = percent('position'), size = percent('size'), top = percent('line'), [, row] = set.get('line')?.match(/^(-?\d+)(?:,|$)/) || [];
-  if (set.has('vertical') || side === 2 && at === undefined && size === undefined && top === undefined && row === undefined) return;
   // Across: the box of the cue begins, ends or has its middle at the position and is as wide as the picture allows.
   const anchor = { 'line-left': 1, center: 2, 'line-right': 3 }[set.get('position')?.split(',')[1]] || side;
   const middle = at ?? { 1: 0, 2: 50, 3: 100 }[side], most = { 1: 100 - middle, 2: 2 * Math.min(middle, 100 - middle), 3: middle }[anchor];
-  const wide = Math.max(20, Math.min(size ?? 100, most)), left = Math.min(100 - wide, Math.max(0, middle - wide * (anchor - 1) / 2));
+  const wide = Math.max(20, Math.min(size ?? 100, most)), begin = Math.min(100 - wide, Math.max(0, middle - wide * (anchor - 1) / 2));
+  const units = value => { const all = Math.round(value / 100 * vttWide); return all > 10 ? all : 0; };
+  const left = units(begin), right = units(100 - begin - wide), room = vttWide - (left || 10) - (right || 10);
+  const letters = Math.min(room, Math.max(...lines.map(line => [...line].length + (line.match(wideSign)?.length || 0))) * 7.5), from = (left || 10) + (room - letters) * (side - 1) / 2;
   // Down: a number counts lines from the top or, below 0, from the bottom, and a share is that of the height.
-  const tall = text.trim().split('\n').length * vttLine, units = (value, whole) => { const all = Math.round(value / 100 * whole); return all > 10 ? all : 0; };
-  let y = vttHigh;
-  if (top !== undefined) y = top / 100 * vttHigh - ({ center: .5, end: 1 }[set.get('line').split(',')[1]] || 0) * tall;
-  else if (row !== undefined) y = row < 0 ? vttHigh - 10 + row * vttLine : row * vttLine;
-  // A text that is broken into more lines grows down from there, but up where little room is left or where lines count from the bottom.
-  const above = !(row < 0) && y + tall + 2 * vttLine < vttHigh, edge = Math.round(above ? y : vttHigh - y - tall);
-  return { align: side + (above ? 6 : 0), margins: [units(left, vttWide), units(100 - left - wide, vttWide), edge > 10 ? edge : 0] };
+  const tall = lines.length * vttLine, shift = top !== undefined && { center: .5, end: 1 }[set.get('line').split(',')[1]] || 0;
+  const y = top !== undefined ? top / 100 * vttHigh - shift * tall : row >= 0 ? row * vttLine : vttHigh - 10 + (row ?? -1) * vttLine;
+  return {
+    side, left, right, from, to: from + letters, tall, y: Math.max(10, Math.min(vttHigh - 10 - tall, y)),
+    order: top !== undefined ? top - shift * lines.length * vttRow : (row >= 0 ? 0 : 100) + (row ?? -1) * vttRow,
+    usual: side === 2 && at === undefined && size === undefined && top === undefined && row === undefined,
+    // A text that is broken into more lines grows down, but up where little room is left or where lines count from the bottom.
+    above: row === undefined || row >= 0 ? y + tall + 2 * vttLine < vttHigh : false,
+  };
+}
+// The places of WebVTT cues, as a map in the order in which they are to be drawn: for each cue { align, margins }, the place as
+// on a number pad and the margins on the left, on the right and above or below in the units of that file, where 0 stands for the
+// usual ones, or undefined for a cue that needs none. The engine moves a cue that would cover one drawn before it, up at
+// the bottom of the picture and down at the top. So cues that are shown together keep their order from top to bottom only
+// when they leave room for each other and the one at the edge is drawn first.
+export function vttPlaces(cues) {
+  const boxes = cues.map(cue => ({ cue, near: [], ...vttBox(cue) })).sort((a, b) => a.cue.start - b.cue.start), placed = boxes.filter(box => box.side);
+  placed.forEach((box, i) => {
+    box.wanted = box.y;
+    for (let k = i + 1; placed[k]?.cue.start < box.cue.end; k++) {
+      const other = placed[k];
+      if (other.cue.end > other.cue.start && box.from < other.to && other.from < box.to) { box.near.push(other); other.near.push(box); }
+    }
+  });
+  const down = placed.toSorted((a, b) => a.order - b.order), up = down.toReversed(), gap = 3;
+  const lower = box => box.near.filter(other => other.order > box.order);
+  for (const box of up) box.y = Math.min(box.y, ...lower(box).map(other => other.y - box.tall - gap));
+  for (const box of down) box.y = Math.max(box.y, 10, ...box.near.filter(other => other.order < box.order).map(other => other.y + other.tall + gap));
+  // Two that are close to each other grow the same way.
+  for (const box of up) box.above &&= !lower(box).some(other => !other.above && other.y - box.y - box.tall < 2 * vttLine);
+  const placeOf = ({ side, usual, y, wanted, above, tall, left, right }) => {
+    if (!side || usual && y === wanted) return;
+    const edge = Math.round(above ? y : vttHigh - y - tall);
+    return { align: side + (above ? 6 : 0), margins: [left, right, edge > 10 ? edge : 0] };
+  };
+  const first = box => box.side ? (box.above ? box.order : -box.order - 100) : 0;
+  return new Map(boxes.sort((a, b) => a.cue.start - b.cue.start || first(a) - first(b)).map(box => [box.cue, placeOf(box)]));
 }
 
 // Prepares a subtitle file inside an engineTask job for a picture of the given size and returns the video filter
@@ -365,16 +404,20 @@ export function vttPlace({ settings = '', text = '' }) {
 export async function burnSubtitles(job, file, { width, height, name = 'cue', encoding }) {
   const text = subtitleText(new Uint8Array(await file.arrayBuffer()), encoding);
   const { bareVtt, readSubtitles } = await import('./subtitle-files.js');
-  const { format } = readSubtitles(text, file.name), styled = format === 'ASS';
+  const { format, cues: listed } = readSubtitles(text, file.name), styled = format === 'ASS';
   let source = text.replace(/^\uFEFF/, '');
   if (styled) source = engineAss(source);
   else {
     const name = format === 'VTT' ? 'burn.vtt' : 'burn.srt', places = [];
     // The engine drops the place of a WebVTT cue. A private character in front of the text stands for it until then.
-    if (format === 'VTT') source = bareVtt(source, cue => {
-      const place = vttPlace(cue), known = place && places.findIndex(other => String([other.align, other.margins]) === String([place.align, place.margins]));
-      return place ? String.fromCodePoint(0xf0000 + (known < 0 ? places.push(place) - 1 : known)) + cue.text : cue.text;
-    });
+    if (format === 'VTT') {
+      const placed = vttPlaces(listed), known = new Map();
+      source = bareVtt([...placed.keys()], cue => {
+        const place = placed.get(cue), key = place && String([place.align, place.margins]);
+        if (place && !known.has(key)) known.set(key, places.push(place) - 1);
+        return place ? String.fromCodePoint(0xf0000 + known.get(key)) + cue.text : cue.text;
+      });
+    }
     source = name === 'burn.srt' ? plainBraces(engineText(source)) : engineText(source.replace(/\\(?=[{}])/g, '\\' + joiner));
     await job.ffmpeg.writeFile(name, new TextEncoder().encode(source), { signal: job.signal });
     try { await job.exec(['-i', name, 'converted.ass']); }

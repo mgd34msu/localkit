@@ -234,6 +234,8 @@ const isTurned = stream => Boolean(Math.round(rotationOf(stream) / 90) % 2);
 export const pictureSize = stream => isTurned(stream) ? { width: stream.height, height: stream.width } : { width: stream.width, height: stream.height };
 const ratio = value => { const [a, b = 1] = String(value || '').split(':').join('/').split('/').map(Number); return a > 0 && b > 0 ? a / b : 0; };
 export const pixelAspect = stream => ratio(stream.sample_aspect_ratio) || 1;
+// Size in which players show the picture: pixels that are not square make its stored width another one, before the rotation.
+export const playedSize = stream => pictureSize({ ...stream, width: stream.width * pixelAspect(stream) });
 // Filter behind a change of the size that keeps the shape of the picture. Sizes are whole numbers, and the engine would make
 // up for the rounding with pixels that are not quite square. This gives them the shape that they had, after the rotation.
 export function samePixels(stream) {
@@ -308,7 +310,7 @@ const damaged = 'The file is damaged or not in a format this tool can read.';
 // The line in which the engine says that it is going to decode AV1, with the number of the input. A copied track is no such line.
 const decodesAv1 = line => String(line).match(/^\s*Stream #(\d+):\d+(?: -> #\d+:\d+)? \(av1\b/)?.[1];
 // The engine has no decoder for AV1. What it says about each picture then sounds as if the file were damaged.
-export const av1Problem = (name = '') => `${name ? `"${name}"` : 'This file'} holds AV1 video, which cannot be decoded here. The file is not damaged. Convert it to H.264 or VP9 with another program first, or get it in one of these formats.`;
+export const av1Problem = (name = '') => `${name ? `"${name}"` : 'This file'} holds AV1 video, which cannot be decoded here. This does not mean that the file is damaged. Convert it to H.264 or VP9 with another program first, or get it in one of these formats.`;
 // One or two readable sentences from the engine's log.
 export function engineMessage(logs) {
   const text = logs.map(String);

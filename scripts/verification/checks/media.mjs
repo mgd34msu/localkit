@@ -573,6 +573,46 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       assert.deepEqual([stacked.video[0].width, stacked.video[0].height], [320, 420]);
     },
   },
+  {
+    tool: 'video-compare', name: 'an upright video that is stored square with wide pixels keeps its shape, also in Video Joiner', timeout,
+    async run({ open }) {
+      // Players show it with 240 × 320.
+      const upright = path('square-turned.mp4');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '90', '-i', once('square.mp4', () => [...moving('240x240', 1), '-vf', 'setsar=4/3', ...h264]), '-c', 'copy', upright]);
+      for (const [id, values, expected] of [
+        ['video-compare', { files: upright, other: file('clip.mp4'), layout: 'Stacked' }, [240, 456]], ['video-compare', { files: upright, other: file('clip.mp4'), layout: 'Side by side' }, [808, 320]],
+        ['video-joiner', { files: [upright, file('clip.mp4')] }, [240, 320]],
+      ]) {
+        const { video: [made] } = (await run(open, id, { ...values, format: 'MP4' })).read();
+        assert.deepEqual([made.width, made.height], expected, id + ' ' + values.layout);
+      }
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'title and artist of the first video are kept from every format, also by Video Compare', timeout,
+    async run({ open }) {
+      const named = ['-metadata', 'title=My film', '-metadata', 'artist=Someone'], film = once('film.ogv', () => [...moving('320x180', 1), ...tone(440, 1), '-c:v', 'libtheora', '-c:a', 'libvorbis', ...named]);
+      const copy = once('named.mp4', () => ['-i', file('clip.mp4'), '-c', 'copy', ...named]);
+      // The last two are copied without encoding.
+      for (const [id, values] of [['video-joiner', { files: [film, file('clip.mp4')] }], ['video-compare', { files: film, other: file('clip.mp4') }], ['video-joiner', { files: [copy, copy] }], ['video-joiner', { files: [film, film], format: 'MKV' }]]) {
+        const made = (await run(open, id, { format: 'MP4', ...values })).read();
+        const { format: { tags = {} } } = JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-show_format', '-of', 'json', made.path]));
+        const [title, artist] = ['title', 'artist'].map((key) => tags[key] ?? tags[key.toUpperCase()]);
+        assert.deepEqual([title, artist], ['My film', 'Someone'], `${id} ${values.files}`);
+      }
+    },
+  },
+  {
+    tool: 'gif-maker', name: 'a picture that cannot be read is named once', timeout,
+    async run({ open }) {
+      const broken = text('cut.heic', 'no picture');
+      for (const id of ['gif-maker', 'gif-maker-media']) {
+        const { error } = await run(open, id, { files: broken });
+        assert.match(error, /^cut\.heic/);
+        assert.equal(error.split('cut.heic').length, 2, error);
+      }
+    },
+  },
   ...[
     ['video-converter', {}], ['video-trim', { start: 1 }], ['mute-video', {}], ['video-enhance', {}], ['deinterlace-tool', {}],
     ['video-compare', { other: 'vp9.webm' }], ['video-joiner', { files: ['clip.mp4', 'large.mp4'] }], ['subtitle-burner', { subs: true }],
@@ -800,7 +840,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       const clip = path('phone.webm'), words = srt('words.srt', 'Hello');
       writeFileSync(clip, Buffer.from(AV1, 'base64'));
       for (const [id, values] of [['video-converter', { files: clip }], ['video-frames', { files: clip }], ['subtitle-burner', { files: clip, subs: words }], ['video-compare', { files: file('silent.mp4'), other: clip }]]) {
-        await failsWith(open, id, values, /^"phone\.webm" holds AV1 video, which cannot be decoded here\. The file is not damaged\./);
+        await failsWith(open, id, values, /^"phone\.webm" holds AV1 video, which cannot be decoded here\. This does not mean that the file is damaged\./);
       }
       // Tools that copy the picture work.
       assert.equal((await run(open, 'subtitle-muxer', { files: clip, subs: words, format: 'MKV' })).read().video[0].codec_name, 'av1');
@@ -837,6 +877,31 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
         const film = once(`overlap-${codec}.mkv`, () => ['-i', file('clip.mp4'), '-i', subs, '-map', '0', '-map', '1', '-c', 'copy', '-c:s', codec]);
         assert.deepEqual(read((await run(open, 'video-converter', { files: film, format: 'MP4' })).read()), [expected, [0, 1, 2]], codec);
       }
+      // A cue that is there twice is shown once.
+      const twice = (await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: text('twice.srt', cueList([[0, 2, 'Anna'], [0, 2, 'Anna'], [1, 3, 'Ben']])), format: 'MP4' })).read();
+      assert.deepEqual(toolCommand('ffmpeg', ['-v', 'error', '-i', twice.path, '-map', '0:s:0', '-f', 'srt', '-']).toString().split('\n').filter((line) => /[A-Z]/.test(line)), ['Anna', 'Anna', 'Ben', 'Ben']);
+    },
+  },
+  {
+    tool: 'video-trim', name: 'a subtitle track of drawings alone is left out where only MKV can hold it', timeout,
+    async run({ open }) {
+      const words = 'Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Words\n', head = '[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+      const sign = head + 'Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}\n';
+      const film = (name, source) => once(name + '.mkv', () => ['-i', file('clip.mp4'), '-i', text(name + '.ass', source), '-map', '0', '-map', '1', '-c', 'copy']);
+      const both = film('sign-words', sign + words);
+      for (const [format, tracks] of [['MP4', 0], ['WebM', 0], ['MKV', 1]]) {
+        const result = await run(open, 'video-trim', { files: both, start: 1.8, duration: 1, format });
+        assert.equal(result.read().subtitle.length, tracks, format);
+        if (tracks) assert.equal(result.note, undefined);
+        else assert.match(result.note, new RegExp(`^Left out, because ${format} cannot hold it: 1 subtitle track with drawings and no text\\. Choose MKV`));
+      }
+      for (const format of ['MP4', 'WebM']) await failsWith(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: text('sign.ass', sign), format }, new RegExp(`only drawings and no text, which ${format} cannot hold`));
+      // Subtitle Extractor leaves the points of the drawing out too.
+      const { files: [taken] } = await run(open, 'subtitle-extractor', { files: both, target: 'SRT' });
+      assert.deepEqual([/Words/.test(taken.bytes), /m 0 0|\n2\n/.test(taken.bytes)], [true, false]);
+      const playlist = await run(open, 'hls-ladder', { files: film('sign', sign), ladder: '480p + 360p' });
+      assert.deepEqual([playlist.error, /SUBTITLES/.test(playlist.text)], [undefined, false]);
+      assert.match(playlist.note, /Left out: 1 subtitle track\./);
     },
   },
   {
@@ -854,6 +919,17 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       for (const [id, from, values, expected] of cases) {
         const { video: [made] } = (await run(open, id, { files: from === 'clip.mp4' ? file(from) : from, ...values, format: 'MP4' })).read();
         assert.equal(`${made.width}x${made.height} ${made.sample_aspect_ratio}`, expected, `${id} ${JSON.stringify(values)}`);
+      }
+      // Odd numbers give the next even size, or for a largest width the one below it, without a black edge.
+      for (const [id, values, expected, note] of [
+        ['video-resize', { w: 501, h: 301, format: 'MP4' }, [502, 302], /^The video is 502 pixels wide instead of 501 and 302 pixels high instead of 301, because its width and height have to be even\.$/],
+        ['video-resize', { w: 501, h: 0, format: 'WebM' }, [502, 282], /^The video is 502 pixels wide instead of 501,/], ['video-compress', { w: 501, format: 'MP4' }, [500, 282]],
+      ]) {
+        const result = await run(open, id, { files: file('clip.mp4'), ...values }), { path: saved, video: [made] } = result.read();
+        assert.deepEqual([made.width, made.height], expected, id);
+        if (note) assert.match(result.note, note); else assert.equal(result.note, undefined);
+        const edge = toolCommand('ffmpeg', ['-v', 'error', '-i', saved, '-frames:v', '1', '-vf', `crop=2:200:${expected[0] - 2}:60,format=rgb24`, '-f', 'rawvideo', '-']);
+        assert.ok(edge.reduce((sum, value) => sum + value, 0) / edge.length > 60, id + ' has a black edge');
       }
       // Pictures cannot say that their pixels are wide.
       for (const [id, values, expected] of [['video-frames', { count: 1, width: 4096 }, [1024, 576]], ['video-to-gif', { duration: 0.2, width: 512 }, [512, 288]]]) {
@@ -889,6 +965,37 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
         near(low[1], 623, 5, name + ': right side of the third text');
         assert.ok(low[2] > 310, `${name}: the third text is at ${low}`);
       }
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'cues of a WebVTT file on neighbouring lines keep their order, and Hebrew text starts on the right', timeout,
+    async run({ open }) {
+      const long = 'This text is so long that it has to be broken into two lines, because it is far wider than the whole picture is';
+      // The rows of text in the picture as [left, right, top, bottom], from top to bottom.
+      const rows = async (name, chosen) => {
+        const subs = text(name, 'WEBVTT\n\n' + chosen.map(([settings, words, from = 0]) => `00:0${from}.000 --> 00:03.000 ${settings}\n${words}\n`).join('\n'));
+        const { path: made } = (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs, format: 'MP4' })).read();
+        const gray = toolCommand('ffmpeg', ['-v', 'error', '-ss', '2', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']), found = [];
+        for (let y = 0; y < 360; y++) {
+          const lit = [...gray.subarray(y * 640, y * 640 + 640).keys()].filter((x) => gray[y * 640 + x] > 120);
+          if (!lit.length) continue;
+          if (found.at(-1)?.[3] !== y - 1) found.push([640, 0, y, y]);
+          const box = found.at(-1);
+          [box[0], box[1], box[3]] = [Math.min(box[0], lit[0]), Math.max(box[1], lit.at(-1)), y];
+        }
+        return found;
+      };
+      const [short, wide] = ['UP', 'WIDER TEXT BELOW'];
+      for (const [name, chosen, lines = 2] of [
+        ['percent.vtt', [['line:84.66%', short], ['line:90%', wide]]], ['last.vtt', [['line:-2', short], ['line:-1', wide]]], ['first.vtt', [['line:1', wide], ['line:0', short]]],
+        ['drawn.vtt', [['line:84.66%', short + '\u65e5'], ['line:90%', wide]]], ['later.vtt', [['line:84.66%', short], ['line:90%', wide, 1]]], ['broken.vtt', [['line:84%', short], ['line:90%', long]], 3],
+      ]) {
+        const found = await rows(name, chosen), widths = found.map(([left, right]) => right - left);
+        assert.equal(found.length, lines, `${name}: ${JSON.stringify(found)}`);
+        assert.equal(widths.indexOf(Math.min(...widths)), 0, `${name}: the short text is not on top: ${JSON.stringify(found)}`);
+      }
+      const [tagged] = await rows('hebrew.vtt', [['line:0 align:start', '<i>\u05e9\u05dc\u05d5\u05dd</i>']]);
+      near(tagged[1], 623, 5, 'right side of the Hebrew text');
     },
   },
   {

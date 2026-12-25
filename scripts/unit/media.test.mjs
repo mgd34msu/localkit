@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
-  audioArgs, canCopy, engineMessage, frameRate, frameRateText, h264Name, headerLength, hevcMark, mediaType, needTrack, openChapters, pictureArgs, pictureSize, pixelAspect, progressText, rotationOf, samePixels, statedLength, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs, wavCodec,
+  audioArgs, canCopy, engineMessage, frameRate, frameRateText, h264Name, headerLength, hevcMark, mediaType, needTrack, openChapters, pictureArgs, pictureSize, pixelAspect, playedSize, progressText, rotationOf, samePixels, statedLength, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs, wavCodec,
 } from '../../src/shared/media.js';
 import { depthOf, fft, spectrum, wavBlob } from '../../src/shared/sound.js';
-import { joinOverlaps, readSubtitles } from '../../src/shared/subtitle-files.js';
-import { cueLines, cueSpans, inOrder, readAss, subtitleText, vttPlace, withOwnFont } from '../../src/shared/subtitles.js';
+import { joinOverlaps, leaveOutDrawings, onlyDrawings, readSubtitles } from '../../src/shared/subtitle-files.js';
+import { cueLines, cueSpans, inOrder, readAss, subtitleText, vttPlaces, withOwnFont } from '../../src/shared/subtitles.js';
 import { tools } from '../../src/tools/media.js';
 
 const root = new URL('../../src/', import.meta.url);
@@ -150,7 +150,7 @@ test('a video in AV1 is named as such, and only when it was to be decoded', () =
   const seen = ["[av1 @ 0xdf6510] Your platform doesn't suppport hardware accelerated AV1 decoding.", '  Stream #0:0[0x1](und): Video: av1 (Main) (av01 / 0x31307661), none(tv, progressive), 640x360'];
   const lost = 'Error while decoding stream #0:0: Invalid data found when processing input';
   for (const line of ['  Stream #0:0 -> #0:0 (av1 (native) -> h264 (libx264))', '  Stream #1:0 (av1) -> scale:default']) {
-    assert.match(engineMessage([...seen, line, lost]), /holds AV1 video, which cannot be decoded here\. The file is not damaged\./);
+    assert.match(engineMessage([...seen, line, lost]), /holds AV1 video, which cannot be decoded here\. This does not mean that the file is damaged\./);
   }
   assert.equal(engineMessage([...seen, '  Stream #0:0 -> #0:0 (copy)', 'Conversion failed because the disk is full']), 'The media engine could not finish: Conversion failed because the disk is full');
   assert.match(engineMessage(['  Stream #0:0 -> #0:0 (h264 (native) -> h264 (libx264))', lost]), /damaged or not in a format/);
@@ -160,6 +160,9 @@ test('the pixels keep their shape when a video becomes smaller, also when it is 
   assert.equal(samePixels({ sample_aspect_ratio: '64:45' }), 'setsar=64/45');
   assert.equal(samePixels({ sample_aspect_ratio: '64:45', ...turned }), 'setsar=45/64');
   for (const sample_aspect_ratio of [undefined, '0:1', '1:1']) assert.equal(samePixels({ sample_aspect_ratio }), 'setsar=1/1');
+  // The stored width is what the shape of the pixels changes, also when the picture is stored square.
+  const size = (width, height, sample_aspect_ratio, more) => { const shown = playedSize({ width, height, sample_aspect_ratio, ...more }); return [shown.width, shown.height].join(); };
+  assert.deepEqual([size(720, 576, '64:45'), size(720, 576, '64:45', turned), size(480, 480, '4:3'), size(480, 480, '4:3', turned), size(640, 360)], ['1024,576', '576,1024', '640,480', '480,640', '640,360']);
 });
 test('tags of Ogg files are taken from the track', () => {
   const of = (format_name) => ({ format: { format_name }, streams: [{ codec_type: 'audio' }] });
@@ -185,6 +188,14 @@ test('subtitles that overlap become one text for the common time', () => {
   const apart = srt([[1, 3, '<i>One'], [3, 4, 'Two']]);
   assert.equal(joinOverlaps(apart), apart);
 });
+test('a cue that is twice in an SRT file counts once, as in the media engine', () => {
+  const srt = (cues) => cues.map(([from, to, text], i) => `${i + 1}\n00:00:0${from},000 --> 00:00:0${to},000\n${text}\n`).join('\n');
+  const twice = srt([[1, 3, 'Hello there'], [1, 3, 'Hello there'], [4, 5, 'Next']]);
+  assert.equal(joinOverlaps(twice), twice);
+  assert.deepEqual(timed(joinOverlaps(srt([[1, 3, 'Hello there'], [2, 5, 'Next'], [1, 3, 'Hello there']]))), [[1, 2, 'Hello there'], [2, 3, 'Hello there\nNext'], [3, 5, 'Next']]);
+  // With other times it is another cue.
+  assert.deepEqual(timed(joinOverlaps(srt([[1, 3, 'Yes'], [2, 4, 'Yes']]))), [[1, 2, 'Yes'], [2, 3, 'Yes\nYes'], [3, 4, 'Yes']]);
+});
 test('styled subtitles that overlap keep their looks, and drawings and copies of a sign are left out', () => {
   const head = '[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Alignment\nStyle: Default,Arial,20,2\nStyle: Sign,Arial,20,8\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
   const line = (from, to, style, text) => `Dialogue: 0,0:00:0${from}.00,0:00:0${to}.00,${style},,0,0,0,,${text}\n`;
@@ -193,6 +204,12 @@ test('styled subtitles that overlap keep their looks, and drawings and copies of
   assert.deepEqual(timed(joined, '.ass'), [[1, 2, '{\\i1}Hello, you'], [2, 3, '{\\bord3}EXIT\\N{\\b0\\i0\\u0\\rDefault}{\\i1}Hello, you'], [3, 4, '{\\i1}Hello, you']]);
   assert.deepEqual(readSubtitles(joined, '.ass').cues.map(({ style }) => style), ['Default', 'Sign', 'Default']);
   assert.deepEqual(timed(joinOverlaps(head + line(1, 2, 'Default', '{\\p1}m 0 0 l 9 9{\\p0}After') + line(3, 4, 'Default', 'Next'), '.ass'), '.ass'), [[1, 2, '{\\p1}{\\p0}After'], [3, 4, 'Next']]);
+  // A file of drawings alone has no text to show.
+  const signs = head + line(1, 2, 'Default', '{\\p1}m 0 0 l 9 9{\\p0}') + line(3, 4, 'Default', '');
+  assert.deepEqual([joinOverlaps(signs, '.ass').includes('m 0 0'), timed(joinOverlaps(signs, '.ass'), '.ass')], [false, []]);
+  const mixed = head + line(1, 2, 'Default', '{\\p1}m 0 0 l 9 9{\\p0}') + line(2, 3, 'Sign', '{\\p1}m 0 0 l 9 9{\\p0}Exit, now') + line(3, 4, 'Default', 'Next');
+  assert.equal(leaveOutDrawings(mixed), head + line(2, 3, 'Sign', '{\\p1}{\\p0}Exit, now') + line(3, 4, 'Default', 'Next'));
+  assert.deepEqual([signs, signs + line(4, 5, 'Default', 'Text'), head + line(1, 2, 'Default', '')].map((source) => onlyDrawings(source, '.ass')), [true, false, false]);
 });
 test('Video Stabilizer offers only sizes that the filter takes, and older values become the nearest one', () => {
   const [, block] = tools.deshake.fields;
@@ -201,7 +218,7 @@ test('Video Stabilizer offers only sizes that the filter takes, and older values
   assert.deepEqual(tools.deshake.upgrade({}), {});
 });
 test('the settings of a WebVTT cue give its place and margins in the burned picture', () => {
-  const place = (settings, text = 'Hello') => { const { align, margins } = vttPlace({ settings, text }) || {}; return align && [align, ...margins].join(' '); };
+  const place = (settings, text = 'Hello') => { const [{ align, margins } = {}] = vttPlaces([{ settings, text }]).values(); return align && [align, ...margins].join(' '); };
   const cases = {
     '': undefined, 'align:center': undefined, 'align:middle region:a': undefined, 'line:auto': undefined, 'line:0 vertical:rl': undefined, 'position:150%': undefined,
     'line:0': '8 0 0 0', 'line:0%': '8 0 0 0', 'line:-1': '2 0 0 0', 'line:100%': '2 0 0 0', 'line:90%': '2 0 0 0', 'line:3': '8 0 0 65', 'line:50%': '8 0 0 144', 'line:50%,center': '8 0 0 133', 'line:-3': '2 0 0 54',
@@ -212,6 +229,26 @@ test('the settings of a WebVTT cue give its place and margins in the burned pict
   // The start of a line in Arabic or Hebrew is on the right, and a text of two lines begins higher.
   assert.equal(place('align:start', 'שלום'), '3 0 0 0');
   assert.equal(place('line:-3', 'One\ntwo'), '2 0 0 32');
+  // Tags and entities say nothing about the direction, the letters behind them do.
+  for (const text of ['<i>שלום</i>', '<v Dan>שלום', '&nbsp;<c.big>שלום</c>']) assert.equal(place('align:start', text), '3 0 0 0', text);
+  assert.equal(place('align:start', '<lang he>Hello</lang>'), '1 0 0 0');
+});
+test('WebVTT cues that are shown together keep their order from top to bottom and leave room for each other', () => {
+  // Each cue as [settings, text, start, end], and the result as the text with its place and margin, in the order of drawing.
+  const placed = (...cues) => Array.from(vttPlaces(cues.map(([settings, text, start = 0, end = 9]) => ({ settings, text, start, end }))), ([{ text }, place]) => text + (place ? ` ${place.align} ${place.margins[2]}` : '')).join(', ');
+  // The one at the edge is drawn first, because the engine moves the later one away.
+  assert.equal(placed(['line:84.66%', 'A'], ['line:90%', 'B']), 'B 2 0, A 2 35');
+  assert.equal(placed(['line:-2', 'A'], ['line:-1', 'B']), 'B 2 0, A 2 35');
+  assert.equal(placed(['line:1', 'B'], ['line:0', 'A']), 'A 8 0, B 8 35');
+  assert.equal(placed(['line:40%', 'A'], ['line:46%', 'B']), 'A 8 108, B 8 132');
+  // Also beside one without settings, when one begins later, and when one would grow down and the other up.
+  assert.equal(placed(['line:-2', 'A'], ['', 'B']), 'B, A 2 35');
+  assert.equal(placed(['line:84.66%', 'A', 0, 5], ['line:90%', 'B', 2, 9]), 'A 2 35, B 2 0');
+  assert.equal(placed(['line:70%', 'A'], ['line:78%', 'B']), 'B 2 42, A 2 66');
+  // Nothing moves for cues at other times, on other sides, or with the same place, of which the first stays at the edge.
+  assert.equal(placed(['line:84.66%', 'A', 0, 2], ['line:90%', 'B', 2, 9]), 'A 2 22, B 2 0');
+  assert.equal(placed(['line:50% align:left position:5%', 'A'], ['line:52% align:right position:95%', 'B']), 'A 7 144, B 9 150');
+  assert.equal(placed(['', 'A'], ['', 'B'], ['line:-1', 'C']), 'A, B, C 2 0');
 });
 test('rotation, frame rate and tags are read as people need them', () => {
   const turned = (rotation) => ({ side_data_list: [{}, { rotation }], width: 640, height: 360 });

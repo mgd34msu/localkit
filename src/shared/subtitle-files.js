@@ -178,8 +178,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 const writeSrt = cues => cues.map(({ start, end, settings, text }, i) => `${i + 1}\n${clock(start, ',')} --> ${clock(end, ',')}${settings ? ' ' + settings : ''}\n${text}`).join('\n\n') + '\n';
 const vttCue = ({ id, start, end, settings, text }) => `${id ? id + '\n' : ''}${clock(start, '.')} --> ${clock(end, '.')}${settings ? ' ' + settings : ''}\n${text}`;
 // A WebVTT file with nothing but its cues. The media engine stops reading at anything else, such as a block with styles or
-// regions or a cue whose time is misspelled. `textOf` can change the text of the cues.
-export const bareVtt = (source, textOf = cue => cue.text) => 'WEBVTT\n\n' + readSubtitles(source, '.vtt').cues.map(cue => vttCue({ ...cue, text: textOf(cue) })).join('\n\n') + '\n';
+// regions or a cue whose time is misspelled. `source` is the text of the file or the list of its cues, and `textOf` can
+// change the text of the cues.
+export const bareVtt = (source, textOf = cue => cue.text) => 'WEBVTT\n\n' + (Array.isArray(source) ? source : readSubtitles(source, '.vtt').cues).map(cue => vttCue({ ...cue, text: textOf(cue) })).join('\n\n') + '\n';
 // Whether a WebVTT file sets colors or places for its cues in blocks of their own, which other formats cannot take over.
 export const hasStyleBlocks = (source, name = '') => { const { format, parts } = readSubtitles(source, name); return format === 'VTT' && parts.some(part => typeof part === 'string' && /^\s*(?:WEBVTT.*\n(?:.*\n)*?)?(?:STYLE|REGION)[ \t]*(?:\n|$)/.test(part)); };
 // What burning in or storing this file leaves out, as sentences. `missing` counts cues that the media engine did not take.
@@ -210,17 +211,31 @@ function withoutDrawings(raw) {
     return i % 2 || !drawing;
   }).join('');
 }
+const wordsOf = (cue, subtitles) => piecesOf(cue, subtitles).map(piece => piece.text).join('').trim();
+const isDrawn = ({ format, cues }) => format === 'ASS' && cues.some(cue => /\\p[1-9]/.test(cue.raw));
+// Whether an ASS file shows nothing but drawings, which other formats cannot hold.
+export function onlyDrawings(source, name = '') {
+  const subtitles = readSubtitles(source, name);
+  return isDrawn(subtitles) && !subtitles.cues.some(cue => cue.end > cue.start && wordsOf(cue, subtitles));
+}
+// An ASS file without its drawings and the cues that hold nothing else, for formats that would show their points as text.
+export function leaveOutDrawings(source, name = '') {
+  const subtitles = readSubtitles(source, name);
+  if (!isDrawn(subtitles)) return source;
+  const { lines, cues } = subtitles.ass, drawn = new Map(cues.filter(cue => /\\p[1-9]/.test(cue.raw)).map(cue => [cue.at, cue]));
+  return lines.flatMap((line, at) => { const cue = drawn.get(at); return !cue ? [line] : wordsOf(cue, subtitles) ? [line.replace(cue.raw, () => withoutDrawings(cue.raw))] : []; }).join('\n');
+}
 // A text track of an MP4 file shows one text at a time: a cue ends where the next one begins, and of two that begin together
 // the first is never seen. This splits the cues of an SRT or ASS file where they overlap and puts the texts of the common time
-// into one, those at the top of the picture first. Drawings of ASS files are left out, because their points would be shown as
-// text. A file without overlaps and drawings stays as it is.
+// into one, those at the top of the picture first. A cue that is there twice counts once, as in the media engine. Drawings of
+// ASS files are left out, because their points would be shown as text. A file without overlaps and drawings stays as it is.
 export function joinOverlaps(source, name = '') {
-  const subtitles = readSubtitles(source, name), { format, cues, ass } = subtitles;
-  const drawn = format === 'ASS' && cues.some(cue => /\\p[1-9]/.test(cue.raw));
-  const words = new Map(cues.map(cue => [cue, piecesOf(cue, subtitles).map(piece => piece.text).join('').trim()]));
-  const shown = cues.filter(cue => cue.end > cue.start && words.get(cue));
+  const subtitles = readSubtitles(source, name), { format, cues, ass } = subtitles, drawn = isDrawn(subtitles);
+  const words = new Map(cues.map(cue => [cue, wordsOf(cue, subtitles)])), seen = new Set();
+  const isNew = ({ start, end, text }) => { const key = [start, end, text.trim()].join(), known = seen.has(key); seen.add(key); return !known; };
+  const shown = cues.filter(cue => cue.end > cue.start && words.get(cue) && (format === 'ASS' || isNew(cue)));
   let last = 0;
-  if (!shown.length || !drawn && !shown.toSorted((a, b) => a.start - b.start).some(({ start, end }) => { const early = start < last; last = Math.max(last, end); return early; })) return source;
+  if (!drawn && !shown.toSorted((a, b) => a.start - b.start).some(({ start, end }) => { const early = start < last; last = Math.max(last, end); return early; })) return source;
   const row = new Map(shown.map(cue => [cue, Math.ceil(placeOf(cue, subtitles) / 3)])), joined = [];
   for (const { from, to, cues: together } of cueSpans(shown)) {
     if (!together.length) continue;
