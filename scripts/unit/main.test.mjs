@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import './asset-urls.mjs';
 import { ownDirection } from '../../src/shared/direction.js';
-import { contentTypes, fieldFit, fitText, typesInFile } from '../../src/shared/file-routing.js';
+import { writeNames } from '../../src/shared/chart-names.js';
+import { contentTypes, fieldFit, fitText, typeOf, typesInFile } from '../../src/shared/file-routing.js';
 import { readHolidays } from '../../src/shared/holidays.js';
 import * as lib from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -218,4 +219,55 @@ test('only a text with letters from the right has the style for its direction, a
   const hebrew = '\u05e9\u05dc\u05d5\u05dd';
   for (const text of [hebrew, `a\n${hebrew}`, '\u0645\u0631\u062d\u0628\u0627 1', '\ufeb3', '\u200f(1)', '\u{10900}', '\u{1e900}', `${'a'.repeat(100000)}\n${hebrew}`, `${hebrew}\n`.repeat(50000)]) assert.equal(ownDirection(text), true, text.slice(0, 20));
   for (const text of ['', 'abc', '\u4e07 \u{1f600} \u00e9', 'x'.repeat(1e6), hebrew + 'a'.repeat(100000), `a\n${'a'.repeat(100001)}\n${hebrew}`]) assert.equal(ownDirection(text), false, text.slice(0, 20));
+});
+
+test('moving pictures, HEIC and camera raw files are pictures, not films', () => {
+  const box = (...brands) => { const [major, ...others] = brands, size = 16 + others.length * 4; return new Uint8Array(Buffer.concat([Buffer.from([0, 0, 0, size]), Buffer.from(`ftyp${major}\0\0\0\0${others.join('')}`, 'latin1'), Buffer.from([0, 0, 1, 0, 1, 2, 3])])); };
+  const pictures = { type: 'files', accept: 'image/*' }, films = { type: 'files', accept: 'video/*' };
+  for (const [brands, first, name, type] of [
+    [['avis', 'avif', 'msf1', 'iso8', 'mif1'], 'avif', 'moving.avif', 'image/avif'], [['avif', 'mif1'], 'avif', 'still.avif', 'image/avif'], [['mif1', 'avif', 'miaf'], 'avif', 'a.avif', 'image/avif'],
+    [['msf1', 'hevc', 'mif1'], 'heic', 'burst.heic', 'image/heic'], [['hevc', 'msf1'], 'heic', 'burst.heic', 'image/heic'], [['heic', 'mif1'], 'heic', 'a.heic', 'image/heic'], [['mif1', 'heic'], 'heic', 'a.heif', 'image/heif'],
+  ]) {
+    const bytes = box(...brands), found = contentTypes(bytes);
+    assert.deepEqual(found, [first], brands.join());
+    for (const given of [type, '']) {
+      const file = { name, type: given };
+      assert.match(typeOf(file, found), /^image\//, name);
+      assert.deepEqual([fieldFit(pictures, file, found), fieldFit(films, file, found)], [2, 0], `${name} as ${given}`);
+    }
+  }
+  const raw = contentTypes(box('crx ', 'isom'));
+  assert.deepEqual(raw, ['cr3']);
+  assert.equal(typeOf({ name: 'a.cr3', type: 'image/x-canon-cr3' }, raw), 'image/x-canon-cr3');
+  // A picture with other letters in front keeps its type too.
+  assert.equal(typeOf({ name: 'a.avci', type: 'image/avci' }, contentTypes(box('avci', 'mif1'))), 'image/avci');
+  for (const [brands, first] of [[['isom', 'avc1'], 'mp4'], [['qt  '], 'mov'], [['M4A ', 'isom'], 'm4a'], [['M4V ', 'isom'], 'mp4'], [['3gp4'], 'mp4']]) assert.deepEqual(contentTypes(box(...brands)), [first]);
+});
+
+test('a recording that was cut anywhere is a film, packed data and texts are not', () => {
+  // The bytes 0x47 are the starts of the parts, the others are made of their place.
+  const made = (step, cut, parts = 11) => Uint8Array.from({ length: 2048 }, (_, i) => (i + cut) % step === (step === 192 ? 4 : 0) && i < parts * step ? 0x47 : (i * 7919 >> 3) % 0x40);
+  for (const step of [188, 192]) for (let cut = 0; cut < step; cut++) assert.deepEqual(contentTypes(made(step, cut)), ['m2ts'], `${step} ${cut}`);
+  assert.deepEqual(contentTypes(made(188, 50, 3)), []);
+  // Texts full of the letter G, among them one in columns of 188 letters
+  for (const text of ['G'.repeat(2048), `${'G'.repeat(187)}\n`.repeat(10), 'ACGTGGCA'.repeat(256), `ab${`G${'x'.repeat(186)}\n`.repeat(10)}`]) assert.deepEqual(contentTypes(new Uint8Array(Buffer.from(text))), ['txt']);
+  let seed = 7, wrong = 0;
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed >> 16 & 255; };
+  for (let i = 0; i < 2000; i++) wrong += contentTypes(Uint8Array.from({ length: 2048 }, random)).includes('m2ts');
+  assert.equal(wrong, 0);
+});
+
+test('names with a number are cut under a chart when they stay clear, dates and numbers are not', () => {
+  const names = (list, width = 720) => { const written = []; writeNames({ canvas: { width }, measureText: (text) => ({ width: text.length * 7 }), fillText: (text) => written.push(text) }, list, { left: 60, step: (width - 95) / list.length, y: 300 }); return written; };
+  assert.deepEqual(names(['Laptop 13 inch silver', 'Laptop 15 inch silver', 'Laptop 17 inch black', 'Tablet 10 inch black', 'Phone 6 inch blue case']), ['Laptop 13 inch…', 'Laptop 15 inch…', 'Laptop 17 inch…', 'Tablet 10 inch…', 'Phone 6 inch bl…']);
+  assert.deepEqual(names(Array.from({ length: 7 }, (_, i) => `${i + 1} January 2026`)), Array.from({ length: 7 }, (_, i) => `${i + 1} January…`));
+  // The number is not split, and no name that is left out looks the same.
+  for (const list of [
+    Array.from({ length: 31 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`), Array.from({ length: 20 }, (_, i) => `2026-01-05 ${String(i).padStart(2, '0')}:00`),
+    Array.from({ length: 12 }, (_, i) => `Order number 10000${i + 10}`), Array.from({ length: 12 }, (_, i) => `Sensor 1.${i + 10} on the roof`), Array.from({ length: 9 }, (_, i) => `Room 12 on floor ${i + 1}`),
+  ]) for (const text of names(list)) {
+    const start = text.replace(/…$/, ''), whole = list.filter((name) => name.startsWith(start));
+    assert.equal(whole.length, 1, `${text}: ${whole}`);
+    if (text !== start) assert.ok(!/\d$/.test(start) || !/^[.\d]/.test(whole[0].slice(start.length)), text);
+  }
 });

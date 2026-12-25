@@ -173,6 +173,7 @@ const tabStore = {
       return value;
     } catch { return null; }
   },
+  list(key) { try { return JSON.parse(this.take(key)) || []; } catch { return []; } },
   put(key, value) { try { sessionStorage.setItem(key, value); return true; } catch { return false; } },
 };
 let secretsRemoved = false;
@@ -476,6 +477,13 @@ function filterListing(query) {
   const found = searchTools(query)?.filter(item => items.includes(item)), shown = found || items;
   document.querySelector('#catalog-items').innerHTML = browseItemsHtml(shown, group, collection != null, Boolean(found));
   document.querySelector('#filter-count').textContent = countTools(shown.length);
+}
+// Fills in the filter of a listing again.
+function showFiltered(query) {
+  const filter = query && document.querySelector('#catalog-filter');
+  if (!filter) return;
+  filter.value = query;
+  filterListing(query);
 }
 function recentFiles(entries) {
   return `<div class="recent-list">${entries.map(file => `<div class="recent-row">${glyph(byID.get(file.tool)?.group || 'files')}<div><strong>${esc(file.name)}</strong><small>${size(file.size)} · ${esc(new Date(file.time).toLocaleDateString())}</small></div><button class="button secondary-button" data-reopen="${esc(file.id)}">${file.saved ? 'Reopen' : 'Open tool'}</button></div>`).join('')}</div>`;
@@ -918,6 +926,7 @@ function dropLinkValues() {
   const rest = String(params);
   history.replaceState(history.state, '', toolHref(id) + (rest ? '?' + rest : ''));
   openRoute.values = null;
+  shownAt = location.hash;
 }
 // Each entry of the browser's history names the tools of its chain by `key`, so that Back and Forward find the right one of
 // two equal tools. `closedValues` holds what was entered in a tool that was closed on this page, for the case that it comes back.
@@ -929,7 +938,7 @@ function openPane(item, root, pending, key = newKey()) {
     index: panes.length, item, root, key, form: null, result: null, runID: 0, controller: null, urls: new Set(), output: null,
     // The draft belongs to the first pane of a tool, in case the tool is used twice in a chain.
     hasDraft: panes.every(open => open.item.id !== item.id), secretInput: Boolean(pending?.secret), secretText: false,
-    outdated: '', cleanup: null, closed: false, refocus: false, fed: 0, pipeline: item.run && pending?.pipeline || null,
+    outdated: '', inputNote: '', cleanup: null, closed: false, refocus: false, fed: 0, pipeline: item.run && pending?.pipeline || null,
   };
   panes.push(pane);
   Object.assign(pane, item.run ? wireForm(pane, pending) : wireWidget(pane, pending?.files));
@@ -985,7 +994,7 @@ function resetPane(pane) {
   if (pane.index === 0) dropLinkValues();
   const fresh = openPane(pane.item, pane.root, pane.pipeline && { pipeline: { ...pane.pipeline, given: null } }, pane.key);
   panes.push(...following.slice(1));
-  markOutdated(pane.index + 1, `${pane.item.name} was reset. This result is for earlier input.`);
+  noteEarlier(pane.index + 1, `${pane.item.name} was reset. This result is for earlier input.`);
   fillDropPreview();
   fresh.start?.();
   pane.root.querySelector('[data-action="reset-tool"]')?.focus({ preventScroll: true });
@@ -1039,7 +1048,7 @@ function updateChain() {
   if (focusLost) panes[same].root.querySelector('[data-send-output]')?.focus();
   if (dropState) dropState.route = location.hash;
   for (const pane of added) pane.start?.();
-  if (kept) markOutdated(following[0].index, 'This result is for earlier input.');
+  if (kept) noteEarlier(following[0].index, 'This result is for earlier input.');
   if ((added.length || kept) && panes[same].output) feedNextPane(panes[same], { added: added.length > 0 });
   if (chosen && panes[chosen]) requestAnimationFrame(() => panes[chosen]?.root.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   return true;
@@ -1356,8 +1365,12 @@ function rememberRun(pane, output, { durationMs, bytes, typed, values, preview }
   // One entry for a stretch of typing, not one for every pause, also when Run ends it or repeats it later.
   if (last?.typed && (Date.now() - last.time < 10000 || !preview && !last.preview && sameInput(last.values, values))) state.runHistory.splice(state.runHistory.indexOf(last), 1);
   state.runHistory.unshift({ id: ++historyID, pane: pane.index, tool: pane.item.id, output, time: Date.now(), durationMs, bytes, typed, values, preview });
+  // Every open tool keeps its own runs. Those of closed tools, which Back can open again, get the room that is left.
+  const isOpen = entry => panes[entry.pane]?.item.id === entry.tool;
   let kept = 0;
-  state.runHistory = state.runHistory.filter(entry => !own(entry) || ++kept <= HISTORY_LIMIT).slice(0, HISTORY_LIMIT * panes.length);
+  const entries = state.runHistory.filter(entry => !own(entry) || ++kept <= HISTORY_LIMIT);
+  let room = HISTORY_LIMIT * panes.length - entries.filter(isOpen).length;
+  state.runHistory = entries.filter(entry => isOpen(entry) || --room >= 0);
   renderRunHistory(pane);
 }
 function renderRunHistory(pane) {
@@ -1381,6 +1394,12 @@ function guidePage() {
   </div>`;
 }
 createResultView({ state, panes, paneOf, feedNextPane });
+// Marks the results from the pane at `index` on, because the tool before it has another input or no result now. Each pane
+// remembers in `inputNote` what this says about the input in its form, for a run from its history with the same input.
+function noteEarlier(index, message, rest = message) {
+  markOutdated(index, message, rest);
+  for (const pane of panes.slice(index)) pane.inputNote = pane.index === index ? message : rest;
+}
 // Passes a finished result on to the next tool. `pressed` is true when the user started the run in this pane, `keep`
 // when the user started a run anywhere before it in the chain, `added` when the next tool has only just been added.
 async function feedNextPane(pane, { pressed = false, keep = false, added = false } = {}) {
@@ -1556,7 +1575,7 @@ function wireForm(pane, pending) {
     cancel();
     if (!unfinished) return;
     showProblem(pane, 'Stopped.', false, 'result-note');
-    markOutdated(pane.index + 1, `${item.name} was stopped. This result is for earlier input.`);
+    noteEarlier(pane.index + 1, `${item.name} was stopped. This result is for earlier input.`);
   });
   // `pressed` is a run that the user started here: it reports problems at once and scrolls to the next tool. Other runs
   // follow typing, a chained result, a turned page or the opening of the page. Only results with `keep` go to Your
@@ -1564,7 +1583,7 @@ function wireForm(pane, pending) {
   async function run({ pressed = false, keep = pressed, preview = false, outdated = false } = {}) {
     if (pane.closed) return;
     clearTimeout(debounce);
-    pane.outdated = outdated ? 'This result is for earlier input.' : '';
+    pane.outdated = pane.inputNote = outdated ? 'This result is for earlier input.' : '';
     const runID = ++pane.runID;
     pane.controller?.abort();
     pane.controller = new AbortController();
@@ -1637,7 +1656,7 @@ function wireForm(pane, pending) {
       failed = explainFailure(error);
       showProblem(pane, failed, pressed, 'error', error?.printed);
       shown = true;
-      markOutdated(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
+      noteEarlier(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
       if (current()) {
         button.disabled = false;
@@ -1880,7 +1899,7 @@ function wireForm(pane, pending) {
       if (button && 'addFiles' in button.dataset) { addFiles(button); return; }
       const index = button?.dataset.removeFile;
       if (index === undefined) return;
-      const { folders } = selected.get(fileField.id), left = index === 'all' ? [] : selected.get(fileField.id).filter((_, i) => i !== Number(index));
+      const { folders } = selected.get(fileField.id), left = selected.get(fileField.id).filter((file, i) => index === 'all' ? !file.webkitRelativePath : i !== Number(index));
       if (folders && index !== 'all') {
         // A folder is named as long as one of its files is in the list.
         const roots = new Set(left.map(file => file.webkitRelativePath.split('/')[0])), remaining = fileField.foldersOnly ? folders : folders.filter(folder => roots.has(folder.path.split('/')[0]));
@@ -1931,7 +1950,8 @@ function wireForm(pane, pending) {
     pane.secretText = pane.secretInput;
     pane.secretField = field;
   };
-  // Fills in text that another tool made. Returns what the user has to know, if a field of one line cannot hold all of it.
+  // Fills in text that another tool made or that a file holds. Returns what the user has to know, if a field of one line
+  // cannot hold all of it.
   const receiveText = (field, value) => {
     const { text, lines } = fitText(field, value);
     fillText(field, text);
@@ -1991,13 +2011,19 @@ function wireForm(pane, pending) {
     } else {
       const editor = mainTextField(item.fields);
       const [file] = pending.files;
-      const refuse = message => { toast(message); ended('failed', message); };
+      // The text of an earlier visit stays, so its result is shown as if no file had come.
+      const refuse = message => {
+        toast(message);
+        ended('failed', message);
+        if (item.live && holdsText) { if (textComing) run(); else opening ??= {}; }
+      };
       if (editor && file.size <= 25 * 1024 ** 2) {
         textComing = true;
         learnTypes(file).then(() => fileText(file)).then(value => {
           if (pane.closed) return;
           if (value === null) { refuse(`${item.name} works on text, and ${file.name} is not a text file.`); return; }
-          fillText(editor, value);
+          const cut = receiveText(editor, value);
+          if (cut) toast(cut);
           if (!pane.secretInput) remember([file], item);
           if (item.live || pending.autoRun) run({ pressed: true });
           else ended('done');
@@ -2023,7 +2049,7 @@ function wireForm(pane, pending) {
     // Shows a result that did not come from a run of this form. `ranWith` is the input of an earlier run.
     show(output, { ranWith, ...options } = {}) {
       cancel();
-      if (ranWith && !sameInput(ranWith, collectValues(item.fields, enteredValues(item, form, selected)).values)) pane.outdated = 'This result is for earlier input.';
+      if (ranWith) pane.outdated = sameInput(ranWith, collectValues(item.fields, enteredValues(item, form, selected)).values) ? pane.inputNote : 'This result is for earlier input.';
       showResult(pane, output);
       updatePresentation?.(output, true);
       return feedNextPane(pane, options);
@@ -2078,11 +2104,12 @@ function wireForm(pane, pending) {
         // Another choice in this tool would do, but the user's stays.
         const other = place(item.fields, { text, files }, options), chosen = Object.keys(other?.field.when || {}).filter(id => id in values).map(id => `${item.fields.find(field => field.id === id).label} set to ${values[id]}`).join(' and ');
         showProblem(pane, `${from} passed on no text or file that ${item.name} can use${chosen && ` with ${chosen}`}.`, false);
-        markOutdated(pane.index + 1, 'This result is for earlier input.');
+        noteEarlier(pane.index + 1, 'This result is for earlier input.');
         return undefined;
       }
       if (item.live) return run({ keep, outdated });
-      markOutdated(pane.index, `${from} has a new result. Press ${item.action || 'Run tool'} to use it here.`, 'This result is for earlier input.');
+      noteEarlier(pane.index, `${from} has a new result. Press ${item.action || 'Run tool'} to use it here.`, 'This result is for earlier input.');
+      pane.inputNote = outdated ? 'This result is for earlier input.' : '';
       return undefined;
     },
   };
@@ -2107,7 +2134,11 @@ function redrawSearches() {
     if (at > 0) chooseSearchItem(at);
   }
   const filter = document.querySelector('#catalog-filter');
-  if (filter?.value.trim()) keepFocus(() => filterListing(filter.value));
+  if (!filter?.value.trim()) return;
+  // The list keeps its place. It may have been too short for the one that Back returned to.
+  const top = window.scrollY === placed?.seen ? placed.top : window.scrollY;
+  keepFocus(() => filterListing(filter.value));
+  window.scrollTo(0, top);
 }
 const suggestedTools = () => [...new Set([...state.favorites, ...state.history, ...quick, ...catalog.map(item => item.id)])].map(id => byID.get(id)).filter(Boolean).slice(0, 12);
 let searchIndex = 0;
@@ -2325,6 +2356,7 @@ async function eraseData(everything) {
   discardAutosaves();
   announceChange();
   const message = left.length ? 'Settings and texts were erased, but some stored files could not be deleted. Close other LocalKit tabs and erase again.' : everything ? 'All profiles erased.' : profiles.length > 1 ? `Profile “${profile}” erased.` : 'Local data erased.';
+  places.clear();
   // The reload also drops what the page still holds in memory.
   reloadWith(message);
 }
@@ -2974,7 +3006,7 @@ app.addEventListener('focusin', ({ target }) => { if (['search-input', 'catalog-
 app.addEventListener('input', ({ target }) => {
   if (['search-input', 'catalog-filter'].includes(target.id)) void loadSearchWords();
   if (target.id === 'search-input') drawSearch();
-  if (target.id === 'catalog-filter') filterListing(target.value);
+  if (target.id === 'catalog-filter') { filterListing(target.value); notePlace({ filter: target.value }); }
 });
 // On window, so that a Studio on the page handles its own shortcuts first.
 window.addEventListener('keydown', event => {
@@ -3036,16 +3068,19 @@ addEventListener('mouseup', event => {
   middleClick = true;
   setTimeout(() => { middleClick = false; });
 }, true);
-document.addEventListener('paste', event => {
+document.addEventListener('paste', async event => {
   if (event.defaultPrevented) return; // a Studio took it
   if (middleClick) return;
   const field = event.target.closest?.('input, textarea, [contenteditable]'), pasted = [...event.clipboardData.files];
-  const takesFiles = pane => pane?.attach && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file)));
-  const pane = pasted.length ? [paneOf(event.target), ...panes].find(takesFiles) : null;
+  const withFiles = pane => pane?.attach && pane.item.fields.some(field => field.type === 'files');
+  const inTool = field && panes.some(withFiles) && panes.some(({ root }) => root.contains(field));
   // A field takes text. Files without text go from there to the recipe, or to a tool on the page that can use them.
-  if (field && (!pasted.length || event.clipboardData.getData('text') || !(recipesRoot()?.contains(field) || pane && panes.some(({ root }) => root.contains(field))))) return;
+  if (field && (!pasted.length || event.clipboardData.getData('text') || !recipesRoot()?.contains(field) && !inTool)) return;
   if (pasted.length) {
     event.preventDefault();
+    await learnAll(pasted);
+    const pane = [paneOf(event.target), ...panes].find(pane => withFiles(pane) && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file))));
+    if (!pane && inTool) return;
     if (pane) {
       const used = pane.attach(pasted);
       toast(used < pasted.length ? `${pane.item.name} uses ${used} of the ${pasted.length} files.` : `Added to ${pane.item.name}`);
@@ -3183,27 +3218,48 @@ function openShare({ title = '', text = '', url = '', files = [] }) {
 }
 // The place in each page of this tab's history. Browsers go back to it before the page is drawn again, which leaves
 // a long list at its top.
-const places = new Map();
+const places = new Map(tabStore.list('lk-places'));
 let historyEntry, historyEntries = 0, leaving = false;
 function placeInHistory() {
   historyEntry = history.state?.entry;
   if (!historyEntry) history.replaceState({ ...history.state, entry: historyEntry = `${pageId}.${++historyEntries}` }, '');
   leaving = false;
-  return currentRoute()[0] === 'tool' ? 0 : places.get(historyEntry);
+  return currentRoute()[0] === 'tool' ? undefined : places.get(historyEntry);
 }
-window.addEventListener('popstate', () => { leaving = true; });
-window.addEventListener('scroll', () => { if (!leaving) places.set(historyEntry, window.scrollY); }, { passive: true });
+function notePlace(values) {
+  const place = { ...places.get(historyEntry), ...values };
+  places.delete(historyEntry); // The last one used stands at the end.
+  places.set(historyEntry, place);
+}
+window.addEventListener('popstate', () => { leaving = location.hash !== shownAt; });
+// A link to the page that is open already would only take away what is noted in its entry of the browser's history.
+document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[href^="#"]');
+  if (link?.getAttribute('href') === location.hash && !link.target && !(event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) event.preventDefault();
+});
+window.addEventListener('scroll', () => { if (!leaving) notePlace({ top: window.scrollY }); }, { passive: true });
+// A tool can be loaded again before the user goes back from it.
+window.addEventListener('pagehide', () => { tabStore.put('lk-places', JSON.stringify([...places].slice(-50))); });
+// Brings back what was noted when the user left the open page: the filter of a list and how far the page was scrolled.
+let placed = null; // The place that the page was put to, and the one that it had room for
+function goTo({ top = 0, filter } = {}) {
+  showFiltered(filter);
+  window.scrollTo(0, top);
+  placed = { top, seen: window.scrollY };
+  if (filter) void loadSearchWords(); // This can find other tools, see redrawSearches().
+}
 // Shows the page that the address names. The focus moves to its start, unless a control outside the page or on the
 // new page has it.
-function openPage(place = 0) {
+function openPage(place) {
   render();
-  window.scrollTo(0, place);
+  goTo(place);
   if (!document.activeElement || document.activeElement === document.body) document.querySelector('#main').focus({ preventScroll: true });
 }
 window.addEventListener('hashchange', () => {
   for (const dialog of document.querySelectorAll('body > dialog[open]')) dialog.close('cancel');
   setNav(false);
   const place = placeInHistory();
+  shownAt = location.hash;
   if (!updateChain()) openPage(place);
 });
 // The menu also closes when its link leads to the page that is already open.
@@ -3253,8 +3309,9 @@ try {
     if (handle && await handle.queryPermission({ mode: 'read' }) === 'granted') await startWatching(handle, false);
   } catch { /* no saved watch folder */ }
 })();
-placeInHistory();
+const placeAtStart = placeInHistory();
 render();
+if (placeAtStart) goTo(placeAtStart);
 const news = secretsRemoved ? ['Passwords and keys are no longer stored. They were removed from your presets and recipes.'] : [];
 const message = tabStore.take('lk-message');
 if (message) news.unshift(message);

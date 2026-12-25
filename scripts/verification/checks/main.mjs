@@ -48,6 +48,16 @@ const copiedBy = async (page, act) => {
 };
 const custom = 'custom-1700000000000';
 
+// A stream of `parts` packets, as a tuner records them. Cut in front, it begins in the middle of one.
+const stream = (parts, cut = 0) => Buffer.concat(Array.from({ length: parts }, () => Buffer.concat([Buffer.from([0x47, 0x40, 0, 0x10]), Buffer.alloc(184, 0xff)]))).subarray(cut);
+// Drops or pastes files on the whole page: [{ name, type, text }] or, for bytes, `base64`.
+const give = (page, kind, files) => page.evaluate(([kind, files]) => {
+  const data = new DataTransfer();
+  for (const { name, type, text, base64 } of files) data.items.add(new File([base64 == null ? text : Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], name, { type }));
+  document.activeElement?.blur();
+  document.body.dispatchEvent(kind === 'drop' ? new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }) : new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+}, [kind, files]);
+
 export const checks = [
   {
     tool: 'case-converter',
@@ -889,7 +899,8 @@ export const checks = [
       await field(page, 'input').fill('One Two');
       await run(page);
       await shows(page, 2, /one-two/);
-      const styles = async () => { const all = []; for (let i = 1; i < (await names(page)).length - 1; i++) all.push(await field(page, 'style', i).inputValue()); return all.join(' '); };
+      // All at once, because a tool can go at any moment.
+      const styles = () => page.evaluate(() => [...document.querySelectorAll('#tool-form [name="style"]')].map(({ value }) => value).join(' '));
       const styled = (wanted) => until(styles, (now) => now === wanted, `the tools are not set to ${wanted}`);
       await pane(page, 1).locator('[data-action="split-close"]').click();
       await styled('kebab-case');
@@ -972,6 +983,227 @@ export const checks = [
       await openTool('csv-to-json');
       await field(page, 'files').setInputFiles({ name: 'a.csv', mimeType: 'text/csv', buffer: Buffer.from(`${hebrew},b\n1,2\n`) });
       await until(style, (now) => now === 'plaintext', 'the text of a file does not run from the right');
+    },
+  },
+  {
+    tool: 'json-formatter',
+    name: 'the note that the tool before has no result stays when an entry of the run history is pressed',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('json-formatter?chain=json-to-xml');
+      const chips = pane(page, 1).locator('[data-run-history]'), none = 'JSON Formatter has no result for its current input. This result is for earlier input.';
+      for (const number of [1, 2]) {
+        await field(page, 'input').fill(`{"a":${number}}`);
+        await run(page);
+        await until(() => field(page, 'input', 1).inputValue(), (text) => text.includes(number), 'the result is not passed on');
+        await run(page, 1);
+        await shows(page, 1, new RegExp(`<a>${number}</a>`));
+      }
+      await field(page, 'input').fill('{"a":');
+      await run(page);
+      await notes(page, 1, none);
+      await chips.first().click();
+      await notes(page, 1, none);
+      // An older one belongs to other input here too, and the newest one again only to that of the tool before.
+      await chips.last().click();
+      await shows(page, 1, /<a>1<\/a>/);
+      await notes(page, 1, 'This result is for earlier input.');
+      await chips.first().click();
+      await shows(page, 1, /<a>2<\/a>/);
+      await notes(page, 1, none);
+      // With a result in the tool before, the note goes for good.
+      await field(page, 'input').fill('{"a":2}');
+      await run(page);
+      await run(page, 1);
+      await notes(page, 1, '');
+      await chips.first().click();
+      await notes(page, 1, '');
+    },
+  },
+  {
+    tool: 'csv-to-json',
+    name: 'every tool of a chain keeps its earlier runs when one was closed',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('csv-to-json?chain=json-formatter,json-to-xml');
+      for (let number = 1; number <= 8; number++) {
+        await field(page, 'input').fill(`name\nv${number}`);
+        for (const index of [0, 1, 2]) {
+          if (index) await until(() => field(page, 'input', index).inputValue(), (text) => text.includes(`v${number}`), `pane ${index} gets no text`);
+          await run(page, index);
+          await shows(page, index, new RegExp(`v${number}`));
+        }
+      }
+      const chips = (index) => pane(page, index).locator('[data-run-history]');
+      await pane(page, 1).locator('[data-action="split-close"]').click();
+      await until(() => names(page), (now) => now.length === 2, 'the tool is not closed');
+      await field(page, 'input').fill('name\nnew');
+      await run(page);
+      await shows(page, 0, /new/);
+      assert.deepEqual([await chips(0).count(), await chips(1).count()], [8, 8]);
+      for (const at of [5, 6, 7]) {
+        await chips(1).nth(at).click();
+        await shows(page, 1, new RegExp(`v${8 - at}`));
+      }
+    },
+  },
+  {
+    tool: 'csv-chart',
+    name: 'long names with a number are cut under a chart instead of left out',
+    async run({ open }) {
+      const { page, openTool } = await open({ init: () => {
+        window.written = [];
+        const { fillText } = CanvasRenderingContext2D.prototype;
+        CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) { window.written.push(text); return fillText.call(this, text, ...rest); };
+      } });
+      const products = ['Laptop 13 inch silver', 'Laptop 15 inch silver', 'Laptop 17 inch black', 'Tablet 10 inch black', 'Phone 6 inch blue case'];
+      await openTool('csv-chart');
+      await field(page, 'input').fill(`name,sold\n${products.map((name, i) => `${name},${i + 3}`).join('\n')}`);
+      await run(page);
+      await until(() => pane(page, 0).locator('#result canvas').count(), Boolean, 'there is no chart');
+      const written = await page.evaluate(() => window.written);
+      for (const name of products) assert.ok(written.some((text) => text === name || text.endsWith('…') && text.length > 8 && name.startsWith(text.slice(0, -1))), `${name} is missing in ${written}`);
+    },
+  },
+  {
+    tool: 'number-base-converter',
+    name: 'a field of one line takes the first line of a dropped file, and the page says so',
+    async run({ open }) {
+      const { page, origin } = await open({ plainHttp: true, init: () => { if (location.protocol !== 'about:') localStorage.setItem('localkit:preferences', '{"dropRules":[{"ext":"txt","tool":"number-base-converter"},{"ext":"list","tool":"ip-converter"}]}'); } });
+      const home = async () => { await page.goto('about:blank'); await page.goto(origin + '/#/'); await page.locator('#universal-drop').waitFor(); };
+      for (const [name, text, id, first, answer, lines] of [['n.txt', '\n12\n34\n', 'number-base-converter', '12', /\b0?xc\b|\bC\b/i, 2], ['hosts.list', '192.168.1.0\r\n192.168.1.1\r\n192.168.1.2', 'ip-converter', '192.168.1.0', null, 3]]) {
+        await home();
+        await give(page, 'drop', [{ name, type: '', text }]);
+        await until(() => route(page), (hash) => hash === `#/tool/${id}`, `${name} does not open ${id}`);
+        await until(() => field(page, 'input').inputValue(), (value) => value === first, `the lines of ${name} are joined`);
+        await says(page, new RegExp(`takes one line and uses the first of the ${lines} lines\\.$`));
+        if (answer) await shows(page, 0, answer);
+      }
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a refused file leaves the result for the text of an earlier visit',
+    async run({ open }) {
+      const { page, openTool } = await open({ init: () => { if (location.protocol !== 'about:') localStorage.setItem('localkit:preferences', '{"dropRules":[{"ext":"dat","tool":"word-counter"}]}'); } });
+      await openTool('word-counter');
+      await field(page, 'input').fill('alpha beta');
+      await until(() => stored(page, 'draft:word-counter'), (draft) => draft?.input === 'alpha beta', 'the draft is not stored');
+      await page.goto(new URL('/#/', page.url()).href);
+      await page.locator('#universal-drop').waitFor();
+      await give(page, 'drop', [{ name: 'x.dat', type: '', text: '\0'.repeat(200) }]);
+      await says(page, /Word Counter works on text, and x\.dat is not a text file\./);
+      assert.equal(await field(page, 'input').inputValue(), 'alpha beta');
+      await shows(page, 0, /Words\s+2/);
+    },
+  },
+  {
+    tool: 'cbz-creator',
+    name: 'Remove in the line of a folder leaves the files that are not from it',
+    async run({ open }) {
+      const { page, openTool } = await open({ plainHttp: true });
+      await openTool('cbz-creator');
+      await page.locator('.file-select').first().evaluate((box) => {
+        const file = (name) => ({ isFile: true, isDirectory: false, name, fullPath: '/' + name, file: (done) => done(new File([Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13)], name, { type: 'image/png' })) });
+        const folder = { isFile: false, isDirectory: true, name: 'comic', fullPath: '/comic', createReader: () => ({ given: false, readEntries(done) { const list = this.given ? [] : [file('1.png'), file('2.png')]; this.given = true; done(list); } }) };
+        const entries = [folder, file('loose.png')], data = new DataTransfer();
+        for (const { name } of entries) data.items.add(new File(['x'], name));
+        let at = 0;
+        DataTransferItem.prototype.webkitGetAsEntry = () => entries[at++ % entries.length];
+        box.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+      });
+      const list = () => page.locator('[data-selected="files"] > div > span').allInnerTexts();
+      await until(list, (rows) => rows.length === 4, 'the files are not listed');
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('[data-add-files]').click()]);
+      await chooser.setFiles({ name: 'cover.png', mimeType: 'image/png', buffer: Buffer.from('y') });
+      await until(list, (rows) => rows.length === 5, 'the file is not added');
+      await page.getByRole('button', { name: 'Remove comic', exact: true }).click();
+      assert.deepEqual((await list()).sort(), ['cover.png', 'loose.png']);
+      assert.equal(await page.locator('[data-remove-file="all"]').count(), 0);
+    },
+  },
+  {
+    tool: 'video-trim',
+    name: 'a recording with the type of a text goes to the open video tool when it is pasted, also one that was cut anywhere',
+    async run({ open }) {
+      const { page, openTool } = await open({ plainHttp: true }), type = 'text/vnd.trolltech.linguist';
+      for (const [name, bytes] of [['clip.ts', stream(20)], ['cut.ts', stream(20, 100)]]) {
+        await openTool('video-trim');
+        await give(page, 'paste', [{ name, type, base64: bytes.toString('base64') }]);
+        await says(page, /^Added to /);
+        assert.equal(await route(page), '#/tool/video-trim');
+        assert.match(await pane(page, 0).locator('[data-selected]').first().innerText(), new RegExp(name.replace('.', '\\.')));
+      }
+      // A text with the same ending is none, and goes to its own tool.
+      await openTool('video-trim');
+      await give(page, 'paste', [{ name: 'app.ts', type, text: 'export const answer: number = 42;\n' }]);
+      await until(() => route(page), (hash) => hash === '#/tool/eol-fixer', 'the text stays in the video tool');
+    },
+  },
+  {
+    tool: 'workspace',
+    name: 'Back returns to the same place of a list after a filter, a reload in the tool and a click on the link of the open page',
+    async run({ open }) {
+      const { page, openTool } = await open({ plainHttp: true });
+      await openTool('word-counter');
+      const top = () => page.evaluate(() => Math.round(scrollY)), at = (wanted) => until(top, (now) => Math.abs(now - wanted) < 3, `the page is not at ${wanted}`);
+      const list = async () => { await page.evaluate(() => { location.hash = '#/browse'; }); await page.locator('#catalog-filter').waitFor(); };
+      const scroll = async (wanted) => { await page.evaluate((wanted) => scrollTo(0, wanted), wanted); await at(wanted); };
+      // The card in the middle of the window, which Back has to show again
+      const middle = () => page.evaluate(() => [...document.querySelectorAll('#catalog-items .card-link')].find((card) => card.getBoundingClientRect().bottom > innerHeight / 2)?.getAttribute('href'));
+      const leave = async () => { const href = await middle(); await page.locator(`#catalog-items a[href="${href}"]`).first().click(); await until(() => route(page), (hash) => hash === href, 'the tool does not open'); return href; };
+      const back = async () => { await page.goBack(); await page.locator('#catalog-filter').waitFor(); };
+
+      await list();
+      await page.locator('.sidebar a[href="#/browse"]').first().click();
+      await scroll(1800);
+      let href = await leave();
+      await back();
+      await at(1800);
+      assert.equal(await middle(), href);
+
+      const filter = page.locator('#catalog-filter'), count = () => page.locator('#filter-count').innerText();
+      await filter.fill('image');
+      await until(count, (text) => !text.startsWith('9'), 'the list is not filtered');
+      await page.waitForFunction(() => performance.getEntriesByType('resource').some(({ name, responseEnd }) => name.includes('search-words') && responseEnd));
+      const many = await count();
+      await scroll(900);
+      href = await leave();
+      await back();
+      assert.equal(await filter.inputValue(), 'image');
+      await at(900);
+      await until(count, (text) => text === many, 'another number of tools is listed');
+      assert.equal(await middle(), href);
+
+      href = await leave();
+      await page.reload();
+      await pane(page, 0).waitFor();
+      await back();
+      await at(900);
+      await until(count, (text) => text === many, 'another number of tools is listed after a reload');
+      assert.equal(await middle(), href);
+      // An emptied filter stays empty.
+      await filter.fill('');
+      await scroll(1200);
+      await leave();
+      await back();
+      await at(1200);
+      assert.equal(await filter.inputValue(), '');
+      // A page that is opened anew begins at its top, without the filter.
+      await page.evaluate(() => { location.hash = '#/settings'; });
+      await page.locator('[data-preference="theme"]').waitFor();
+      await list();
+      await at(0);
+    },
+  },
+  {
+    tool: 'workspace',
+    name: 'without JavaScript the page says only that it needs it',
+    async run({ open }) {
+      const { page, origin } = await open({ context: { javaScriptEnabled: false } });
+      await page.goto(origin);
+      await page.locator('.first-load').last().waitFor();
+      assert.deepEqual(await page.locator('.first-load:visible').allTextContents(), ['LocalKit needs JavaScript, because all tools run in this browser.']);
     },
   },
 ];

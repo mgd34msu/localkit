@@ -34,6 +34,22 @@ function isText(bytes) {
 }
 // The two kinds of MPEG files. The stream of a camcorder has four more bytes in front of each part of 188.
 const isMpegStream = bytes => [[0, 188], [4, 192]].some(([start, step]) => bytes.length > start + step * 2 && [0, 1, 2].every(part => bytes[start + part * step] === 0x47));
+// The same in a recording that was cut anywhere: each part begins with this byte. In at least five parts that is no accident.
+const isCutStream = bytes => [188, 192].some(step => {
+  for (let start = 0; start < step && start + step * 4 < bytes.length; start++) {
+    let at = start;
+    while (at < bytes.length && bytes[at] === 0x47) at += step;
+    if (at >= bytes.length) return true;
+  }
+  return false;
+});
+// Pictures of phones, films and sounds share a kind of file. Its first letters name the use, and those behind them what
+// else it can be read as. Camera raw files (crx) are none of these.
+function boxType(bytes) {
+  const [size1, size2] = [bytes[2], bytes[3]], brand = ascii(bytes, 8, 12), all = brand + ascii(bytes, 16, Math.max(16, Math.min(bytes.length, 64, size1 * 256 + size2)));
+  if (/^(?:avi[fs]|hei|hev|mif1|msf1)/.test(brand)) return /avi[fs]/.test(all) ? 'avif' : 'heic';
+  return brand === 'crx ' ? 'cr3' : brand.startsWith('M4A') ? 'm4a' : brand.includes('qt') ? 'mov' : 'mp4';
+}
 // Whether a text is an SVG drawing: <svg> after any XML line, comments and DOCTYPE. Graphviz writes comments behind the
 // DOCTYPE, and Illustrator writes entities into it. Each part is skipped once, so many comments take no longer.
 export function isSvg(text) {
@@ -68,10 +84,8 @@ export function contentTypes(bytes) {
   if (starts(0, 0, 1, 0)) found.push('ico');
   if (isMpegStream(bytes)) found.push('m2ts');
   if (starts(0, 0, 1, 0xba)) found.push('mpg');
-  if (text.slice(4, 8) === 'ftyp') {
-    const brand = text.slice(8, 12);
-    found.push(brand.startsWith('avif') ? 'avif' : /^(?:hei|mif1)/.test(brand) ? 'heic' : brand.startsWith('M4A') ? 'm4a' : brand.includes('qt') ? 'mov' : 'mp4');
-  }
+  if (text.slice(4, 8) === 'ftyp') found.push(boxType(bytes));
+  if (!found.length && isCutStream(bytes)) found.push('m2ts');
   // A short 'BM' or 'ID3' also starts ordinary words, so text is checked before anything else is believed. A PDF can be
   // plain text throughout.
   if (found[0] === 'pdf' || !bytes.length || !(found.length ? !bytes.includes(0) && isClean(bytes) : isText(bytes))) return found;
@@ -115,16 +129,16 @@ export function fieldFit(field, file, found = []) {
   return kinds.some(kind => [type, ...found.map(name => MIME[name] || '')].some(value => value.startsWith(kind + '/'))) || found.some(name => tokens.includes('.' + name)) ? 1 : 0;
 }
 const MIME = {
-  __proto__: null, png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', heic: 'image/heic', ico: 'image/x-icon', svg: 'image/svg+xml',
+  __proto__: null, png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif', ico: 'image/x-icon', svg: 'image/svg+xml',
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', m2ts: 'video/mp2t', mpg: 'video/mpeg',
 };
 const isMedia = type => /^(?:audio|video)\//.test(type);
 // The type of a file. Browsers derive it from the name, but some endings stand for a text as well as for a film or a sound:
-// .ts, .mts, .mod. There the content decides.
+// .ts, .mts, .mod. There the content decides. A picture stays one: some hold a film in the same kind of file.
 export function typeOf(file, found = []) {
   const given = (file.type || MIME[nameTypes(file.name).at(-1)] || '').toLowerCase(), inside = found.map(name => MIME[name]).find(Boolean) || '';
   if (found.includes('txt') && given !== 'image/svg+xml' && (isMedia(given) || given.startsWith('font/') || PICTURES.test(given))) return inside;
-  return isMedia(inside) && (!isMedia(given) || ['m2ts', 'mpg'].includes(found[0])) ? inside : given;
+  return isMedia(inside) && !given.startsWith('image/') && (!isMedia(given) || ['m2ts', 'mpg'].includes(found[0])) ? inside : given;
 }
 
 const fileFields = fields => (fields || []).filter(field => field.type === 'files');
