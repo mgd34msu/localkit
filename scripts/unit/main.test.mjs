@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { fitText } from '../../src/shared/file-routing.js';
 
 const root = new URL('../../src/', import.meta.url);
 const read = (name) => readFileSync(new URL(name, root), 'utf8');
@@ -22,4 +23,13 @@ test('no file imports main.js', () => {
   const files = readdirSync(root, { recursive: true }).filter((name) => name.endsWith('.js'));
   assert.ok(files.length > 100);
   assert.deepEqual(files.filter((name) => /(?:from|import|import\()\s*'[./]*\/main\.js'/.test(read(name))), []);
+});
+
+test('a field of one line gets one line of a text', () => {
+  const line = { type: 'text' }, box = { type: 'textarea' };
+  assert.deepEqual(fitText(box, 'a\nb'), { text: 'a\nb', lines: 1 });
+  assert.deepEqual(fitText(line, 'a b'), { text: 'a b', lines: 1 });
+  assert.deepEqual(fitText(line, 'a b\n'), { text: 'a b', lines: 1 });
+  assert.deepEqual(fitText(line, '\r\n \r\n10.0.0.1\r\n10.0.0.2\r10.0.0.3\n'), { text: '10.0.0.1', lines: 3 });
+  assert.deepEqual(fitText(line, '\n \n'), { text: '', lines: 0 });
 });

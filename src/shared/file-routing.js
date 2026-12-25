@@ -130,6 +130,13 @@ const takesSeveral = field => Boolean(field.multiple || field.directory);
 const takesRest = field => takesAny(field) && !field.when;
 // Some fields belong to a choice in another one, such as { mode: 'Create' }. False if `values` hold another choice.
 export const fitsChoice = (field, values = {}) => Object.entries(field.when || {}).every(([id, value]) => values[id] == null || values[id] === value);
+// The part of a text that a text field can hold, as { text, lines }. A field of one line takes the first line that is not
+// blank: the browser would join all of them to one word. `lines` counts the lines to choose from.
+export function fitText(field, text) {
+  if (field.type === 'textarea' || !/[\r\n]/.test(text)) return { text, lines: 1 };
+  const filled = text.split(/\r\n?|\n/).filter(line => line.trim());
+  return { text: filled[0] ?? '', lines: filled.length };
+}
 // The file field that receives these files, or undefined when none takes one of them. The field that names their type
 // goes before one for any file, and one that belongs to another choice than the user's in `values`, such as
 // { mode: 'Create' }, comes last. A field for any file that follows one for a type, such as the attachments of a PDF, is

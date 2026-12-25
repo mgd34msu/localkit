@@ -378,4 +378,206 @@ export const checks = [
       assert.equal(await page.evaluate(() => localStorage.getItem('localkit:draft:json-formatter')), null);
     },
   },
+  {
+    tool: 'pdf-merge',
+    name: 'chosen files can be moved and added to, and are merged in the order of the list',
+    async run({ open }) {
+      const { page, openTool } = await open({ context: { viewport: { width: 390, height: 844 } } });
+      await openTool('pdf-merge');
+      const { PDFDocument } = await import('pdf-lib');
+      // Each file has a page of its own width, which tells the pages of the result apart.
+      const pdf = async (name, width) => {
+        const made = await PDFDocument.create();
+        made.addPage([width, 300]);
+        return { name, mimeType: 'application/pdf', buffer: Buffer.from(await made.save()) };
+      };
+      const [a, b, c, d, e] = await Promise.all([['a.pdf', 101], ['b.pdf', 102], ['c.pdf', 103], ['d.pdf', 104], ['e.pdf', 105]].map((file) => pdf(...file)));
+      const list = page.locator('[data-selected="files"]'), listed = () => list.locator('span').allInnerTexts().then((all) => all.map((name) => name[0]).join(''));
+      const press = (name) => list.getByRole('button', { name, exact: true }).click();
+      const focused = () => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.innerText.trim());
+      const add = async (...files) => {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 30000 }), press('Add more files')]);
+        assert.equal(chooser.isMultiple(), true);
+        await chooser.setFiles(files);
+      };
+      await field(page, 'files').setInputFiles([a]);
+      assert.equal(await list.locator('[data-move-file]').count(), 0);
+      await add(b, c);
+      await until(listed, (now) => now === 'abc', 'files are not added to the list');
+      assert.equal(await focused(), 'Add more files');
+      assert.equal(await list.getByRole('button', { name: 'Move up a.pdf (1 of 3)' }).isDisabled(), true);
+      assert.equal(await list.getByRole('button', { name: 'Move down c.pdf (3 of 3)' }).isDisabled(), true);
+      await press('Move up c.pdf (3 of 3)');
+      assert.deepEqual([await listed(), await focused()], ['acb', 'Move up c.pdf (2 of 3)']);
+      await page.keyboard.press('Enter');
+      // Nothing is above the first file, so the focus goes to the other button of the same file.
+      assert.deepEqual([await listed(), await focused()], ['cab', 'Move down c.pdf (1 of 3)']);
+      const widths = async (expected) => {
+        await run(page);
+        const link = page.locator('#result a[download]').first();
+        await link.waitFor();
+        const bytes = await link.evaluate(async (node) => [...new Uint8Array(await (await fetch(node.href)).arrayBuffer())]);
+        assert.deepEqual((await PDFDocument.load(Uint8Array.from(bytes))).getPages().map((one) => one.getWidth()), expected);
+      };
+      await widths([103, 101, 102]);
+      await add(d);
+      await until(listed, (now) => now === 'cabd', 'a file is not added to the end');
+      await list.getByRole('button', { name: 'Remove a.pdf' }).click();
+      await press('Move down c.pdf (1 of 3)');
+      assert.equal(await listed(), 'bcd');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the list is wider than a phone');
+      await field(page, 'files').setInputFiles([e]);
+      assert.equal(await listed(), 'e');
+      // A field for one file has nothing to order.
+      await openTool('eol-fixer');
+      await field(page, 'files').setInputFiles({ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') });
+      await page.locator('[data-remove-file]').waitFor();
+      assert.equal(await page.locator('[data-add-files], [data-move-file]').count(), 0);
+    },
+  },
+  {
+    tool: 'trim-whitespace',
+    name: 'Hebrew and Arabic text runs from right to left in the fields, other text from left to right',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      // On which side the first line of the field stands: where the drawn letters begin and end, as a share of its width.
+      const drawn = async (name, text) => {
+        await field(page, name).fill(text);
+        await page.evaluate(() => document.activeElement.blur());
+        const picture = (await field(page, name).screenshot({ animations: 'disabled' })).toString('base64');
+        const [from, to] = await page.evaluate(async (picture) => {
+          const image = new Image();
+          image.src = 'data:image/png;base64,' + picture;
+          await image.decode();
+          const { width } = image, height = Math.min(34, image.height - 8), canvas = Object.assign(document.createElement('canvas'), { width, height }), context = canvas.getContext('2d');
+          context.drawImage(image, 0, 0);
+          const { data } = context.getImageData(0, 0, width, height), paper = data.slice((width * 6 + 6) * 4, (width * 6 + 6) * 4 + 3), columns = [];
+          for (let x = 6; x < width - 6; x++) for (let y = 6; y < height; y++) if (paper.some((value, i) => Math.abs(value - data[(y * width + x) * 4 + i]) > 60)) { columns.push(x / width); break; }
+          return [columns[0], columns.at(-1)];
+        }, picture);
+        return from > 0.5 ? 'right' : to < 0.5 ? 'left' : `from ${from} to ${to}`;
+      };
+      const hebrew = '\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd', arabic = '\u0645\u0631\u062d\u0628\u0627';
+      await openTool('trim-whitespace');
+      assert.equal(await drawn('input', `${hebrew}! (1).`), 'right');
+      assert.equal(await drawn('input', `(1) ${arabic} a.`), 'right');
+      assert.equal(await drawn('input', `a ${hebrew}.\n${hebrew}`), 'left');
+      await openTool('git-branch-name');
+      assert.equal(await drawn('title', `${hebrew} 12`), 'right');
+      assert.equal(await drawn('title', 'Fix 12'), 'left');
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a tool that answers while typing shows its result for the text of an earlier visit',
+    async run({ open }) {
+      const { page, openTool } = await open({ plainHttp: true });
+      await openTool('word-counter');
+      await field(page, 'input').fill('alpha beta');
+      await shows(page, 0, /Words\s+2/);
+      await until(() => stored(page, 'draft:word-counter'), (draft) => draft?.input === 'alpha beta', 'the draft is not stored');
+      await page.reload();
+      await shows(page, 0, /Words\s+2/);
+      assert.equal(await field(page, 'input').inputValue(), 'alpha beta');
+      // Nobody pressed Run, so nothing is kept.
+      assert.equal((await stored(page, 'gallery'))?.length || 0, 0);
+      await page.locator('[data-action="reset-tool"]').click();
+      await until(() => field(page, 'input').inputValue(), (value) => value === '', 'the text stays after a reset');
+      assert.match(await resultOf(page, 0), /Results appear here/);
+      // A tool that waits for Run still does.
+      await page.evaluate(() => localStorage.setItem('localkit:draft:json-formatter', '{"input":"{\\"a\\":1}"}'));
+      await page.goto(new URL('/#/tool/json-formatter', page.url()).href);
+      await until(() => field(page, 'input').inputValue(), (value) => value === '{"a":1}', 'the draft is not shown');
+      assert.match(await resultOf(page, 0), /Results appear here/);
+    },
+  },
+  {
+    tool: 'wireguard-generator',
+    name: 'related tools are those of the same kind first',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      const related = async (tool) => { await openTool(tool); return page.locator('.related h3').allInnerTexts(); };
+      const network = await related('wireguard-generator');
+      assert.equal(network.length, 6);
+      assert.ok(network.includes('Wake-on-LAN Builder') && !network.some((name) => /Docker|Compose|Env/.test(name)), network.join());
+      const ssh = await related('ssh-host-generator');
+      assert.deepEqual(ssh.slice(0, 3).toSorted(), ['Authorized Keys Linter', 'Known Hosts Hasher', 'SSH Config Resolver']);
+      // A small group is filled up with other tools of the category.
+      assert.equal(ssh.length, 6);
+    },
+  },
+  {
+    tool: 'ipv4-range-expander',
+    name: 'a field of one line takes the first line of a longer result, and the page says so',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('ipv4-range-expander');
+      await page.locator('[data-send-output]').selectOption('ip-converter');
+      await pane(page, 1).waitFor();
+      await run(page);
+      await until(() => field(page, 'input', 1).inputValue(), (value) => value === '192.168.1.0', 'the lines are joined');
+      await says(page, /^IP Address Converter takes one line and uses the first of the 4 lines\.$/);
+      await run(page, 1);
+      await shows(page, 1, /3232235776/);
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'the shared screen is read from a video that stands in the page, and nothing of it stays there',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('word-counter');
+      await page.evaluate(() => {
+        window.drawn = [];
+        // Safari draws an empty picture of a video that is not in the page or is hidden.
+        const draw = CanvasRenderingContext2D.prototype.drawImage;
+        CanvasRenderingContext2D.prototype.drawImage = function (source, ...rest) {
+          const isVideo = source instanceof HTMLVideoElement, box = isVideo && source.getBoundingClientRect();
+          if (isVideo) window.drawn.push(source.isConnected && getComputedStyle(source).visibility === 'visible' && box.width > 0 && box.left >= 0 && box.top >= 0 && getComputedStyle(source).pointerEvents === 'none');
+          return isVideo && !window.drawn.at(-1) ? undefined : draw.call(this, source, ...rest);
+        };
+        const mediaDevices = {
+          getDisplayMedia: async () => {
+            const screen = Object.assign(document.createElement('canvas'), { width: 640, height: 200 }), context = screen.getContext('2d');
+            const paint = () => { context.fillStyle = 'white'; context.fillRect(0, 0, 640, 200); context.fillStyle = 'black'; context.font = '64px sans-serif'; context.fillText('Shared screen', 60, 120); };
+            paint();
+            window.painter = setInterval(paint, 100);
+            return window.shared = screen.captureStream(10);
+          },
+        };
+        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: mediaDevices });
+      });
+      await page.click('[data-action="screen-ocr"]');
+      await shows(page, 0, /Shared screen/);
+      assert.deepEqual(await page.evaluate(() => [window.drawn, document.querySelectorAll('video').length, window.shared.getTracks().map((track) => track.readyState)]), [[true], 0, ['ended']]);
+    },
+  },
+  {
+    tool: 'browse',
+    name: 'an element that the Tab key reached is not left under the top bar, also where the browser does not scroll',
+    async run({ open }) {
+      const { page, origin } = await open({ context: { viewport: { width: 1280, height: 800 } } });
+      await page.goto(origin + '/#/browse');
+      const link = page.locator('.tool-card a').nth(40);
+      await link.waitFor();
+      // Puts the link half under the bar, as Firefox leaves it, and gives it the focus in the same way.
+      const covered = () => link.evaluate((node) => Math.round(document.querySelector('.topbar').getBoundingClientRect().bottom - node.getBoundingClientRect().top));
+      const reach = (act) => link.evaluate((node, act) => {
+        document.activeElement.blur();
+        const bar = document.querySelector('.topbar').getBoundingClientRect(), box = node.getBoundingClientRect();
+        window.scrollBy({ top: box.top + box.height / 2 - bar.bottom, behavior: 'instant' });
+        document.body.dispatchEvent(act === 'Tab' ? new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }) : new PointerEvent('pointerdown', { bubbles: true }));
+        node.focus({ preventScroll: true });
+      }, act);
+      await reach('Tab');
+      await until(covered, (pixels) => pixels <= 0, 'the link stays under the top bar');
+      await reach('click');
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.ok(await covered() > 0, 'the page moves after a click');
+      // Buttons of the bar itself move nothing.
+      const before = await page.evaluate(() => scrollY);
+      await page.evaluate(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); document.querySelector('.topbar button').focus({ preventScroll: true }); return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); });
+      assert.equal(await page.evaluate(() => scrollY), before);
+    },
+  },
 ];

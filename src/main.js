@@ -21,7 +21,7 @@ import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPr
 import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
 import { discardAutosaves, finishAutosaves } from './autosave.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
-import { filesFor, shareFiles } from './shared/file-routing.js';
+import { filesFor, fitText, shareFiles } from './shared/file-routing.js';
 import { watchFolder } from './shared/folder-watch.js';
 import { customToolName, readCustomTool } from './shared/custom-tools.js';
 import { readText } from './shared/decode.js';
@@ -542,6 +542,9 @@ function privacy() {
     <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored in this browser. So are the inputs of tools you used, the work you have open in a Studio and the results of runs you started, which you find in Your Files. Copies of the files you open are only kept if you turn that on. What you enter in fields for passwords, keys, recovery phrases, request headers and cURL commands is not stored, and neither are the results of tools that make them. In Settings you can switch off tool results, tool inputs, recent files and file copies, clear the history, and erase everything.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
   </div>`;
 }
+// Each line begins on the side where its first letter belongs, so Hebrew and Arabic run from the right. dir="auto" does
+// the same, but Chromium then takes half a minute to show 60,000 lines.
+const OWN_DIRECTION = 'style="unicode-bidi: plaintext"';
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder } = field;
   const name = esc(controlName(id)), secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
@@ -549,7 +552,7 @@ function fieldMarkup(field) {
   if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${name}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
   if (type === 'checkbox') return `<label class="check-field"><input name="${name}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
   const attrs = numberLimits(field);
-  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${name}" placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${name}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${name}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
+  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${name}" ${OWN_DIRECTION} placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${name}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${name}" type="${type}" ${['text', 'search'].includes(type) ? OWN_DIRECTION : ''} value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 function dropBanner(item) {
   if (!dropState?.files?.length) return '';
@@ -728,6 +731,12 @@ function fillDropPreview() {
 }
 const receiverOptions = nextId => catalog.filter(item => canReceive(item) || item.id === nextId).map(item => `<option value="${esc(item.id)}" ${nextId === item.id ? 'selected' : ''}>${esc(item.name)}</option>`).join('');
 const presetOptions = item => `<option value="">Choose a preset…</option>${Object.keys(state.presets[item.id] || {}).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
+// Tools of the same subcategory first, the others of the category after them, each time those next to the tool in the catalog.
+function relatedTools(item) {
+  const group = catalog.filter(tool => tool.group === item.group), at = group.indexOf(item), kind = subcategoryOf(item);
+  const away = new Map(group.map((tool, index) => [tool, Math.abs(index - at) + (subcategoryOf(tool) === kind ? 0 : group.length)]));
+  return group.filter(tool => tool !== item).sort((a, b) => away.get(a) - away.get(b)).slice(0, 6);
+}
 function toolPage(item, paneIndex = 0, nextId = '') {
   const saved = state.favorites.includes(item.id);
   const pinnedTool = (state.prefs.pinnedTools || []).includes(item.id);
@@ -745,7 +754,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
   <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-pressed="${pinnedIn({ item, index: paneIndex })}" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
-  ${cards(catalog.filter(tool => tool.group === item.group && tool.id !== item.id).slice(0, 6), true)}</section>`;
+  ${cards(relatedTools(item), true)}</section>`;
 }
 function paneMarkup(item, index, nextId) {
   const page = toolPage(item, index, nextId);
@@ -1482,7 +1491,10 @@ function wireForm(pane, pending) {
     return `<div>${icon('folder', 15)} <span>${esc(names)}</span><small>${foldersOnly ? `${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ` : ''}${count} ${count === 1 ? 'file' : 'files'}</small><button type="button" class="icon-button" data-remove-file="all" aria-label="Remove ${esc(names)}" title="Remove">${icon('close', 15)}</button></div>`;
   }
   function drawFiles(id) {
-    form.querySelector(`[data-selected="${CSS.escape(id)}"]`).innerHTML = folderLine(selected.get(id), item.fields.find(field => field.id === id).foldersOnly) + selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
+    const field = item.fields.find(field => field.id === id), files = selected.get(id), several = field.multiple && !field.directory;
+    const mover = (file, i, to, way) => `<button type="button" class="icon-button" data-move-file="${i}" data-to="${to}" aria-label="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" title="Move ${way}" ${files[to] ? '' : 'disabled'}>${icon(way === 'up' ? 'uparr' : 'downarr', 15)}</button>`;
+    form.querySelector(`[data-selected="${CSS.escape(id)}"]`).innerHTML = folderLine(files, field.foldersOnly) + files.map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small>${several && files.length > 1 ? mover(file, i, i - 1, 'up') + mover(file, i, i + 1, 'down') : ''}<button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('')
+      + (several && files.length ? `<div><button type="button" class="button secondary-button" data-add-files>${icon('plus', 15)} Add more files</button></div>` : '');
   }
   const fileChanged = openField && followTextFile(controlOf(form, 'input'), () => selected.get(openField.id)?.[0], file => {
     selected.set(openField.id, file ? [file] : []);
@@ -1578,7 +1590,7 @@ function wireForm(pane, pending) {
       const bytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
       rememberRun(pane, output, { durationMs, bytes, typed: !keep, values, preview });
       if (keep && !preview) recordGallery(pane, output);
-      if (document.hidden && isOn('notify')) notifyFinished(item);
+      if (document.hidden && keep && isOn('notify')) notifyFinished(item);
       updatePresentation?.(output);
       if (pressed && !preview && pane.pipeline) {
         const given = await handedOver(output);
@@ -1803,8 +1815,36 @@ function wireForm(pane, pending) {
       const folder = await window.showDirectoryPicker({ mode: 'read' }).catch(error => { if (error.name !== 'AbortError') toast('The browser could not open a folder. Drop it here instead.'); });
       if (folder) acceptFolder(openedFolder(folder, fileField));
     });
-    form.querySelector(`[data-selected="${CSS.escape(fileField.id)}"]`).addEventListener('click', event => {
-      const index = event.target.closest('[data-remove-file]')?.dataset.removeFile;
+    const list = form.querySelector(`[data-selected="${CSS.escape(fileField.id)}"]`);
+    const listed = files => Object.assign(files, selected.get(fileField.id).folders && { folders: selected.get(fileField.id).folders });
+    function moveFile(from, to) {
+      const files = listed([...selected.get(fileField.id)]), back = to < from;
+      files.splice(to, 0, ...files.splice(from, 1));
+      setFiles(fileField.id, files);
+      // The focus stays on the file. At the end of the list only the way back is left.
+      const [up, down] = list.querySelectorAll(`[data-move-file="${to}"]`), same = back ? up : down;
+      (same.disabled ? back ? down : up : same).focus();
+      if (item.live) run();
+    }
+    // Choosing files in the field itself replaces the list.
+    function addFiles(after) {
+      list.querySelector('input')?.remove();
+      const picker = Object.assign(document.createElement('input'), { type: 'file', multiple: true, hidden: true, accept: control.accept });
+      onFiles(picker, files => {
+        if (pane.closed) return;
+        setFiles(fileField.id, listed([...selected.get(fileField.id), ...files]));
+        list.querySelector('[data-add-files]').focus();
+        remember(files, item);
+        if (item.live) run({ pressed: true });
+      });
+      after.after(picker);
+      picker.click();
+    }
+    list.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (button?.dataset.moveFile) { moveFile(Number(button.dataset.moveFile), Number(button.dataset.to)); return; }
+      if (button && 'addFiles' in button.dataset) { addFiles(button); return; }
+      const index = button?.dataset.removeFile;
       if (index === undefined) return;
       const { folders } = selected.get(fileField.id), left = index === 'all' ? [] : selected.get(fileField.id).filter((_, i) => i !== Number(index));
       if (folders && index !== 'all') {
@@ -1830,6 +1870,7 @@ function wireForm(pane, pending) {
   }
   if (state.prefs.drafts !== false && pane.hasDraft) applyValues(item, form, load('draft:' + item.id, null));
   applyValues(item, form, pending?.values);
+  const holdsText = item.fields.some(field => ['textarea', 'text'].includes(field.type) && ![field.value ?? '', ''].includes(controlOf(form, field.id).value));
   const textField = mainTextField(item.fields);
   const fileFields = item.fields.filter(field => field.type === 'files');
   // Text from another tool takes the place of a chosen file that this tool would read instead of the text.
@@ -1852,9 +1893,18 @@ function wireForm(pane, pending) {
     pane.secretText = pane.secretInput;
     pane.secretField = field;
   };
-  const receive = ({ field, value }) => { if (field.type === 'files') setFiles(field.id, value); else fillText(field, value); };
-  const placed = pending?.text != null && place(item.fields, { text: pending.text });
-  if (placed) receive(placed);
+  // Fills in text that another tool made. Returns what the user has to know, if a field of one line cannot hold all of it.
+  const receiveText = (field, value) => {
+    const { text, lines } = fitText(field, value);
+    fillText(field, text);
+    return lines > 1 ? `${item.name} takes one line and uses the first of the ${lines} lines.` : '';
+  };
+  const placed = pending?.text == null ? null : place(item.fields, { text: pending.text });
+  if (placed?.field.type === 'files') setFiles(placed.field.id, placed.value);
+  else if (placed) {
+    const cut = receiveText(placed.field, placed.value);
+    if (cut) toast(cut);
+  }
   if (pane.pipeline) {
     const { steps, index } = pane.pipeline, step = steps[index], receiver = stepTextField(step, item.fields);
     // What an earlier visit left in the options of this tool does not belong to the recipe.
@@ -1887,7 +1937,8 @@ function wireForm(pane, pending) {
     }
     await run({ pressed: true });
   }
-  let opening = item.auto || (pending?.text != null || pending?.values) && item.live ? {} : null;
+  // A tool that shows its result while the user types shows it for a text from an earlier visit as well.
+  let opening = item.auto || (pending?.text != null || pending?.values || holdsText && !pending?.files?.length) && item.live ? {} : null;
   if (pending?.files?.length) {
     // Text goes into the text box when no file field takes it.
     const readable = textField && typesOf(pending.files[0]).includes('txt');
@@ -1916,7 +1967,8 @@ function wireForm(pane, pending) {
       } else refuse('Choose a file supported by this tool.');
     }
   }
-  let said = ''; // The last message about files that this tool left out.
+  let said = ''; // The last message about files or lines that this tool left out.
+  const sayOnce = (message, always) => { if (message && (always || message !== said)) toast(message); said = message; };
   function cancel() {
     ended('stopped');
     clearTimeout(debounce);
@@ -1969,13 +2021,11 @@ function wireForm(pane, pending) {
       const placed = place(item.fields, { text, files }, { ...options, values });
       if (placed?.field.type === 'files') {
         setFiles(placed.field.id, placed.value);
-        const uses = placed.left ? `${item.name} uses ${amount(placed.value)} of the ${files.length} files from ${from}.` : '';
-        if (uses && (keep || uses !== said)) toast(uses);
-        said = uses;
+        sayOnce(placed.left ? `${item.name} uses ${amount(placed.value)} of the ${files.length} files from ${from}.` : '', keep);
         if (keep && !pane.secretInput && files.length) remember(placed.value, item);
       } else if (placed) {
         replaceFile(from, keep);
-        fillText(placed.field, text);
+        sayOnce(receiveText(placed.field, text), keep);
       } else {
         cancel();
         // Another choice in this tool would do, but the user's stays.
@@ -2327,12 +2377,20 @@ app.addEventListener('click', async event => {
       try {
         toast('Choose a screen or window to OCR…');
         const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        const video = document.createElement('video');
-        video.srcObject = stream;
-        await video.play().catch(() => {});
-        await new Promise(resolve => { video.onloadedmetadata = resolve; setTimeout(resolve, 1500); });
-        const picture = videoPicture(video);
-        stream.getTracks().forEach(track => track.stop());
+        const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, srcObject: stream });
+        // Safari draws an empty picture of a video that is not in the page, or that could not be seen there.
+        video.setAttribute('aria-hidden', 'true');
+        video.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none';
+        let picture;
+        try {
+          document.body.append(video);
+          await video.play().catch(() => {});
+          await new Promise(resolve => { video.onloadedmetadata = resolve; setTimeout(resolve, 1500); });
+          picture = videoPicture(video);
+        } finally {
+          stream.getTracks().forEach(track => track.stop());
+          video.remove();
+        }
         const blob = await picture.catch(() => { throw new Error('The browser could not save a picture of the screen. Choose a smaller window.'); });
         const { default: Tesseract } = await import('tesseract.js');
         await needFiles('OCR', ['/ocr/worker.min.js']);
@@ -2831,6 +2889,24 @@ app.addEventListener('change', async ({ target }) => {
   if (forget) await deleteFiles({ profile: currentProfile(), kind: 'recent' }).catch(() => {});
   showPreferences();
   if (key === 'drafts' && !value) await askAboutDrafts();
+});
+// Firefox leaves an element that got the focus where it is as long as a part of it is in view, also when the top bar or a
+// notice lies over that part. After a click nothing moves, because a tall text field would jump.
+let byTab = false;
+addEventListener('keydown', event => { byTab = event.key === 'Tab'; }, true);
+addEventListener('pointerdown', () => { byTab = false; }, true);
+document.addEventListener('focusin', ({ target }) => {
+  if (!byTab) return;
+  byTab = false;
+  requestAnimationFrame(() => {
+    if (target !== document.activeElement) return;
+    const box = target.getBoundingClientRect(), isCovered = [...document.querySelectorAll('.topbar, .staying-notice')].some(cover => {
+      const over = cover.getBoundingClientRect(), left = Math.max(box.left, over.left), top = Math.max(box.top, over.top), right = Math.min(box.right, over.right), bottom = Math.min(box.bottom, over.bottom);
+      // What is in the bar itself, or in a layer above it, is not covered.
+      return right > left && bottom > top && !cover.contains(target) && cover.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+    });
+    if (isCovered) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
 });
 app.addEventListener('focusin', ({ target }) => { if (['search-input', 'catalog-filter'].includes(target.id)) void loadSearchWords(); });
 app.addEventListener('input', ({ target }) => {
