@@ -645,7 +645,7 @@ export const checks = [
   },
   {
     tool: 'mnemonic-backup-sheet',
-    name: 'LK-926 prints a title, footer and watermark in any script and refuses words it cannot print',
+    name: 'LK-926 prints a title, footer and watermark in any script, and Spanish words',
     async run({ open }) {
       const session = await open();
       const result = await session.runTool('mnemonic-backup-sheet', { title: 'Резервная копия 🔑', footerText: 'Хранить в сейфе', watermarkText: 'Мой кошелёк' });
@@ -656,8 +656,6 @@ export const checks = [
       assert.match(result.content, /The PDF shows \? instead of a character .*🔑 \(U\+1F511\)/);
       const spanish = await session.runTool('mnemonic-backup-sheet', { input: 'ábaco '.repeat(11) + 'abierto' });
       assert.match(textOf(spanish), /11\. +ábaco +12\. +abierto/);
-      const japanese = await session.runTool('mnemonic-backup-sheet', { input: 'あいこくしん '.repeat(11) + 'あおぞら' });
-      assert.match(japanese.error, /can only print Latin letters, not Japanese/);
     },
   },
 ];

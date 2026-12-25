@@ -26,22 +26,34 @@ function endOfCutKey(text, from, limit) {
   return end;
 }
 function findKeys(text) {
-  const found = [], begins = [...text.matchAll(keyBegin)];
-  let last = 0;
+  const found = [], begins = [...text.matchAll(keyBegin)], ends = begins.length ? [...text.matchAll(keyEnd)] : [];
+  let next = 0;
   for (const [i, { 0: head, index }] of begins.entries()) {
-    if (index < last) continue;
     const from = index + head.length, limit = begins[i + 1]?.index ?? text.length;
-    keyEnd.lastIndex = from;
-    const end = keyEnd.exec(text);
-    last = end && end.index < limit ? end.index + end[0].length : endOfCutKey(text, from, limit);
-    found.push({ start: index, end: last });
-    if (!end) for (const other of begins.slice(i + 1)) found.push({ start: other.index, end: endOfCutKey(text, other.index + other[0].length, text.length) });
-    if (!end) break;
+    while (ends[next]?.index < from) next++;
+    const end = ends[next];
+    found.push({ start: index, end: end?.index < limit ? end.index + end[0].length : endOfCutKey(text, from, limit) });
   }
   // The key file of PuTTY, and a PEM file in Base64 as in a kubeconfig.
   for (const { 0: { length }, index } of text.matchAll(/^Private-Lines: \d+\r?\n(?:[A-Za-z\d+/=]+\r?\n?)+/gm)) found.push({ start: index, end: index + length });
-  for (const { 0: value, index } of text.matchAll(/LS0tLS1CRUdJTi[A-Za-z\d+/=]{40,}/g)) if (atob(value.slice(0, 64)).includes('PRIVATE KEY')) found.push({ start: index, end: index + value.length });
+  // Programs also break such text into lines, and some write it in parts that each end with =.
+  for (const { 0: value, index } of text.matchAll(/LS0tLS1CRUdJTi[A-Za-z\d+/=]{40,}(?:\r?\n[ \t]*[A-Za-z\d+/=]{40,})*/g)) {
+    const key = fromParts(value);
+    if (key.includes('PRIVATE KEY')) found.push({ start: index, end: endOfWrappedKey(text, index, value, /-----END [A-Z\d ]*-----/.test(key)) });
+  }
   return found;
+}
+// The end may be missing. Only one character too many cannot be decoded.
+const fromParts = value => value.replace(/\s+/g, '').split(/=+/).map(part => atob(part.length % 4 === 1 ? part.slice(0, -1) : part)).join('');
+// The last line of such a key may be short. It ends with =, or it stands under the others while the key still lacks its end.
+function endOfWrappedKey(text, start, value, isWhole) {
+  const end = start + value.length, short = /\r?\n([ \t]*)([A-Za-z\d+/]+)(?:(={1,2})|(?=["',]{0,3}[ \t]*\r?(?:\n|$)))/y;
+  short.lastIndex = end;
+  const [, indent, letters, closed] = short.exec(text) || [];
+  if (!letters) return end;
+  const line = value.lastIndexOf('\n'), before = text.slice(text.lastIndexOf('\n', start) + 1, start);
+  const isUnder = line >= 0 ? indent === value.slice(line + 1).match(/^[ \t]*/)[0] : /\S/.test(before) ? indent !== '' : indent === before;
+  return closed || isUnder && (!isWhole || !fromParts(letters).trim()) ? short.lastIndex : end;
 }
 
 // ---- Tokens that can be told by how they begin ----
@@ -117,7 +129,7 @@ const others = [
   ['Password assignment', /\bmysql(?:dump|admin|import)?\b[^\n|;&]{0,200}?[ "',]-p(?<secret>[^\s'",]{3,}|'[^'\n]+'|"[^"\n]+")/gd, 'Medium'],
   ['Password assignment', /\bsshpass\s{1,5}-p\s{0,5}(?<secret>'[^'\n]+'|"[^"\n]+"|[^\s'"]+)/gd, 'Medium'],
   ['Password assignment', /\b(?:docker|podman)\s{1,5}login\b[^\n|;&]{0,200}? -p\s{0,5}(?<secret>[^\s'"]{3,}|'[^'\n]+'|"[^"\n]+")/gd, 'Medium'],
-  ['Password assignment', /\bcurl\b[^\n|;&]{0,300}? (?:-[uU]|--user|--proxy-user)\s{0,5}["']?[^\s:"']{1,200}:(?<secret>[^\s"']{3,})/gd, 'Medium'],
+  ['Password assignment', /(?:-[uU]|--user|--proxy-user)(?<=(?<command>\bcurl)\b[^\n|;&]{0,300} (?:-[uU]|--user|--proxy-user))\s{0,5}["']?[^\s:"']{1,200}:(?<secret>[^\s"']{3,})/gd, 'Medium'],
   // Configuration files of Redis and LDAP: the value stands behind a space. "requirepass is not compatible with" is a sentence.
   ['Password assignment', /^[ \t]*(?:#[ \t]*)?(?:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+|bindpw|rootpw)[ \t]+(?<secret>"[^"\n]+"|'[^'\n]+'|[^\s"']+)(?=[ \t]*\r?$)/gimd, 'Medium'],
   ['Password assignment', new RegExp(`(?:--|\\bconfig["']?,?[ \\t]+["']?set["']?,?[ \\t]+["']?)(?:requirepass|masterauth)["']?(?:,[ \\t]*|[ \\t]+)${inSentence}(?<secret>"[^"\\n]+"|'[^'\\n]+'|[^\\s"',]+)`, 'gimdu'), 'Medium'],
@@ -197,16 +209,46 @@ const isKeyLike = value => /^[\w+/=-]{12,}$/.test(value) && (/^(?=.*\d)(?=.*[a-f
 
 // Text in quotation marks. It may begin on the next line, and program formatters break a long one into parts, with a plus sign
 // between them or one below the other.
-const opening = /(?:[^\S\n]*(?:(?:#|\/\/)[^\n]*)?\n)?\s*(?:\(\s*)?(?:[a-zA-Z]{1,2}|@|\$)?(\\?)(["'`“”„‘’‚«])/y;
-const further = /(?:\s*(?:\+(?:\s*[\w$.]+\s*\+)?|&|\.\.?|\\(?=\r?\n))\s*|[^\S\n]*(?:(?:#|\/\/)[^\n]*)?\r?\n[^\S\n]*)(?:[a-zA-Z]{1,2}|@|\$)?(\\?)(["'`])/y;
+const opening = /\s*(?:\(\s*)?(?:[a-zA-Z]{1,2}|@|\$)?(\\?)(["'`“”„‘’‚«])/y;
+const further = /(?:\s*(?:\+(?:\s*[\w$.]+\s*\+)?|&|\.\.?|\\(?=\r?\n))\s*|[^\S\n]*\r?\n[^\S\n]*)(?:[a-zA-Z]{1,2}|@|\$)?(\\?)(["'`])/y;
+// Finds the ends of lines and comments and the quotation marks, each one once, however many names stand on the line.
+class Lines {
+  constructor(text) { Object.assign(this, { text, from: 0, end: -1, note: -1, noteEnd: -1, markFrom: 0, mark: -1 }); }
+  // Where the line ends that `at` is on
+  endOf(at) {
+    if (at < this.from || at > this.end) {
+      const end = this.text.indexOf('\n', at);
+      Object.assign(this, { from: at, end: end < 0 ? this.text.length : end });
+    }
+    return this.end;
+  }
+  // Where the next quotation mark stands, or the end of the text
+  markAfter(at) {
+    if (at < this.markFrom || at > this.mark) {
+      anyMark.lastIndex = at;
+      Object.assign(this, { markFrom: at, mark: anyMark.exec(this.text)?.index ?? this.text.length });
+    }
+    return this.mark;
+  }
+  // Leads from a comment behind a sign or a value to the end of its line. What stands on the next line belongs to the name in front of the
+  // comment, not to one inside of it.
+  skipComment(at) {
+    comment.lastIndex = at;
+    if (!comment.test(this.text) || at > this.note && at < this.noteEnd) return at;
+    if (at !== this.note) Object.assign(this, { note: at, noteEnd: this.endOf(at) });
+    return this.noteEnd;
+  }
+}
+const comment = /[^\S\n]*(?:#|\/\/)/y, anyMark = /["'`]/g;
 const closing = { '“': '”', '”': '”', '„': '“', '‘': '’', '’': '’', '‚': '‘', '«': '»' };
 const LONGEST = 10000;
 // Where the text ends that begins at from. One that goes on over several lines has to end like a value.
-function endOfQuote(text, from, mark) {
+function endOfQuote(text, from, mark, lines) {
   let last = -1;
+  const near = /[”“’‘»]/.test(mark) ? text.slice(from, from + 301) : null;
   for (let at = from; ;) {
-    const end = text.indexOf(mark, at);
-    if (end < 0 || /[”“’‘»]/.test(mark) && end - from > 300) break;
+    const end = near ? near.indexOf(mark, at - from) + from : text.indexOf(mark, at);
+    if (end < from) break;
     let slashes = 0;
     while (mark[0] !== '\\' && end - slashes > from && text[end - 1 - slashes] === '\\') slashes++;
     // \" and, in YAML, SQL and tables, "" stand for a quotation mark inside the text.
@@ -223,7 +265,7 @@ function endOfQuote(text, from, mark) {
     if (end - from <= LONGEST && /^\s*(?:$|[,;)}\]#]|\/\/)/.test(text.slice(end + mark.length, end + mark.length + 40).split('\n', 1)[0])) return end;
     break;
   }
-  const line = text.indexOf('\n', from), stop = line < 0 ? text.length : line;
+  const stop = lines.endOf(from);
   return last >= 0 && last < stop ? last : text[stop - 1] === '\r' ? stop - 1 : stop;
 }
 // The code between two texts in a program: 'password: ' + value + '.', fmt("password: ", value, "x"). It begins and ends with a sign, and
@@ -231,8 +273,8 @@ function endOfQuote(text, from, mark) {
 const isCodeBetween = value => /^\s*[)\]}+,;:?&|.]/.test(value) && /[+,;:?&|.=([{\s]$/.test(value) && /^[\w$\-+,;:?&|=.(){}[\]\s]*$/.test(value) && (/[\w$]/.test(value) ? !/[)\]{}][\w$]|[\w$][{}]/.test(value) : /^[\s)]*\s\S{1,2}\s+$/.test(value))
   || /^\s*[)\]};,]+\s+(?:\/\/|#)\s/.test(value);
 // Gives null when the quotation mark begins no value, and undefined when there is none.
-function quotedAt(text, at) {
-  opening.lastIndex = at;
+function quotedAt(text, at, lines) {
+  opening.lastIndex = lines.skipComment(at);
   const first = opening.exec(text);
   if (!first) return undefined;
   const crossed = first[0].includes('\n'), quote = first[2];
@@ -244,20 +286,20 @@ function quotedAt(text, at) {
     start += size - 1;
     mark = quote.repeat(size);
   }
-  let end = endOfQuote(text, start, mark), value = text.slice(start, end), next = end + mark.length;
+  let end = endOfQuote(text, start, mark, lines), value = text.slice(start, end), next = end + mark.length;
   // A name in quotation marks on the next line is no value.
   if (crossed && /^\s*[:=]/.test(text.slice(next, next + 20))) return null;
   if (!crossed) {
     // 'password: ' + value: this quotation mark ends a text.
     const line = text.slice(Math.max(0, at - 300), start - mark.length), before = line.slice(line.lastIndexOf('\n') + 1);
-    const [rest] = text.slice(start, start + LONGEST).split('\n', 1), next = rest.search(/["'`]/);
-    if (before.split(quote).length % 2 === 0 && (next < 0 ? /^\s*(?:$|[,;)+:?\]}|&]|\.\w)/.test(rest) : isCodeBetween(rest.slice(0, next)))) return null;
+    const stop = Math.min(lines.endOf(start), start + LONGEST), next = lines.markAfter(start);
+    if (before.split(quote).length % 2 === 0 && (next >= stop ? /^\s*(?:$|[,;)+:?\]}|&]|\.\w)/.test(text.slice(start, stop)) : isCodeBetween(text.slice(start, next)))) return null;
   }
   for (;;) {
-    further.lastIndex = next;
+    further.lastIndex = lines.skipComment(next);
     const part = further.exec(text);
     if (!part) break;
-    const from = further.lastIndex, to = endOfQuote(text, from, part[1] + part[2]);
+    const from = further.lastIndex, to = endOfQuote(text, from, part[1] + part[2], lines);
     next = to + part[1].length + 1;
     if (/^\s*[:=]/.test(text.slice(next, next + 20)) || text.slice(from, to).includes('\n')) break;
     value += text.slice(from, to);
@@ -268,7 +310,7 @@ function quotedAt(text, at) {
 // Whether a value in quotation marks is no secret.
 function isOpen({ value, quote }, name, before) {
   if (!value.trim() || value.length < 4 && !/[\p{L}\d]/u.test(value)) return true;
-  if (isMask(value) || isVariable(value) || isPlaceholder(value) || plainWord(value) === plainWord(name.split('.').at(-1))) return true;
+  if (isMask(value) || isVariable(value) || isPlaceholder(value) || value.length < 1000 && plainWord(value) === plainWord(name.split('.').at(-1))) return true;
   // `Bearer ${token}`
   if (quote === '`' && value.includes('${') && !looksMadeUp(value.replace(/\$\{[^{}]*\}/g, '').trim())) return true;
   // "@tokenizer/token": "^0.3.0", and the option of fetch()
@@ -276,7 +318,7 @@ function isOpen({ value, quote }, name, before) {
 }
 
 // The part of the text behind the sign that is the value, as [start, end], or null when it is no secret.
-function valueAt(text, at, name, { sign, before, kind, line: optionLine = '', gap = 0, crossed = false }) {
+function valueAt(text, at, name, { sign, before, kind, line: optionLine = '', gap = 0, crossed = false, lines }) {
   let rest = text.slice(at, at + 4000).split('\n', 1)[0];
   const lineEnd = at + rest.length;
   rest = rest.replace(/\r$/, '');
@@ -284,7 +326,7 @@ function valueAt(text, at, name, { sign, before, kind, line: optionLine = '', ga
   const typed = rest.match(/^(?:&(?:'static )?str|[A-Za-z]+(?:<[\w, ]+>|\[[\w, ]+\])?(?: ?\| ?[A-Za-z]+)*)\s*=(?=\s*(?:["'`]|[a-z]?["']|$))/)?.[0].length || 0;
   at += typed;
   rest = rest.slice(typed);
-  const isAny = isSecretName(name, before) === 'key', quoted = quotedAt(text, at), compared = /==|!=/.test(sign);
+  const isAny = isSecretName(name, before) === 'key', quoted = quotedAt(text, at, lines), compared = /==|!=/.test(sign);
   if (quoted) {
     if (isOpen(quoted, name, before) || isAny && !isKeyLike(quoted.value)) return null;
     // if (typeof password === 'string'), if (token === 'end')
@@ -346,9 +388,9 @@ function valueAt(text, at, name, { sign, before, kind, line: optionLine = '', ga
 }
 
 function findAssignments(text) {
-  const found = [];
+  const found = [], lines = new Lines(text);
   const add = (name, at, options) => {
-    const range = valueAt(text, at, name, options);
+    const range = valueAt(text, at, name, { ...options, lines });
     if (!range) return;
     found.push({ start: range[0], end: range[1], preview: name + (options.kind === 'option' ? ' …' : ' = …') });
     last = range[1];
@@ -393,15 +435,15 @@ export function findSecrets(text) {
     if (/^(["']).*\1$/.test(value)) { value = value.slice(1, -1); start++; end--; }
     if (isMask(value) || isVariable(value) || accept && !accept(value) || /^\$[A-Za-z_]\w*$/.test(value)) continue;
     if (accept) end -= value.length - value.replace(/[.,;:)]+$/, '').length;
-    all.push({ start, end, type, severity, preview: text.slice(match.index, start).trim().replace(/\s+/g, ' ').slice(0, 40) + ' …' });
+    all.push({ start, end, type, severity, lead: [match.indices.groups.command?.[0] ?? match.index, start] });
   }
   for (const range of findAssignments(text)) all.push({ ...range, type: 'Password assignment', severity: 'Medium' });
 
   // The same value may stand elsewhere without a name in front of it.
   const known = new Map();
-  for (const { start, end, type, severity, preview } of all) {
+  for (const { start, end, type, severity, preview, lead } of all) {
     const value = text.slice(start, end);
-    if (type !== 'Connection string password' && value.length >= 8 && value.length <= 500 && looksMadeUp(value) && !/^[A-Za-z_.]+$/.test(value) && !isType(value)) known.set(value, { type, severity, preview });
+    if (type !== 'Connection string password' && value.length >= 8 && value.length <= 500 && looksMadeUp(value) && !/^[A-Za-z_.]+$/.test(value) && !isType(value)) known.set(value, { type, severity, preview, lead });
   }
   if (known.size) {
     for (const pattern of [/[^\s"'`,;<>()[\]{}=:@&\\]{8,500}/g, /[^\s"'`]{8,500}/g]) for (const { 0: value, index } of text.matchAll(pattern)) {
@@ -418,7 +460,15 @@ export function findSecrets(text) {
     const better = order.indexOf(item.type) < order.indexOf(last.type) ? item : last;
     found[found.length - 1] = { ...better, start: last.start, end: Math.max(last.end, item.end) };
   }
-  return found;
+  // For a password in a command, the preview is the command in front of it, without the other values that were found there.
+  return found.map(({ lead, ...item }) => (lead ? { ...item, preview: hideFound(text, found, lead).trim().replace(/\s+/g, ' ').slice(0, 40) + ' …' } : item));
+}
+function hideFound(text, found, [from, to]) {
+  let low = 0, high = found.length;
+  while (low < high) { const middle = low + high >> 1; if (found[middle].end <= from) low = middle + 1; else high = middle; }
+  let shown = '', at = from;
+  for (; found[low]?.start < to; low++) { shown += text.slice(at, Math.max(at, found[low].start)) + '…'; at = found[low].end; }
+  return shown + text.slice(at, Math.max(at, to));
 }
 
 // Databases store one text directly behind another: "githubghp_…". What stands in front of a token is looked at only where one begins, so

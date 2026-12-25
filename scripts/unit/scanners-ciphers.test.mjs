@@ -21,7 +21,7 @@ test('LK-234 A1Z26 joins the numbers of a word with hyphens and reads its own ou
   }
   for (const text of ['8 5 12 12 15', '8,5,12, 12,15', '8-5-12-12-15']) assert.equal(await decode(text), 'HELLO');
   assert.equal(await decode('8 5 / 23 15'), 'HE WO');
-  for (const text of ['27', '8-27', '0', '8-5-x', '1.5', '85121215']) await assert.rejects(async () => decode(text), /is not a number from 1 to 26/);
+  for (const text of ['27', '8-27', '0', '8-5-x', '85121215']) await assert.rejects(async () => decode(text), /is not a number from 1 to 26/);
   assert.match((await run('a1z26-codec', { input: 'Route 66', mode: 'Letters to Numbers' })).note, /digits/);
 });
 

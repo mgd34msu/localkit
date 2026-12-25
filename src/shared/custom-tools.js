@@ -4,7 +4,7 @@
 // a definition that is stored already keeps working.
 import { customFields } from './fields.js';
 
-const TYPES = new Set(['text', 'textarea', 'select', 'number', 'checkbox', 'files', 'color', 'password', 'date', 'time', 'datetime-local', 'month', 'week', 'range', 'email', 'url', 'tel', 'search']);
+const TYPES = new Set(['text', 'textarea', 'select', 'number', 'checkbox', 'files', 'color', 'password', 'date', 'time', 'datetime-local', 'month', 'week', 'range', 'email', 'url', 'tel', 'search', 'hidden']);
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const asText = value => value == null || typeof value === 'object' ? '' : String(value);
 
@@ -12,7 +12,8 @@ function readField(field, index, stored) {
   if (!isObject(field)) throw new Error(`field ${index + 1} is not an object`);
   const id = asText(field.id);
   if (!id.trim() && !stored) throw new Error(`field ${index + 1} has no id`);
-  const result = { ...field, id, label: asText(field.label) || id.trim() || `Field ${index + 1}`, type: TYPES.has(field.type) ? field.type : 'text' };
+  const type = asText(field.type).toLowerCase(); // Browsers take "Password" for "password" as well.
+  const result = { ...field, id, label: asText(field.label) || id.trim() || `Field ${index + 1}`, type: TYPES.has(type) ? type : 'text' };
   if (result.type === 'files') result.accept = [field.accept].flat().map(asText).map(part => part.trim()).filter(Boolean).join(',');
   if (result.type === 'select') {
     if (!Array.isArray(field.options) || !field.options.length && !stored) throw new Error(`the choice "${id}" has no list of options`);
@@ -39,7 +40,7 @@ export const customToolName = entry => asText(entry?.name) || asText(entry?.id) 
 
 // Returns { id, name, group, description, fields, run, start }: `run` is the text to store, `start` the function.
 // Throws an error that says in a few words why the definition cannot be used. `isBuiltIn` tells ids that are taken.
-// `stored` is for definitions that were imported earlier.
+// `stored` is for definitions that were imported earlier and are now loaded.
 export function readCustomTool(entry, isBuiltIn = () => false, { stored = false } = {}) {
   if (!isObject(entry)) throw new Error('it is not an object');
   const id = asText(entry.id), run = asText(entry.run);

@@ -1,4 +1,4 @@
-import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith, freshField } from './schema.js';
+import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, readBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith, freshField } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { isMissingPart } from '../shared/loading.js';
@@ -76,13 +76,21 @@ async function jwtSignature(algorithm, message, secret) {
   const { hmac, hashes } = await hashFunctions();
   return base64url(hmac(hashes[jwtAlgs[algorithm]], utf8(secret), utf8(message)));
 }
+// The three parts of a token, and what the first two say. It may be copied with the word "Bearer" and with line breaks.
+function readToken(token) {
+  const parts = token.trim().replace(/^(?:Authorization:\s*)?Bearer\s+/i, '').replace(/\s+/g, '').split('.');
+  if (parts.length !== 3) throw new Error('Enter a compact JWT with three parts.');
+  const [header, payload] = ['first', 'second'].map((name, i) => {
+    try { return parseJSON(decoder.decode(fromBase64(parts[i]))); } catch { throw new Error(`This is not a JWT: its ${name} part is not readable.`); }
+  });
+  if (!header || typeof header !== 'object' || Array.isArray(header)) throw new Error('This is not a JWT: its first part does not name an algorithm.');
+  return { parts, header, payload };
+}
 for (const id of ['jwt-decoder', 'jwt-inspect']) {
   tools[id] = tool('Decode JWT claims and optionally verify an HMAC signature.', [tokenField, { ...secretField, label: 'Verification secret (optional)', optional: true }], async ({ token, secret }) => {
-    const parts = token.trim().split('.');
-    if (parts.length !== 3) throw new Error('Enter a compact JWT with three parts.');
-    const [header, payload] = parts.slice(0, 2).map(part => parseJSON(decoder.decode(fromBase64(part))));
+    const { parts, header, payload } = readToken(token);
     const stats = { Algorithm: header.alg || 'Unknown', Signature: 'Unverified' };
-    if (typeof payload.exp === 'number' || typeof payload.exp === 'bigint') {
+    if (['number', 'bigint'].includes(typeof payload?.exp)) {
       const expires = Number(payload.exp) * 1000;
       stats.Expired = expires <= Date.now() ? 'Yes' : 'No';
       const date = new Date(expires);
@@ -99,7 +107,8 @@ for (const id of ['jwt-decoder', 'jwt-inspect']) {
 }
 tools['jwt-generator'] = tool('Create a JWT signed locally with an HMAC secret.', [text('payload', 'JSON claims', '{"sub":"local-user"}'), secretField, choice('algorithm', 'Algorithm', Object.keys(jwtAlgs)), number('expires', 'Expires in minutes (0 to use claims as given)', 60, { min: 0 })], async ({ payload, secret, algorithm, expires }) => {
   if (secret.length < 32) throw new Error('Use a random secret with at least 32 characters.');
-  const claims = parseJSON(payload);
+  let claims;
+  try { claims = parseJSON(payload); } catch (error) { throw error instanceof SyntaxError ? new Error('The claims are not valid JSON. ' + error.message) : error; }
   if (!claims || typeof claims !== 'object' || Array.isArray(claims)) throw new Error('Enter a JSON object for the claims.');
   if (expires) claims.exp = Math.floor(Date.now() / 1000) + expires * 60;
   const content = [base64url(utf8(JSON.stringify({ alg: algorithm, typ: 'JWT' }))), base64url(utf8(stringifyJSON(claims)))].join('.');
@@ -139,9 +148,10 @@ async function lock(payload, secret) {
   const salt = random(16), nonce = random(12);
   return concat(signature, salt, nonce, (await makeCipher(secret, salt, nonce)).encrypt(payload));
 }
+const notLocked = 'This input does not have the LocalKit encryption format.';
 async function unlock(payload, secret) {
   const offset = signature.length;
-  if (payload.length < offset + 44 || signature.some((byte, i) => payload[i] !== byte)) throw new Error('This input does not have the LocalKit encryption format.');
+  if (payload.length < offset + 44 || signature.some((byte, i) => payload[i] !== byte)) throw new Error(notLocked);
   try { return (await makeCipher(secret, payload.slice(offset, offset + 16), payload.slice(offset + 16, offset + 28))).decrypt(payload.slice(offset + 28)); }
   catch { throw new Error('The passphrase is incorrect or the encrypted data was changed.'); }
 }
@@ -151,7 +161,7 @@ for (const id of ['encrypt-text', 'decrypt-text', 'encrypt-file', 'decrypt-file'
     const source = fileMode ? requireFile(files) : null;
     if (!secret) throw new Error('Enter the passphrase.');
     progress('Deriving the encryption key…');
-    const payload = fileMode ? await bytesOf(source) : encrypt ? utf8(input) : fromBase64(input);
+    const payload = fileMode ? await bytesOf(source) : encrypt ? utf8(input) : readBase64(input, notLocked);
     const result = await (encrypt ? lock(payload, secret) : unlock(payload, secret));
     if (!fileMode) return encrypt ? toBase64(result) : decoder.decode(result);
     return { files: [download(encrypt ? source.name + '.lkit' : source.name.replace(/\.lkit$/i, '') + (/\.lkit$/i.test(source.name) ? '' : '.decrypted'), result)] };
@@ -257,7 +267,8 @@ function sampleBundle() {
   return `Samples. The first two have changed dates, so their signatures are not valid.\n${dated('expired.local', -385, -20)}${dated('renewal.local', -350, 15)}${sampleCert}`;
 }
 const forgeModule = () => import('node-forge').then(module => module.default || module);
-const certFields = [text('input', 'PEM certificate or bundle', sampleCert), files('.pem,.crt,.cer,.der', false, 'Open certificate file')];
+// A bundle can hold the private key as well.
+const certFields = [asSecret(text('input', 'PEM certificate or bundle', sampleCert)), files('.pem,.crt,.cer,.der', false, 'Open certificate file')];
 // The PEM blocks of the chosen file, or of the text box when no file is chosen. A DER file counts as one block.
 async function loadBlocks({ input, files: chosen }) {
   await needCertificates();
@@ -284,7 +295,7 @@ async function loadCerts(values) {
   return { certs, blocks, note: unread ? `${unread} of ${blocks.length} certificates could not be read and ${unread === 1 ? 'is' : 'are'} missing here.` : undefined };
 }
 const joinNotes = (...notes) => notes.filter(Boolean).join(' ') || undefined;
-const isoDay = date => date.toISOString().slice(0, 10);
+const isoDay = date => date.toISOString().split('T')[0];
 const daysLeft = cert => Math.floor((cert.notAfter - Date.now()) / 86400000);
 // PKCS#12 and PKCS#7 files and requests are explained, not read.
 tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, validity, SANs and fingerprints.', [certFields[0], { ...certFields[1], accept: certFields[1].accept + ',.p12,.pfx,.p7b,.p7c,.csr' }], async values => {
@@ -339,13 +350,13 @@ tools['pem-der-converter'] = tool('Convert PEM blocks to DER bytes, or DER bytes
 tools['cert-chain-sorter'] = tool('Order a certificate bundle from leaf to root and report expiry.', certFields, async values => {
   await needCertificates();
   const { certs, note } = await loadCerts(values);
-  const { chain, others } = sortChain(certs);
+  const { chain, others, repeats } = sortChain(certs);
   const ordered = [...chain, ...others];
   const rows = ordered.map((cert, index) => [index + 1, cert.subject || '—', cert.issuer || '—', isoDay(cert.notAfter), daysLeft(cert)]);
   const bundle = ordered.map(cert => pem('CERTIFICATE', cert.der)).join('');
   return {
     stats: { Certificates: ordered.length }, table: { headers: ['#', 'Subject', 'Issuer', 'Expires', 'Days left'], rows }, text: bundle, files: [download('chain.pem', bundle, 'text/plain')],
-    note: joinNotes(note, others.length && `${others.length === 1 ? 'The last certificate does' : `The last ${others.length} certificates do`} not belong to the chain of the first one.`),
+    note: joinNotes(note, repeats && `${repeats === 1 ? '1 repeated certificate was' : `${repeats} repeated certificates were`} left out.`, others.length && `${others.length === 1 ? 'The last certificate does' : `The last ${others.length} certificates do`} not belong to the chain of the first one.`),
   };
 });
 tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block, delivered as a ZIP.', [asSecret(text('input', 'PEM bundle', sampleCert + '-----BEGIN PRIVATE KEY-----\nbm90LWEtcmVhbC1rZXk=\n-----END PRIVATE KEY-----\n')), files('.pem,.crt,.key,.txt', false, 'Open PEM file')], async values => {
@@ -360,7 +371,7 @@ tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block,
   });
   return { stats: { Blocks: blocks.length }, table: { headers: ['Label', 'File'], rows: blocks.map((block, index) => [block.label, items[index].name]) }, files: [await packageFiles(items, 'pem-blocks')] };
 }, { secret: true });
-tools['cert-expiry-report'] = tool('Report expiry dates for every certificate in a bundle, soonest first.', [freshField('input', certFields[0].label, sampleBundle, 'textarea'), certFields[1]], async values => {
+tools['cert-expiry-report'] = tool('Report expiry dates for every certificate in a bundle, soonest first.', [Object.assign(freshField('input', certFields[0].label, sampleBundle, 'textarea'), { secret: true }), certFields[1]], async values => {
   const { certs, note } = await loadCerts(values);
   const status = cert => cert.notAfter < Date.now() ? 'Expired' : cert.notBefore > Date.now() ? 'Not yet valid' : daysLeft(cert) <= 30 ? 'Expiring soon' : 'Valid';
   const rows = certs.sort((a, b) => a.notAfter - b.notAfter).map(cert => [cert.subject || '—', isoDay(cert.notAfter), daysLeft(cert), status(cert)]);
@@ -473,23 +484,32 @@ tools['bip39-seed'] = tool('Derive the BIP39 seed from a mnemonic and optional p
 tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet for a mnemonic phrase.', [asSecret(text('input', 'Mnemonic phrase', sampleMnemonic)), field('title', 'Sheet title', 'Recovery phrase backup'), field('footerText', 'Footer text (optional)'), field('watermarkText', 'Watermark text (optional)')], async ({ input, title, footerText, watermarkText }) => {
   await Promise.all([needRecoveryPhrase(), needPdfText()]);
   const { words: found, language } = await readRecoveryPhrase(input);
-  if (/^(?:Japanese|Korean|Chinese)/.test(language)) throw new Error(`The phrase is valid, but the sheet can only print Latin letters, not ${language}.`);
-  const words = found.map(word => word.normalize('NFC'));
+  const words = found.map(word => word.normalize('NFC')), isDrawn = /^(?:Japanese|Korean|Chinese)/.test(language);
+  // The installed fonts have no such letters. The browser draws these words with the fonts of the device.
+  const drawn = isDrawn ? await (await import('../shared/drawn-words.js')).drawnWords(words, language) : null;
+  if (isDrawn && !drawn) throw new Error(`The phrase is valid, but this device has no letters for some of its words, so the sheet cannot show them. Install a font for ${language}, or make the sheet on another device.`);
   const { PDFDocument, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
   const page = doc.addPage([595, 842]);
   const heading = (title || '').trim() || 'Recovery phrase backup', footer = (footerText || '').trim(), watermark = (watermarkText || '').trim();
   const order = 'Write the words in order. Store offline. Never photograph or upload this sheet.', warning = 'Anyone with these words controls the wallet.';
-  const type = await pdfText(doc, { regular: [words, footer, order, warning, '0123456789.'], bold: [heading, watermark] });
+  const type = await pdfText(doc, { regular: [isDrawn ? [] : words, footer, order, warning, '0123456789.'], bold: [heading, watermark] });
   const { regular, bold } = type;
   if (watermark) bold.drawCentred(page, watermark, { x: 18, y: 18, width: 559, height: 806, size: 44, angle: 35, color: rgb(0.5, 0.53, 0.5), opacity: 0.07 });
   const top = bold.fit(heading, { width: 499, height: 56, size: 20, min: 8 });
   if (!top) throw new Error('The title is too long for the sheet. Shorten it.');
   for (const [i, line] of top.lines.entries()) bold.draw(page, line, { x: 48, y: 780 + (top.lines.length - 1 - i) * top.leading, size: top.size, color: rgb(0.1, 0.1, 0.1) });
   regular.draw(page, order, { x: 48, y: 758, size: 10, color: rgb(0.4, 0.1, 0.1) });
+  const pictures = await Promise.all((drawn || []).map(({ png }) => doc.embedPng(png)));
   words.forEach((word, index) => {
     const column = index % 3, row = Math.floor(index / 3);
     const x = 48 + column * 170, y = 720 - row * 34;
+    if (isDrawn) {
+      const { width, height, above } = drawn[index], number = `${index + 1}.  `, before = regular.width(number), size = Math.min(13, 160 / (before + width));
+      regular.draw(page, number, { x, y, size, color: rgb(0, 0, 0) });
+      page.drawImage(pictures[index], { x: x + before * size, y: y - (height - above) * size, width: width * size, height: height * size });
+      return;
+    }
     const entry = `${index + 1}.  ${word}`;
     regular.draw(page, entry, { x, y, size: regular.shrink(entry, 160, 13), color: rgb(0, 0, 0) });
   });
@@ -506,11 +526,12 @@ tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet 
 tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase, or inspect an OpenPGP key.', [choice('mode', 'Operation', ['Encrypt', 'Decrypt', 'Inspect key']), asSecret(text('input', 'Message or armored key', 'Meet at the lab at noon.')), field('passphrase', 'Passphrase', '', 'password'), asSecret(text('key', 'Armored public or private key (inspect mode)', ''))], async ({ mode, input, passphrase, key }) => {
   requireWebCrypto();
   const openpgp = await import('openpgp');
+  const broken = what => () => { throw new Error(`This ${what} cannot be read. It may be incomplete: copy it with its BEGIN and END lines and the empty line in between.`); };
   if (mode === 'Inspect key') {
     const armored = key.trim();
     if (!armored.includes('BEGIN PGP')) throw new Error('Paste an armored OpenPGP key.');
     const isPrivate = armored.includes('BEGIN PGP PRIVATE KEY BLOCK');
-    const parsed = isPrivate ? await openpgp.readPrivateKey({ armoredKey: armored }) : await openpgp.readKey({ armoredKey: armored });
+    const parsed = await (isPrivate ? openpgp.readPrivateKey({ armoredKey: armored }) : openpgp.readKey({ armoredKey: armored })).catch(broken('key'));
     const users = parsed.users.map(user => user.userID?.userID || '—');
     return { stats: { Type: isPrivate ? 'Private key' : 'Public key', Fingerprint: parsed.getFingerprint(), 'Key ID': parsed.getKeyID().toHex(), Users: users.join(', ') || '—' }, text: parsed.getFingerprint() };
   }
@@ -520,7 +541,7 @@ tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase
     return { text: encrypted, files: [download('message.asc', encrypted, 'text/plain')] };
   }
   if (!input.includes('BEGIN PGP MESSAGE')) throw new Error('Paste an armored PGP message to decrypt.');
-  const message = await openpgp.readMessage({ armoredMessage: input.trim() });
+  const message = await openpgp.readMessage({ armoredMessage: input.trim() }).catch(broken('message'));
   const { data } = await openpgp.decrypt({ message, passwords: [passphrase] }).catch(error => {
     if (/No symmetrically encrypted session key/.test(error.message)) throw new Error('This message was encrypted for a public key, not with a passphrase. Open it with the private key in another program.');
     if (/Modification detected|Session key decryption failed|Authentication tag mismatch/i.test(error.message)) throw new Error('Wrong passphrase, or the message was changed.');
@@ -536,7 +557,7 @@ tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, toke
   const rowsOf = (found, location) => found.map(({ type, preview, severity }) => [type, location, preview, severity]);
   if (mode === 'ZIP archive') {
     const file = requireFile(chosen, 'ZIP archive');
-    const [{ Uint8ArrayWriter }, { decodeText }, { openZip }] = await Promise.all([import('@zip.js/zip.js'), import('../shared/decode.js'), import('../shared/zip.js')]);
+    const [{ Uint8ArrayWriter }, { decodeText }, { openZip }, { isPdf }] = await Promise.all([import('@zip.js/zip.js'), import('../shared/decode.js'), import('../shared/zip.js'), import('../shared/file-routing.js')]);
     const zip = await openZip(file);
     try {
       const findings = [], skipped = [];
@@ -550,8 +571,10 @@ tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, toke
         if (entry.uncompressedSize > MAX_SCAN) { skip(entry, `Larger than ${MAX_SCAN / 1024 ** 2} MB`); continue; }
         let bytes;
         try { bytes = await entry.getData(new Uint8ArrayWriter()); } catch { skip(entry, 'Damaged or packed in a way that cannot be read'); continue; }
-        const content = decodeText(bytes).text;
-        if (content.slice(0, 65536).includes('\0')) {
+        if (isPdf(bytes, entry.filename)) { skip(entry, 'A PDF, whose text is packed. Read it with PDF to Text and scan the result'); continue; }
+        const content = decodeText(bytes).text, start = content.slice(0, 65536);
+        // Small packed or encrypted files can be without a zero, but about one of thirteen characters in them is a control character.
+        if (start.includes('\0') || (start.match(/[\x02-\x07\x0e-\x1a]/g) || []).length > start.length / 50 + 2) {
           findings.push(...rowsOf(findSecretsInBinary(bytes), entry.filename));
           skipped.push(['Partly scanned', entry.filename, 'Not a text file. Only the readable parts were searched', '—']);
           continue;
@@ -593,30 +616,31 @@ tools['breach-corpus-checker'] = tool('Check passwords or hashes against a SHA-2
 
 tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office files in one pass.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }, { progress, signal } = {}) => {
   if (!chosen?.length) throw new Error('Choose a file to continue.');
+  const { isPdf } = await import('../shared/file-routing.js');
   const items = chosen;
   const outputs = [], rows = [];
   for (const [index, file] of items.entries()) {
     const path = file.webkitRelativePath || file.name; // Set when a folder was dropped.
     if (items.length > 1) progress?.(`Cleaning file ${index + 1} of ${items.length}…`);
     try {
-      const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer()), start = String.fromCharCode(...head);
-      const isImage = file.type.startsWith('image/') || start.startsWith('\xff\xd8\xff') || start.startsWith('\x89PNG\r\n\x1a\n') || start.startsWith('RIFF') && start.slice(8, 12) === 'WEBP';
-      const isPdf = start.includes('%PDF-'), isZip = start.startsWith('PK\x03\x04');
-      if (isImage && !path.toLowerCase().endsWith('.svg')) {
+      const head = new Uint8Array(await file.slice(0, 2048).arrayBuffer()), start = String.fromCharCode(...head);
+      const isPdfFile = isPdf(head, path), isZip = start.startsWith('PK\x03\x04');
+      const isImage = start.startsWith('\xff\xd8\xff') || start.startsWith('\x89PNG\r\n\x1a\n') || start.startsWith('RIFF') && start.slice(8, 12) === 'WEBP';
+      if (isImage || file.type.startsWith('image/') && !isPdfFile && !isZip && !path.toLowerCase().endsWith('.svg')) {
         const { removeImageMetadata } = await import('../image-metadata.js');
-        const { blob } = await removeImageMetadata(file);
+        const { blob, removed, repaired, behind } = await removeImageMetadata(file);
         outputs.push(download(path, blob));
-        rows.push([path, 'Image metadata stripped', '']);
+        rows.push([path, [removed ? 'Image metadata stripped' : 'No metadata found', behind && `${behind} ${behind === 1 ? 'byte' : 'bytes'} behind the picture removed, where phones store a video or a second picture`, repaired && 'Cut-off end repaired'].filter(Boolean).join('; '), '']);
         continue;
       }
       let clean = null;
-      if (isPdf || isZip) {
+      if (isPdfFile || isZip) {
         const { cleanOffice, cleanPdf } = await import('../shared/document-metadata.js');
         const unlock = async () => (await import('../shared/pdf-open.js')).openFile(file, '', signal);
-        clean = await (isPdf ? cleanPdf(await bytesOf(file), unlock) : cleanOffice(await bytesOf(file)));
+        clean = await (isPdfFile ? cleanPdf(await bytesOf(file), unlock, { keepDrawing: /\.ait?$/i.test(path) }) : cleanOffice(await bytesOf(file)));
       } else if (start.startsWith('\xd0\xcf\x11\xe0') && /\.(?:doc|xls|ppt)[xm]$/i.test(path)) throw new Error('The file is protected with a password. Remove the password first.');
       if (clean) {
-        outputs.push(download(path, clean.bytes, file.type || (isPdf ? 'application/pdf' : 'application/zip')));
+        outputs.push(download(path, clean.bytes, file.type || (isPdfFile ? 'application/pdf' : 'application/zip')));
         rows.push([path, clean.removed.length ? 'Removed: ' + clean.removed.join('; ') : 'No metadata found', clean.left.join('; ')]);
       } else {
         outputs.push(download(path, file));
@@ -969,10 +993,11 @@ tools['a1z26-codec'] = tool('Convert between letters and A1Z26 numbers (A=1 … 
 ], ({ input, mode }) => {
   const source = String(input);
   if (mode === 'Letters to Numbers') {
-    // A hyphen in the text is doubled next to a letter, because single ones join the numbers of a word.
-    let out = source.replace(/(?<=[A-Za-z])-|-(?=[A-Za-z])/g, '--').replace(/[A-Za-z]+/g, word => Array.from(word, ch => ch.toUpperCase().charCodeAt(0) - 64).join('-'));
-    // Words of one letter: numbers with only a space between them would be read as one word.
-    if (!/\d-+\d/.test(out)) out = out.replace(/(?<=\S)[ \t]+(?=\S)/g, ' / ');
+    // A hyphen in the text is doubled next to a letter, because single ones join the numbers of a word. A slash is
+    // always doubled, because a single one stands between words.
+    let out = source.replace(/(?<=[A-Za-z])-|-(?=[A-Za-z])/g, '--').replaceAll('/', '//').replace(/[A-Za-z]+/g, word => Array.from(word, ch => ch.toUpperCase().charCodeAt(0) - 64).join('-'));
+    // Words of one letter: numbers with only a space or a comma between them would be read as one word.
+    if (!/\d-+\d/.test(out)) out = out.replace(/(?<=\d),+(?=\d)/g, commas => commas + commas).replace(/(?<=\S)\s+(?=\S)/g, space => ' /' + space);
     return {
       text: out, stats: { Characters: source.length },
       ...(/\d/.test(source) ? { note: 'The text contains digits. They look the same as the numbers of letters, so this result cannot be converted back exactly.' } : {}),
@@ -985,13 +1010,18 @@ tools['a1z26-codec'] = tool('Convert between letters and A1Z26 numbers (A=1 … 
     letters++;
     return String.fromCharCode(64 + n);
   };
-  const foreign = source.match(/[^\s,/-]*[A-Za-z][^\s,/-]*/);
-  if (foreign) letter(foreign[0]);
+  const foreign = source.split(/[\s,/-]+/).find(token => /[A-Za-z]/.test(token));
+  if (foreign) letter(foreign);
   // Hyphens join the letters of a word, so spaces stand between words. Otherwise spaces and commas stand between letters
-  // and a slash between words.
-  const out = /\d-+\d/.test(source)
-    ? source.replace(/[ \t]*\/[ \t]*/g, ' ').replace(/\d+(?:-\d+)*/g, word => word.split('-').map(letter).join('')).replaceAll('--', '-')
-    : source.split('/').map(word => word.split(/[\s,]+/).filter(Boolean).map(token => /^\D*(?:\d+\D*)?$/.test(token) ? token.replace(/\d+/, letter) : letter(token)).join('')).join(' ');
+  // and a slash between words. Doubled hyphens, slashes and commas stand for the sign itself. All other signs stay.
+  const isJoined = /\d-+\d/.test(source);
+  const word = isJoined ? '\\d+(?:-\\d+)*' : '\\d+(?:(?!(?:,,)+\\d)[\\s,]+\\d+)*(?:,(?!,))?';
+  const parts = new RegExp(`(${word})|(?<=\\d)--|--(?=\\d)|//|(?<![ \\t])[ \\t]*/(?!/)(\\s*)|(?<=\\d)((?:,,)+)(?=\\d)`, 'g');
+  const out = source.replace(parts, (sign, numbers, space, commas) => {
+    if (numbers) return numbers.split(/[\s,-]+/).filter(Boolean).map(letter).join('') + (/^\d+,$/.test(numbers) ? ',' : '');
+    if (space !== undefined) return space || ' ';
+    return commas && !isJoined ? commas.slice(commas.length / 2) : commas || sign[0];
+  });
   return { text: out, stats: { Letters: letters } };
 });
 const rc4Bytes = (data, key) => {
@@ -1102,8 +1132,7 @@ const parseAesKey = value => {
   if (!raw) throw new Error('Enter a key: 16, 24, or 32 bytes as hex or base64.');
   const hex = raw.replace(/^0x/i, '');
   if (/^[0-9a-f]+$/i.test(hex) && [32, 48, 64].includes(hex.length)) return fromHex(hex);
-  let bytes;
-  try { bytes = fromBase64(raw); } catch { throw new Error('The key is neither valid hex nor valid base64.'); }
+  const bytes = readBase64(raw, 'The key is neither valid hex nor valid base64.');
   if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
@@ -1122,20 +1151,21 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
   const [action, cipherMode] = mode.split(' ');
   const algorithmName = 'AES-' + cipherMode;
   const gcm = algorithmName === 'AES-GCM';
-  let ivBytes = iv && String(iv).trim() ? fromHex(String(iv).replace(/^0x/i, '').trim()) : null;
+  let ivBytes = null;
+  if (iv && String(iv).trim()) try { ivBytes = fromHex(String(iv)); } catch { throw new Error('The IV is not complete hexadecimal text.'); }
   const payload = String(input);
-  const ivLine = payload.match(/IV \(hex\):\s*([0-9a-fA-F]+)/);
-  if (!ivBytes && ivLine) ivBytes = fromHex(ivLine[1]);
   if (action === 'Encrypt') {
     if (!ivBytes) ivBytes = random(gcm ? 12 : 16);
     const cipher = await aesEncrypt(algorithmName, keyBytes, ivBytes, payload);
     const textOut = `Mode: ${algorithmName} encrypt\nIV (hex): ${asHex(ivBytes)}\nKey bits: ${keyBytes.length * 8}\n\n${toBase64(cipher)}`;
     return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
   }
+  // The text of an earlier run names its IV. Only for decrypting: the same key and IV must not be used for a second text.
+  const ivLine = payload.match(/IV \(hex\):\s*([0-9a-fA-F]+)/);
+  if (!ivBytes && ivLine) try { ivBytes = fromHex(ivLine[1]); } catch { throw new Error('The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.'); }
   if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
   const body = payload.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
-  let cipher;
-  try { cipher = fromBase64(body); } catch { throw new Error('The ciphertext is not valid base64.'); }
+  const cipher = readBase64(body, 'The ciphertext is not valid base64.');
   const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher), output = decoder.decode(plain);
   // Only GCM notices a wrong key every time. With CBC, one wrong key in 256 gives something that looks complete.
   const unreadable = /[\ufffd\0-\x08\x0e-\x1f]/.test(output);

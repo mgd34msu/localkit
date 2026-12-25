@@ -10,21 +10,33 @@ export const isSecretValue = (field, value) => isSecret(field) || Boolean(typeof
 // `entered` maps field ids to raw values: undefined means the field was never set, so its default applies.
 // '' means the user cleared it. A cleared number is reported in `missing` as [{ id, message }], unless the
 // field is marked `optional`; the tool then receives '', or undefined if the field has no default value at all.
+// A hidden field always has the value that the author of the tool gave it, whatever was stored for it.
 export function collectValues(fields, entered) {
-  const values = {}, missing = [];
+  const values = [], missing = [];
   for (const field of fields || []) {
     const raw = entered?.[field.id] ?? undefined;
-    if (field.type === 'files') values[field.id] = raw || [];
-    else if (field.type === 'checkbox') values[field.id] = Boolean(raw === undefined ? field.value : raw);
-    else if (field.type !== 'number') values[field.id] = raw === undefined ? field.value ?? '' : raw;
+    const set = value => values.push([field.id, value]);
+    if (field.type === 'files') set(raw || []);
+    else if (field.type === 'checkbox') set(Boolean(raw === undefined ? field.value : raw));
+    else if (field.type === 'hidden') set(raw === undefined ? field.value ?? '' : String(field.value ?? ''));
+    else if (field.type !== 'number') set(raw === undefined ? field.value ?? '' : raw);
     else {
       const value = raw === undefined ? field.value ?? '' : typeof raw === 'string' && !raw.trim() ? '' : raw;
-      values[field.id] = value !== '' ? Number(value) : field.value == null ? field.value : '';
-      if (value === '' ? !field.optional : Number.isNaN(values[field.id])) missing.push({ id: field.id, message: `Enter a value for ${field.label}.` });
+      const number = value !== '' ? Number(value) : field.value == null ? field.value : '';
+      set(number);
+      if (value === '' ? !field.optional : Number.isNaN(number)) missing.push({ id: field.id, message: `Enter a value for ${field.label}.` });
     }
   }
-  return { values, missing };
+  return { values: Object.fromEntries(values), missing };
 }
+
+// A control in the form of a tool has the id of its field as its name, except where the page would then find the control in
+// place of a part of the form. No tool of LocalKit has such a field, but one that the user added may have.
+export const FORM_MEMBERS = new Set(['elements', 'querySelector', 'addEventListener', 'dispatchEvent', 'setAttribute', 'removeAttribute', 'hasAttribute']);
+export const controlName = id => FORM_MEMBERS.has(id) || id.startsWith(':') ? ':' + id : id;
+export const fieldOf = control => control.name.replace(/^:/, '');
+// By name only: namedItem() also finds the button with the id "run" for a field that is called so.
+export const controlOf = (form, id) => Array.prototype.find.call(form.elements, control => control.name === controlName(id)) ?? null;
 
 // The fields of a tool that the user added in Settings. Its number fields without a default value may stay empty, as
 // they could in version 1.1.0, which did not know `optional`. Whether they need their file is not known either.

@@ -53,6 +53,10 @@ export function fromBase64(input) {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+// The same for text that a user entered: says what is wrong with it in the words of the tool.
+export function readBase64(input, problem = 'This is not complete Base64 text.') {
+  try { return fromBase64(input); } catch { throw new Error(problem); }
+}
 export const base64url = bytes => toBase64(bytes).replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_');
 export const basename = name => name.replace(/\.[^.]+$/, '');
 export const bytesOf = async file => new Uint8Array(await file.arrayBuffer());

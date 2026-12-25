@@ -81,6 +81,16 @@ export function contentTypes(bytes) {
     'txt',
   ];
 }
+// Whether a file is a PDF. Some programs write a few bytes or a message in front of the header. In any other file, such as
+// a ZIP archive that holds a PDF or a note about the format, the same characters mean nothing.
+export function isPdf(bytes, name = '') {
+  const at = ascii(bytes, 0, 1032).search(/%PDF-\d/);
+  if (at <= 0 || !nameTypes(name).includes('pdf')) return at === 0;
+  const types = contentTypes(bytes.subarray(0, START));
+  return !types.length || types.includes('txt');
+}
+// Whether a file of another kind, such as a ZIP archive, holds a PDF at its start. The PDF programs would open that one.
+export const holdsPdf = bytes => /%PDF-\d/.test(ascii(bytes, 0, 1032)) && !isPdf(bytes, 'file.pdf');
 export const readTypes = async file => contentTypes(new Uint8Array(await file.slice(0, START).arrayBuffer()));
 // The same, and none for a file that the browser cannot read.
 export const typesInFile = file => readTypes(file).catch(() => []);

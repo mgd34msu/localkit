@@ -96,7 +96,8 @@ export const stepName = (item, index) => `Step ${index + 1} (${item.name})`;
 // `files` of the user for the first step, else what the step before handed over. Fails if the tool cannot use that.
 // `notes` tell what was left out. The kind of the first step does not count, because the user chose its input.
 export async function fillStep(item, step, index, { text = null, files = [] }, accepts) {
-  const name = stepName(item, index), notes = [], entered = fromStep(item.fields || [], step.values);
+  const name = stepName(item, index), notes = [];
+  let entered = fromStep(item.fields || [], step.values);
   const fields = (item.fields || []).filter(field => fitsChoice(field, entered)), fileFields = filesOf(fields), receiver = stepTextField(step, fields), works = worksOnText(fields, receiver);
   const chosen = index === 0 && files.length > 0;
   let kind = index ? step.kind : 'auto';
@@ -123,7 +124,7 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
     throw new Error(`${name} needs ${works ? 'text' : 'a file'}, but step ${index} passed on ${files.length ? 'only files' : text != null ? 'only text' : 'nothing it can use'}.`);
   }
   if (placed) {
-    Object.assign(entered, { [placed.field.id]: placed.value }, choiceFor(placed.field, entered));
+    entered = { ...entered, [placed.field.id]: placed.value, ...choiceFor(placed.field, entered) };
     if (placed.left) notes.push(chosen ? `uses only ${amount(placed.value)}. ${EACH_FILE}` : `uses ${amount(placed.value)} of the ${files.length} files.`);
     // The example text of a tool is not mistaken for what was passed on.
     if (placed.field.type === 'files' && works && !own(entered, receiver)) entered[receiver.id] = '';

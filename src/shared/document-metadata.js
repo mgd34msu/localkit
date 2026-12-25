@@ -1,14 +1,17 @@
 // Takes metadata out of Office, OpenDocument and PDF files. No page access.
 //
-//   cleanPdf(bytes, unlock)  -> { bytes, removed, left }. unlock() opens a file with restrictions, such as openFile() of pdf-open.js
+//   cleanPdf(bytes, unlock, { keepDrawing })   -> { bytes, removed, left }. unlock() opens a file with restrictions, such as
+//                        openFile() of pdf-open.js. With keepDrawing, the data that other programs keep in the file stay, because the
+//                        drawing in an Illustrator file cannot be edited without them.
 //   cleanOffice(bytes)   -> { bytes, removed, left }, or null when the ZIP holds no Office or OpenDocument file
 //
 // `removed` and `left` are lists of plain words, what is gone and what may still tell something about a person. Everything in
 // `removed` is out of the finished file, not only hidden. Text, comments and notes stay, but without the names of their authors.
 import { removeImageMetadata } from '../image-metadata.js';
+import { isPdf } from './file-routing.js';
 
 const NOBODY = 'Author'; // Word uses the same name when it removes personal information.
-const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const plural = (count, noun, more = noun + 's') => `${count} ${count === 1 ? noun : more}`;
 const isWebImage = bytes => bytes[0] === 0xff && bytes[1] === 0xd8 || bytes[0] === 0x89 && bytes[1] === 0x50 || bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57 && bytes[9] === 0x45;
 async function cleanImage(bytes) {
   const { blob, removed } = await removeImageMetadata(new Blob([bytes]));
@@ -17,8 +20,18 @@ async function cleanImage(bytes) {
 
 // ---- XML as text, so that everything else stays as it was written ----
 
-const TAG = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<([A-Za-z_][\w.:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>/g;
-const ATTRIBUTE = /(\s+)([\w.:-]+)(\s*=\s*)("[^"]*"|'[^']*')/g;
+const COMMENT = String.raw`<!--[\s\S]*?-->`, DATA = String.raw`<!\[CDATA\[[\s\S]*?\]\]>`, TAG = String.raw`<([A-Za-z_][\w.:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>`;
+// Calls change(tag, element, attributes) for every tag, comment and piece of raw text, and puts what it returns in their place.
+// Where no more comments end, their beginnings are not looked at: each one would search the rest of the text for its end.
+function replaceTags(xml, change) {
+  const unclosed = (begin, end) => { const at = xml.indexOf(begin, Math.max(0, xml.lastIndexOf(end) - begin.length + 1)); return at < 0 ? xml.length : at; };
+  const comments = unclosed('<!--', '-->'), data = unclosed('<![CDATA[', ']]>'), stops = [...new Set([0, comments, data, xml.length])].sort((a, b) => a - b);
+  return stops.slice(1).map((stop, i) => {
+    const pattern = [stop <= comments && COMMENT, stop <= data && DATA, TAG].filter(Boolean).join('|');
+    return xml.slice(stops[i], stop).replace(new RegExp(pattern, 'g'), change);
+  }).join('');
+}
+const ATTRIBUTE = /(?<!\s)(\s+)([\w.:-]+)(\s*=\s*)("[^"]*"|'[^']*')/g;
 const local = name => name.slice(name.indexOf(':') + 1);
 const unescape = value => value.replace(/&(?:amp|lt|gt|quot|apos|#(\d{1,7})|#x([\da-fA-F]{1,6}));/g, (all, dec, hex) => {
   if (!dec && !hex) return { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" }[all];
@@ -27,7 +40,7 @@ const unescape = value => value.replace(/&(?:amp|lt|gt|quot|apos|#(\d{1,7})|#x([
 });
 // Calls change(attribute, value, element) with names without their prefix. It returns the new value, null to leave the attribute
 // out, or undefined to keep it.
-const editAttributes = (xml, change) => xml.replace(TAG, (tag, element, attributes) => (element && attributes ? '<' + element + attributes.replace(ATTRIBUTE, (all, space, name, sign, value) => {
+const editAttributes = (xml, change) => replaceTags(xml, (tag, element, attributes) => (element && attributes ? '<' + element + attributes.replace(ATTRIBUTE, (all, space, name, sign, value) => {
   const next = change(local(name), unescape(value.slice(1, -1)), local(element), name);
   return next === undefined ? all : next === null ? '' : `${space}${name}${sign}"${next}"`;
 }) + '>' : tag));
@@ -93,7 +106,7 @@ async function cleanInside(parts, { removed, left }) {
         const clean = await cleanImage(bytes);
         if (clean) { parts.set(name, clean); removed.add('metadata of pictures'); }
       } catch { others++; }
-    } else if (/\.(?:gif|tiff?|heic|avif|wdp|jxr|mp4|mov|m4v|m4a|mp3|wmv|wma|avi)$/i.test(name)) others++;
+    } else if (isPdf(bytes) || /\.(?:gif|tiff?|heic|avif|jp2|bmp|ico|psd|ai|wdp|jxr|svgz?|emf|emz|wmf|wmz|eps|pdf|mp4|mov|m4v|m4a|mp3|wmv|wma|avi|webm|mkv|ogg|wav|flac)$/i.test(name)) others++;
     else if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes.length > 100) {
       try {
         const inner = await cleanOffice(bytes);
@@ -103,8 +116,9 @@ async function cleanInside(parts, { removed, left }) {
         inner.left.forEach(item => left.add(item));
       } catch { left.add('an embedded file that could not be read'); }
     } else if (bytes[0] === 0xd0 && bytes[1] === 0xcf && !/vbaProject/i.test(name)) left.add('an embedded object');
+    else if (/(?:^|\/)(?:media|Pictures)\//i.test(name) && bytes.length) others++;
   }
-  if (others) left.add(`metadata of ${plural(others, 'picture or media file')} in another format`);
+  if (others) left.add(`metadata of ${others === 1 ? '1 picture or media file' : `${others} pictures or media files`} in another format`);
 }
 const isXml = name => /\.(?:xml|rels|vml|rdf)$/i.test(name);
 // Says where a removed name can still be read, for example because somebody wrote it into the text.
@@ -115,9 +129,9 @@ function searchNames(parts, { people, left }) {
   let folders = false;
   for (const [name, bytes] of parts) {
     let text;
-    if (isXml(name)) {
+    if (isXml(name) || /\.svg$/i.test(name)) {
       const xml = readXml(bytes), values = [];
-      xml.replace(TAG, (tag, element, attributes) => { if (element) for (const [, , key, , value] of attributes.matchAll(ATTRIBUTE)) if (!key.startsWith('xmlns')) values.push(value.slice(1, -1)); return tag; });
+      replaceTags(xml, (tag, element, attributes) => { if (element) for (const [, , key, , value] of attributes.matchAll(ATTRIBUTE)) if (!key.startsWith('xmlns')) values.push(value.slice(1, -1)); return tag; });
       const written = values.filter(value => !/^https?:\/\/(?:schemas|www\.w3)/.test(value)).join('\n');
       if (paths.test(written)) folders = true;
       text = unescape(xml.replace(/<(?:[^<>"']|"[^"]*"|'[^']*')*>/g, '') + '\n' + written);
@@ -342,8 +356,8 @@ export async function cleanOffice(bytes) {
 
 // ---- PDF ----
 
-export async function cleanPdf(bytes, unlock) {
-  const [{ openPdf, removeMetadata }, lib] = await Promise.all([import('./pdf-pages.js'), import('pdf-lib')]);
+export async function cleanPdf(bytes, unlock, { keepDrawing = false } = {}) {
+  const [{ eachDictionary, metadataTest, openPdf, removeMetadata }, lib] = await Promise.all([import('./pdf-pages.js'), import('pdf-lib')]);
   const { PDFName, PDFDict, PDFArray, PDFRawStream, PDFString, PDFHexString } = lib;
   let document, restricted = false;
   try { document = await openPdf(bytes); document.getPages(); } catch (error) {
@@ -362,7 +376,17 @@ export async function cleanPdf(bytes, unlock) {
   const info = context.lookup(context.trailerInfo.Info);
   if (info instanceof PDFDict && info.entries().length) removed.add('document information');
   person(plain(read(info, 'Author')));
-  if (read(catalog, 'Metadata')) removed.add('XMP metadata');
+  // XMP metadata can also belong to a page or a picture. "PieceInfo" is what other programs keep to edit the file again.
+  const programs = new Set(), isMetadata = await metadataTest(document);
+  await eachDictionary(document, (dict, object) => {
+    const pieces = read(dict, 'PieceInfo');
+    if (isMetadata(dict, object)) removed.add('XMP metadata');
+    if (pieces instanceof PDFDict) for (const name of pieces.keys()) programs.add(name.decodeText());
+  });
+  const editing = programs.size && `data that ${[...programs].join(', ')} stored to edit the file again`;
+  if (editing) (keepDrawing ? left : removed).add(editing);
+  const inFront = String.fromCharCode(...bytes.subarray(0, 1032)).search(/%PDF-\d/);
+  if (inFront > 0) removed.add(`${plural(inFront, 'byte')} in front of the PDF`);
 
   // Comments and drawings name their author. In a form field the same entry is the name of the field.
   let comments = 0, signatures = 0, dates = 0;
@@ -401,10 +425,18 @@ export async function cleanPdf(bytes, unlock) {
     removed.add('digital signature, because it is valid only for the original file');
     left.add('signature fields');
   }
-  for (const thread of read(catalog, 'Threads')?.asArray?.() || []) context.lookup(thread)?.delete?.(key('I'));
+  for (const item of read(catalog, 'Threads')?.asArray?.() || []) {
+    const thread = context.lookup(item);
+    if (!(thread instanceof PDFDict) || !thread.has(key('I'))) continue;
+    person(plain(read(read(thread, 'I'), 'Author')));
+    thread.delete(key('I'));
+    removed.add('titles and authors of article threads');
+  }
+  if (context.trailerInfo.ID) removed.add('identifier of the file');
   delete context.trailerInfo.ID;
-  await removeMetadata(document);
-  if (comments) left.add(plural(comments, 'comment or drawing'));
+  delete context.trailerInfo.Info;
+  await removeMetadata(document, { info: !(editing && keepDrawing) });
+  if (comments) left.add(plural(comments, 'comment or drawing', 'comments or drawings'));
   const files = [...context.enumerateIndirectObjects()].filter(([, object]) => dictOf(object)?.has(key('EF'))).length;
   if (files) left.add(plural(files, 'attached file'));
 

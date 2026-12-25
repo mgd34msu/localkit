@@ -82,10 +82,10 @@ function neededSegment(marker, segment) {
 function stripJPEG(bytes, view) {
   const segments = [bytes.subarray(0, 2)];
   let offset = 2, removed = 0, orientation = 0, scans = 0, inScan = false;
-  const finish = repaired => {
+  const finish = ({ repaired, behind }) => {
     // The rotation goes after the JFIF block, where viewers expect it.
     if (orientation > 1) segments.splice(segments[1]?.[1] === 0xe0 ? 2 : 1, 0, orientationJPEG(orientation));
-    return { blob: new Blob(segments, { type: 'image/jpeg' }), removed, ...(repaired ? { repaired } : {}) };
+    return { blob: new Blob(segments, { type: 'image/jpeg' }), removed, ...(repaired ? { repaired } : {}), ...(behind ? { behind } : {}) };
   };
   while (offset < bytes.length) {
     if (inScan) {
@@ -113,7 +113,7 @@ function stripJPEG(bytes, view) {
     if (marker === 0xd9) {
       segments.push(Uint8Array.of(255, 0xd9));
       removed += Number(offset < bytes.length);
-      return finish();
+      return finish({ behind: bytes.length - offset });
     }
     if (marker === 0x01 || marker >= 0xd0 && marker <= 0xd7) {
       segments.push(Uint8Array.of(255, marker));
@@ -134,7 +134,7 @@ function stripJPEG(bytes, view) {
   if (!scans) throw new Error('The JPEG data is incomplete or malformed.');
   // The file stops inside or right after the picture data. Browsers still display it, so close it properly.
   segments.push(Uint8Array.of(255, 0xd9));
-  return finish(true);
+  return finish({ repaired: true });
 }
 
 function stripPNG(bytes, view) {
@@ -154,7 +154,8 @@ function stripPNG(bytes, view) {
     }
     if (type === 'IEND') {
       if (orientation > 1) segments.splice(segments.findIndex(part => ascii(part, 4, 8) === 'IHDR') + 1, 0, pngChunk('eXIf', orientationTIFF(orientation)));
-      return { blob: new Blob(segments, { type: 'image/png' }), removed: removed + Number(offset < bytes.length) };
+      const behind = bytes.length - offset;
+      return { blob: new Blob(segments, { type: 'image/png' }), removed: removed + Number(behind > 0), ...(behind ? { behind } : {}) };
     }
   }
   throw new Error('The image chunks are incomplete or malformed.');
@@ -201,10 +202,11 @@ function stripWebP(bytes, view) {
     }
   }
   new DataView(header.buffer).setUint32(4, segments.reduce((sum, segment) => sum + segment.length, 0) - 8, true);
-  return { blob: new Blob(segments, { type: 'image/webp' }), removed };
+  return { blob: new Blob(segments, { type: 'image/webp' }), removed, ...(limit < bytes.length ? { behind: bytes.length - limit } : {}) };
 }
 
-// Returns { blob, removed } with the number of blocks taken out, and `repaired` when the end of a cut-off JPEG was added.
+// Returns { blob, removed } with the number of blocks taken out, `repaired` when the end of a cut-off JPEG was added, and
+// `behind` with the number of bytes that stood behind the end of the picture and are left out.
 export async function removeImageMetadata(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const view = new DataView(bytes.buffer);

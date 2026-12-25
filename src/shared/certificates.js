@@ -1,18 +1,30 @@
 // Reads X.509 certificates and tells PEM, DER and PKCS#12 files apart by their contents. Works without a browser.
 // Names, dates and key types come from the DER bytes themselves, so certificates with any kind of key
 // can be read and keep their original bytes.
-import { asHex, fromBase64, toBase64 } from '../tools/schema.js';
+import { asHex, readBase64, toBase64 } from '../tools/schema.js';
 import { formatIPv6 } from './readers.js';
 
 /** Bytes as a PEM block with lines of 64 characters. */
 export const toPem = (label, bytes) => `-----BEGIN ${label}-----\n${(toBase64(bytes).match(/.{1,64}/g) || []).join('\n')}\n-----END ${label}-----\n`;
 /** Every PEM block in a text, as [{ label, pem }]. */
-export const pemBlocks = value => [...value.matchAll(/-----BEGIN ([^-]+)-----([\s\S]+?)-----END \1-----/g)].map(match => ({ label: match[1].trim(), pem: match[0] }));
+export function pemBlocks(value) {
+  const ends = new Map(), blocks = [];
+  for (const { 1: label, index } of value.matchAll(/-----END ([^-]+)(?=-----)/g)) { if (!ends.has(label)) ends.set(label, { places: [], next: 0 }); ends.get(label).places.push(index); }
+  let last = 0;
+  for (const { 0: head, 1: label, index } of value.matchAll(/-----BEGIN ([^-]+)(?=-----)/g)) {
+    const list = ends.get(label);
+    if (index < last || !list) continue;
+    while (list.places[list.next] <= index + head.length + 5) list.next++;
+    if (list.next === list.places.length) continue;
+    last = list.places[list.next] + `-----END ${label}-----`.length;
+    blocks.push({ label: label.trim(), pem: value.slice(index, last) });
+  }
+  return blocks;
+}
 /** The bytes inside a PEM block. */
 export function pemBytes({ label, pem }) {
   if (/^(?:Proc-Type:.*ENCRYPTED|DEK-Info:)/m.test(pem)) throw new Error(`The block ${label} is locked with a passphrase in the PEM text itself, so it has no DER form. Unlock it first, for example with: openssl pkey -in key.pem -out unlocked.pem`);
-  try { return fromBase64(pem.replace(/-----[^-]+-----/g, '').replace(/^[\w-]+:.*$/gm, '').replace(/\s/g, '')); }
-  catch { throw new Error(`The block ${label} is damaged: the lines between BEGIN and END are not complete Base64.`); }
+  return readBase64(pem.replace(/-----[^-]+-----/g, '').replace(/^[\w-]+:.*$/gm, '').replace(/\s/g, ''), `The block ${label} is damaged: the lines between BEGIN and END are not complete Base64.`);
 }
 
 // --- DER ---
@@ -114,7 +126,11 @@ function readTime({ tag, content }) {
   if (!match) throw new Error('A date in the certificate cannot be read.');
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(part => Number(part || 0));
   const offset = match[7] ? (match[7] === '-' ? -1 : 1) * (Number(match[8]) * 60 + Number(match[9])) : 0;
-  return new Date(Date.UTC(tag === 0x18 ? year : year + (year < 50 ? 2000 : 1900), month - 1, day, hour, minute - offset, second));
+  // Date.UTC() would read the years 0 to 99 as 1900 to 1999.
+  const time = new Date(0);
+  time.setUTCFullYear(tag === 0x18 ? year : year + (year < 50 ? 2000 : 1900), month - 1, day);
+  time.setUTCHours(hour, minute - offset, second);
+  return time;
 }
 function readAlternativeName({ tag, content }) {
   const type = tag & 31, text = () => new TextDecoder().decode(content);
@@ -155,18 +171,25 @@ export function readCertificate(bytes) {
 }
 
 const sameName = value => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ');
-const isIssuer = (issuer, cert) => sameName(issuer.subject) === sameName(cert.issuer) && !(issuer.keyId && cert.issuerKeyId && issuer.keyId !== cert.issuerKeyId);
-/** Certificates in the order a server sends them: { chain: [site certificate, issuer, its issuer …], others }. */
-export function sortChain(certs) {
-  const selfIssued = cert => isIssuer(cert, cert);
-  const free = certs.filter(cert => !certs.some(other => other !== cert && !selfIssued(other) && isIssuer(cert, other)));
+/**
+ * Certificates in the order a server sends them: { chain: [site certificate, issuer, its issuer …], others, repeats }.
+ * One that is there several times is kept once, `repeats` counts the rest.
+ */
+export function sortChain(all) {
+  const certs = [...new Map(all.map(cert => [toBase64(cert.der), cert])).values()], repeats = all.length - certs.length;
+  const bySubject = new Map();
+  for (const cert of certs) { const name = sameName(cert.subject); if (bySubject.has(name)) bySubject.get(name).push(cert); else bySubject.set(name, [cert]); }
+  const issuersOf = cert => (bySubject.get(sameName(cert.issuer)) || []).filter(issuer => !(issuer.keyId && cert.issuerKeyId && issuer.keyId !== cert.issuerKeyId));
+  const issuers = new Map(certs.map(cert => [cert, issuersOf(cert)])), selfIssued = cert => issuers.get(cert).includes(cert);
+  const used = new Set(certs.filter(cert => !selfIssued(cert)).flatMap(cert => issuers.get(cert)));
+  const free = certs.filter(cert => !used.has(cert));
   let next = free.find(cert => !cert.isCa) || free[0] || certs[0];
-  const chain = [], others = [...certs];
+  const chain = [], others = new Set(certs);
   while (next) {
     const last = next;
     chain.push(last);
-    others.splice(others.indexOf(last), 1);
-    next = selfIssued(last) ? null : others.find(cert => isIssuer(cert, last));
+    others.delete(last);
+    next = selfIssued(last) ? null : issuers.get(last).find(cert => others.has(cert));
   }
-  return { chain, others };
+  return { chain, others: [...others], repeats };
 }

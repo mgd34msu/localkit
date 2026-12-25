@@ -9,6 +9,8 @@
 //   drawFormValues, flattenForm   draw the current values of form fields, and make them part of the page
 //   drawChangedFields(document)   draws the fields that were filled in, in any script; call it before saving
 //   removeMetadata, removeScripts, removeAttachments, removeUnused   take objects out of the file, not only their links
+//   eachDictionary(document, visit)   goes through every dictionary in the file
+//   metadataTest(document)       which of these dictionaries have XMP metadata
 //   attachedFiles, attachFiles    read the files inside a PDF, and add some
 //   encryptionOf(bytes)           how a file is encrypted, also without its password
 //
@@ -1944,7 +1946,7 @@ export async function attachFiles(document, files) {
 // ---- Removing objects ----
 
 // Calls visit(dictionary, object) for every dictionary in the file, also for those inside other objects.
-async function eachDictionary(document, visit) {
+export async function eachDictionary(document, visit) {
   const { PDFDict, PDFArray, PDFStream } = await load();
   for (const [, object] of document.context.enumerateIndirectObjects()) {
     const open = [object];
@@ -1979,18 +1981,27 @@ export async function removeUnused(document) {
   return removed;
 }
 
-// Removes XMP metadata from the document, its pages, pictures and fonts, whether or not it says that it is metadata, and
-// with `info` also the whole document information and the private data that other programs stored in the file.
+// Gives a function that tells whether the entry "Metadata" of a dictionary is XMP metadata, whether or not it says so itself.
+// In a list of resources it can be the name of a font or picture. Such a list has no type.
+export async function metadataTest(document) {
+  const { PDFStream, PDFName } = await load();
+  const key = name => PDFName.of(name), owners = new Set([document.catalog, ...document.getPages().map(page => page.node)]);
+  return (dict, object) => {
+    if (!dict.has(key('Metadata'))) return false;
+    if (owners.has(dict) || object instanceof PDFStream || dict.lookup(key('Type')) instanceof PDFName) return true;
+    const metadata = dict.lookup(key('Metadata'));
+    return metadata instanceof PDFStream && (metadata.dict.lookup(key('Type')) === key('Metadata') || metadata.dict.lookup(key('Subtype')) === key('XML'));
+  };
+}
+
+// Removes XMP metadata from the document, its pages, pictures and fonts, and with `info` also the whole document information
+// and the private data that other programs stored in the file.
 export async function removeMetadata(document, { info = true } = {}) {
   const { PDFDict, PDFStream, PDFName } = await load();
   const { context } = document;
-  const key = name => PDFName.of(name);
-  const owners = new Set([document.catalog, ...document.getPages().map(page => page.node)]);
+  const key = name => PDFName.of(name), isMetadata = await metadataTest(document);
   await eachDictionary(document, (dict, object) => {
-    // In a list of resources, "Metadata" can be the name of a font or picture. Such a list has no type.
-    const isOwner = owners.has(dict) || object instanceof PDFStream || dict.lookup(key('Type')) instanceof PDFName;
-    const metadata = context.lookup(dict.get(key('Metadata')));
-    if (isOwner || (metadata instanceof PDFStream && (metadata.dict.lookup(key('Type')) === key('Metadata') || metadata.dict.lookup(key('Subtype')) === key('XML')))) dict.delete(key('Metadata'));
+    if (isMetadata(dict, object)) dict.delete(key('Metadata'));
     const pieces = info && context.lookup(dict.get(key('PieceInfo')));
     if (pieces instanceof PDFDict && !(pieces instanceof PDFStream)) { dict.delete(key('PieceInfo')); dict.delete(key('LastModified')); }
   });

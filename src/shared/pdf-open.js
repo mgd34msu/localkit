@@ -9,6 +9,7 @@
 // Every error that a password can solve has `password: true`. Every error that says something about the file has
 // `unreadable: true`, and `foreign: true` if only the program that protected the file can open it. The others, such as a
 // part of LocalKit that could not be loaded, say nothing about it.
+import { holdsPdf } from './file-routing.js';
 import { cannotLoad } from './loading.js';
 import { encryptionOf, openPdf } from './pdf-pages.js';
 
@@ -36,6 +37,7 @@ export function qpdfError(file, lines, given, options) {
 // file is no error. `unlock` is the one of passwordError().
 export async function runQpdf(file, args, { signal, output = true, unlock } = {}) {
   const bytes = new Uint8Array(await file.arrayBuffer());
+  if (holdsPdf(bytes)) throw damagedError(file);
   const given = args.some(arg => /^--password=./.test(arg));
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('../tools/qpdf-worker.js', import.meta.url), { type: 'module' });
@@ -78,12 +80,14 @@ export async function openFile(file, password = '', signal) {
     if (!document.getPageCount()) throw damagedError(file);
     return document;
   };
-  try { return await read(new Uint8Array(await file.arrayBuffer())); } catch { /* Encrypted, or written in a way that pdf-lib does not know. */ }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (holdsPdf(bytes)) throw damagedError(file);
+  try { return await read(bytes); } catch { /* Encrypted, or written in a way that pdf-lib does not know. */ }
   return withPassword(password, async key => {
     const { output } = await runQpdf(file, [...(key ? [`--password=${key}`] : []), '--decrypt', '/input.pdf', '/output.pdf'], { signal });
     let document;
     try { document = await read(output); } catch { throw damagedError(file); }
-    if (await encryptionOf(new Uint8Array(await file.arrayBuffer())) !== null) takenOff.set(file, key ? 'password' : 'restrictions');
+    if (await encryptionOf(bytes) !== null) takenOff.set(file, key ? 'password' : 'restrictions');
     return document;
   });
 }

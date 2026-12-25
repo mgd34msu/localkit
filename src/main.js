@@ -26,7 +26,7 @@ import { diffTextLines } from './shared/diff.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
-import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
+import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { anyDate, fileText, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { isMissingPart, loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
@@ -222,7 +222,7 @@ const decodeState = value => new TextDecoder().decode(Uint8Array.from(atob(value
 function enteredValues(item, form, files) {
   return Object.fromEntries(item.fields.map(field => {
     if (field.type === 'files') return [field.id, files?.get(field.id) || []];
-    const control = form.elements.namedItem(field.id);
+    const control = controlOf(form, field.id);
     if (!control) return [field.id, undefined];
     return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' && control.value !== '' ? control.valueAsNumber : control.value];
   }));
@@ -233,18 +233,18 @@ const upToDate = '@form';
 const freshValues = item => item?.upgrade ? { [upToDate]: 2 } : {};
 const currentValues = (item, values) => item?.upgrade && values && !values[upToDate] ? { ...item.upgrade(values), ...freshValues(item) } : values;
 // The file whose text a tool shows in its text box, or null.
-const openedInTool = form => openedFile(form?.elements.namedItem('input'));
-// Drafts, presets and links leave out secret fields and the text that a tool for passwords or keys passed on.
-const notStored = (pane, field) => isSecretValue(field, pane.form.elements.namedItem(field.id)?.value) || pane.secretText && [mainTextField(pane.item.fields), pane.secretField].includes(field);
-const storableValues = pane => ({ ...enteredValues({ fields: pane.item.fields.filter(field => field.type !== 'files' && !notStored(pane, field)) }, pane.form), ...freshValues(pane.item) });
+const openedInTool = form => openedFile(form && controlOf(form, 'input'));
+// Drafts, presets and links leave out secret fields, hidden ones, whose value belongs to the tool, and the text that a tool for passwords or keys passed on.
+const notStored = (pane, field) => isSecretValue(field, controlOf(pane.form, field.id)?.value) || pane.secretText && [mainTextField(pane.item.fields), pane.secretField].includes(field);
+const storableValues = pane => ({ ...enteredValues({ fields: pane.item.fields.filter(field => !['files', 'hidden'].includes(field.type) && !notStored(pane, field)) }, pane.form), ...freshValues(pane.item) });
 // keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
 function applyValues(item, form, values, { keepFile = false } = {}) {
   values = currentValues(item, values);
   const opened = keepFile && openedInTool(form);
   for (const [key, value] of Object.entries(values || {})) {
     const field = item.fields.find(itemField => itemField.id === key);
-    const control = form.elements.namedItem(key);
-    if (!field || !control || value == null || field.type === 'files' || field.type === 'password') continue;
+    const control = controlOf(form, key);
+    if (!field || !control || value == null || ['files', 'password', 'hidden'].includes(field.type)) continue;
     if (field.type === 'checkbox') control.checked = Boolean(value);
     else if (opened && key === 'input') opened.earlier = String(value);
     else {
@@ -616,11 +616,12 @@ function privacy() {
 const numberLimits = ({ min, max, step, type, value, inputmode }) => `${inputmode ? `inputmode="${esc(inputmode)}"` : ''} ${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder } = field;
-  const secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
-  if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${esc(id)}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
-  if (type === 'checkbox') return `<label class="check-field"><input name="${esc(id)}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
+  const name = esc(controlName(id)), secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
+  if (type === 'hidden') return `<input name="${name}" type="hidden" value="${esc(value)}">`;
+  if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${name}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
+  if (type === 'checkbox') return `<label class="check-field"><input name="${name}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
   const attrs = numberLimits(field);
-  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${esc(id)}" placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${esc(id)}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${esc(id)}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
+  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${name}" placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${name}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${name}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 const PIPELINES = [
   { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
@@ -868,7 +869,7 @@ const secretInput = (field, attributes, value = '') => (field.type === 'textarea
 function recipeFieldEditors(item, step, index) {
   const fields = item.fields || [], values = step.values || {}, entered = fromStep(fields, values);
   const receiver = stepTextField(step, fields), takesFiles = fields.some(field => field.type === 'files');
-  return fields.filter(field => field.type !== 'files' && (field !== receiver || takesFiles || keepsDefault(fields, field))).map(field => {
+  return fields.filter(field => !['files', 'hidden'].includes(field.type) && (field !== receiver || takesFiles || keepsDefault(fields, field))).map(field => {
     // Text that the step can also receive is not filled in with the example of the tool, except where that is a setting.
     const receives = field === receiver && worksOnText(fields, receiver), optional = receives && takesFiles;
     const current = Object.hasOwn(values, field.id) ? entered[field.id] : field.type === 'password' || optional ? '' : field.value;
@@ -950,7 +951,7 @@ function withSecrets(recipe) {
     dialog.addEventListener('close', () => {
       needed.forEach(({ index, field }, position) => {
         const { value } = dialog.querySelector(`[name="secret-${position}"]`);
-        if (value || field.type === 'password') steps[index].values[field.id] = value;
+        if (value || field.type === 'password') steps[index].values = { ...steps[index].values, [field.id]: value };
       });
       dialog.remove();
       resolve(dialog.returnValue === 'run' ? { ...recipe, steps } : null);
@@ -1146,13 +1147,13 @@ function wireRecipesPage() {
   if (recipeInput.files.length) showFileDetect(recipeInput.files); else showDetect();
   drawRecipeRun();
   function setStepValue(input) {
-    const [at, fieldId] = input.dataset.stepField.split(':'), step = recipeDraft.steps[at], fields = byID.get(step?.id)?.fields || [];
+    const [, at, fieldId] = input.dataset.stepField.match(/^(\d+):([^]*)$/), step = recipeDraft.steps[at], fields = byID.get(step?.id)?.fields || [];
     const field = fields.find(candidate => candidate.id === fieldId);
     if (!field) return;
     // Emptied text that the step can also receive counts as not set, and so does the default value of a setting.
     const unset = fields.some(other => other.type === 'files') ? '' : field.value;
     if (input.value === unset && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
-    else step.values[fieldId] = field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value;
+    else step.values = { ...step.values, [fieldId]: field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value };
     persistDraft();
   }
   root.addEventListener('change', event => {
@@ -1562,7 +1563,7 @@ function refreshPresets(id, keep = false) {
   }
 }
 // Labels of the filled-in fields that are not stored, for telling the user.
-const omittedSecrets = pane => pane.item.fields.filter(field => notStored(pane, field) && ![undefined, '', field.value].includes(pane.form.elements.namedItem(field.id)?.value)).map(field => field.label);
+const omittedSecrets = pane => pane.item.fields.filter(field => notStored(pane, field) && ![undefined, '', field.value].includes(controlOf(pane.form, field.id)?.value)).map(field => field.label);
 // Names what a preset or link leaves out, or returns undefined.
 const leftOut = (what, labels, file) => labels.length ? `${what} without: ${[...labels, ...(file ? [`text of ${file.name}`] : [])].join(', ')}.` : file ? `${what} without the text of ${file.name}.` : undefined;
 function navigate(id, payload = {}) {
@@ -2687,27 +2688,27 @@ function wireForm(pane, pending) {
     return `<div>${icon('folder', 15)} <span>${esc(names)}</span><small>${foldersOnly ? `${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ` : ''}${count} ${count === 1 ? 'file' : 'files'}</small><button type="button" class="icon-button" data-remove-file="all" aria-label="Remove ${esc(names)}" title="Remove">${icon('close', 15)}</button></div>`;
   }
   function drawFiles(id) {
-    form.querySelector(`[data-selected="${id}"]`).innerHTML = folderLine(selected.get(id), item.fields.find(field => field.id === id).foldersOnly) + selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
+    form.querySelector(`[data-selected="${CSS.escape(id)}"]`).innerHTML = folderLine(selected.get(id), item.fields.find(field => field.id === id).foldersOnly) + selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
   }
-  const fileChanged = openField && followTextFile(form.elements.namedItem('input'), () => selected.get(openField.id)?.[0], file => {
+  const fileChanged = openField && followTextFile(controlOf(form, 'input'), () => selected.get(openField.id)?.[0], file => {
     selected.set(openField.id, file ? [file] : []);
-    if (!file) form.elements.namedItem(openField.id).value = ''; // Lets the user choose the same file again.
+    if (!file) controlOf(form, openField.id).value = ''; // Lets the user choose the same file again.
     drawFiles(openField.id);
   });
   // Some tools use a field only with a certain choice in another one, such as ZIP archive instead of Text.
   // `automatic` holds the choices that were made here and not by the user.
   const deciding = new Set(item.fields.flatMap(field => Object.keys(field.when || {}))), picked = new Set(), automatic = new Map();
-  form.addEventListener('change', ({ target }) => { if (deciding.has(target.name)) { picked.add(target.name); automatic.delete(target.name); } });
+  form.addEventListener('change', ({ target }) => { const id = fieldOf(target); if (deciding.has(id)) { picked.add(id); automatic.delete(id); } });
   const chooseFor = field => {
     for (const [id, choice] of Object.entries(choiceFor(field))) {
-      const control = form.elements.namedItem(id);
+      const control = controlOf(form, id);
       if (control.value === choice) continue;
       control.value = choice;
       picked.delete(id);
       automatic.set(id, choice);
     }
   };
-  const ownChoices = () => Object.fromEntries([...deciding].map(id => [id, form.elements.namedItem(id).value])
+  const ownChoices = () => Object.fromEntries([...deciding].map(id => [id, controlOf(form, id).value])
     .filter(([id, value]) => picked.has(id) || value !== item.fields.find(field => field.id === id).value && automatic.get(id) !== value));
   function setFiles(id, files) {
     reading.delete(id); // The last choice counts.
@@ -2746,10 +2747,10 @@ function wireForm(pane, pending) {
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
       const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
-      const unusable = invalid?.name || missing[0]?.id;
+      const unusable = invalid && fieldOf(invalid) || missing[0]?.id;
       if (unusable) {
         const label = item.fields.find(field => field.id === unusable)?.label;
-        if (pressed) form.elements.namedItem(unusable)?.focus();
+        if (pressed) controlOf(form, unusable)?.focus();
         if (pressed && invalid) invalid.reportValidity();
         pane.refocus = false;
         throw new Error(invalid ? `${label ? label + ': ' : ''}${invalid.validationMessage}` : missing.map(entry => entry.message).join(' '));
@@ -2971,7 +2972,7 @@ function wireForm(pane, pending) {
     if (item.live) run({ pressed: true });
   }
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
-    const control = form.elements.namedItem(fileField.id);
+    const control = controlOf(form, fileField.id);
     const accept = input => {
       const chosen = Array.from(input);
       if (input.folders) chosen.folders = input.folders;
@@ -2980,7 +2981,7 @@ function wireForm(pane, pending) {
     };
     const takesFolders = fileField.directory || fileField.folders || (fileField.multiple && !fileField.accept);
     async function acceptFolder(folder) {
-      const { id } = fileField, shown = form.querySelector(`[data-selected="${id}"]`);
+      const { id } = fileField, shown = form.querySelector(`[data-selected="${CSS.escape(id)}"]`);
       shown.innerHTML = '<div><span>Reading the folder…</span></div>';
       reading.set(id, folder);
       const found = await folder.catch(() => null);
@@ -3005,7 +3006,7 @@ function wireForm(pane, pending) {
       const folder = await window.showDirectoryPicker({ mode: 'read' }).catch(error => { if (error.name !== 'AbortError') toast('The browser could not open a folder. Drop it here instead.'); });
       if (folder) acceptFolder(openedFolder(folder, fileField));
     });
-    form.querySelector(`[data-selected="${fileField.id}"]`).addEventListener('click', event => {
+    form.querySelector(`[data-selected="${CSS.escape(fileField.id)}"]`).addEventListener('click', event => {
       const index = event.target.closest('[data-remove-file]')?.dataset.removeFile;
       if (index === undefined) return;
       const { folders } = selected.get(fileField.id), left = index === 'all' ? [] : selected.get(fileField.id).filter((_, i) => i !== Number(index));
@@ -3044,12 +3045,12 @@ function wireForm(pane, pending) {
       if (main && keep) toast(`${item.name} uses ${main.name}, not the text from ${from}. Press Reset there to use the text.`);
     } else if (chosen.length) {
       setFiles(field.id, []);
-      form.elements.namedItem(field.id).value = '';
+      controlOf(form, field.id).value = '';
       toast(`${item.name} now uses the text from ${from} instead of ${chosen[0].name}.`);
     }
   }
   const fillText = (field, value) => {
-    form.elements.namedItem(field.id).value = value;
+    controlOf(form, field.id).value = value;
     chooseFor(field);
     pane.secretText = pane.secretInput;
     pane.secretField = field;
@@ -3653,7 +3654,7 @@ app.addEventListener('click', async event => {
       if (!pane.item.sample) break;
       if (pane.index === 0) dropLinkValues();
       pane.fill(pane.item.sample);
-      const empty = pane.item.fields.find(field => field.type === 'password' && !pane.form.elements.namedItem(field.id).value);
+      const empty = pane.item.fields.find(field => field.type === 'password' && !controlOf(pane.form, field.id).value);
       if (empty) toast(`Sample loaded. Fill in "${empty.label}" and run the tool.`);
       else if (!pane.item.live) toast('Sample loaded. Run the tool.');
       break;
@@ -3771,13 +3772,13 @@ app.addEventListener('click', async event => {
         // The text a step works on comes from the step before it, or from the input of the Recipes page. That input also
         // decides on choices such as Text or ZIP archive, unless the user made one.
         const fed = worksOnText(fields) ? mainTextField(fields) : null, choices = fields.flatMap(field => Object.keys(field.when || {}));
-        const values = enteredValues({ fields: fields.filter(field => field.type !== 'files' && field !== fed) }, pane.form);
+        const values = enteredValues({ fields: fields.filter(field => !['files', 'hidden'].includes(field.type) && field !== fed) }, pane.form);
         for (const field of fields) if (choices.includes(field.id) && values[field.id] === field.value) delete values[field.id];
         return storedStep(recipeStep(id, 'auto', toStep(fields, values)), fields);
       });
       if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }] })) break;
       const [{ item: { fields }, form }] = chain, main = mainTextField(fields);
-      const open = keepsDefault(fields, main) && form.elements.namedItem(main.id).value !== main.value ? ` The recipe takes its input as ${main.label}, so what you entered there is not stored. Set it under Step values to keep it.` : '';
+      const open = keepsDefault(fields, main) && controlOf(form, main.id).value !== main.value ? ` The recipe takes its input as ${main.label}, so what you entered there is not stored. Set it under Step values to keep it.` : '';
       toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.${open}`);
       break;
     }

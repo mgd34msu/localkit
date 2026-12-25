@@ -7,6 +7,7 @@ import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { once } from '../shared/once.js';
 import { isMissingPart } from '../shared/loading.js';
 import { frontmatterNote } from '../shared/frontmatter.js';
+import { holdsPdf } from '../shared/file-routing.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let compareTexts;
@@ -57,6 +58,7 @@ const pdfDownload = (name, bytes) => download(name + '.pdf', bytes, 'application
 export async function pdfView(file, password) {
   await needPdfOpen();
   const pdfjs = await loadPdfjs();
+  if (holdsPdf(new Uint8Array(await file.slice(0, 2048).arrayBuffer()))) throw damagedError(file);
   return withPassword(password, async key => {
     const request = pdfjs.getDocument({
       data: await bytesOf(file), password: key, isEvalSupported: false, enableXfa: false, ...viewFiles,
@@ -1536,11 +1538,12 @@ tools['pdf-validate'] = tool('Check that a PDF and its pages can be read, and re
   await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(chosen);
   const bytes = await bytesOf(file);
-  const start = new TextDecoder('latin1').decode(bytes.subarray(0, 1024)), header = start.match(/%PDF-[\d.]+/)?.[0] || '';
+  const start = new TextDecoder('latin1').decode(bytes.subarray(0, 1024)), named = start.match(/%PDF-[\d.]+/)?.[0] || '', isInside = holdsPdf(bytes), header = isInside ? '' : named;
   const result = (verdict, valid, lines, stats = {}) => {
     const text = [verdict, ...lines].join('\n');
     return { text, stats: { Valid: valid, ...stats, ...(header ? { 'PDF version': header.replace('%PDF-', '') } : { Header: start.slice(0, 8).replace(/[^ -~]/g, '') || 'none' }) }, files: [download(safeName(file).replace(/\.pdf$/i, '') + '-validation.txt', text + '\n', 'text/plain')] };
   };
+  if (isInside) return result('Invalid PDF', 'No', ['', 'The file is not a PDF, but another kind of file with a PDF in it. Unpack it first.']);
   const encryption = await encryptionOf(bytes), kind = encryption ? ` (${encryption})` : '';
   progress?.('Checking the structure of the file…');
   const closed = error => {
