@@ -794,6 +794,7 @@ tools['password-strength'] = tool('Estimate password entropy, crack time, and we
   if (parts.length === 1 && common.length) issues.push('This is one of the most common passwords in the world.');
   else if (common.length) issues.push('Contains one of the most common passwords.');
   if (words.length) issues.push(`Contains dictionary word(s): ${words.map(word => word.toLowerCase()).join(', ')}.`);
+  if (textsOf('phrase').length) issues.push('Contains a phrase like those that LocalKit 1.1.0 made. It had only 24 words for them.');
   if (names.length) issues.push('Contains a part that reads like a word or name.');
   if (swapped.length) issues.push('Contains a word with swapped characters. These are tried early.');
   if (repeats.some(item => new Set(item.toLowerCase()).size === 1)) issues.push('Long runs of the same character are easy to guess.');

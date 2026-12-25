@@ -251,6 +251,15 @@ globalThis.indexedDB = {
       setTimeout(() => { step.result = run(...values); step.onsuccess?.(); objectStore.transaction.oncomplete(); });
       return step;
     };
+    objectStore.openCursor = () => {
+      const step = {}, entries = [...idb], next = () => setTimeout(() => {
+        const entry = entries.shift();
+        step.result = entry ? { key: entry[0], value: entry[1], continue: next } : null;
+        step.onsuccess();
+      });
+      next();
+      return step;
+    };
     request.result = { transaction: () => ({ objectStore: () => objectStore }), close() {} };
     setTimeout(() => request.onsuccess());
     return request;

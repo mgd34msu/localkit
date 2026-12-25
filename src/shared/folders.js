@@ -32,12 +32,16 @@ const opened = handle => ({
 
 // Returns a list of files whose webkitRelativePath is set as by the folder picker. The list has the
 // extra property `folders`: { path, files, folders, unread } for each folder, with the numbers of its
-// direct files and subfolders. With `foldersOnly` the list has only the files that lie beside the folders.
+// direct files and subfolders. `unread` has the paths of files that could not be read and are not in the list.
+// With `foldersOnly` the list has only the files that lie beside the folders.
 async function readTree(roots, { foldersOnly = false } = {}) {
-  const files = [], folders = [], pending = roots.map(node => ({ node, path: node.name })).reverse();
+  const files = [], folders = [], unread = [], pending = roots.map(node => ({ node, path: node.name })).reverse();
   while (pending.length) {
     const { node, path } = pending.pop();
-    if (!node.folder) { files.push(await node.file()); continue; }
+    if (!node.folder) {
+      try { files.push(await node.file()); } catch { unread.push(path); }
+      continue;
+    }
     const found = { path, files: 0, folders: 0, unread: false };
     folders.push(found);
     let children = [];
@@ -46,13 +50,12 @@ async function readTree(roots, { foldersOnly = false } = {}) {
     const inside = children.filter(child => !child.folder);
     found.files = inside.length;
     found.folders = children.length - inside.length;
-    if (!foldersOnly) for (const file of await Promise.all(inside.map(child => child.file().catch(() => { found.unread = true; })))) {
+    if (!foldersOnly) for (const file of await Promise.all(inside.map(child => child.file().catch(() => { found.unread = true; unread.push(`${path}/${child.name}`); })))) {
       if (file) files.push(Object.defineProperty(file, 'webkitRelativePath', { value: `${path}/${file.name}`, configurable: true }));
     }
     pending.push(...children.filter(child => child.folder).map(child => ({ node: child, path: `${path}/${child.name}` })).reverse());
   }
-  files.folders = folders;
-  return files;
+  return Object.assign(files, { folders, unread });
 }
 // Both are for a drop event and have to be called directly in it, because the browser clears the data
 // afterwards. droppedFolders() gives a promise as above, or null when no folder was dropped.

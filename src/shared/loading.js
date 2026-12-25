@@ -18,7 +18,9 @@ export const cannotLoad = (name = 'This part of LocalKit', leftOut = []) => left
 // A readable sentence for an error that says a script could not be loaded, or '' for any other error.
 export function loadProblem(error, leftOut) {
   const message = String(error?.message ?? error ?? '');
-  if (!/dynamically imported module|Importing a module script failed|execute 'importScripts'|Unable to preload CSS/i.test(message)) return '';
+  // The last two are how Firefox and Safari report a missing script in a worker. Their whole words are asked for, because a
+  // script of the user can have an error of its own with the name NetworkError.
+  if (!/dynamically imported module|Importing a module script failed|execute 'importScripts'|Unable to preload CSS|Failed to load worker script|^(Uncaught )?NetworkError: A network error occurred\.$/i.test(message)) return '';
   const path = message.match(/https?:\/\/[^/\s]+(\/[^\s'"]*)/)?.[1] || '';
   return cannotLoad(engineOf(path), leftOut);
 }

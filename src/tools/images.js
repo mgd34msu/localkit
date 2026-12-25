@@ -1732,7 +1732,8 @@ tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one com
 });
 
 tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local English engine (no uploads).', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), usedWith({ mode: 'Image' }, imageFiles), usedWith({ mode: 'Scanned PDF' }, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile')), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { signal, progress }) => {
-  const { default: Tesseract } = await import('tesseract.js');
+  const [{ default: Tesseract }, { needFiles }] = await Promise.all([import('tesseract.js'), import('../shared/loading.js')]);
+  await needFiles('OCR', ['/ocr/worker.min.js']);
   const starting = Tesseract.createWorker('eng', 1, {
     workerPath: '/ocr/worker.min.js',
     corePath: '/ocr',

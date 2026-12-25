@@ -219,12 +219,16 @@ function newSetupCode() {
 }
 const hostName = value => { try { return new URL('http://' + value).hostname.replace(/^\[(.*)\]$/, '$1'); } catch { return ''; } };
 const plainAddress = address => String(address || '').replace(/^::ffff:(?=\d+\.)/i, '').replace(/%.*$/, '');
+// Some systems do not let a program list them.
+const ownAddresses = () => { try { return Object.values(networkInterfaces()).flat().map(item => plainAddress(item.address)); } catch { return []; } };
 function fromThisMachine({ socket, headers }) {
   // Docker and proxies replace the visitor's address with their own.
   if (inContainer || ['forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(name => headers[name])) return false;
   // A connection from this machine to one of its network addresses comes from that same address.
+  // A closed connection has no addresses any more.
   const address = plainAddress(socket.remoteAddress);
-  if (!/^(127\.|::1$)/.test(address) && address !== plainAddress(socket.localAddress) && !Object.values(networkInterfaces()).flat().some(item => plainAddress(item.address) === address)) return false;
+  if (socket.destroyed || !address) return false;
+  if (!/^(127\.|::1$)/.test(address) && address !== plainAddress(socket.localAddress) && !ownAddresses().includes(address)) return false;
   // Any website can let its own name point to this machine, so accept only addresses and names of the machine.
   const name = hostName(headers.host), own = hostname().toLowerCase();
   return Boolean(isIP(name)) || /^(.+\.)?localhost$/.test(name) || name === own || name === own + '.local';

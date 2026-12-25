@@ -69,7 +69,7 @@ export const localDateTime = (date = new Date()) => `${localDate(date)}T${[date.
 export const freshField = (id, label, makeValue, type = 'text') => Object.defineProperty(field(id, label, '', type), 'value', { get: () => makeValue(), enumerable: true });
 export const todayField = (id, label) => freshField(id, label, localDate, 'date');
 export function requireFile(input, label = 'file') {
-  if (!input?.length) throw new Error(`Choose ${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label} to continue.`);
+  if (!input?.length) throw new Error(`Choose ${/^([aeiou]|mbox|RTF)/i.test(label) ? 'an' : 'a'} ${label} to continue.`);
   return input[0];
 }
 export function randomInt(max) {

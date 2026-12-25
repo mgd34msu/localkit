@@ -28,12 +28,13 @@ async function neededFiles(slot, state, read) {
 }
 const projectOf = (slot, profile, state) => ({ slot, profile, title: typeof state?.projectTitle === 'string' ? state.projectTitle : '' });
 
-// Returns { profile, left }. `left` counts the stored files that are not in the backup, and has { slot, profile, title } of the
+// Returns { profile, left, unreadable }. `left` counts the stored files that are not in the backup, and has { slot, profile, title } of the
 // Studio projects that are not, and of those that are there without their pictures.
+// `unreadable` names, in words, the stored values that are not in the backup, or only in part, because they are damaged.
 // When not everything has room, the last project of each Studio comes first, then Your Files, earlier projects, and at last
 // the copies of recent files, which are on the user's disk as well.
 export async function createBackup(withFiles = true) {
-  const profile = {}, files = [], left = { files: 0, projects: [], pictures: [] };
+  const profile = {}, files = [], left = { files: 0, projects: [], pictures: [] }, unreadable = new Set();
   const stored = await readableFiles(await storedFiles());
   const byName = new Map(stored.map(file => [file.name, file]));
   let room = BACKUP_FILES_LIMIT;
@@ -51,11 +52,14 @@ export async function createBackup(withFiles = true) {
     files.push(...read);
     return true;
   };
-  const keys = localKitKeys().map(key => ({ key, ...splitKey(key) })).filter(({ key, name }) => {
+  const keys = localKitKeys().map(key => ({ key, ...splitKey(key) })).filter(({ key, name, profile: owner }) => {
     const text = localStorage.getItem(key), value = parse(text);
     // An import refuses damaged data, so it does not go into a backup.
     const usable = faultIn(name, value) ? usablePart(name, value) : value;
-    if (usable === undefined || faultIn(name, usable)) return false;
+    const isLost = usable === undefined || Boolean(faultIn(name, usable));
+    // The list of profiles is made again from the keys.
+    if (owner && (isLost || usable !== value)) unreadable.add(inProfile((isLost ? '' : 'part of ') + partName(name), owner));
+    if (isLost) return false;
     profile[key] = usable === value ? text : JSON.stringify(usable);
     return true;
   });
@@ -103,7 +107,7 @@ export async function createBackup(withFiles = true) {
     profile[key] = JSON.stringify(rows);
   }
   if (files.length) profile.files = files;
-  return { profile, left };
+  return { profile, left, unreadable: [...unreadable] };
 }
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -131,6 +135,11 @@ const PARTS = {
   favorites: 'favorites', presets: 'presets', scratchpad: 'the scratchpad', snippets: 'snippets', kanban: 'the kanban board', habits: 'habits',
   budget: 'the budget', countdowns: 'countdowns', 'custom-tools': 'custom tools', 'widget:calendar-notes': 'calendar notes', 'widget:subscriptions': 'subscriptions', 'widget:flashcards-text': 'flashcards', 'document-studio-spec': 'the document in Document Studio',
 };
+// The rest of what a backup can lack.
+const MORE_PARTS = { vault: 'Secure Notes', 'vault-suite-blob': 'the Vault', 'vault-suite-earlier': 'earlier vaults', preferences: 'settings', 'your-files': 'the list of Your Files', recent: 'recent files', history: 'recent tools', usage: 'most used tools', 'recipe-draft': 'the recipe draft',
+  'clipboard-history': 'the clipboard history', 'result-gallery': 'results of an older version', 'widget:whiteboard': 'the whiteboard', 'widget:days-until': 'the days-until counter', 'widget:eyedropper': 'picked colors', 'widget:flashcards-known': 'which flashcards are known' };
+const partName = name => PARTS[name] || MORE_PARTS[name] || (studioOf(name) ? 'a Studio project' : name.startsWith('draft:') ? 'a draft' : `a value that this version does not know (“${name}”)`);
+const inProfile = (part, profile) => profile && profile !== 'main' ? `${part} (${profile})` : part;
 const PREFERENCES = { recipes: 'recipes', collections: 'collections', services: 'the services wall', dropRules: 'drop rules', watchRules: 'watch rules', defaultTools: 'default tools', pinnedTools: 'pinned tools' };
 const hasContent = value => Array.isArray(value) ? value.length > 0 : isObject(value) ? Object.values(value).some(hasContent) : Boolean(value);
 // Whether everything in `old` is still there in `next`, which may hold more.
@@ -141,7 +150,7 @@ function replacedParts(values) {
     const { name, profile } = splitKey(key), old = parse(localStorage.getItem(key)), next = parse(text), lost = (was, is) => hasContent(was) && !keeps(was, is);
     const found = name === 'preferences' ? Object.keys(PREFERENCES).filter(part => lost(old?.[part], next?.[part])).map(part => PREFERENCES[part])
       : (Object.hasOwn(PARTS, name) || studioOf(name)) && lost(old, next) ? [PARTS[name] || 'open Studio projects'] : [];
-    return found.map(part => profile && profile !== 'main' ? `${part} (${profile})` : part);
+    return found.map(part => inProfile(part, profile));
   });
   return [...new Set(parts)];
 }
@@ -228,9 +237,13 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
   if (!answer.tools) for (const { key } of tools) values.delete(key);
 
   const oldFiles = new Map(), oldValues = new Map([...values.keys()].map(key => [key, localStorage.getItem(key)]));
+  // Writes over the old values, because an open tab takes a key that is gone for erased. What gets shorter comes first, so
+  // that this never needs more room than the old values or the new ones.
   const writeValues = map => {
-    for (const key of map.keys()) localStorage.removeItem(key);
-    for (const [key, value] of map) if (value != null) localStorage.setItem(key, value);
+    const growth = ([key, value]) => (value?.length || 0) - (localStorage.getItem(key)?.length || 0);
+    for (const [[key, value]] of [...map].map(entry => [entry, growth(entry)]).sort((a, b) => a[1] - b[1])) {
+      if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value);
+    }
   };
   try {
     for (const [name, blob] of blobs) {

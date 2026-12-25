@@ -4,7 +4,7 @@
 //   await guessPassword(text)   -> { bits, pool, parts: [{ kind, text, bits }] }
 //
 // `bits` is the base-2 logarithm of the number of guesses. The password is cut into the pieces that together are guessed
-// soonest. `kind` is common, word, swapped, letters, year, date, digits, keys, sequence, repeat, separator, ending or random.
+// soonest. `kind` is common, word, swapped, letters, year, date, digits, keys, sequence, repeat, phrase, separator, ending or random.
 
 const COMMON = `123456 password 123456789 12345678 12345 qwerty 1234567 111111 1234567890 123123 abc123 1234 password1 iloveyou 1q2w3e4r 000000 qwerty123 zaq12wsx dragon sunshine princess letmein
 654321 monkey 1qaz2wsx 123321 qwertyuiop superman asdfghjkl trustno1 admin welcome football baseball master shadow ashley michael michelle jesus ninja mustang jordan jordan23 access hello charlie donald
@@ -41,6 +41,9 @@ hell devil demon god jesus christ church bible peace hope faith dream love loves
 castle street school college university football basketball volleyball runner fishing hunting racing driver honda toyota nissan yamaha suzuki kawasaki audi bmw volkswagen tesla ford chevy jeep xbox playstation nintendo zelda
 mario sonic tetris hobbit potter hogwarts vader yoda skywalker kirk spock enterprise simpson homer bart pikachu charizard goku sasuke ada eva ben tom sam dan leo amir noor battery mosaic lantern tundra quilt dagger flute hunter crystal castle candle pencil window kitchen garden mountain river ocean island forest`.split(/\s+/);
 
+// The words of the phrases that version 1.1.0 made, such as fable-Velvet-Umber-Harbor-48.
+export const OLD_WORDS = ['amber', 'basil', 'cobalt', 'dune', 'ember', 'fable', 'gale', 'harbor', 'iris', 'jade', 'keel', 'lunar', 'maple', 'nimbus', 'onyx', 'prairie', 'quartz', 'ridge', 'saffron', 'tide', 'umber', 'velvet', 'willow', 'xenon'];
+
 const log2 = Math.log2;
 const LEET = { '@': 'a', 4: 'a', 3: 'e', 0: 'o', $: 's', 5: 's', 7: 't', '+': 't', 8: 'b', 9: 'g', 6: 'g', '€': 'e', '|': 'l', '!': 'i', 1: 'i', 2: 'z' };
 const UNSHIFT = Object.fromEntries([...'~!@#$%^&*()_+{}|:"<>?'].map((key, i) => [key, '`1234567890-=[]\\;\',./'[i]]));
@@ -53,7 +56,7 @@ async function wordLists() {
   if (lists) return lists;
   const { wordlist } = await import('@scure/bip39/wordlists/english.js');
   const words = new Map();
-  for (const word of [...wordlist, ...WORDS]) if (word.length > 1) words.set(word, 11.5);
+  for (const word of [...wordlist, ...WORDS, ...OLD_WORDS]) if (word.length > 1) words.set(word, 11.5);
   for (const [i, word] of COMMON.entries()) words.set(word, Math.min(words.get(word) ?? 99, log2(i + 2)));
   const next = {}, total = {};
   for (const word of words.keys()) if (/^[a-z]{3,}$/.test(word)) for (let i = 0; i < word.length; i++) {
@@ -94,6 +97,8 @@ export async function guessPassword(text) {
   const pool = poolOf(all.join('')), each = log2(pool || 1);
   const { words, step, longest } = await wordLists();
   const lower = chars.map(char => char.toLowerCase()), swapped = lower.map(char => LEET[char] || char);
+  // With three of them the password is one of those phrases that was changed, so each of its words is one of 24.
+  const oldWords = lower.join('').match(new RegExp(OLD_WORDS.join('|'), 'g')) || [], fromOld = new Set(oldWords.length > 2 ? oldWords : []);
   const best = [{ bits: 0 }];
   // Every piece costs two more bits, because its kind and length have to be guessed too.
   const offer = (from, to, kind, bits) => { const total = best[from].bits + bits + (kind === 'separator' ? 1 : 2); if (total < best[to].bits) best[to] = { bits: total, from, kind }; };
@@ -106,13 +111,26 @@ export async function guessPassword(text) {
     // Words, also with capitals, swapped characters or backwards
     for (let length = 3; length <= Math.min(rest, longest); length++) {
       const plain = slice(lower, length), capitals = capitalBits(slice(chars, length)), known = words.get(plain);
-      if (known !== undefined) offer(i, i + length, known < 9 ? 'common' : 'word', known + capitals);
+      if (fromOld.has(plain)) offer(i, i + length, 'word', log2(OLD_WORDS.length) + capitals);
+      else if (known !== undefined) offer(i, i + length, known < 9 ? 'common' : 'word', known + capitals);
       if (length < 4) continue;
       const changed = slice(swapped, length), backwards = /[a-z]/.test(plain) && words.get([...plain].reverse().join(''));
       if (backwards) offer(i, i + length, 'word', backwards + 1.5 + capitals);
       if (changed === plain || !/[a-z]/.test(plain)) continue;
       const read = words.get(changed) ?? words.get(changed.replace(/i/g, (letter, at) => (/[1!]/.test(lower[i + at]) ? 'l' : letter)));
       if (read !== undefined) offer(i, i + length, 'swapped', read + capitals + 1 + log2(new Set([...plain].filter((char, at) => char !== changed[at])).size + 1));
+    }
+
+    // Three or more words of version 1.1.0 in a row, with their number. What was changed by hand costs a little more:
+    // capitals, separators and swapped characters.
+    for (let count = 1, at = i, bits = 0; ; count++) {
+      const word = OLD_WORDS.find(word => [...word].every((char, n) => [lower[at + n], swapped[at + n]].includes(char)));
+      if (!word) break;
+      const found = chars.slice(at, at += word.length).join(''), asMade = count > 1 ? word[0].toUpperCase() + word.slice(1) : word;
+      bits += log2(OLD_WORDS.length) + (found.toLowerCase() === word ? 0 : 2) + (found[0] === asMade[0] && found.slice(1) === found.slice(1).toLowerCase() ? 0 : 1);
+      if (count > 2) offer(i, at, 'phrase', bits);
+      if (/[-_., /:+]/.test(chars[at])) { if (chars[at] !== '-') bits++; at++; }
+      if (count > 2 && /^[1-9]\d$/.test(chars.slice(at, at + 2).join(''))) offer(i, at + 2, 'phrase', bits + log2(90));
     }
 
     // Letters that follow each other as in a word, and unknown words between other pieces

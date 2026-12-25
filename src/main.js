@@ -29,7 +29,7 @@ import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeF
 import { isSecret, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
-import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
+import { loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
 
@@ -281,16 +281,18 @@ function missingText(files, { projects, pictures }) {
 async function exportProfile(passphrase) {
   toast('Preparing the backup…');
   try {
-    await finishAutosaves();
+    const late = await finishAutosaves();
     const withFiles = document.querySelector('[data-backup-files]')?.checked ?? true;
-    const { profile, left } = await createBackup(withFiles);
+    const { profile, left, unreadable } = await createBackup(withFiles);
     const content = passphrase ? await encryptText(JSON.stringify(profile), passphrase) : profile;
     const link = document.createElement('a');
     link.href = resultURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
     link.download = passphrase ? 'localkit-profile.enc.json' : 'localkit-profile.json';
     link.click();
     const missing = missingText(left.files && `${left.files} stored file${left.files === 1 ? '' : 's'}`, left);
-    toast(missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.', missing ? Math.min(Math.max(12000, missing.length * 60), 60000) : undefined);
+    const more = (late.length ? ` The last changes of ${missingText('', { projects: late, pictures: [] })} are not in the backup, because another tab still has them or browser storage is full.` : '')
+      + (unreadable.length ? ` Not in the backup, because it is damaged in this browser: ${inWords(unreadable)}.` : '');
+    toast((missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.') + more, missing || more ? Math.min(Math.max(12000, (missing + more).length * 60), 60000) : undefined);
   } catch (error) {
     console.error('Profile export failed', error);
     toast('The profile could not be exported. Try again without the stored files.', 8000);
@@ -2960,13 +2962,15 @@ function wireForm(pane, pending) {
       reading.delete(id);
       if (pane.closed) return;
       const fitting = found?.filter(file => !file.webkitRelativePath || fieldAccepts(fileField, file)) || [], left = found ? found.length - fitting.length : 0;
+      const unread = found?.unread || [], notRead = unread.length ? `The browser could not read ${inWords(unread.length > 4 ? [...unread.slice(0, 3), `${unread.length - 3} more files`] : unread)}.` : '';
       if (!found || (left && !fitting.length)) {
         if (selected.has(id)) drawFiles(id); else shown.replaceChildren();
-        toast(found ? 'No file in that folder fits here.' : 'The browser could not read that folder.');
+        toast(!found ? 'The browser could not read that folder.' : notRead ? `${notRead} No other file fits here.` : 'No file in that folder fits here.');
         return;
       }
       accept(Object.assign(fitting, { folders: found.folders }));
-      if (left) toast(left === 1 ? '1 file of the folder does not fit here and was left out.' : `${left} files of the folder do not fit here and were left out.`);
+      const leftOut = !left ? '' : left === 1 ? '1 file of the folder does not fit here and was left out.' : `${left} files of the folder do not fit here and were left out.`;
+      if (leftOut || notRead) toast([leftOut, notRead].filter(Boolean).join(' '));
     }
     onFiles(control, accept, { keep: !fileField.directory });
     // Tools that need the folders themselves use the picker that reports empty ones, where there is one.
@@ -3560,6 +3564,7 @@ app.addEventListener('click', async event => {
         stream.getTracks().forEach(track => track.stop());
         const blob = await picture.catch(() => { throw new Error('The browser could not save a picture of the screen. Choose a smaller window.'); });
         const { default: Tesseract } = await import('tesseract.js');
+        await needFiles('OCR', ['/ocr/worker.min.js']);
         const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
         try {
           const { data } = await worker.recognize(blob);

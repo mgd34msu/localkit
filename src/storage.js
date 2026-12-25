@@ -13,8 +13,8 @@ try {
 } catch { /* default profile */ }
 const prefixFor = name => name === 'main' ? 'localkit:' : `localkit:p:${name}:`;
 const prefix = prefixFor(profileName);
-// The key in localStorage for a short name in this profile.
-export const fullKey = name => prefix + name;
+// The key in localStorage for a short name in this profile, or in another one.
+export const fullKey = (name, profile = profileName) => prefixFor(profile) + name;
 let channel = null;
 try { channel = new BroadcastChannel('localkit-state'); } catch { channel = null; }
 
@@ -52,11 +52,13 @@ export function setProfile(name) {
   return worked('active-profile');
 }
 
+const textOf = key => { try { return localStorage.getItem(prefix + key); } catch { return null; } };
 const kindOf = value => Array.isArray(value) ? 'list' : typeof value;
 // Leaves out the parts of a stored value that do not fit (src/shared/stored.js).
-export function load(key, fallback) {
+export const load = (key, fallback) => read(key, textOf(key), fallback);
+function read(key, text, fallback) {
   try {
-    const value = usablePart(key, JSON.parse(localStorage.getItem(prefix + key))) ?? fallback;
+    const value = usablePart(key, JSON.parse(text)) ?? fallback;
     return fallback == null || kindOf(value) === kindOf(fallback) ? value : fallback;
   } catch { return fallback; }
 }
@@ -73,9 +75,14 @@ export const isStorageFull = error => ['QuotaExceededError', 'NS_ERROR_DOM_QUOTA
 class UnreadableFile extends Error {
   name = 'UnreadableFile';
 }
+// Thrown when a browser with room for a file does not take it, as some do in a private window.
+class NoFileStorage extends Error {
+  name = 'NoFileStorage';
+}
 function failed(name, error) {
   problem = isStorageFull(error) ? 'Browser storage is full.'
-    : error instanceof UnreadableFile ? 'A file can no longer be read, because it was changed, moved or deleted. Open it again.' : 'This browser does not let LocalKit store data.';
+    : error instanceof UnreadableFile ? 'A file can no longer be read, because it was changed, moved or deleted. Open it again.'
+      : error instanceof NoFileStorage ? 'This browser keeps no files here, as in some private windows. Export your work before you close or reload this page.' : 'This browser does not let LocalKit store data.';
   if (!failing.has(name)) { failing.add(name); tell(problem); }
   return false;
 }
@@ -87,12 +94,12 @@ function worked(name) {
 export const save = (key, value) => saveText(key, JSON.stringify(value));
 // The same for a value that is JSON text already. `quiet` is for callers that have another place for the value: they
 // tell the user only when that fails too.
-export function saveText(key, text, quiet = false) {
-  const name = prefix + key;
+export function saveText(key, text, quiet = false, profile = profileName) {
+  const name = fullKey(key, profile);
   try { localStorage.setItem(name, text); }
   catch (error) { return quiet ? false : failed(name, error); }
   // For tabs that still show version 1.1.0. This version listens to storage events.
-  try { channel?.postMessage({ key, profile: profileName }); } catch { /* no channel */ }
+  try { channel?.postMessage({ key, profile }); } catch { /* no channel */ }
   return worked(name);
 }
 // After an import or after erasing: the other tabs read all values again. A page also gets its own messages.
@@ -100,7 +107,7 @@ export const pageId = Math.random();
 // In sessionStorage: what the Vault keeps for the next unlocking in this tab. It belongs to the values from before.
 export const VAULT_LEFT = 'localkit-vault-left';
 const dropLeft = () => { try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ } };
-export function announceChange() { dropLeft(); try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
+export function announceChange() { dropLeft(); forgetAll(); try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
@@ -113,13 +120,18 @@ export function clearPreferences(name = profileName) {
 // changeStored() reads the newest value, applies one change to it and stores the result, so that every tab keeps what
 // the others have added. Browsers offer locks only on localhost and HTTPS. So when two tabs change a value in the same
 // moment, both start from the same text and the browser keeps one of the results. To notice that, every tab says on the
-// channel which text it has changed into which, and the tab whose text was dropped applies its change once more.
-const MOMENT = 5000, SETTLED = 150; // milliseconds
-const ownChanges = new Map(); // key -> [{ change, fallback, from, to, time }] of the last moment
-const knownSteps = new Map(); // key -> [{ from, to, other, time }] of this tab and of the others
-const settling = new Map(); // key -> timer
+// channel which change has made which text out of which. From this each tab knows the changes that are in the stored text,
+// and applies its own once more when they are missing. Two steps to the same text count as one.
+// A tab that was closed or stands still cannot do that. Then another one applies its own change to the text of that tab.
+const KEPT = 3500, GRACE = 1500, SETTLED = 150, ALONE = 1000; // milliseconds
+const ownChanges = new Map(); // key -> [{ id, change, fallback }] of the last moment
+const knownSteps = new Map(); // key -> [{ id, page, from, to }] of this tab and of the others, those of one tab in their order
+const otherTexts = new Map(); // key -> [{ text }] stored by other tabs while this one has changes of its own
+const settling = new Set(); // keys that are looked at in a moment
+const redoing = new Set(); // keys with a change that takes time
+const replaced = new Map(); // keys that were erased in the last moment, and '*' after an import -> which time it was
 const watchers = new Map(); // key -> set of listeners
-const textOf = key => { try { return localStorage.getItem(prefix + key); } catch { return null; } };
+let changes = 0;
 // Tells two texts apart. The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
 let marked = { text: null, mark: '' };
 export function fingerprint(text) {
@@ -129,64 +141,145 @@ export function fingerprint(text) {
   marked = { text, mark: text === null ? '' : `${text.length}.${a >>> 0}.${b >>> 0}` };
   return marked.mark;
 }
-function addRecent(map, key, entry) {
-  const recent = () => (map.get(key) || []).filter(({ time }) => time > Date.now() - MOMENT);
-  map.set(key, [...recent(), { ...entry, time: Date.now() }]);
-  // A change can hold the passphrase of a vault, which must not stay in memory for longer.
-  setTimeout(() => { const left = recent(); if (left.length) map.set(key, left); else map.delete(key); }, MOMENT + 50).unref?.();
+// Node does not wait for these timers.
+const soon = (action, time) => { setTimeout(action, time).unref?.(); };
+// The same for an action that needs the newest text. When the timer comes late, the tab stood still, and what the others
+// have stored meanwhile arrives only now.
+function soonWithNews(action, time) {
+  const due = Date.now() + time;
+  soon(() => { if (Date.now() > due + SETTLED) soon(action, SETTLED); else action(); }, time);
+}
+// `old` is the entry whose place the new one takes. A change can hold the passphrase of a vault, which must not stay in
+// memory for longer. A tab that stood still gets the messages of the others only when it goes on, so the time ends in two
+// steps, and the second begins after that.
+function addRecent(map, key, entry, old) {
+  const list = map.get(key) || [];
+  map.set(key, list.includes(old) ? list.map(item => item === old ? entry : item) : [...list, entry]);
+  const drop = () => { const left = (map.get(key) || []).filter(item => item !== entry); if (left.length) map.set(key, left); else map.delete(key); };
+  soon(() => soon(drop, GRACE), KEPT);
+}
+// After an import or after erasing: what was changed before must not come back.
+function forgetAll() { for (const map of [ownChanges, knownSteps, otherTexts]) map.clear(); noteReplaced('*'); }
+function noteReplaced(key) {
+  const time = {};
+  replaced.set(key, time);
+  soon(() => { if (replaced.get(key) === time) replaced.delete(key); }, KEPT);
+}
+// The same for one value that was erased. What is in the text already was changed after that.
+function forget(key) {
+  const own = ownChanges.get(key) || [], { steps, ids } = wayTo(knownSteps.get(key) || [], fingerprint(textOf(key)));
+  noteReplaced(key);
+  otherTexts.delete(key);
+  if (steps.length) knownSteps.set(key, steps); else knownSteps.delete(key);
+  if (own.some(({ id }) => ids.has(id))) ownChanges.set(key, own.filter(({ id }) => ids.has(id))); else ownChanges.delete(key);
 }
 const tellWatchers = key => { for (const listener of [...watchers.get(key) || []]) listener(); };
 
-function storeChange(key, fallback, change, before, value) {
-  if (value === undefined) return true;
-  const text = JSON.stringify(value);
-  if (text === before) return true;
-  if (!saveText(key, text)) return false;
-  const step = { from: fingerprint(before), to: fingerprint(text) };
-  addRecent(ownChanges, key, { ...step, change, fallback });
+// `again`: the change was applied before. Then the others hear also that it has nothing to do any more. `base` is the text of
+// another tab that takes the place of the stored one.
+function applyChange(key, entry, again = false, base = null) {
+  const start = textOf(key), before = base ?? start, value = entry.change(read(key, before, structuredClone(entry.fallback)));
+  if (typeof value?.then !== 'function') return storeChange(key, entry, before, value, again);
+  return value.then(result => {
+    if (textOf(key) === start || (result === undefined && !again)) return storeChange(key, entry, before, result, again);
+    // Another tab can have brought the change back meanwhile, so repairChanges() looks once more.
+    return again || applyChange(key, entry);
+  });
+}
+function storeChange(key, entry, before, value, again) {
+  const text = value === undefined ? before : JSON.stringify(value);
+  if (text === before && (!again || text === null)) return true;
+  const isNew = text !== textOf(key);
+  // The change does not fit the text of the other tab.
+  if (isNew && value === undefined) return false;
+  if (isNew && !saveText(key, text)) return false;
+  const step = { id: entry.id, page: pageId, from: fingerprint(before), to: fingerprint(text) };
+  addRecent(ownChanges, key, { ...entry }, entry);
   addRecent(knownSteps, key, step);
-  try { channel?.postMessage({ key, profile: profileName, page: pageId, ...step }); } catch { /* no channel */ }
-  tellWatchers(key);
+  try { channel?.postMessage({ key, profile: profileName, ...step }); } catch { /* no channel */ }
+  if (isNew) tellWatchers(key);
   return true;
 }
 // `change` gets the newest value, or a copy of `fallback`, and returns the value to store, or undefined to leave it as it
 // is. It can run more than once, so it must not do anything else. Returns whether the value is stored, as save() does.
 // When `change` is async, so is the result; it starts again when the value changes meanwhile.
 export function changeStored(key, fallback, change) {
-  const before = textOf(key), value = change(load(key, structuredClone(fallback)));
-  if (typeof value?.then !== 'function') return storeChange(key, fallback, change, before, value);
-  return value.then(result => textOf(key) === before || result === undefined ? storeChange(key, fallback, change, before, result) : changeStored(key, fallback, change));
+  // The value was erased on this page.
+  if (ownChanges.has(key) && textOf(key) === null) forget(key);
+  return applyChange(key, { id: `${pageId}.${++changes}`, change, fallback });
+}
+// Everything that led to a text: the steps, the ids of the changes that are in it, and the texts before.
+function wayTo(steps, end) {
+  const found = new Set(), marks = new Set([end]), open = [{ mark: end }];
+  for (const { mark, next } of open) steps.forEach((step, i) => {
+    // When a text comes back, as after adding and deleting, a later step of the same tab cannot have led to an earlier one.
+    if (step.to !== mark || found.has(step) || (next?.page === step.page && steps.indexOf(next) < i)) return;
+    found.add(step);
+    marks.add(step.from);
+    open.push({ mark: step.from, next: step });
+  });
+  return { steps: steps.filter(step => found.has(step)), ids: new Set([...found].map(({ id }) => id)), marks };
 }
 function repairChanges(key) {
   settling.delete(key);
-  const steps = knownSteps.get(key) || [], now = fingerprint(textOf(key));
-  const reached = new Set([now]);
-  for (const mark of reached) for (const step of steps) if (step.to === mark) reached.add(step.from);
-  const own = ownChanges.get(key) || [], lost = own.filter(({ to }) => !reached.has(to));
-  // Otherwise the value was imported or erased, and that counts.
-  if (!lost.length || !reached.has(lost[0].from) || !steps.some(({ to, other }) => other && to === now)) return;
-  ownChanges.set(key, own.filter(change => !lost.includes(change)));
-  for (const { change, fallback } of lost) void changeStored(key, fallback, change);
+  const own = ownChanges.get(key), steps = knownSteps.get(key), now = fingerprint(textOf(key));
+  // Without a step to it the value was imported or erased, and that counts.
+  if (!own || redoing.has(key) || !steps?.some(({ to }) => to === now)) return;
+  const here = wayTo(steps, now), isBeside = step => !here.ids.has(step.id) && [...wayTo(steps, step.to).marks].some(mark => here.marks.has(mark));
+  const lost = own.find(({ id }) => steps.some(step => step.id === id && isBeside(step)));
+  if (lost) { redo(key, lost); return; }
+  // What other tabs changed before an import looks the same as what they changed after it.
+  if (replaced.has(key) || replaced.has('*')) return;
+  // Changes of other tabs that are missing, although those tabs had the time to apply them once more.
+  const missing = steps.filter(step => step.page !== pageId && !step.isTried && isBeside(step));
+  for (const step of missing) {
+    if (step.isWaiting) continue;
+    step.isWaiting = true;
+    soonWithNews(() => { step.isLate = true; repairChanges(key); }, ALONE);
+  }
+  const last = missing.at(-1);
+  if (!last?.isLate) return;
+  const there = wayTo(steps, last.to), base = otherTexts.get(key)?.find(({ text }) => fingerprint(text) === last.to);
+  const first = own.find(({ id }) => here.ids.has(id) && !there.ids.has(id));
+  if (!base) return;
+  // Once only, because two such tabs would take turns.
+  for (const step of missing) if (there.ids.has(step.id)) step.isTried = true;
+  if (first) redo(key, first, base.text);
+  // This tab stored something in the meantime without having seen that text, which holds everything.
+  else if ([...here.ids].every(id => there.ids.has(id)) && saveText(key, base.text)) { tellWatchers(key); repairChanges(key); }
 }
+function redo(key, entry, base) {
+  const result = applyChange(key, entry, true, base);
+  if (typeof result?.then !== 'function') { if (result) repairChanges(key); return; }
+  redoing.add(key);
+  void result.finally(() => redoing.delete(key)).then(isStored => { if (isStored) repairChanges(key); });
+}
+// Does not begin again with every message, because they can follow each other without a pause.
 function checkChanges(key) {
-  if (!(ownChanges.get(key) || []).some(({ time }) => time > Date.now() - MOMENT)) return;
-  clearTimeout(settling.get(key));
-  settling.set(key, setTimeout(repairChanges, SETTLED, key));
+  if (!ownChanges.has(key) || settling.has(key)) return;
+  settling.add(key);
+  soonWithNews(() => repairChanges(key), SETTLED);
 }
 channel?.addEventListener('message', ({ data }) => {
-  if (data?.key === '*') dropLeft();
+  if (data?.key === '*') { dropLeft(); forgetAll(); }
   if (!data?.to || data.profile !== profileName) return;
-  addRecent(knownSteps, data.key, { from: data.from, to: data.to, other: true });
-  checkChanges(data.key);
+  const { key, id, page, from, to } = data;
+  addRecent(knownSteps, key, { id, page, from, to });
+  checkChanges(key);
 });
-globalThis.addEventListener?.('storage', ({ key: name }) => {
-  if (name === null) { [...watchers.keys()].forEach(tellWatchers); return; }
+globalThis.addEventListener?.('storage', ({ key: name, newValue }) => {
+  if (name === null) { forgetAll(); [...watchers.keys()].forEach(tellWatchers); return; }
   if (!name.startsWith('localkit:') || splitKey(name).profile !== profileName) return;
-  checkChanges(splitKey(name).name);
-  tellWatchers(splitKey(name).name);
+  const key = splitKey(name).name;
+  if (newValue === null) forget(key);
+  else if (ownChanges.has(key)) addRecent(otherTexts, key, { text: newValue });
+  checkChanges(key);
+  tellWatchers(key);
 });
 // Whether anything is stored under the key, also an empty value.
 export const isStored = key => textOf(key) !== null;
+// There is no time to wait when the page closes.
+globalThis.addEventListener?.('pagehide', () => { for (const key of [...settling]) repairChanges(key); });
 // Calls `listener` each time changeStored() has stored something in this page and each time another tab has stored or
 // deleted the value. Returns a function that ends it.
 export function watchStored(key, listener) {
@@ -221,22 +314,60 @@ export async function openFiles() {
     request.onerror = () => reject(request.error);
   });
 }
+// Why a transaction has ended. A request that was still waiting then does not let anyone read its error.
+const abortReason = (transaction, request) => transaction.error || (request.readyState === 'done' && request.error) || new DOMException('The browser ended the transaction.', 'AbortError');
 async function cachedFileIdb(action, id, file) {
   const database = await openFiles();
   try {
     return await new Promise((resolve, reject) => {
-      const store = database.transaction('files', ['get', 'getAll', 'getAllKeys'].includes(action) ? 'readonly' : 'readwrite').objectStore('files');
+      const store = database.transaction('files', action === 'get' ? 'readonly' : 'readwrite').objectStore('files');
       const request = action === 'put' ? store.put(file, id) : store[action](id);
       let result;
       request.onsuccess = () => { result = request.result; };
       store.transaction.oncomplete = () => resolve(result);
       // An error event comes before the transaction has its error, so wait for the abort that follows it.
-      store.transaction.onabort = () => reject(store.transaction.error || request.error);
+      store.transaction.onabort = () => reject(abortReason(store.transaction, request));
     });
   } finally {
     database.close();
   }
 }
+// Whether the database takes a Blob. A storage that is only full at the moment counts as one that does. The transaction is
+// undone, so nothing is stored.
+export const takesBlobs = database => new Promise(resolve => {
+  try {
+    const transaction = database.transaction('files', 'readwrite'), request = transaction.objectStore('files').put(new Blob(['x']), 'test');
+    request.onsuccess = () => { resolve(true); transaction.abort(); };
+    transaction.onabort = () => resolve(isStorageFull(abortReason(transaction, request)));
+  } catch (error) { resolve(isStorageFull(error)); }
+});
+// WebKit takes no Blob in a private window, but it takes bytes. Such a file is { type, bytes } in the database.
+async function putInDatabase(id, file) {
+  try { await cachedFileIdb('put', id, file); }
+  catch (error) {
+    if (isStorageFull(error)) throw error;
+    try { await cachedFileIdb('put', id, { type: file.type, bytes: await file.arrayBuffer() }); }
+    catch (second) { throw isStorageFull(second) ? second : new NoFileStorage('This browser keeps no files here.', { cause: error }); }
+  }
+}
+// Calls `read` with every key and value, one after the other, because files that are stored as bytes can be large.
+async function readDatabase(read) {
+  const database = await openFiles();
+  try {
+    await new Promise((resolve, reject) => {
+      const request = database.transaction('files').objectStore('files').openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) { resolve(); return; }
+        read(String(cursor.key), cursor.value);
+        cursor.continue();
+      };
+      request.onerror = () => reject(request.error);
+    });
+  } finally { database.close(); }
+}
+const isFile = value => value instanceof Blob || value?.bytes instanceof ArrayBuffer;
+const asFile = value => value instanceof Blob || !isFile(value) ? value : new Blob([value.bytes], { type: value.type });
 async function openDirectory() {
   try { return await navigator.storage.getDirectory(); } catch { return null; }
 }
@@ -261,7 +392,7 @@ async function putFile(id, file) {
   try {
     // IndexedDB would take a file without its content, and the file that is stored under this name would be lost.
     await checkReadable(file);
-    await cachedFileIdb('put', id, file);
+    await putInDatabase(id, file);
   } catch (error) {
     // Do not leave the empty file that getFileHandle() has created.
     if (handle && !(await handle.getFile().catch(() => null))?.size) await directory.removeEntry(name).catch(() => {});
@@ -276,7 +407,7 @@ async function getFile(id, copy = file => file) {
   const file = await directory?.getFileHandle(encodeURIComponent(id)).then(handle => handle.getFile()).catch(() => undefined);
   // Version 1.1.0 left an empty file here and the content in IndexedDB when the browser could not write.
   if (file?.size) return copy(file);
-  const stored = await cachedFileIdb('get', id).catch(error => { if (!file) throw error; });
+  const stored = asFile(await cachedFileIdb('get', id).catch(error => { if (!file) throw error; }));
   return stored ? checkReadable(stored) : file && copy(file);
 }
 // Whether a stored file is gone for good: both storages could be read, and neither has it. A page that cannot open private
@@ -305,12 +436,12 @@ async function copyOf(file) {
 // IndexedDB stays readable.
 export const fileCopy = id => getFile(id, stored => copyOf(stored).catch(() => stored));
 // 'get' is for reading a file at once, fileCopy() for keeping it. Both return undefined when there is none.
-// 'put' throws when the file cannot be stored. It tells the user when storage is full or the content of the file is
-// gone, unless `quiet` is set.
+// 'put' throws when the file cannot be stored. It tells the user why, unless `quiet` is set. For the copy of a recent file,
+// which is on the user's disk as well, the caller says when the browser takes no files.
 export async function cachedFile(action, id, file, quiet = false) {
   if (action === 'put') {
     try { await putFile(id, file); worked('files'); }
-    catch (error) { if (!quiet && (isStorageFull(error) || error instanceof UnreadableFile)) failed('files', error); throw error; }
+    catch (error) { if (!quiet && !(error instanceof NoFileStorage && fileInfo(id).kind === 'recent')) failed('files', error); throw error; }
     return undefined;
   }
   if (action === 'get') return getFile(id);
@@ -329,8 +460,7 @@ export async function storedFiles({ profile, kind, records = false } = {}) {
       if (handle.kind === 'file') add(decodeName(name), (await handle.getFile().catch(() => null))?.size || 0);
     }
   }
-  const [names, blobs] = await Promise.all([cachedFileIdb('getAllKeys'), cachedFileIdb('getAll')]).catch(() => [[], []]);
-  names.forEach((name, index) => { if (records || blobs[index] instanceof Blob) add(String(name), blobs[index]?.size || 0); });
+  await readDatabase((name, value) => { if (records || isFile(value)) add(name, value?.bytes?.byteLength ?? value?.size ?? 0); }).catch(() => {});
   return [...found].map(([name, size]) => ({ name, ...fileInfo(name), size }))
     .filter(file => (!profile || file.profile === profile) && (!kind || file.kind === kind));
 }

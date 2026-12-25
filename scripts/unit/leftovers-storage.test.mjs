@@ -284,7 +284,8 @@ test('a change to a stored value is forgotten after a moment, because it can hol
     await new Promise((resolve) => setImmediate(resolve));
     collect();
     assert.ok(held.deref(), 'another tab can still have dropped it');
-    mock.timers.tick(5100);
+    // In steps, because one long one would be a tab that stood still, which waits for the messages of the others first.
+    for (let i = 0; i < 51; i++) mock.timers.tick(100);
     await new Promise((resolve) => setImmediate(resolve));
     collect();
     assert.equal(held.deref(), undefined);

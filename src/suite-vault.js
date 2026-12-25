@@ -336,12 +336,12 @@ export function mountVaultSuite(host) {
   const allSteps = () => sameVault(base, vault) ? steps : [...steps, { count: (steps.at(-1)?.count || 0) + 1, from: base, to: vault, time: Date.now() }];
   // Writes the open vault, encrypted by `made`, or `ready` when it is encrypted already. Returns '' or what is wrong.
   function write(made, ready) {
-    // changeStored() can run this once more within the next seconds, when another tab stores in the same moment.
+    // changeStored() can run this once more within the next seconds, when another tab stores in the same moment. It keeps
+    // the keys and the steps in `job` until then and no longer.
     const all = allSteps(), job = { tab, earlier, count: all.at(-1)?.count || 0, from: known.vault, steps: all, data: known.data, line: known.line, keys, made, ready };
-    setTimeout(() => { for (const name of Object.keys(job)) delete job[name]; }, 6000);
     storing = true;
     const stored = changeStored(STORED, null, sealed => {
-      const opener = job.keys?.get(sealed?.salt);
+      const opener = job.keys.get(sealed?.salt);
       if (!opener) return undefined;
       if (job.stored && sealed.line !== job.line) return undefined;
       const newest = sealed.data === job.data ? job.from : readVault(opener.open(sealed));
@@ -562,7 +562,8 @@ export function mountVaultSuite(host) {
     const next = [...list.filter(({ time }) => time !== drop), ...(keep && old?.data ? [{ time: Date.now(), sealed: old }] : [])];
     if (!sameState(next, list) && !saveText(EARLIER, JSON.stringify(next), true)) return 'The browser storage has no room to keep the vault that is here now as well. Download an encrypted backup of it, then import without keeping it.';
     storing = true;
-    const stored = changeStored(STORED, null, () => ({ ...payload, line: uid() }));
+    // Always the same text, because changeStored() can run it once more.
+    const replacement = { ...payload, line: uid() }, stored = changeStored(STORED, null, () => replacement);
     storing = false;
     if (stored) return '';
     saveText(EARLIER, JSON.stringify(list), true);

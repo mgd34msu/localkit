@@ -17,7 +17,8 @@ export function workerJob(worker, message, { signal, seconds, late, failed = 'Th
     signal?.addEventListener('abort', abort, { once: true });
     worker.onmessage = ({ data }) => data.part ? onPart?.(data.part, answer => done(null, answer)) : done(!raw && data.error ? new Error(data.error) : null, data);
     worker.onerror = event => { event.preventDefault?.(); done(new Error(event.message ? `${failed} ${event.message}` : failed)); };
-    worker.postMessage(message);
+    // It throws when the message holds something that cannot be copied.
+    try { worker.postMessage(message); } catch (error) { done(error); return; }
     if (signal?.aborted) abort();
   });
 }

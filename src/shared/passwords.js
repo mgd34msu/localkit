@@ -1,12 +1,10 @@
 // Makes passwords and rates them. No page access.
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { randomInt } from '../tools/schema.js';
-import { guessPassword } from './password-guesses.js';
+import { guessPassword, OLD_WORDS } from './password-guesses.js';
 
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', SYMBOLS = '!@#$%^&*()-_=+[]{};:,.<>?';
 const PHRASE_WORDS = 6;
-// The words of version 1.1.0, which put four of them into a phrase.
-const OLD_WORDS = ['amber', 'basil', 'cobalt', 'dune', 'ember', 'fable', 'gale', 'harbor', 'iris', 'jade', 'keel', 'lunar', 'maple', 'nimbus', 'onyx', 'prairie', 'quartz', 'ridge', 'saffron', 'tide', 'umber', 'velvet', 'willow', 'xenon'];
 
 // Both return { password, bits }. `bits` comes from how the password is made: it is the base-2 logarithm of how many
 // different passwords the same settings can give.
