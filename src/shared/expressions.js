@@ -347,7 +347,7 @@ export function calculate(input, { degrees = false } = {}) {
   tokens.filter(token => token.t !== 'line').forEach((token, i, all) => { token.before = all[i - 1]; });
   const parts = splitExpressions(readCommas(tokens, fail, notes), notes);
   if (!parts.length) throw new Error('Enter an expression, such as sqrt(64) + 2.');
-  const results = parts.map(part => ({ text: source.slice(part[0].at, part.at(-1).at + part.at(-1).text.length).replace(/\s*\n\s*/g, ' '), value: evaluate(part, { degrees, fail, notes, several: parts.length > 1 }) }));
+  const results = parts.map(part => ({ text: source.slice(part[0].at, part.at(-1).at + part.at(-1).text.length).replace(/(?<!\s)\s*\n\s*/g, ' '), value: evaluate(part, { degrees, fail, notes, several: parts.length > 1 }) }));
   return { results, notes: [...notes] };
 }
 // What a calculator shows for several expressions

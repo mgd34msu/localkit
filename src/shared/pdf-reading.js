@@ -52,7 +52,7 @@ function fromRight(parts) {
   const votes = signs(behindWord) - signs(beforeWord) + (listed.test(shown) ? 2 : 0) - (listedRight.test(shown) ? 2 : 0);
   if (votes) return votes < 0;
   // An address is long and says nothing.
-  const right = rightLetters(shown), left = leftLetters(shown.replace(/[\w.+-]+@[\w.-]+|\w+:\/\/[^\s\u0590-\u08ff]+/g, ' '));
+  const right = rightLetters(shown), left = leftLetters(shown.replace(/(?:(?<![\w.+-])|(?<=@[\w.-]+)(?=\+))[\w.+-]+@[\w.-]+|(?<!\w)\w+:\/\/[^\s\u0590-\u08ff]+/g, ' '));
   if (!left) return true;
   // Words in small letters belong to an English sentence, and an English name in an Arabic one has few of them.
   const first = kinds[0].kind, words = shown.split(/\s+/).filter(word => rightLetters(word)).length;
@@ -243,7 +243,7 @@ function plainLine(parts) {
     const measured = last && (last.stated || part.stated) && last.size && part.size;
     const space = measured ? (part.from - last.to > SPACE * Math.max(part.size, last.size) ? ' ' : '') : between + (part.stated ? '' : /^\s*/.exec(part.raw)[0]);
     line += (/\s$/.test(line) && !space.trim() ? '' : space) + part.text;
-    between = part.stated ? '' : /\s*$/.exec(part.raw)[0];
+    between = part.stated ? '' : /(?<!\s)\s*$/.exec(part.raw)[0];
     last = part;
   }
   return line + between;

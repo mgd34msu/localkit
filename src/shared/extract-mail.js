@@ -38,8 +38,8 @@ function readSigns(text, isSign) {
 // ---- Mail addresses ----
 
 // Patterns that look behind them name a character first. Engines of 2024 look back from every position otherwise.
-const mailDomain = /(?:[\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*/u;
-const mail = new RegExp(`@(?<=([\\p{L}\\p{M}\\p{N}_.%+'’&-]+)@)(${mailDomain.source})`, 'gu');
+const mailDomain = String.raw`(?:[\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*`;
+const mail = new RegExp(`@(?<=([\\p{L}\\p{M}\\p{N}_.%+'’&-]+)@)(${mailDomain})`, 'gu');
 // "写信给bob@example.com谢谢": text of a script without spaces that touches a Latin address is not part of it.
 const touchingBefore = new RegExp(`^.*[${UNSPACED}](?=[a-z\\d][\\w.%+'’&-]*$)`, 'isu');
 const touchingAfter = new RegExp(`[${UNSPACED}](?<=\\.[a-z]{2,}.).*$`, 'isu');
@@ -275,7 +275,7 @@ function withoutNextName(text, end, domain) {
 const moreEndings = /^\.(?:zip|xml|eml|msg|mbox|pst|ost|vcf|ics|log|bak|old|orig|tmp|tar|t?gz|bz2|xz|7z|rar|gpg|pgp|asc|key|pem|crt|cer|p12|pfx|ya?ml|toml|conf|cfg|ini|sql|sqlite|od[tsp]|rtf|tsv|epub|jsonl|ndjson|parquet)$/i;
 const noDomainEnding = /^\.(?:.|v\d+|min|slim|bundle|chunk|module|config|spec|final|draft|copy|backup|orig|alpha|beta|rc|canary|nightly|snapshot)$/iu;
 // "bob@example.com_my.notes.csv" and "bob@example.com-backup": no domain has "com_", and no ending "com-".
-const behindSite = /^(.*?\.(?:(?:com|org|net|edu|gov|info|biz)(?:\.[a-z]{2})?|(?:co|ac)\.[a-z]{2}))(?:_.*|-[^.]*)$/i;
+const behindSite = /^(.*?\.(?:(?:com|org|net|edu|gov|info|biz)(?:\.[a-z]{2})?|(?:co|ac)\.[a-z]{2}))(?:_[^]*|-[^.]*)$/i;
 function addressDomain(domain) {
   let end = domain.length, ending, known = false;
   for (;; end -= ending.length) {
@@ -387,7 +387,7 @@ export function findLinks(source) {
         // https://example.com/* is a pattern for addresses. Only the stars of bold or slanted text are none of its own, and a link behind a
         // quotation mark, as in JSON, has none of these.
         if (stars === undefined) {
-          const [row] = /\**$/.exec(url.slice(Math.max(0, end - 9), end));
+          const [row] = /(?<!\*)\**$/.exec(url.slice(Math.max(0, end - 9), end));
           stars = /["'`]/.test(text[index - 1] ?? '') ? 0 : closingStars(index, row.length, url[end - row.length - 1] === '/');
         }
         if (!stars--) break;
@@ -442,7 +442,7 @@ const shownPart = (part, name, attributes) => !name ? /^<[a-z!]/i.test(part) ? '
 // The package calls itself for every list or quote inside another, so more than 100 on one line are left out. What they hold stays.
 const deepNesting = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))){100})(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))+/gm;
 // Comments, scripts and styles as a whole, then tags, then text
-const htmlPart = /<!--[^]*?(?:-->|$)|<(?:script|style|textarea|title)\b[^]*?(?:<\/(?:script|style|textarea|title)\s*>|$)|<(\/?)([a-z][a-z\d-]*)((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|[^<]+|</gi;
+const htmlPart = /<!--[^]*?(?:-->|$)|<(?:script|style|textarea|title)\b[^]*?(?:<\/(?:script|style|textarea|title)\s*>|$)|<(\/?)([a-z][a-z\d-]*)(?![a-z\d-])((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|[^<]+|</gi;
 // Reads one attribute behind the other, so that title="see href=x" is none called href.
 function attribute(attributes, name) {
   for (const [, key, double, single, plain] of attributes.matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (key.toLowerCase() === name) return double ?? single ?? plain ?? '';

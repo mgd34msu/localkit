@@ -162,9 +162,9 @@ function variantKey(name) {
   const rest = name.slice(prefix.length), group = plainVariants.get(prefix);
   if (prefix === 'max-') return [group, -width(rest, SCREENS), name];
   if (prefix === 'min-') return [group, width(rest, SCREENS), name];
-  if (prefix.startsWith('@')) return [group, (prefix === '@max-' ? -1 : 1) * width(rest.replace(/^min-|\/.*$/g, ''), CONTAINERS), name];
+  if (prefix.startsWith('@')) return [group, (prefix === '@max-' ? -1 : 1) * width(rest.replace(/^min-|\/(?<!\/.*?\/).*$/g, ''), CONTAINERS), name];
   // group-hover comes before group-focus, as hover does before focus.
-  return [group, ['group-', 'peer-', 'not-', 'in-', 'has-'].includes(prefix) ? variantKey(rest.replace(/\/.*$/, ''))[0] : 0, name];
+  return [group, ['group-', 'peer-', 'not-', 'in-', 'has-'].includes(prefix) ? variantKey(rest.replace(/\/(?<!\/.*?\/).*$/, ''))[0] : 0, name];
 }
 const natural = new Intl.Collator('en', { numeric: true }), byText = (a, b) => natural.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 const compareKeys = (a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);

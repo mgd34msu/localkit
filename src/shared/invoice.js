@@ -31,7 +31,7 @@ export const moneyText = (units, currency) => formatOf(currency).format(`${units
 export const plainMoney = (units, currency) => toDecimal(units, currencyDigits(currency));
 // A unit price with all its decimals: $0.005, so that quantity x price gives the printed amount.
 export function priceText(price, currency) {
-  const { units: [units], places } = decimalUnits(price), needed = units ? places - String(units).match(/0*$/)[0].length : 0;
+  const { units: [units], places } = decimalUnits(price), needed = units ? places - String(units).match(/(?<!0)0*$/)[0].length : 0;
   return formatOf(currency, Math.min(20, Math.max(currencyDigits(currency), needed))).format(`${units}e-${places}`);
 }
 // a / b as a whole number, halves away from zero.
@@ -146,7 +146,7 @@ export const ENTRIES = {
 // name of the field. A separator stands before decimals, so 8,125 is 8.125. An `amount` is read like a price in readItems(), and
 // a `quantity` like a quantity there.
 export function readEntry(typed, { label, min = 0, max = Infinity, whole = false, amount = false, quantity = false, empty }) {
-  const text = String(typed ?? '').trim().replace(/[.,]?\s*%$|(?<=\d)[.,]$/, ''), wanted = `a ${whole ? 'whole ' : ''}number ${max < Infinity ? `from ${min} to ${max}` : `of ${min} or more`}`;
+  const text = String(typed ?? '').trim().replace(/(?:[.,]|(?<![\s.,]))\s*%$|(?<=\d)[.,]$/, ''), wanted = `a ${whole ? 'whole ' : ''}number ${max < Infinity ? `from ${min} to ${max}` : `of ${min} or more`}`;
   if (!text) return empty === undefined ? { value: '0', problem: `${label}: enter ${wanted}` } : { value: empty, problem: '' };
   const decimal = amount || quantity ? '' : text.lastIndexOf(',') > text.lastIndexOf('.') ? ',' : '.';
   const value = whole ? /^\d+$/.exec(text)?.[0] : readAmounts([text], { decimal, plain: !amount })[0].value, size = Number(value);

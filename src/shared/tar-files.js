@@ -156,7 +156,7 @@ const padding = size => new Uint8Array((BLOCK - size % BLOCK) % BLOCK);
 export function writeTar(items) {
   const pieces = [];
   for (const { name, data = new Uint8Array(0), type = 'file', link = '', mtime = 0, mode = type === 'folder' ? 0o755 : 0o644 } of items) {
-    const full = type === 'folder' ? name.replace(/\/*$/, '/') : name;
+    const full = type === 'folder' ? name.replace(/(?<!\/)\/*$/, '/') : name;
     const path = encoder.encode(full), target = encoder.encode(link);
     const records = [];
     const fields = { name: path, link: target, size: type === 'file' ? data.length : 0, mode, mtime, flag: { file: '0', folder: '5', symlink: '2' }[type] };

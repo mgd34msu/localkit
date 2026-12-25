@@ -346,7 +346,7 @@ export function tableGrid(table) {
 export function markdownTable(rows, { header = true, align = [], escaped = false, aligned = true } = {}) {
   // Only an odd number of backslashes keeps a bar inside its cell.
   const bar = (_, slashes) => (escaped ? slashes + (slashes.length % 2 ? '\\' : '') : slashes + slashes) + '\\|';
-  const cells = rows.map(row => row.map(cell => cell.trim().replace(/(\\*)\|/g, bar).replace(/\s*[\r\n]\s*/g, '<br>')));
+  const cells = rows.map(row => row.map(cell => cell.trim().replace(/(?<!\\)(\\*)\|/g, bar).replace(/(?<!\s)\s*[\r\n]\s*/g, '<br>')));
   const width = cells.reduce((most, row) => Math.max(most, row.length), 0);
   if (!header) cells.unshift([]);
   const widths = Array.from({ length: width }, (_, x) => aligned ? cells.reduce((most, row) => Math.max(most, displayWidth(row[x] || '')), 3) : 3);
@@ -443,7 +443,7 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
         if (!content.trim() || within(node, at => inlineTags[tag].includes(name(at)) || inCode(at))) return content;
         if (tag === 'del' && /\n|\ufdd2/.test(content.trim())) return strikeLines(written(content, node));
         // A single paragraph has blank lines around it, which stay outside of the marks.
-        const [, start, text, end] = /^(\s*)([^]*?)(\s*)$/.exec(noPair(written(content, node))), { textContent } = node;
+        const [, start, text, end] = /^(\s*)(|[^]*?\S)(\s*)$/.exec(noPair(written(content, node))), { textContent } = node;
         const before = /^\s/.test(textContent) ? '' : beside(node, 'previousSibling'), behind = /\s$/.test(textContent) ? '' : beside(node, 'nextSibling');
         // Next to a letter only stars work, and only with a letter on their inner side. Two groups of marks would be read as one.
         const works = sign => (tag === 'del' ? before !== 'del' && behind !== 'del' && before !== '~' && behind !== '~' && !/^~|~$/.test(text) : before !== 'em' && before !== 'strong') && [[before, text[0]], [behind, text.at(-1)]].every(([outer, inner]) => outer.length > 1 || !isWord(outer) || sign !== '_' && isWord(inner));

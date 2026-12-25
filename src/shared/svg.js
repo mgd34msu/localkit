@@ -91,8 +91,8 @@ export function declarations(css) {
     const at = part.indexOf(':');
     if (at < 1) return [];
     const name = part.slice(0, at).trim(), value = part.slice(at + 1).trim();
-    const important = /\s*!\s*important$/i.test(value);
-    return [[name.startsWith('--') ? name : name.toLowerCase(), value.replace(/\s*!\s*important$/i, ''), important]];
+    const important = /(?<!\s)\s*!\s*important$/i.test(value);
+    return [[name.startsWith('--') ? name : name.toLowerCase(), value.replace(/(?<!\s)\s*!\s*important$/i, ''), important]];
   });
 }
 // Splits a style sheet without comments into [selector or @name, block] pairs, spelled as in the file.
@@ -110,7 +110,7 @@ export function styleRules(css) {
 // The weight of one CSS selector as a single number: ids count 10000, classes 100, elements 1.
 export function specificity(selector) {
   let total = 0;
-  let rest = selector.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[[^\]]*\]/g, () => { total += 100; return ' '; });
+  let rest = selector.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[(?<!\[[^\]]*?\[)[^\]]*\]/g, () => { total += 100; return ' '; });
   const inner = /:(not|is|has|matches|-webkit-any|where|nth-child|nth-last-child)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/i;
   for (let match; (match = rest.match(inner)); rest = rest.replace(inner, ' ')) {
     const name = match[1].toLowerCase(), parts = name.startsWith('nth') ? match[2].split(/\bof\b/i).slice(1).join('of') : match[2];
@@ -180,13 +180,13 @@ export function limitedCSS(css, className, renamed = [], reused = '') {
 const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
 const read = text => text.replace(/&(?:amp|lt|gt|quot|#39);/g, all => entities[all]), written = text => text.replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
 // The ids in a piece of SVG markup as browsers write it.
-export const idsOf = markup => [...markup.matchAll(/<[a-z][^>]*>/gi)].flatMap(([tag]) => [...tag.matchAll(/ id="([^"]*)"/g)].map(match => read(match[1])));
+export const idsOf = markup => [...markup.matchAll(/<[a-z](?<!<[a-z][^>]*?<[a-z])[^>]*>/gi)].flatMap(([tag]) => [...tag.matchAll(/ id="([^"]*)"/g)].map(match => read(match[1])));
 // Browsers style the copy that a <use> makes only by the copy itself and what is in it, so a class around it does not count.
 // This gives a class to the elements that are reused. Returns the markup as it was if there are none.
 export function reusedInClass(markup, className) {
-  const wanted = new Set([...markup.matchAll(/<use\b[^>]*>/g)].flatMap(([tag]) => [...tag.matchAll(/ (?:xlink:)?href="#([^"]*)"/g)].map(match => match[1])));
+  const wanted = new Set([...markup.matchAll(/<use\b(?<!<use\b[^>]*?<use)[^>]*>/g)].flatMap(([tag]) => [...tag.matchAll(/ (?:xlink:)?href="#([^"]*)"/g)].map(match => match[1])));
   if (!wanted.size) return markup;
-  return markup.replace(/<[a-z][^>]*>/gi, tag => {
+  return markup.replace(/<[a-z](?<!<[a-z][^>]*?<[a-z])[^>]*>/gi, tag => {
     if (!wanted.has(tag.match(/ id="([^"]*)"/)?.[1])) return tag;
     return / class="/.test(tag) ? tag.replace(/ class="/, all => all + className + ' ') : tag.replace(/^<[^\s/>]+/, name => `${name} class="${className}"`);
   });
@@ -194,13 +194,13 @@ export function reusedInClass(markup, className) {
 // Gives elements in such markup other ids, `names` being { id: new id }, and adapts what refers to them.
 export function withOtherIds(markup, names) {
   const to = id => Object.hasOwn(names, id) ? names[id] : id;
-  return markup.replace(/<[a-z][^>]*>/gi, tag => tag.replace(/([\w:-]+)="([^"]*)"/g, (all, key, value) => {
+  return markup.replace(/<[a-z](?<!<[a-z][^>]*?<[a-z])[^>]*>/gi, tag => tag.replace(/(?<![\w:-])([\w:-]+)="([^"]*)"/g, (all, key, value) => {
     let next = read(value);
     if (key === 'id') next = to(next);
     else if (/^(?:xlink:)?href$/.test(key)) next = next[0] === '#' ? '#' + to(next.slice(1)) : next;
     else if (/^aria-(?:labelledby|describedby|details|controls|owns|flowto|activedescendant)$/.test(key)) next = next.split(/\s+/).map(to).join(' ');
     else if (key === 'begin' || key === 'end') next = next.replace(/([^\s;+-][^;.]*)\.(?=[a-z])/gi, (part, id) => to(id) + '.');
-    else if (next.includes('url(')) next = next.replace(/url\(\s*(["']?)#((?:\\.|[^"')\\])+)\1\s*\)/g, (part, quote, id) => { const name = unescapeCSS(id); return to(name) === name ? part : `url(#${CSS.escape(to(name))})`; });
+    else if (next.includes('url(')) next = next.replace(/url\(\s*(?!\s)(["']?)#((?:\\.|[^"')\\])+)\1\s*\)/g, (part, quote, id) => { const name = unescapeCSS(id); return to(name) === name ? part : `url(#${CSS.escape(to(name))})`; });
     return next === read(value) ? all : `${key}="${written(next)}"`;
   }));
 }
@@ -331,7 +331,7 @@ function copyElement(node, target, { removed, still, depth, sheets, marks }) {
       }
       if (localName === 'style') clean = result.css;
     }
-    if (animations.has(name) && localName === 'attributeName' && /^(?:.*:)?(?:href|on.*)$/i.test(value.trim())) return null;
+    if (animations.has(name) && localName === 'attributeName' && /^(?:.*:)?href$|(?:^|:)on/i.test(value.trim())) return null;
     if (space === XLINK) copy.setAttributeNS(XLINK, 'xlink:' + localName, clean);
     else if (space === XML) copy.setAttributeNS(XML, 'xml:' + localName, clean);
     else copy.setAttributeNS(null, full, clean);
@@ -459,7 +459,7 @@ export async function readSVG(source, { still = false } = {}) {
   if ([...root.querySelectorAll('*')].some(node => node.hasAttributeNS(XLINK, 'href'))) root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:xlink', XLINK);
   return { markup: withoutForbidden(new XMLSerializer().serializeToString(root)), removed: [...removed] };
 }
-const LENGTH = /^\s*\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|pt|pc|in|cm|mm|q|r?em|r?ex|ch)?\s*$/i;
+const LENGTH = /^\s*\+?(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?(px|pt|pc|in|cm|mm|q|r?em|r?ex|ch)?\s*$/i;
 const viewSize = root => (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number).slice(2);
 // Without a width and height in the file, browsers draw an SVG at the size of the canvas, so that parts cut from it are
 // wrong. This gives such markup the size of its viewBox. Small ones, such as icons of 24 × 24, get the size at which
@@ -512,7 +512,7 @@ function neighborParents(document, selector) {
   for (const { sign, text } of steps) {
     const parts = text.match(/:[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[^\]]*\]|\\[\s\S]|[^:[\\]+/g) ?? [], asking = parts.filter(part => part[0] === ':' && asksAround(part));
     // Something like :not(g:first-child rect) can be about any group around the element.
-    if (asking.some(part => /^:(?!has\b|nth-)/i.test(part) && /[^\s,(][\s>+~]+[^\s,)]/.test(part.replace(/:nth-[\w-]+\([^)]*\)/gi, ':nth').replace(/\s*,\s*/g, ',')))) return [root];
+    if (asking.some(part => /^:(?!has\b|nth-)/i.test(part) && /[^\s,(][\s>+~]+[^\s,)]/.test(part.replace(/:nth-[\w-]+\((?<!:nth-[\w-]+\([^)]*?\()[^)]*\)/gi, ':nth').replace(/(?:(?<!\s)\s+)?,\s*/g, ',')))) return [root];
     const own = parts.filter(part => !asking.includes(part) && !/^:.*(?:hover|focus|active|target|visited|link)/i.test(part)).join('') || '*';
     path.push(/[+~]/.test(sign) ? path.pop().replace(/[^ >][^]*$/, () => own) : sign + own);
     if (asking.length || /[+~]/.test(sign)) wanted.push({ path: path.join(''), holds: asking.some(part => /:has\(/i.test(part)) });

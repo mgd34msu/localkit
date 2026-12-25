@@ -90,7 +90,7 @@ export async function markdownToDocx(source) {
   function blockHtml(html) {
     let content = '', gap = '', pre = false;
     const put = made => { if (made) { content += (content && run(gap)) + made; gap = ''; } };
-    for (const part of htmlParts(html.replace(/(<pre\b[^>]*>)\r?\n|\r?\n(<\/pre\s*>)/gi, '$1$2'))) {
+    for (const part of htmlParts(html.replace(/(<pre\b(?<!<pre\b[^>]*?<pre)[^>]*>)\r?\n|\r?\n(<\/pre\s*>)/gi, '$1$2'))) {
       if (part.text !== undefined) {
         if (pre) { put(write(decodeEntities(part.text))); continue; }
         const words = part.text.replace(/[ \t\r\n\f]+/g, ' ');
@@ -121,7 +121,7 @@ export async function markdownToDocx(source) {
           return id ? hyperlink(id, inline(token.tokens, { ...format, link: true })) : inline(token.tokens, format) + run(aside(token.href, token.text), format);
         }
         case 'html': return inlineHtml(token.text, format);
-        default: return token.tokens ? inline(token.tokens, format) : write(decodeEntities(token.text ?? token.raw ?? '').replace(/[ \r]*\n/g, ' '), format);
+        default: return token.tokens ? inline(token.tokens, format) : write(decodeEntities(token.text ?? token.raw ?? '').replace(/(?<![ \r])[ \r]*\n/g, ' '), format);
       }
     }).join('');
   }

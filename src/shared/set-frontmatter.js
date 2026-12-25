@@ -55,7 +55,7 @@ export async function setFrontmatter(source, changes, missing = {}) {
   // A block with mistakes is taken apart at its keys, and the settings that can be read stay.
   const parts = block.split(/^(?=#|[^\s#-][^\n]*?:(?:\s|$))/m), kept = [], left = [], names = new Set();
   for (const part of parts) {
-    const name = /^(?:"([^"\n]*)"|'([^'\n]*)'|([^\s#-][^\n]*?))[\t ]*:(?:\s|$)/.exec(part)?.slice(1).find(value => value !== undefined);
+    const name = /^(?:"([^"\n]*)"|'([^'\n]*)'|([^\s#-][^\n]*?)(?<![\t ]))[\t ]*:(?:\s|$)/.exec(part)?.slice(1).find(value => value !== undefined);
     if (name !== undefined && Object.hasOwn(changes, name)) { if (!names.has(name)) kept.push(await written({ [name]: changes[name] })); names.add(name); continue; }
     if ((name === undefined ? /^\s*(?:#.*(?:[\r\n\u2028\u2029]\s*|$))*$/.test(part) : !names.has(name)) && await reads(part)) { kept.push(part); if (name !== undefined) names.add(name); } else left.push(name ?? part.trim().split('\n')[0]);
   }

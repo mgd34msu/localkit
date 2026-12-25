@@ -16,7 +16,7 @@ const wordEnd = new RegExp(`(?![${UNSPACED}])[\\p{L}\\p{N}_](?:(?![\\ufe0f\\u20e
 const target = /(?:\bhref["']?\s*[:=]|\burl\()\s*["']?$/i;
 
 // JSON and program code write a line break as \n and other signs as \", \/ or \u0022. The letters in them are part of no word.
-const written = /\\+(?:u([\da-f]{4})|x([\da-f]{2})|[nrt]|(["'/]))/gi;
+const written = /(?<!\\)\\+(?:u([\da-f]{4})|x([\da-f]{2})|[nrt]|(["'/]))/gi;
 const withSigns = text => text.includes('\\') ? text.replace(written, (_, long, short, sign) => long || short ? String.fromCharCode(parseInt(long || short, 16)) : sign || '\n') : text;
 
 // Whether the text in front of a "#" shows that no color follows: a character written as a number (&#8217;), a word, or
@@ -26,7 +26,7 @@ function isOther(text, index, last) {
   const from = Math.max(0, index - 100), before = withSigns(text.slice(from, index));
   if (/(?:&(?:amp;)?|[#?])$/i.test(before) || target.test(before)) return true;
   if (wordEnd.test(before)) return !cssValue.test(before);
-  const attached = before.match(/[^\s"'`<>()[\]{};,|]*$/)[0];
+  const attached = before.match(/(?<![^\s"'`<>()[\]{};,|])[^\s"'`<>()[\]{};,|]*$/)[0];
   if (attached.endsWith('=')) return attached.includes('?');
   // In a list such as #fff/white/#000 the color in front shows that this is no path.
   if (last > from && !/[\s"'`<>()[\]{};,|]/.test(withSigns(text.slice(last, index)))) return false;

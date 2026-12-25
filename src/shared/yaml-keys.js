@@ -96,7 +96,7 @@ function pointOut(error, source, lineCounter) {
   error.linePos = error.pos.map(position => lineCounter.linePos(position));
   const [{ line, col }] = error.linePos, start = lineCounter.lineStarts;
   error.message += ` at line ${line}, column ${col}`;
-  let text = source.slice(start[line - 1], start[line]).replace(/[\n\r]+$/, ''), before = col - 1;
+  let text = source.slice(start[line - 1], start[line]).replace(/(?<![\n\r])[\n\r]+$/, ''), before = col - 1;
   if (before >= 60 && text.length > 80) {
     const cut = Math.min(before - 39, text.length - 79);
     text = '…' + text.slice(cut);

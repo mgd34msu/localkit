@@ -462,7 +462,7 @@ export function readINI(source) {
       current = sections.get(name);
       continue;
     }
-    const pair = line.match(/^([^=]+?)\s*=\s*(.*)$/);
+    const pair = line.match(/^([^=]*[^\s=])\s*=\s*(.*)$/);
     if (!pair) throw new Error(`INI line is not KEY=value: "${line}"`);
     const [, key, value] = pair;
     if (key in current) repeated.add(name ? `${name}.${key}` : key);

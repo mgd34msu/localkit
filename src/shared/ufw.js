@@ -16,7 +16,7 @@ const portList = '\\d+(?:\\s*[-:]\\s*\\d+)?(?:(?:\\s*,\\s*|\\s+)\\d+(?:\\s*[-:]\
 const portsFirst = new RegExp(`^(?:port\\s+)?(${portList})(?:${portEnd}(tcp|udp))?(?=\\s|$)([^]*)$`, 'i'), protocolFirst = new RegExp(`^(tcp|udp)${portEnd}(?:port\\s+)?(${portList})(?=\\s|$)([^]*)$`, 'i');
 const portPart = new RegExp(`(^|\\s)port\\s+(${portList})(?:${portEnd}(tcp|udp))?(?=\\s|$)`, 'gi');
 // 80, 443 and 6000-6007 as ufw writes them: 80,443 and 6000:6007.
-const portText = typed => typed.replace(/\s*[-:]\s*/g, ':').replace(/[\s,]+/g, ',');
+const portText = typed => typed.replace(/(?:(?<!\s)\s+)?[-:]\s*/g, ':').replace(/[\s,]+/g, ',');
 
 // Whether several words in front of from, to or comment are the name of an application, such as 7 Days to Die, and not a
 // port or service with a remark behind it, such as 22 ssh.
@@ -35,10 +35,10 @@ const exceptAt = words => words.findLastIndex((word, i) => isExcept.test(bareWor
 function behindPort(port, after) {
   const rest = after.trim(), [, face] = /^(?:in\s+)?on\s+(\S+)$/i.exec(rest) ?? [];
   // The remark without its brackets, and what belongs to the rule behind it.
-  const [, words, place] = /^([^]*?)(?:\s+((?:from|to)\s+(?:any|[\da-f]*[.:])[^]*))?$/i.exec(rest), remark = words.replace(/^[\s(\[:–—-]+/, '').replace(/(?<![\s)\]])[\s)\]]+$/, '');
+  const [, words, place] = /^([^]*?)(?:(?<!\s)\s+((?:from|to)\s+(?:any|[\da-f]*[.:])[^]*))?$/i.exec(rest), remark = words.replace(/^[\s(\[:–—-]+/, '').replace(/(?<![\s)\]])[\s)\]]+$/, '');
   const typed = typedAction(words.split(/\s+/)), act = typed !== 'allow' || /^\W*allow\b/i.test(rest) ? typed : '';
   if (/^comment$/i.test(rest)) return 'The text of the remark is missing behind "comment".';
-  const wrong = /^\d[\d,:-]*(?:\/\w+)?$/.test(port) && portFault(port.replace(/,*(?:\/.*)?$/, ''), 'tcp');
+  const wrong = /^\d[\d,:-]*(?:\/\w+)?$/.test(port) && portFault(port.replace(/(?<!,),*(?:\/.*)?$/, ''), 'tcp');
   if (wrong) return wrong;
   if (/^(?:(?:and|or|&+|\+|;|,)\s*)?(?:tcp|udp)(?:\/(?:tcp|udp))?$/i.test(rest)) return 'Write one line for tcp and one for udp.';
   if (service.test(port) && /^\d[\d,:-]*(?:\/(?:tcp|udp))?$/i.test(rest)) return `Write the port first: ${shown(`${rest} comment ${port}`)}.`;
@@ -276,7 +276,7 @@ function addressFault(rule, given) {
   const [, named, ending] = /^([\w.+-]+)\/(tcp|udp)$/i.exec(name) ?? [], either = /^(?:[a-z][a-z\d-]*|\d[\w-]*)$/.test(name) && !keyword.test(name);
   if (ending) { protos.add(ending.toLowerCase()); loose = ['port', named]; }
   else if (either) loose = ['port', name];
-  else if ((/^[A-Z]/.test(name) || /^\S*[A-Z]\S*$/.test(name)) && !nameFault(name)) loose = ['app', name];
+  else if ((/^[A-Z]/.test(name) || /^[^\sA-Z]*[A-Z]\S*$/.test(name)) && !nameFault(name)) loose = ['app', name];
   if (protos.size > 1) return `Write one line for ${[...protos].join(' and one for ')}.`;
   const compose = (from, to) => {
     let ports = to?.ports;

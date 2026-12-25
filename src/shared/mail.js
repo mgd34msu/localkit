@@ -144,7 +144,7 @@ export function parseMail(bytes) {
       if (alternative) return texts.find(part => part.plain) || texts[0];
       return texts.length ? { text: texts.map(part => part.text).join('\n'), plain: texts.some(part => part.plain) } : undefined;
     }
-    const encoding = (headers['content-transfer-encoding'] || '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+    const encoding = (headers['content-transfer-encoding'] || '').replace(/\((?<!\([^)]*?\()[^)]*\)/g, '').trim().toLowerCase();
     const { bytes: data, damaged } = decodeBody(body, encoding);
     const isText = (type === 'text/plain' || type === 'text/html' || type.startsWith('multipart/')) && !filename && disposition !== 'attachment';
     const damage = encoding === 'base64' ? 'its encoded data is damaged or incomplete' : `its encoding "${encoding}" is not supported, so it is left as it was sent`;

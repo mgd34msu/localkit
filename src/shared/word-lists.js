@@ -29,7 +29,7 @@ const tens = '. . twenty thirty forty fifty sixty seventy eighty ninety'.split('
 const inWords = number => number < 20 ? units[number] : number < 100 ? tens[Math.floor(number / 10)] + (number % 10 ? '-' + units[number % 10] : '')
   : number < 1000 ? units[Math.floor(number / 100)] + ' hundred' + (number % 100 ? ' ' + inWords(number % 100) : '') : String(number);
 const irregular = { one: 'first', two: 'second', three: 'third', five: 'fifth', eight: 'eighth', nine: 'ninth', twelve: 'twelfth' };
-const ordinalWords = number => inWords(number).replace(/[a-z]+$/, word => irregular[word] || word.replace(/y$/, 'ie') + 'th');
+const ordinalWords = number => inWords(number).replace(/(?<![a-z])[a-z]+$/, word => irregular[word] || word.replace(/y$/, 'ie') + 'th');
 const capital = text => text[0].toUpperCase() + text.slice(1);
 // Formats not listed here are written with ordinary digits.
 const formats = {

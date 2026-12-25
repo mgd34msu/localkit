@@ -217,7 +217,7 @@ export function sentenceRanges(text, unwrapped = unwrap(text)) {
       const before = tail(position);
       while (links[link]?.to <= position) link++;
       const joined = links[link]?.from < position || goesOn(before, piece);
-      if (!joined && (/[\r\n\u2028\u2029]\s*$/.test(before) || !continues(before, piece, flat.slice(start, Math.min(position, start + 12))))) close();
+      if (!joined && (/[\r\n\u2028\u2029](?<![\r\n\u2028\u2029]\s*?[\r\n\u2028\u2029])\s*$/.test(before) || !continues(before, piece, flat.slice(start, Math.min(position, start + 12))))) close();
     }
     const base = position;
     for (const match of piece.matchAll(/(?<=[\p{L}\p{M}\p{N}])\.\s+(?=\p{Ll})/gu)) {
@@ -337,7 +337,7 @@ export function fileName(name, { fallback = 'file', maxBytes = 200 } = {}) {
       if (size > maxBytes) break;
       short += part;
     }
-    return short.replace(/[-.\s]+$/, '');
+    return short.replace(/(?<![-.\s])[-.\s]+$/, '');
   };
   // A letter with hundreds of marks may be too long on its own.
   return (shorten(characters(body)) || shorten(body) || fallback) + extension;

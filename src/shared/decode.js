@@ -375,7 +375,7 @@ function isOtherText(bytes) {
   if (!unmarkedWide(bytes)?.encoding.startsWith('utf-16')) return false;
   // Small numbers of two bytes each make letters too, but of several scripts.
   const text = decodeFile(bytes), scripts = new Set((text.match(/\p{L}/gu) ?? []).map(scriptOf).filter(script => script !== scriptOf('a')));
-  return !badCharacters(text) && scripts.size < 2 && !/(?<!\p{L}\p{M}*)\p{M}/u.test(text);
+  return !badCharacters(text) && scripts.size < 2 && !/(?:^|[^\p{L}\p{M}])\p{M}/u.test(text);
 }
 // The bytes of a text file in any encoding. A picture, a PDF or an archive is no text, also when its name says so.
 export async function textBytes(file) {
@@ -608,7 +608,7 @@ export function decodeMailWords(value) {
 export function readMailHeaders(head) {
   const headers = {};
   for (const line of head.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
-    const match = line.match(/^([^:\s]+)[ \t]*:[ \t]*(.*)$/);
+    const match = line.match(/^([^:\s]+)[ \t]*:[ \t]*(?![ \t])(.*)$/);
     if (match) headers[match[1].toLowerCase()] = /[\x80-\xff]/.test(match[2]) ? decodeText(binaryToBytes(match[2])).text.trim() : match[2].trim();
   }
   return headers;
@@ -632,7 +632,7 @@ export function mailParameters(header) {
     const binary = list.map(piece => piece.encoded ? unescapeHex(bytesToBinary(new TextEncoder().encode(piece.text)), '%') : bytesToBinary(new TextEncoder().encode(piece.text))).join('');
     plain[name] = decodeText(binaryToBytes(binary), charset).text;
   }
-  return { value: first.replace(/\([^)]*\)/g, '').trim().toLowerCase(), params: plain };
+  return { value: first.replace(/\((?<!\([^)]*?\()[^)]*\)/g, '').trim().toLowerCase(), params: plain };
 }
 
 // Encodings of old subtitle files, for a list to choose from. The files do not name theirs.

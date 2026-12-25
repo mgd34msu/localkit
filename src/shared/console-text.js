@@ -59,7 +59,7 @@ export function createConsole(print, limit = 10000) {
       if (type === 'Promise' || type === 'WeakMap' || type === 'WeakSet') return `[${type}]`;
       if (type === 'ArrayBuffer') return `ArrayBuffer(${item.byteLength})`;
       if (['Number', 'String', 'Boolean', 'Symbol', 'BigInt'].includes(type) && typeof item.valueOf() !== 'object') return `[${type} ${show(item.valueOf())}]`;
-      if (typeof Node === 'function' && item instanceof Node) return write(item.nodeType === 1 ? item.cloneNode(false).outerHTML.replace(/<\/[^>]*>$/, '') : item.nodeType === 3 ? `#text ${JSON.stringify(item.data)}` : item.nodeName);
+      if (typeof Node === 'function' && item instanceof Node) return write(item.nodeType === 1 ? item.cloneNode(false).outerHTML.replace(/<\/(?<!<\/[^>]*?<\/)[^>]*>$/, '') : item.nodeType === 3 ? `#text ${JSON.stringify(item.data)}` : item.nodeName);
       if (typeof Event === 'function' && item instanceof Event) return write(`[${name} ${item.type}]`);
       if (type === 'Map') return nested(item, `Map(${item.size})`, () => `{${all(Map.prototype.entries.call(item), ([key, entry]) => show(key) + ' => ' + show(entry))}}`);
       if (type === 'Set') return nested(item, `Set(${item.size})`, () => `{${all(Set.prototype.values.call(item), show)}}`);

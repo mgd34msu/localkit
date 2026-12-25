@@ -201,7 +201,7 @@ function closeTags(text) {
 function withoutDrawings(raw) {
   if (!/\\p[1-9]/.test(raw)) return raw;
   let drawing = false;
-  return raw.split(/((?<!\\)\{[^}]*\})/).filter((part, i) => {
+  return raw.split(/((?<!\\)\{(?<!(?<!\\)\{[^}]*?\{)[^}]*\})/).filter((part, i) => {
     if (i % 2) for (const [, scale] of part.matchAll(/\\p(\d+)/g)) drawing = Number(scale) > 0;
     return i % 2 || !drawing;
   }).join('');
@@ -255,12 +255,12 @@ function rewriteAss({ lines, cues, comments }, time, speed, keep) {
     const [start, end] = [cue.start, cue.end].map(seconds => Math.max(0, time ? time(seconds * 1000) : seconds * 1000));
     if (time && start >= 0 && end >= 0 && !changed.has(at)) changed.set(at, lines[at].match(/^\s*\w+\s*:\s*/)[0] + values.map((value, i) => columns[i] === 'Start' ? clock(start, '.', true) : columns[i] === 'End' ? clock(end, '.', true) : value).join(',').replace(KARAOKE, (_, name, length) => name + Math.round(length / speed)));
   }
-  return lines.map((line, at) => changed.has(at) ? changed.get(at) : line).filter(line => line !== null).join('\n').replace(/\n*$/, '\n');
+  return lines.map((line, at) => changed.has(at) ? changed.get(at) : line).filter(line => line !== null).join('\n').replace(/(?<!\n)\n*$/, '\n');
 }
 // What the target cannot take over from the texts of the cues.
 function leftBehind({ format, cues }, target) {
   const all = cues.map(cue => cue.raw ?? cue.text).join('\n');
-  const commands = target !== 'ASS' && format !== 'VTT' ? (all.match(/\{[^{}]*\\[^{}]+\}/g) || []).join('') : '';
+  const commands = target !== 'ASS' && format !== 'VTT' ? (all.match(/\{(?=[^{}]*\})[^{}\\]*\\[^{}]+\}/g) || []).join('') : '';
   return [
     (/<font\s|<c\./i.test(all) || /\\(?:\d?c&|fn|fs\d)/i.test(commands)) && 'colours and fonts',
     /\\(?:pos|move)\s*\(/.test(commands) && 'exact positions',

@@ -229,13 +229,13 @@ export function fitNumber(value, fits) {
     if (!text.includes('e') && fits(text)) return text;
   }
   let text = all;
-  for (let digits = 14; digits > 0 && !fits(text); digits--) text = value.toExponential(digits - 1).replace(/\.?0*e/, 'e');
+  for (let digits = 14; digits > 0 && !fits(text); digits--) text = value.toExponential(digits - 1).replace(/(?:\.|(?<![.0]))0*e/, 'e');
   return text;
 }
 
 // The milliseconds of a time. Those of a mean, such as a third of a second, are left out.
 const wholeTime = seconds => { const thousandths = Math.round(seconds * 1000); return Math.abs(seconds * 1000 - thousandths) < .01 ? thousandths : Math.round(seconds) * 1000; };
-const fractionOf = thousandths => thousandths % 1000 ? '.' + String(thousandths % 1000).padStart(3, '0').replace(/0+$/, '') : '';
+const fractionOf = thousandths => thousandths % 1000 ? '.' + String(thousandths % 1000).padStart(3, '0').replace(/(?<!0)0+$/, '') : '';
 const dateValue = number => {
   if (number < FIRST_DAY || number >= LAST_DAY + 1) return number;
   const date = new Date(wholeTime((number - 25569) * DAY)), [day, time] = date.toISOString().slice(0, 19).split('T'), fraction = fractionOf(date.getUTCMilliseconds());

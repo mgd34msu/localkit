@@ -105,7 +105,7 @@ export function explainTeXError(log, { packages = 'Automatic' } = {}) {
   const text = unwrap(log);
   const limited = packages === 'Basic' || packages === 'Recommended';
   const collection = limited ? ' Set Package collection to Automatic.' : '';
-  const unicode = text.match(/Error: Unicode character [^\n]*?\(U\+([0-9A-F]+)\)/);
+  const unicode = text.match(/Error: Unicode character (?<!Error: Unicode character [^\n]*?Error: Unicode character )[^\n]*?\(U\+([0-9A-F]+)\)/);
   if (unicode) {
     const code = parseInt(unicode[1], 16), character = String.fromCodePoint(code);
     if (character === LOST) return `The document has a ${LOST} where a character could not be read, and TeX cannot set that sign. Correct the place in the .tex file.`;

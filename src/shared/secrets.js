@@ -221,9 +221,9 @@ function findCurlLogins(text) {
 // In a password without quotation marks \" is a character of it. But when a text that began with \" is still open, as in
 // {"ping":"sh -c \"curl -u name:password\""}, it ends that text and the password. Tells whether three characters are left.
 function endBare(text, login) {
-  const { bare } = login.groups, range = login.indices.groups.secret, marks = [...bare?.matchAll(/\\+["']/g) ?? []];
+  const { bare } = login.groups, range = login.indices.groups.secret, marks = [...bare?.matchAll(/(?<!\\)\\+["']/g) ?? []];
   if (!marks.length) return true;
-  const before = text.slice(Math.max(0, range[0] - 2000), range[0]), line = before.slice(before.lastIndexOf('\n') + 1).match(/\\+["']/g) ?? [];
+  const before = text.slice(Math.max(0, range[0] - 2000), range[0]), line = before.slice(before.lastIndexOf('\n') + 1).match(/(?<!\\)\\+["']/g) ?? [];
   const closing = marks.find(([mark]) => line.filter(other => other === mark).length % 2);
   if (!closing) return true;
   login.groups.secret = bare.slice(0, closing.index);
@@ -251,7 +251,7 @@ function isDockerUser(text, login) {
     const word = words[i].replace(/^["']|["']$/g, ''), next = words[i + 1]?.replace(/^["']|["']$/g, '') ?? '';
     if (!word.startsWith('-')) return (isKnown || isNumbers) && !words.slice(i).some(other => /\bcurl\b/.test(other)) && !words.some(other => /^["']?--entrypoint(?:=|["']?$)/.test(other));
     // In a group such as -itv the first letter with a value has the rest of the word as its value, or the next word.
-    const short = /^-([^-].*)$/.exec(word)?.[1].match(words[run].includes('exec') ? /^[dilqtTP]*(.?)(.*)$/ : /^[diqtTP]*(.?)(.*)$/);
+    const short = /^-([^-].*)$/.exec(word)?.[1].match(words[run].includes('exec') ? /^[dilqtTP]*(.?)(.*)/ : /^[diqtTP]*(.?)(.*)/);
     if (short ? !short[1] || short[2] : dockerFlags.test(word)) continue;
     if (short ? !/[acehlmpuvw]/.test(short[1]) : !dockerValues.test(word)) {
       if (next.startsWith('-')) continue;
@@ -289,10 +289,10 @@ function isSecretName(name, before = '') {
   if (name === '_auth') return true; // .npmrc
   const words = wordsOf(name);
   while (words.length > 1 && neutralEnd.test(words.at(-1))) words.pop();
-  const last = words.at(-1) ?? '', owner = words.at(-2) ?? before.match(/(\p{L}+)[ \t]$/u)?.[1].toLowerCase() ?? '';
+  const last = words.at(-1) ?? '', owner = words.at(-2) ?? before.match(/(?<!\p{L})(\p{L}+)[ \t]$/u)?.[1].toLowerCase() ?? '';
   if (words.some(word => notOwn.test(word)) && !/^pass/.test(words[0])) return false;
   if (last === 'key') return keyOwner.test(owner) || 'key';
-  return secretWord.test(last.replace(/\d+$/, '')) || wholeWord.test(last);
+  return secretWord.test(last.replace(/(?<!\d)\d+$/, '')) || wholeWord.test(last);
 }
 
 const STATES = new Set(('null none nil undefined true false yes no on off string str text number num int integer bool boolean any object unknown never void required optional hidden redacted removed masked changed unchanged '
@@ -313,7 +313,7 @@ const isCode = value => /^(?:(?:await|new|yield|typeof)\s|(?:[A-Za-z_$][\w$]*(?:
   || /^(?:process|os|self|this|req|request|res|response|config|cfg|env|settings|options|opts|params|args|props|state|data|user|form|ctx|context|secrets?|vars?|github|event|body|input|values|local|module|each|app|creds|credentials|session|auth|e|event|cls|super)(?:\??\.|->)[A-Za-z_$]/.test(value);
 
 // The name of a type in a program, such as Uint8Array or KeyObject.
-const isType = value => /^[A-Z][A-Za-z\d_.]*(?:<.*|\[\]?)*$/.test(value) && !/\d$/.test(value);
+const isType = value => /^[A-Z][A-Za-z\d_.]*(?:\[\]?)*(?:<.*)?$/.test(value) && !/\d$/.test(value);
 
 // name, an optional closing quote, and the sign in front of the value
 const named = /(?<![\p{L}\p{N}_.$-])([\p{L}\p{N}_.$-]{2,100})(\\?["'`]?(?:\[\w{0,10}\]|\])?\??)\s*(=>|:=|\|\|=?|\?\?=?|[=!]==?|=|:)(?![=:]|\/\/)[ \t]*/gu;
@@ -482,31 +482,31 @@ function valueAt(text, at, name, { sign, before, kind, line: optionLine = '', ga
   const fallback = rest.match(/^\$\{[\w.]+:-([^{}]{4,})\}/);
   if (fallback) return isVariable(fallback[1]) ? null : [at + fallback[0].length - 1 - fallback[1].length, at + fallback[0].length - 1];
   rest = rest.replace(/^&[\w-]+\s+(?=\S)/, anchor => { at += anchor.length; return ''; }); // password: &name value
-  if (kind !== 'element' && (/^(?:[[({|>&!]|\$[({])/.test(rest) && !/^[&!|>][^\s&]*[\w]{3}[^\s]*$/.test(rest) || /^!\p{L}+(?:\s|$)/u.test(rest))) return null;
+  if (kind !== 'element' && (/^(?:[[({|>&!]|\$[({])/.test(rest) && !/^[&!|>](?=[^\s&]*\w{3})\S*$/.test(rest) || /^!\p{L}+(?:\s|$)/u.test(rest))) return null;
   const starts = lineStart.test(before), env = starts && sign === '=' && !/;\s*$/.test(rest) && !(/\p{Ll}\p{Lu}/u.test(name) && /[ \t]$/.test(text.slice(at - 1, at)));
   let value = rest;
   if (kind === 'element') value = rest.slice(0, rest.indexOf('</'));
   else if (starts && kind !== 'option') {
-    value = value.replace(/\s+[#;].*$/, '');
+    value = value.replace(/(?<!\s)\s+[#;](?<!\s[#;].*?(?=.)\s[#;]).*$/, '');
     // password=a user=b and password=a&user=b
-    const next = value.search(/(?:\s+|&)[\w.-]+=/);
+    const next = value.search(/(?:(?<!\s)\s+|&)[\w.-]+=/);
     if (next > 0 && sign === '=') value = value.slice(0, next);
     if (!env) value = value.replace(/[,;]\s*$/, '');
-    else if (/;\S*=/.test(value)) value = value.split(';', 1)[0];
+    else if (/;(?<!;\S*?;)\S*=/.test(value)) value = value.split(';', 1)[0];
   } else {
     value = value.match(/^(?:(?!\\[nrt])[^\s"'`<>])*/)[0];
     const next = value.search(/[,;&|)\]}](?:$|["')\]}]|[\w.\\"'-]+\\?["']?[:=])|&/);
     if (next > 0) value = value.slice(0, next);
-    if (kind !== 'option') value = value.replace(/[)\]},.;:]+$/, '');
+    if (kind !== 'option') value = value.replace(/(?<![)\]},.;:])[)\]},.;:]+$/, '');
   }
   value = value.trimEnd();
-  const words = value.split(/\s+/), first = words[0].toLowerCase().replace(/[.,;:!?)]+$/, '');
+  const words = value.split(/\s+/), first = words[0].toLowerCase().replace(/(?<![.,;:!?)])[.,;:!?)]+$/, '');
   if (value.length < 4 || isMask(value) || isVariable(value) || NOTHING.test(value.replace(/,$/, '')) || isPlaceholder(value) || /^your[-_][\w-]+$/i.test(value) || STATES.has(first) && (words.length > 1 || !env)) return null;
   if (isCode(value) || /^[\w$.]+ (?:[+*%&|?<>]{1,2}|as) /.test(value) || !env && sign === '=' && /^[A-Za-z_$][\w$]*\(/.test(value) || /^\$[A-Za-z_]\w*$/.test(value) && (!/\d/.test(value) || isSecretName(value))) return null;
   if (!env && value === name || codeLine.test(before + name)) return null;
   if (isWorkingFolder(name, value) || /^\/run\/secrets\//.test(value)) return null;
   // A variable of a program: { token: newToken }, but not DB_PASSWORD=mysecretpassword
-  if (!env && (/^[a-z][A-Za-z\d]*[A-Z][A-Za-z\d]*$/.test(value) || /^[A-Z][A-Z\d_]*$/.test(value)) && isSecretName(value)) return null;
+  if (!env && (/^[a-z][a-z\d]*[A-Z][A-Za-z\d]*$/.test(value) || /^[A-Z][A-Z\d_]*$/.test(value)) && isSecretName(value)) return null;
   // Declarations and calls: login(user: string, key: KeyObject), { id: uid(), privateKey: priv }
   const line = before + rest;
   if (!env && !kind && (sign === ':' && /[(){}<>;]|,\s*$/.test(line) && isType(value) || /[(;]|=>|,\s*$/.test(line) && /^[A-Za-z_$][\w$]*$/.test(value) && !looksMadeUp(value))) return null;
@@ -543,7 +543,7 @@ function findAssignments(text) {
   }
   for (const [i, pattern] of pairs.entries()) for (const match of text.matchAll(pattern)) {
     const { name } = match.groups;
-    if (isSecretName(name)) add(name, match.index + match[0].length, { sign: '', before: i ? '' : lineBefore(match.index), kind: ['pair', 'pair', 'pair', 'pair', 'element', 'option'][i], line: i === 5 ? lineBefore(match.index) : '', gap: match[0].match(/[ \t]*$/)[0].replace(/\t/g, '  ').length });
+    if (isSecretName(name)) add(name, match.index + match[0].length, { sign: '', before: i ? '' : lineBefore(match.index), kind: ['pair', 'pair', 'pair', 'pair', 'element', 'option'][i], line: i === 5 ? lineBefore(match.index) : '', gap: match[0].match(/(?<![ \t])[ \t]*$/)[0].replace(/\t/g, '  ').length });
   }
   return found;
 }
@@ -572,7 +572,7 @@ export function findSecrets(text) {
     const mark = /^(\\?["']).*\1$/.exec(value)?.[1].length;
     if (mark) { value = value.slice(mark, -mark); start += mark; end -= mark; }
     if (isMask(value) || isVariable(value) || accept && !accept(value) || /^\$[A-Za-z_]\w*$/.test(value)) return;
-    if (accept) end -= value.length - value.replace(/[.,;:)]+$/, '').length;
+    if (accept) end -= value.length - value.replace(/(?<![.,;:)])[.,;:)]+$/, '').length;
     all.push({ start, end, type, severity, lead: [command, start] });
   };
   for (const [type, pattern, severity, accept] of others) for (const match of text.matchAll(pattern)) addValue(type, severity, match, accept);
@@ -620,7 +620,7 @@ const joinedToken = new RegExp(`(?=${tokens.map(([type, pattern]) => type === 'J
 const shortStart = /gh[pousr]_|AIza|sk-(?!(?:proj|ant|or-v1|svcacct|admin)-)|hf_/y, capitalStart = /A[KS]IA/y;
 const wholeToken = /(?:A[KS]IA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|AIza[\w-]{35}|sk-[A-Za-z0-9]{48}|hf_[A-Za-z0-9]{34})(?![\w-])/y;
 function isJoined(text, at) {
-  const [row] = text.slice(Math.max(0, at - 400), at).match(/[\w-]*$/), near = row.slice(-60);
+  const [row] = text.slice(Math.max(0, at - 400), at).match(/(?<![\w-])[\w-]*$/), near = row.slice(-60);
   if (row.length < 62 || !/\d/.test(near)) return true;
   const isSmall = /[a-z]/.test(near), start = isSmall ? shortStart : capitalStart;
   if (!(isSmall ? /[A-Z]/ : /[G-Z]/).test(near) || !/[_-]/.test(row) && /[_-]/.test(text.slice(at, at + 4))) return true;

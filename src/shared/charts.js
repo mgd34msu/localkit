@@ -21,7 +21,7 @@ export function axisSteps(low, high, most = 6) {
   const step = Number(`${factor}e${power}`), first = Math.floor(low / step + 1e-9), last = Math.ceil(high / step - 1e-9);
   const values = Array.from({ length: last - first + 1 }, (_, i) => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, Number(`${(first + i) * factor}e${power}`))));
   const largest = Math.max(Math.abs(values[0]), Math.abs(values.at(-1)));
-  const write = largest >= 1e15 || power < -6 ? value => value ? value.toExponential(14).replace(/\.?0+e/, 'e') : '0' : power < 0 ? value => value.toFixed(-power) : value => grouped.format(value);
+  const write = largest >= 1e15 || power < -6 ? value => value ? value.toExponential(14).replace(/(?:\.|(?<!0))0+e/, 'e') : '0' : power < 0 ? value => value.toFixed(-power) : value => grouped.format(value);
   const labels = values.map(write), shorter = values.map(value => short.format(value));
   const useShort = largest >= 1e4 && largest < 1e15 && power >= 0 && new Set(shorter).size === values.length;
   return values.map((value, i) => ({ value, label: (useShort ? shorter : labels)[i] }));

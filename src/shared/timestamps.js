@@ -70,7 +70,7 @@ export function readTimestamp(source) {
   const text = source.replace(/\s+/g, ' ').replaceAll('\u2212', '-').trim()
     // What stands around the date: "Last-Modified: …", expires=…; and "date": "…", signs of a list, quotes and brackets.
     .replace(/^["']?\p{L}[\p{L}\p{M} _-]*(?:\([^()\d]*\))?["']? ?[:=] ?|^(?:UTC|GMT|[ECMP][SD]T) (?=[^:]*\d)/iu, label => { front = label; return ''; })
-    .replace(/^[-–—*•·=:@#> ]+(?=[^-–—*•·=:@#> ])/, '').replace(/[ ,;.]+$/, '').replace(/^(?:"(.*)"|'(.*)'|“(.*)”|„(.*)[“”]|‘(.*)’|«(.*)»|`(.*)`|\[(.*)\]|\(([^()]*)\)|<(.*)>)$/, (_, ...parts) => parts.slice(0, 10).find(part => part !== undefined).trim())
+    .replace(/^[-–—*•·=:@#> ]+(?=[^-–—*•·=:@#> ])/, '').replace(/(?<![ ,;.])[ ,;.]+$/, '').replace(/^(?:"(.*)"|'(.*)'|“(.*)”|„(.*)[“”]|‘(.*)’|«(.*)»|`(.*)`|\[(.*)\]|\(([^()]*)\)|<(.*)>)$/, (_, ...parts) => parts.slice(0, 10).find(part => part !== undefined).trim())
     // "Jan 5 2026 (Monday)", and a zone such as "10:00 (UTC)"
     .replace(/ ?\((\p{L}[\p{L}\p{M}-]*\.?)\)/gu, (typed, word) => isWeekday(word) ? '' : /^[A-Z]{2,5}$/.test(word) ? ' ' + word : typed).trim()
     // The name of the zone behind an offset, as in "GMT+0100 (Central European Standard Time)" and "+01:00[Europe/Berlin]".
@@ -82,7 +82,7 @@ export function readTimestamp(source) {
   const time = /(?:(?<=\d{4}:)|(?<![\d:]))(\d{1,2}):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?![\d:])(?: ?([ap])(?:m\b|\. ?m\b\.?))?/i.exec(text);
   let dayText = text, zone = '';
   if (time) {
-    dayText = text.slice(0, time.index).replace(/(?:(?<=\d)[T:]|,| (?:at|um|om|kl\.?|à|às|alle|a las))? *$/i, '');
+    dayText = text.slice(0, time.index).replace(/(?:(?<=\d)[T:]|,| (?:at|um|om|kl\.?|à|às|alle|a las)|(?<! ))? *$/i, '');
     // Behind the time stand the zone and sometimes the year, or the whole date.
     for (const word of text.slice(time.index + time[0].length).replace(/^ ?(?:Uhr|h)\b/i, '').split(' ').filter(Boolean)) {
       if (/^(?:[a-z]+(?:[+-]\d[\d:]*)?|[+-]\d[\d:]*|[a-z]+\/[\w/+-]+)$/i.test(word) && !monthOf(word) && !/^(?:mon|tue|wed|thu|fri|sat|sun)/i.test(word)) zone += word;

@@ -139,7 +139,7 @@ function columnsLength(address, row, behind, follows) {
   const last = address && /^\n([\da-f]{6,8})[ \t\r]*(?:\n|$)/i.exec(behind)?.[1];
   const endsAt = size => last && [8, 10, 16].some(base => parseInt(last, base) - parseInt(address, base) === size);
   if (characterCells.test(row.padEnd(64)) && ((/[^\d\s]/.test(row) ? row.length > 32 : address && row.length === 64) || endsAt(row.length / 4))) return row.length;
-  const [columns] = row.match(/^(?: +[^\s>]+)*/), cells = columns.match(/ +\S+/g), size = cells?.[0].length;
+  const [columns] = row.match(/^(?: +[^\s>]+)*/), cells = columns.match(/(?<! ) +\S+/g), size = cells?.[0].length;
   if (!cells || cells.length > 32 || cells.some(cell => cell.length !== size) || !/^(?: *>.{1,32}<)?$/.test(row.slice(columns.length))) return hexLength(address, row, follows);
   const bytes = bytesInColumn(address, cells.map(cell => cell.trim()), size), length = bytes * cells.length;
   return length && (length === 16 || endsAt(length) || endsAt(length - 1) || follows(length)) ? columns.length : hexLength(address, row, follows);
@@ -451,7 +451,7 @@ function isCardAsBefore(text, index, value) {
 export function findCardsAsBefore(text) {
   const found = [];
   for (const { 0: match, index } of text.matchAll(/\b(?:\d[ -]?){13,19}\b/g)) {
-    const row = match.replace(/[ -]+$/, '');
+    const row = match.replace(/(?<![ -])[ -]+$/, '');
     if (!hasCheckDigit(digitsOf(row))) continue;
     // All of it, or a card in it with other digits beside it that have the right check digit together: 26 6011 9672 9221 0584
     const groups = groupsOf(row);

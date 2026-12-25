@@ -156,7 +156,7 @@ const shells = /^(?:ba|da|z|a|k|mk|c|tc|fi)?sh$/;
 const python = { code: /^-[^-WX]*[cm]/, value: /^-[^-]*[WX]$/ }, node = { code: /^(?:-[^-rC]*[epc]|--(?:eval|print|check)(?:=|$))/, value: /^(?:-[rC]|--(?:require|import|loader|conditions))$/ };
 const powershell = { code: /^-(?:c|command|ec?|encodedcommand)$/i, value: /^-(?:ex|ep|executionpolicy|wd|workingdirectory|config|configurationname|settingsfile|version|inputformat|outputformat|windowstyle)$/i };
 const interpreters = { python, pypy: python, node, nodejs: node, pwsh: powershell, powershell, Rscript: { code: /^-e$/, value: /^$/ }, R: { code: /^(?:-e|CMD)$/, value: /^-g$/ }, perl: { code: /^-[^-iIMmFx]*[eE]/, value: /^-I$/ }, ruby: { code: /^-[^-iIrFCEKWx]*e/, value: /^-[IrCE]$/ }, php: { code: /^-[rRBESl]/, value: /^-[dczt]$/ }, lua: { code: /^-e/, value: /^-l$/ } };
-const interpreterOf = name => { const plain = name.replace(/[\d.]+$/, ''); return Object.hasOwn(interpreters, plain) ? interpreters[plain] : undefined; };
+const interpreterOf = name => { const plain = name.replace(/(?<![\d.])[\d.]+$/, ''); return Object.hasOwn(interpreters, plain) ? interpreters[plain] : undefined; };
 const isRedirect = word => /^(?:\d*|&)[<>]/.test(word);
 // A path without . and .. as seen from a folder. ${NAME} and $NAME are the same, and so are $HOME and ~.
 function pathFrom(folder, word) {
@@ -185,7 +185,7 @@ const startOf = (files, folder) => ({ variables: new Set(), files, folders: [fol
 function programCall(command) {
   const parts = quotedWords(withoutKeywords(command)).words, words = parts.map(word => word.text), last = words.length - 1;
   // The bracket of a group that ends here.
-  if (last >= 0) words[last] = words[last].replace(/^([^(`]*?)[)`]+$/, '$1');
+  if (last >= 0) words[last] = words[last].replace(/^([^(`]*?)(?<![)`])[)`]+$/, '$1');
   let at = 0, name = '', input;
   const skipRedirect = () => { at += /[<>]&?$/.test(words[at]) ? 2 : 1; };
   for (; at < words.length; at++) {
@@ -247,7 +247,7 @@ function savedFiles({ name, args }) {
     else if (/^-[a-zA-Z#]/.test(word) && word.includes(letter)) saved.push(word.slice(word.indexOf(letter) + 1) || args[++i]);
   }
   // Without a name of its own the file gets the last part of the address.
-  if (named && !saved.length) for (const word of args) if (/^[^-<>].*\//.test(word)) saved.push(word.replace(/[?#].*$/, '').replace(/^.*\//, ''));
+  if (named && !saved.length) for (const word of args) if (/^[^-<>].*\//.test(word)) saved.push(word.replace(/[?#](?<![?#].*?[?#]).*$/, '').replace(/^.*\//, ''));
   // wget saves to the name behind -O as it stands.
   const inFolder = folder && !(name === 'wget' && !named) ? folder + '/' : '';
   return saved.filter(file => file && file !== '-').map(file => inFolder + file);
@@ -520,7 +520,7 @@ function cut(script, inText, level, known, fed) {
     if (from.name !== 'ls') return /^(?:echo|printf)$/.test(from.name) ? from.args.flatMap(heldBy).slice(0, 20) : [];
     // ls writes the names in a folder without the folder.
     const places = from.args.filter(word => !/^-/.test(word) && !isRedirect(word));
-    return (places.length ? places : ['.']).flatMap(place => { const files = heldBy(place); return files.length ? files : heldBy(place.replace(/\/*$/, '/*')).map(file => file.replace(/^.*\//, '')); }).slice(0, 20);
+    return (places.length ? places : ['.']).flatMap(place => { const files = heldBy(place); return files.length ? files : heldBy(place.replace(/(?<!\/)\/*$/, '/*')).map(file => file.replace(/^.*\//, '')); }).slice(0, 20);
   };
   // The commands that find -exec runs with a download, and those that xargs runs with the name of one.
   const withFiles = (call, feeds) => {
@@ -729,7 +729,7 @@ const ends = `(?=$|[\\s"'])`;
 const aptCleared = removes(`\\/var\\/lib\\/(?:apt\\/(?:lists|\\*)|apt\\/?\\*?${ends}|\\*${ends}|\\{(?:[^}\\s]*,)?apt[,}])`, 'apt(?:-get)?\\s+(?:dist-clean|distclean)');
 const apkCleared = removes(`\\/var\\/cache(?:\\/?${ends}|\\/(?:apk(?=$|[\\s/*"'])|\\*${ends}|\\{(?:[^}\\s]*,)?apk[,}]))`, 'apk\\s+cache\\s+clean');
 const pipCleared = removes('(?:\\/root|~|\\$HOME)\\/\\.cache', 'pip3?\\s+cache\\s+purge');
-const mounted = (flags, folder) => flags.some(flag => /^--mount=(?=.*\btype=(?:cache|tmpfs)\b)/.test(flag) && folder.test(/(?:target|dst|destination)=([^,]+)/.exec(flag)?.[1].replace(/\/+$/, '') || ''));
+const mounted = (flags, folder) => flags.some(flag => /^--mount=(?=.*\btype=(?:cache|tmpfs)\b)/.test(flag) && folder.test(/(?:target|dst|destination)=([^,]+)/.exec(flag)?.[1].replace(/(?<!\/)\/+$/, '') || ''));
 
 // Package caches that stay in the layer a RUN instruction writes.
 function cacheIssues(commands, flags, env) {
@@ -745,7 +745,7 @@ function cacheIssues(commands, flags, env) {
 }
 
 // $VAR, ${VAR}, ${VAR:-word} and ${VAR:+word}. A variable without a known value becomes \0.
-const expand = (text, values) => text.replace(/\$(?:\{(\w+)(?::?([-+])([^{}]*))?[^{}]*\}|(\w+))/g, (all, braced, mark, word, bare) => {
+const expand = (text, values) => text.replace(/\$(?:\{(\w+)(?!\w)(?::?([-+])([^{}]*)|[^{}]*)\}|(\w+))/g, (all, braced, mark, word, bare) => {
   const value = values[braced || bare];
   if (mark === '-') return value || expand(word, values);
   if (mark === '+') return value ? expand(word, values) : '';

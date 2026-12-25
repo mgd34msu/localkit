@@ -157,7 +157,7 @@ export function outline(text, { from: start = 0, most = 200 } = {}) {
       if (width < 4 || inList(text, start, from, width)) fence = mark;
     } else if (fence) continue;
     else if (signs) {
-      const label = title.replace(/(?:^|[ \t]+)#+[ \t]*$/, '').trim();
+      const label = title.replace(/(?:^|(?<![ \t])[ \t]+)#+[ \t]*$/, '').trim();
       if (label) found.push({ index: from, level: signs.length, text: label });
     } else {
       const end = text.indexOf('-->', from + line.indexOf('<!--') + 4);

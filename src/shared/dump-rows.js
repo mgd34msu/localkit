@@ -35,7 +35,7 @@ function rowStops(row) {
       const behind = groups[i].index + groups[i][0].length, gap = row.slice(behind).match(/^[ \t]*[|>*]?/)[0].length;
       for (let at = behind + gap; bytes.length > 3 && at > behind; at--) {
         const written = row.slice(at, at + bytes.length);
-        if (written.length + 1 < bytes.length || !/^\s*[|<*]?\s*$/.test(row.slice(at + bytes.length)) || !written.includes('@')) continue;
+        if (written.length + 1 < bytes.length || !/^\s*(?!\s)[|<*]?\s*$/.test(row.slice(at + bytes.length)) || !written.includes('@')) continue;
         if (Array.from(written).every((char, i) => char === '.' || char > '~' ? bytes[i] < 33 || bytes[i] > 126 || char === '.' && bytes[i] === 46 : char.charCodeAt(0) === bytes[i])) return bytes.flatMap((byte, i) => written[i] === '.' && byte !== 46 ? [at + i] : []);
       }
     }

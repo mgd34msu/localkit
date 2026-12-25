@@ -27,8 +27,8 @@ export const foreignError = file => fileError(`${nameOf(file)} is protected in a
 export const damagedError = (file, detail) => fileError(`${nameOf(file)} could not be opened. It is damaged or not a PDF.${detail ? ' QPDF says: ' + detail : ''}`);
 
 // What QPDF says, without the names of the program and of its files.
-export const qpdfMessages = lines => lines.map(line => line.replace(/^(?:WARNING|ERROR): /, '').replace(/^[^\s:]*(?:program|qpdf[^\s:]*): /, '').replace(/^\/(?:input|output)\.pdf(?: \(([^()]*)\))?: /, (all, place) => (place ? place + ': ' : '')).trim()).filter(Boolean);
-const isForeign = lines => lines.some(line => /encryption filter|unsupported.*encryption/i.test(line));
+export const qpdfMessages = lines => lines.map(line => line.replace(/^(?:WARNING|ERROR): /, '').replace(/^(?=[^\s:]*(?:program:|qpdf))[^\s:]*: /, '').replace(/^\/(?:input|output)\.pdf(?: \(([^()]*)\))?: /, (all, place) => (place ? place + ': ' : '')).trim()).filter(Boolean);
+const isForeign = lines => lines.some(line => /encryption filter|unsupported(?<!unsupported.*?unsupported).*encryption/i.test(line));
 export function qpdfError(file, lines, given, options) {
   if (lines.some(line => /invalid password/i.test(line))) return passwordError(file, given, options);
   return isForeign(lines) ? foreignError(file) : damagedError(file, qpdfMessages(lines).at(-1));

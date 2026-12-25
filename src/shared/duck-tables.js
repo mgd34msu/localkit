@@ -385,7 +385,7 @@ export async function loadFiles(engine, files) {
 const two = value => String(value).padStart(2, '0');
 // `count` units of 10^-digits seconds as 10:11:12.5.
 function clock(count, digits) {
-  const unit = 10n ** BigInt(digits), sign = count < 0n ? '-' : '', size = count < 0n ? -count : count, seconds = size / unit, rest = String(size % unit).padStart(digits, '0').replace(/0+$/, '');
+  const unit = 10n ** BigInt(digits), sign = count < 0n ? '-' : '', size = count < 0n ? -count : count, seconds = size / unit, rest = String(size % unit).padStart(digits, '0').replace(/(?<!0)0+$/, '');
   return `${sign}${two(seconds / 3600n)}:${two(seconds / 60n % 60n)}:${two(seconds % 60n)}${digits && rest ? '.' + rest : ''}`;
 }
 function day(days) {

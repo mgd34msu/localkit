@@ -17,7 +17,7 @@ const partly = { image: ({ layers }) => list(layers).some(layer => layer && !lay
 
 // Returns { files, partly }. `slot` is the name of the Studio, with a number for further projects.
 export function studioFiles(slot, state) {
-  const studio = slot.replace(/\d+$/, ''), files = named[studio]?.(state || {}) || [];
+  const studio = slot.replace(/(?<!\d)\d+$/, ''), files = named[studio]?.(state || {}) || [];
   return { files: [...new Set(files.filter(id => typeof id === 'string' && id))], partly: Boolean(partly[studio]?.(state || {})) };
 }
 // The names of files are never used again for another content. Those of version 1.1.0 were.

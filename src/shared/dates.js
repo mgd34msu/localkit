@@ -36,7 +36,7 @@ const two = value => String(value).padStart(2, '0');
 const digits = (letter, text) => letter.repeat(text.length > 1 ? 2 : 1);
 const fractionFormat = fraction => fraction ? '.' + '0'.repeat(fraction.length) : '';
 const hoursOf = (hour, half) => half ? hour % 12 + (/p/i.test(half) ? 12 : 0) : Number(hour);
-const fractionText = fraction => fraction.slice(0, 6).replace(/0+$/, '').replace(/^(?=.)/, '.');
+const fractionText = fraction => fraction.slice(0, 6).replace(/(?<!0)0+$/, '').replace(/^(?=.)/, '.');
 
 const fullYear = year => year.length === 2 ? (Number(year) < 70 ? '20' : '19') + year : year;
 const isDay = (year, month, day) => month >= 1 && month <= 12 && day >= 1 && day <= (month === 2 ? year % 4 || !(year % 100) && year % 400 ? 28 : 29 : [4, 6, 9, 11].includes(month) ? 30 : 31);

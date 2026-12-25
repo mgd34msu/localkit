@@ -150,9 +150,9 @@ export function readCommand(source, { variables = false, argumentsOnly = false, 
     else if (char === '#' && word === null) { while (i < source.length && !/[\r\n]/.test(source[i])) i++; }
     else if (glob?.test(source)) { add(live(source.slice(i, glob.lastIndex))); i = glob.lastIndex; }
     else if (!argumentsOnly && /^[<>]\(/.test(after)) addPart(shellPart(source, i));
-    else if (char === '<' && /^<[A-Za-z](?:[\w-]| (?! *\d*>))*>/.test(after)) { const name = /^<[^>]*>/.exec(after)[0]; add(name); i += name.length; } // A placeholder such as <your token>, but not <input >output or <input 2>&1.
+    else if (char === '<' && /^<[A-Za-z](?:[\w-]| +(?! |\d*>))*>/.test(after)) { const name = /^<[^>]*>/.exec(after)[0]; add(name); i += name.length; } // A placeholder such as <your token>, but not <input >output or <input 2>&1.
     // An address typed without quotes. A shell would stop at the &, which nobody wants here.
-    else if (char === '&' && /^&[\w%[]/.test(after) && (address ||= /:\/\/\S*\?/.test(word || ''))) { add(char); i++; }
+    else if (char === '&' && /^&[\w%[]/.test(after) && (address ||= /:\/\/(?<!:\/\/\S*?:\/\/)\S*\?/.test(word || ''))) { add(char); i++; }
     else if (!argumentsOnly && /^(?:&>|[<>])/.test(after)) {
       const digits = char !== '&' && !quoted && !redirect && /^\d+$/.test(word || '') ? word.length : 0;
       if (digits) word = null;
@@ -269,7 +269,7 @@ export const unquoted = value => new RegExp(`^${quotes}$`).test(value) ? readCom
 /** Text as a double-quoted YAML string. */
 export const yamlString = value => JSON.stringify(String(value)).replace(/[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 // Words that YAML 1.1 or 1.2 readers turn into something other than text.
-const notText = /^(?:null|true|false|yes|no|on|off|y|n|[-+]?[\d_]*\.?[\d_]*(?:e[-+]?\d+)?|[-+]?0[box][\da-f_]+|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?|[-+]?\d[\d_]*(?::[0-5]?\d)+(?:\.\d*)?)$/i;
+const notText = /^(?:null|true|false|yes|no|on|off|y|n|[-+]?[\d_]*(?:\.[\d_]*)?(?:e[-+]?\d+)?|[-+]?0[box][\da-f_]+|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?|[-+]?\d[\d_]*(?::[0-5]?\d)+(?:\.\d*)?)$/i;
 /** Text as a YAML value or key: bare when that is unambiguous, otherwise in double quotes. */
 export const yamlQuote = value => /^[\w./](?:[\w./:-]*[\w./-])?$/.test(value) && !notText.test(value) ? String(value) : yamlString(value);
 const composeVariable = /^\$\{\w+(?::?[-?+][^]*)?\}$/;

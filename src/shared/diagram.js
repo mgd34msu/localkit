@@ -11,7 +11,7 @@ function signsInLabels(text) {
   const lead = text.length - text.trimStart().length, begin = flowchart.exec(text.slice(lead)), places = [], ends = {};
   if (!begin) return places;
   // Lines with styles and addresses, whole arrows, or the beginning of a label.
-  const token = /(?<=\n)[ \t]*(?:(?:click|style|classDef|linkStyle|class)[ \t]|%%)[^\n]*|--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?|--|==|-\.|["[({|>]/g;
+  const token = /(?<=\n)[ \t]*(?:(?:click|style|classDef|linkStyle|class)[ \t]|%%)[^\n]*|--+[-xo>]|==+[=xo>]|(?:-|(?<!\.))\.+-[xo>]?|--|==|-\.|["[({|>]/g;
   token.lastIndex = lead + begin[0].length;
   for (let found; (found = token.exec(text));) {
     const from = token.lastIndex, kind = found[0], end = labelEnds[kind];

@@ -53,7 +53,7 @@ const factorOf = ([a, b, c, d]) => {
 
 const inverse = ([a, b, c, d, e, f]) => { const by = a * d - b * c; return [d / by, -b / by, -c / by, a / by, (c * f - d * e) / by, (b * e - a * f) / by]; };
 
-const toMarkup = node => withoutForbidden(new XMLSerializer().serializeToString(node)).replace(/<[a-z][^>]*>/gi, tag => tag.replace(/ xmlns(?::xlink)?="[^"]*"/g, ''));
+const toMarkup = node => withoutForbidden(new XMLSerializer().serializeToString(node)).replace(/<[a-z](?<!<[a-z][^>]*?<[a-z])[^>]*>/gi, tag => tag.replace(/ xmlns(?::xlink)?="[^"]*"/g, ''));
 const linkOf = node => node.getAttribute('href') ?? node.getAttributeNS(XLINK, 'href') ?? '';
 const idIn = value => value.match(/url\(\s*["']?#((?:\\.|[^"')\\])+)/)?.[1].replace(/\\(.)/g, '$1');
 // The ids that a piece of markup or CSS refers to.
@@ -971,7 +971,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     if (isFrame && isAlone) copy.style.setProperty('isolation', 'isolate');
     if (!copy.getAttribute('style')) copy.removeAttribute('style');
     if (isFrame) for (const [key, value] of Object.entries({ width: tidy(space.w), height: tidy(space.h), overflow: 'visible' })) copy.setAttribute(key, value);
-    return toMarkup(copy).replace(/\s*\/>$/, '>');
+    return toMarkup(copy).replace(/(?<!\s)\s*\/>$/, '>');
   };
   // Whether the whole drawing is one part, in which something blends.
   const isAlone = items[0]?.nodes[0] === root && blendedIn(root).length > 0;

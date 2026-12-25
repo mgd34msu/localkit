@@ -37,7 +37,7 @@ const seconds = text => { const [h, m, s] = text.trim().split(':').map(Number); 
 // Braces that belong to the text of an ASS cue are written \{ and \}. Two private characters stand for them while the
 // style blocks in braces are taken apart. A word joiner keeps a backslash in the text apart from the letter after it.
 const hideBraces = raw => raw.replace(/\\([{}])/g, (_, brace) => brace === '{' ? '\ue000' : '\ue001');
-const plain = text => hideBraces(text).replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\n/g, ' ').replace(/\\h/g, '\u00a0')
+const plain = text => hideBraces(text).replace(/\{(?<!\{[^}]*?\{)[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\n/g, ' ').replace(/\\h/g, '\u00a0')
   .replace(/\ue000/g, '{').replace(/\ue001/g, '}').replace(/([\\{])\u2060/g, '$1');
 // The usual columns of ASS and of the older SSA files.
 const list = names => names.split(' ');
@@ -102,7 +102,7 @@ export function readAss(source) {
       if (/^\[v4/.test(section)) legacy = !section.includes('v4+');
       columns = {};
     }
-    const [, key, rest] = line.match(/^\s*([\w ]+?)\s*:\s*(.*)$/) || [];
+    const [, key, rest] = line.match(/^\s*(?!\s)([\w ]*\w)\s*:\s*(?!\s)(.*)$/) || [];
     if (!key) return;
     if (key === 'PlayResX') size.width = Number(rest);
     if (key === 'PlayResY') size.height = Number(rest);
@@ -129,7 +129,7 @@ export function readAss(source) {
 export function engineAss(source) {
   const text = source.replace(/^\uFEFF/, ''), { lines, cues, styles, scaledBorder } = readAss(text), usual = usualColumns.ass.events;
   const plain = cues.every(({ at, columns }) => /^Dialogue:/.test(lines[at]) && columns.length === usual.length && ['Start', 'End', 'Text'].every(name => columns.indexOf(name) === usual.indexOf(name)));
-  const headed = /^[\r\n]*\[Script Info\]/.test(text), old = /^\s*\[v4 styles\]/im.test(text);
+  const headed = /^[\r\n]*\[Script Info\]/.test(text), old = /^[^\S\r\n\u2028\u2029]*\[v4 styles\]/im.test(text);
   if (headed && plain && styles.size) return text;
   if (!plain) {
     lines.forEach((line, at) => { if (/^\s*Format\s*:.*,\s*text\s*$/i.test(line)) lines[at] = 'Format: ' + usual.join(', '); });
@@ -141,9 +141,9 @@ export function engineAss(source) {
   if (!lines.some(line => /^\s*\[events\]/i.test(line))) lines.splice(cues[0]?.at ?? lines.length, 0, '[Events]', 'Format: ' + usual.join(', '));
   if (!styles.size) lines.splice(lines.findIndex(line => /^\s*\[events\]/i.test(line)), 0, '[V4+ Styles]', 'Format: ' + usualColumns.ass.styles.join(', '), 'Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1', '');
   // With other columns the outlines count as scaled, see readAss(). This keeps them so.
-  const scaled = !plain && scaledBorder && !/^\s*ScaledBorderAndShadow\s*:/im.test(text) ? ['ScaledBorderAndShadow: yes'] : [];
+  const scaled = !plain && scaledBorder && !/^[^\S\r\n\u2028\u2029]*ScaledBorderAndShadow\s*:/im.test(text) ? ['ScaledBorderAndShadow: yes'] : [];
   if (headed) lines.splice(lines.findIndex(line => line.startsWith('[Script Info]')) + 1, 0, ...scaled);
-  else lines.unshift('[Script Info]', ...scaled, ...(/^\s*ScriptType\s*:/im.test(text) ? [] : ['ScriptType: v4.00' + (old ? '' : '+')]), '');
+  else lines.unshift('[Script Info]', ...scaled, ...(/^[^\S\r\n\u2028\u2029]*ScriptType\s*:/im.test(text) ? [] : ['ScriptType: v4.00' + (old ? '' : '+')]), '');
   return lines.join('\n');
 }
 // ASS font sizes are line heights. The engine takes them from the Windows metrics of the font: 1.124 em above and
@@ -173,7 +173,7 @@ function cueParts(hidden, style, styles) {
   const start = base(style), names = { b: 'bold', i: 'italic', u: 'underline', s: 'strike' };
   let now = start, drawing = false, at = 0;
   const parts = [];
-  for (const part of hidden.split(/(\{[^}]*\})/)) {
+  for (const part of hidden.split(/(\{(?<!\{[^}]*?\{)[^}]*\})/)) {
     const from = at;
     at += part.length;
     if (/^\{.*\}$/s.test(part)) {
@@ -522,7 +522,7 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
   };
   const widthOf = (text, look) => [...text].reduce((sum, char) => sum + advanceOf(char, look.bold), 0) * look.size * enlarge / lineHeight * scale * look.stretch + look.spacing * scaleX;
   // Files can also ask for lines that are never broken, and a banner runs through the picture in one line.
-  const wrapping = source.match(/^\s*WrapStyle\s*:\s*(\d)/im)?.[1];
+  const wrapping = source.match(/^[^\S\r\n\u2028\u2029]*WrapStyle\s*:\s*(\d)/im)?.[1];
   for (const cue of cues) {
     if (drawn.includes(cue) || (Array.from(cue.raw.matchAll(/\\q([0-3])/g)).at(-1)?.[1] ?? wrapping) === '2' || /^\s*Banner/i.test(cue.values[cue.columns.indexOf('Effect')])) continue;
     const style = styleOf(ass, cue), broken = breakLongWords(cue.raw, { style, styles: ass.styles, most: roomOf(cue, style, width, scaleX), widthOf });

@@ -19,7 +19,7 @@ function decimalKey(text) {
   const [, sign, whole, fraction = '', exponent = '0'] = text.match(/^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
   const digits = (whole + fraction).replace(/^0+/, '');
   if (!digits) return '0';
-  const kept = digits.replace(/0+$/, '');
+  const kept = digits.replace(/(?<!0)0+$/, '');
   return (sign === '-' ? '-' : '') + kept + 'e' + (Number(exponent) - fraction.length + digits.length - kept.length);
 }
 // Turns the text of a decimal number into a Number when that is exact, into a BigInt when it is a longer whole
@@ -49,7 +49,7 @@ export function readNumber(input, { formatted = false, long = false } = {}) {
   value = value.replaceAll('\u2212', '-');
   const bracketed = /^\((.*)\)$/.exec(value);
   if (bracketed) value = bracketed[1].trim();
-  const parts = /^([+-]?)\s*[$€£¥₹]?\s*([+-]?)((?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3}|\d+)(?:\.\d*)?|\.\d+)(e[+-]?\d+)?\s*[$€£¥₹]?$/i.exec(value);
+  const parts = /^([+-]?)\s*(?!\s)[$€£¥₹]?\s*([+-]?)((?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3}|\d+)(?:\.\d*)?|\.\d+)(e[+-]?\d+)?\s*[$€£¥₹]?$/i.exec(value);
   if (!parts || parts[1] && parts[2] || bracketed && (parts[1] || parts[2])) return null;
   const negative = Boolean(bracketed) || parts[1] === '-' || parts[2] === '-';
   const text = (negative ? '-' : '') + parts[3].replaceAll(',', '') + (parts[4] || '');
@@ -170,7 +170,7 @@ const AMOUNT_PARTS = [
 function amountParts(input, plain) {
   let text = String(input).normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
   // 120.- and 120,-- are whole amounts: the dashes stand for the cents. In 1.200.- the first point stands between thousands.
-  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(\d[\d.,]*)[.,]\s?--?(?![\d-])/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
+  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(?<=(?<![\d.,])[.,]*)(\d[\d.,]*)[.,]\s?--?(?![\d-])/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
   const found = {};
   for (let before; before !== text && !/^[\d.,]*$/.test(text);) {
     before = text;
@@ -192,7 +192,7 @@ function amountParts(input, plain) {
   const grouped = /^\d{1,3}(?:([ '’])\d{3})(?:\1\d{3})*(?=[.,]\d*$|$)/.exec(text);
   if (grouped) text = text.replace(/[ '’]/g, '');
   const sign = negative ? '-' : '';
-  if (/^(?:\d+\.?\d*|\.\d+)e[+-]?\d{1,3}$/i.test(text)) return { sign, mark, whole: text.toLowerCase().replace(/^\./, '0.'), fraction: '' };
+  if (/^(?:\d+(?:\.\d*)?|\.\d+)e[+-]?\d{1,3}$/i.test(text)) return { sign, mark, whole: text.toLowerCase().replace(/^\./, '0.'), fraction: '' };
   if (!/^[\d.,]*\d[.,]?$/.test(text)) return null;
   const at = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), last = text[at], whole = text.slice(0, Math.max(at, 0)), fraction = text.slice(at + 1);
   const other = last === ',' ? '.' : ',', inGroups = (value, between) => new RegExp(`^(?:\\d{1,3}(?:\\${between}\\d{3})+|\\d{1,2}(?:\\${between}\\d{2})+\\${between}\\d{3})$`).test(value);

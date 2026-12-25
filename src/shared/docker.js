@@ -8,7 +8,7 @@ import { readIPv4, readIPv6 } from './readers.js';
 const switches = new Set(['detach', 'disable-content-trust', 'help', 'init', 'interactive', 'no-healthcheck', 'oom-kill-disable', 'privileged', 'publish-all', 'quiet', 'read-only', 'replace', 'rm', 'sig-proxy', 'tty', 'use-api-socket']);
 const short = { a: 'attach', c: 'cpu-shares', d: 'detach', e: 'env', h: 'hostname', i: 'interactive', l: 'label', m: 'memory', p: 'publish', P: 'publish-all', q: 'quiet', t: 'tty', u: 'user', v: 'volume', w: 'workdir' };
 const renamed = { net: 'network', 'net-alias': 'network-alias', 'dns-opt': 'dns-option' };
-const commas = value => value.match(/(?:"[^"]*"|[^,])+/g)?.map(part => part.replace(/^"(.*)"$/s, '$1').replace(/="(.*)"$/s, '=$1')) || [];
+const commas = value => value.match(/(?:"[^"]*"|[^,])+/g)?.map(part => part.replace(/^"(.*)"$/s, '$1').replace(/="(?<!="[^]*?=")(.*)"$/s, '=$1')) || [];
 const split = (text, mark) => { const at = text.indexOf(mark); return at < 0 ? [text] : [text.slice(0, at), text.slice(at + mark.length)]; };
 
 /**
@@ -58,7 +58,7 @@ const wrappers = new Map([...['exec', 'time', 'nohup', 'command', 'then', 'do', 
 // The end of a prompt, such as user@host:~$ or [root@nas ~]#.
 const promptEnd = /[$#%>\u276f\u279c\u00bb\u2717]$/;
 // A prompt at the start of a line with docker directly after it: $, user@host:~$, [root@nas ~]#, PS C:\Users\me> or C:\>.
-const prompt = /^(?:\([^)\n]*\)[ \t]*)?(?:PS(?:[ \t][^\n>]*)?|[A-Za-z]:[\\/][^\n>]*|\[[^\]\n]*\]|[^\s@'"=]+@[^\n$#%>'"=;|&]*|[~/][^\s$#%>'"=;|&]*)?[$%#>\u276f\u279c\u00bb]+[ \t]*(?=(?:(?:sudo|doas)[ \t]+)?(?:[^\s'"]*[\\/])?(?:docker|podman|nerdctl)(?:\.exe)?[ \t])/;
+const prompt = /^(?:\([^)\n]*\)[ \t]*)?(?:PS(?:[ \t][^\n>]*)?|[A-Za-z]:[\\/][^\n>]*|\[[^\]\n]*\]|[^\s@'"=]+@[^\n$#%>'"=;|&]*|[~/][^\s$#%>'"=;|&]*)?(?<![$%#>\u276f\u279c\u00bb])[$%#>\u276f\u279c\u00bb]+(?![$%#>\u276f\u279c\u00bb])[ \t]*(?=(?:(?:sudo|doas)[ \t]+)?(?:[^\s'"]*[\\/])?(?:docker|podman|nerdctl)(?:\.exe)?[ \t])/;
 // A bare # is a comment unless `hash` is set. After a prompt, wrapped lines may start with > or >>.
 function withoutPrompts(text, hash) {
   let found = false;
@@ -113,7 +113,7 @@ function readFirst(text, loose) {
 // The docker run command inside $(...) or quotes, as in ssh nas 'docker run nginx'.
 function runInside(words) {
   for (const [at, word] of words.map(typed).entries()) {
-    const inner = /\$\(([^]*)\)/.exec(word)?.[1] ?? word;
+    const inner = /\$\((?<!\$\([^]*?\$\()([^]*)\)/.exec(word)?.[1] ?? word;
     if (!/\s/.test(inner) || !/(?:docker|podman|nerdctl)(?:\.exe)?\s/.test(inner) || !/(?:run|create)\s/.test(inner)) continue;
     try {
       const { run } = findRun(inner, true);
@@ -206,7 +206,7 @@ export function readImage(value) {
   if (name[0] === '-') throw fail(', but looks like an option. Enter options under Extra arguments');
   if (/\s/.test(name)) throw fail(', because it has a blank in it');
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(name)) throw fail(`. Leave out ${name.match(/^[^:]+:\/\//)[0]}`);
-  const [, host = '', path] = /^((?:[^/]*[.:][^/]*|localhost)\/)?([^]*)$/.exec(name), lower = path.replace(/^[^:@]*/, part => part.toLowerCase());
+  const [, host = '', path] = /^((?:[^/.:]*[.:][^/]*|localhost)\/)?([^]*)$/.exec(name), lower = path.replace(/^[^:@]*/, part => part.toLowerCase());
   if (lower !== path && isImage(host + lower)) throw fail(`, because it has capital letters. Write ${host}${lower}`);
   throw fail('. Write it as nginx, nginx:1.27 or registry.example.com/team/app:1.0');
 }
@@ -489,7 +489,7 @@ function optionValue(args, names) {
 // Adds to `made` what a command makes: `files`, `folders` that it fills completely, and folders in which it unpacks an `archive`.
 // `place` turns a typed name into a path for projectPath().
 function noteMade(made, { program, args, redirects }, place) {
-  const file = name => made.files.add(place(name)), last = name => typed(name).replace(/[?#].*$/, '').split('/').at(-1);
+  const file = name => made.files.add(place(name)), last = name => typed(name).replace(/[?#](?<![?#].*?[?#]).*$/, '').split('/').at(-1);
   for (const redirect of redirects) {
     const [, mark, target] = /^\d*(&?>>|&>|>\||>)\s*([^&\s][^]*)$/.exec(redirect) ?? [], [name] = target ? readCommand(target, { variables: true }).words : [];
     // With >> a file of the project becomes longer.
@@ -502,7 +502,7 @@ function noteMade(made, { program, args, redirects }, place) {
     else if (/^(?:-[A-Za-z#]*[oO]|--output(?:-document|-file)?)$/.test(word) && args[index + 1]) output(args[index + 1]);
   }
   // Without a name for the file it has that of the address.
-  if (program === 'wget' || program === 'curl' && args.some(word => /^(?:-[A-Za-z#]*O[A-Za-z#]*|--remote-name(?:-all)?)$/.test(word))) for (const word of args) if (word[0] !== '-' && word.includes('/')) output(last(word));
+  if (program === 'wget' || program === 'curl' && args.some(word => /^(?:-[A-NP-Za-z#]*O[A-Za-z#]*|--remote-name(?:-all)?)$/.test(word))) for (const word of args) if (word[0] !== '-' && word.includes('/')) output(last(word));
   const names = args.filter(word => word[0] !== '-');
   if (program === 'tee') names.forEach(file);
   if (/^(?:cp|mv|ln|install)$/.test(program) && names.length > 1) {
@@ -512,9 +512,9 @@ function noteMade(made, { program, args, redirects }, place) {
   const folder = (list, name) => { const path = place(name); if (path !== null) list.push(path); };
   if (program === 'git' && args.includes('clone')) {
     const rest = args.slice(args.indexOf('clone') + 1), at = rest.findIndex(word => /^\uFDD0|:\/\/|^[\w.-]+@[^/:]+:|\.git\/?$/.test(word));
-    if (at >= 0) folder(made.folders, rest[at + 1] && rest[at + 1][0] !== '-' ? rest[at + 1] : rest[at].replace(/\/+$/, '').replace(/\/?\.git$/, '').split(/[/:]/).at(-1));
+    if (at >= 0) folder(made.folders, rest[at + 1] && rest[at + 1][0] !== '-' ? rest[at + 1] : rest[at].replace(/(?<!\/)\/+$/, '').replace(/\/?\.git$/, '').split(/[/:]/).at(-1));
   }
-  if (/^(?:bsd|g)?tar$/.test(program) && args.some((word, index) => word === '--extract' || (index ? /^-[A-Za-z]*x/ : /^-?[A-Za-z]*x[A-Za-z]*$/).test(word))) folder(made.archives, optionValue(args, /^(?:-C|--directory)$/) ?? '.');
+  if (/^(?:bsd|g)?tar$/.test(program) && args.some((word, index) => word === '--extract' || (index ? /^-[A-Za-z]*x/ : /^-?[A-Za-wyz]*x[A-Za-z]*$/).test(word))) folder(made.archives, optionValue(args, /^(?:-C|--directory)$/) ?? '.');
   if (program === 'unzip') folder(made.archives, optionValue(args, /^-d$/) ?? '.');
 }
 /** The files that an install command reads before the project is copied, as the words of COPY lines. */

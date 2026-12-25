@@ -4,7 +4,7 @@ const decoded = text => { try { return decodeURIComponent(text); } catch { retur
 const lastPart = (path, separator) => path.split(separator).pop();
 // The file names that an entry can mean, the most likely first: as written, with \ as in Windows paths, and with %20.
 function namesOf(path) {
-  const address = /^https?:\/\//i.test(path) ? path.replace(/[?#].*$/, '') : path;
+  const address = /^https?:\/\//i.test(path) ? path.replace(/[?#](?<![?#].*?[?#]).*$/, '') : path;
   const written = [lastPart(path, '/'), lastPart(path, /[\\/]/), lastPart(address, /[\\/]/)];
   return [...new Set([...written, ...written.map(name => lastPart(decoded(name), /[\\/]/))])].filter(Boolean);
 }

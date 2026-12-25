@@ -71,7 +71,7 @@ export function sqlMistake(message, sql, dialect) {
   const token = /^Unexpected \w+ token: \{"type":"(\w+)","raw":("(?:[^"\\]|\\.)*")/m.exec(message.slice(head.length + 1));
   // Without a token the reader could not even tell where the next word ends.
   if (!token) {
-    const found = /Unexpected "([^]*)" at line /.exec(head)?.[1] ?? '';
+    const found = /Unexpected "(?<!Unexpected "[^]*?Unexpected ")([^]*)" at line /.exec(head)?.[1] ?? '';
     return `Unexpected “${short(found)}” at ${at(place.slice(1))}.${/^['"`]/.test(found) ? ' Is a quote not closed?' : ''}${change}`;
   }
   const open = [], pairs = { ')': '(', ']': '[', '}': '{' };

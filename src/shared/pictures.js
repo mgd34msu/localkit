@@ -199,7 +199,7 @@ export const isPicture = file => (file?.type || '').startsWith('image/') || `${P
 
 const PER_UNIT = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 16, rem: 16 };
 const pixels = value => {
-  const match = /^\s*\+?(\d*\.?\d+(?:e[+-]?\d+)?)\s*([a-z]*)\s*$/i.exec(value || '');
+  const match = /^\s*\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?!\s)([a-z]*)\s*$/i.exec(value || '');
   const unit = match && (match[2] ? PER_UNIT[match[2].toLowerCase()] : 1);
   return unit ? Number(match[1]) * unit : 0;
 };
@@ -232,7 +232,7 @@ async function throughElement(blob, { size, cutOff } = {}) {
 
 // Reads an SVG file as text in the encoding that it names. The text says nothing about an encoding any more: a browser that
 // gets it as UTF-8 and reads the old name would show other letters.
-export const decodedSVG = bytes => decodeFile(bytes).replace(/^(\s*<\?xml[^>]*?)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')/, '$1');
+export const decodedSVG = bytes => decodeFile(bytes).replace(/^(\s*<\?xml[^>]*?)(?<!\s)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')/, '$1');
 export const svgText = async file => decodedSVG(new Uint8Array(await file.arrayBuffer()));
 // Markup copied from a web page lacks what an XML file must have: the namespaces, and `&` and special characters written in
 // the way of XML.
@@ -260,12 +260,12 @@ function drawingIn(source) {
     if (tag.startsWith('<!') || start === undefined && closing) continue;
     start ??= index;
     open += closing ? -1 : single ? 0 : 1;
-    if (open < 1) return source.slice(start, index + tag.length).replace(/<!--[\s\S]*?-->/g, '').replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => {
+    if (open < 1) return source.slice(start, index + tag.length).replace(/<!--(?<!<!--(?:(?!-->)[\s\S])*?<!--)[\s\S]*?-->/g, '').replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => {
       const names = new Set();
       return part.replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => {
         if (!xmlName.test(name) || names.size === names.add(name.toLowerCase()).size) return space;
         return `${space}${name}=${(/^["']/.test(value) ? value : `"${value}"`).replaceAll('<', '&lt;')}`;
-      }).replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>');
+      }).replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)(?<!\s)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>');
     });
   }
   return '';

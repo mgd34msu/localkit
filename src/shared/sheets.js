@@ -13,7 +13,7 @@ const two = value => String(value).padStart(2, '0');
 // 09:30, or 09:30:15 when there are seconds.
 export const clock = (seconds, withSeconds, fraction = '') => `${two(Math.floor(seconds / 3600))}:${two(Math.floor(seconds / 60) % 60)}` + (withSeconds || seconds % 60 || fraction ? ':' + two(seconds % 60) + fraction : '');
 // The first section of a number format without its literal text, colours and languages: '[$-409]d. mmm "at" hh:mm' gives 'd. mmm  hh:mm'.
-const shownFormat = format => String(format || '').replace(/"[^"]*"|[\\_*]./g, '').replace(/\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '').split(';')[0];
+const shownFormat = format => String(format || '').replace(/"[^"]*"|[\\_*]./g, '').replace(/\[(?<!\[[^\]]*?\[)(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '').split(';')[0];
 // AM/PM says that the format shows a time, and its M is no month.
 const formatLetters = format => shownFormat(format).replace(/am\/pm|a\/p/gi, 'h').replace(/[^ymdhs[\]: ]/gi, '');
 const ELAPSED = /\[(?:h+|m+|s+)\]/i;
@@ -103,7 +103,7 @@ const ISO_CELL = /(<(?:\w+:)?c\b[^>]*?\bt\s*=\s*["'])d(["'][^>/]*>(?:(?!<\/(?:\w
 const isoText = value => {
   const [, day = '', time = ''] = /^(\d{4}-\d\d-\d\d)?T?(\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?(?:Z|[+-]\d\d:\d\d)?$/.exec(value.trim()) || [];
   if (!day && !time) return value;
-  const short = time.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '').replace(/^(\d\d:\d\d):00$/, '$1');
+  const short = time.replace(/(\.(?:\d*[1-9])?)0+$/, '$1').replace(/\.$/, '').replace(/^(\d\d:\d\d):00$/, '$1');
   return day && (!short || short === '00:00') ? day : [day, short].filter(Boolean).join(' ');
 };
 const cleanSheet = xml => xml.replace(ISO_CELL, (_, start, middle, value) => start + 'str' + middle + isoText(value)).replace(CELL, (_, name, attributes, end) => `<${name}${attributes.replace(/\ss\s*=\s*["']\d+["']/, '')}${end}>`);
@@ -279,7 +279,7 @@ const AMOUNT = /^\(?[-+\u2212]?([$€£¥₹]\s?)?[-+\u2212]?(?:0|[1-9]\d{0,2}(?
 const quoted = text => text ? `"${text}"` : '';
 // Digits before the decimal point, and all digits without leading zeros.
 const wholeDigits = text => text.split(/[.e]/i)[0].replace(/\D/g, '').length;
-const significantDigits = text => text.replace(/e.*$/i, '').replace(/\D/g, '').replace(/^0+/, '').length;
+const significantDigits = text => text.replace(/e(?<!e.*?e).*$/i, '').replace(/\D/g, '').replace(/^0+/, '').length;
 // Excel shows and keeps at most 15 digits of a number, so longer whole numbers and amounts such as card numbers are text.
 const DIGITS = 15;
 // Without a number format Excel rounds what is longer than 11 characters, and shows long whole numbers and small decimals
@@ -345,7 +345,7 @@ export function excelFormula(text, down = 1) {
 export function sheetNames(names) {
   const taken = new Set();
   return names.map(name => {
-    const clean = String(name ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}\ufffe\uffff]/gu, ' ').replaceAll('[', '(').replaceAll(']', ')').replace(/\s*[/\\?*:]+\s*/g, '-').trim();
+    const clean = String(name ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}\ufffe\uffff]/gu, ' ').replaceAll('[', '(').replaceAll(']', ')').replace(/(?:(?<!\s)\s+)?[/\\?*:]+\s*/g, '-').trim();
     const cut = (text, length) => {
       if (text.length <= length) return text;
       const short = text.slice(0, length);

@@ -20,7 +20,7 @@ async function cleanImage(bytes) {
 
 // ---- XML as text, so that everything else stays as it was written ----
 
-const COMMENT = String.raw`<!--[\s\S]*?-->`, DATA = String.raw`<!\[CDATA\[[\s\S]*?\]\]>`, TAG = String.raw`<([A-Za-z_][\w.:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>`;
+const COMMENT = String.raw`<!--[\s\S]*?-->`, DATA = String.raw`<!\[CDATA\[[\s\S]*?\]\]>`, TAG = String.raw`<([A-Za-z_][\w.:-]*)(?![\w.:-])((?:[^<>"']|"[^"]*"|'[^']*')*)>`;
 // Calls change(tag, element, attributes) for every tag, comment and piece of raw text, and puts what it returns in their place.
 // Where no more comments end, their beginnings are not looked at: each one would search the rest of the text for its end.
 function replaceTags(xml, change) {
@@ -149,7 +149,7 @@ const EMPTY = {
   core: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"/>',
   app: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"/>',
 };
-const relsOf = part => part.replace(/([^/]*)$/, '_rels/$1.rels');
+const relsOf = part => part.replace(/(?<![^/])([^/]*)$/, '_rels/$1.rels');
 function resolve(owner, target) {
   if (target.startsWith('/')) return target.slice(1);
   const path = owner.split('/').slice(0, -1);
@@ -227,7 +227,7 @@ async function cleanOoxml(parts) {
     let xml = before;
     if (name.startsWith('word/')) {
       if (name.endsWith('/people.xml')) { for (const [, , attributes] of xml.matchAll(elements('person'))) person(attributesOf(attributes).author); xml = removeElements(xml, 'person'); }
-      if (/comments[^/]*\.xml$/.test(name)) comments += [...xml.matchAll(/<(?:\w+:)?comment\s/g)].length;
+      if (/comments(?<!comments[^/]*?comments)[^/]*\.xml$/.test(name)) comments += [...xml.matchAll(/<(?:\w+:)?comment\s/g)].length;
       changes += [...xml.matchAll(/<(?:\w+:)?(?:ins|del|moveFrom|moveTo|[rp]PrChange|sectPrChange|tbl(?:Pr|Grid)Change|t[cr]PrChange)\s(?=[^<>]*author)/g)].length;
       xml = editAttributes(xml, (attribute, value, element, full) => {
         if (attribute === 'author') { person(value); return NOBODY; }
@@ -297,7 +297,7 @@ async function cleanOdf(parts) {
   const notes = report(), { removed, left, person } = notes, encoder = new TextEncoder(), manifest = 'META-INF/manifest.xml';
   const read = name => readXml(parts.get(name));
   if (parts.has(manifest) && /<(?:[\w.-]+:)?encryption-data[\s/>]/.test(read(manifest))) throw new Error('The file is protected with a password. Remove the password first.');
-  const gone = new Set([...parts.keys()].filter(name => /(?:^|\/)Thumbnails\//.test(name) || /^META-INF\/\w*signatures\w*\.xml$/i.test(name)));
+  const gone = new Set([...parts.keys()].filter(name => /(?:^|\/)Thumbnails\//.test(name) || /^META-INF\/(?=\w*signatures)\w+\.xml$/i.test(name)));
   for (const name of gone) { parts.delete(name); removed.add(name.startsWith('META-INF') ? 'digital signature, because it is valid only for the original file' : 'preview picture'); }
   if (gone.size && parts.has(manifest)) parts.set(manifest, encoder.encode(read(manifest).replace(elements('file-entry'), (all, element, attributes) => {
     const path = attributesOf(attributes)['full-path'];
@@ -319,14 +319,14 @@ async function cleanOdf(parts) {
         .replace(/<((?:meta|loext):(?:creator|sender)-initials)>[^<]*<\/\1>/g, `<$1>${NOBODY[0]}</$1>`)
         .replace(/<dc:date>[^<]*<\/dc:date>/g, () => { removed.add('dates of comments and changes'); return '<dc:date>2000-01-01T00:00:00</dc:date>'; });
       // Comments from Excel start with the name of their author.
-      xml = xml.replace(/<office:annotation[\s>][\s\S]*?<\/office:annotation>/g, note => note.replace(/>([^<>]+):(?=<)/g, (all, start) => (notes.people.has(unescape(start).trim()) ? `>${NOBODY}:` : all)));
+      xml = xml.replace(/<office:annotation[\s>](?<!<office:annotation[\s>](?:(?!<\/office:annotation>)[\s\S])*?<office:annotation[\s>])[\s\S]*?<\/office:annotation>/g, note => note.replace(/>([^<>]+):(?=<)/g, (all, start) => (notes.people.has(unescape(start).trim()) ? `>${NOBODY}:` : all)));
       xml = editAttributes(xml, (attribute, value, element, full) => {
         if (attribute === 'display-name' && /^persons?$/.test(element) || full === 'loext:user-id') person(value);
         if (/^loext:(?:display-name|user-id)$/.test(full)) return NOBODY;
         return full === 'loext:provider-id' ? 'None' : /^officeooo:(?:paragraph-)?rsid$/.test(full) ? null : undefined;
       });
     } else if (/(?:^|\/)settings\.xml$/.test(name)) {
-      xml = xml.replace(/(<config:config-item\s[^<>]*config:name="(PrinterName|PrinterSetup|CurrentDatabaseDataSource|Rsid|RsidRoot|EmbeddedDatabaseName)"[^<>]*>)([^<]*)(?=<)/g, (all, open, key, value) => {
+      xml = xml.replace(/(<config:config-item(?=\s[^<>]*>[^<]*<)\s[^<>]*config:name="(PrinterName|PrinterSetup|CurrentDatabaseDataSource|Rsid|RsidRoot|EmbeddedDatabaseName)"[^<>]*>)([^<]*)(?=<)/g, (all, open, key, value) => {
         if (!value) return all;
         if (key.startsWith('Printer')) removed.add('printer settings');
         return open + (key.startsWith('Rsid') ? '0' : '');

@@ -262,7 +262,7 @@ function extendEdges(ctx, margin, width, height) {
 // Splits a CSS filter into [{ name, value }] and leaves out steps that change nothing.
 export function parseFilter(filter) {
   const idle = { brightness: 1, contrast: 1, saturate: 1, 'hue-rotate': 0, blur: 0, grayscale: 0, sepia: 0, invert: 0 };
-  const steps = [...String(filter || '').matchAll(/([a-z-]+)\(\s*([-+.\de]*)\s*(%|deg|px)?\s*\)/gi)].map(([, name, number, unit]) => {
+  const steps = [...String(filter || '').matchAll(/(?<![a-z-])([a-z-]+)\(\s*(?!\s)([-+.\de]*)\s*(?!\s)(%|deg|px)?\s*\)/gi)].map(([, name, number, unit]) => {
     const known = name.toLowerCase();
     if (!(known in idle)) throw new Error('Unknown filter: ' + name);
     const value = number === '' ? (['hue-rotate', 'blur'].includes(known) ? 0 : 1) : Number(number) / (unit === '%' ? 100 : 1);

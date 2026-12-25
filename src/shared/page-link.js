@@ -20,7 +20,7 @@ export function readLink(typed) {
     return { reason: `has "${text.slice(0, 80)}", which is not an address.` };
   };
   if (/^[/#?.]/.test(text)) return text.startsWith('//') ? usable('https:' + text, 'https:') : { href: text, relative: true };
-  if (/^[^\s@/:?#]+@[^\s@/:?#]+\.[^\s@/:?#]+(?:\?\S*)?$/.test(text)) return { href: 'mailto:' + text, added: 'mailto:' };
+  if (/^[^\s@/:?#]+@(?=[^\s@/:?#]+\.[^\s@/:?#])[^\s@/:?#]+(?:\?\S*)?$/.test(text)) return { href: 'mailto:' + text, added: 'mailto:' };
   if (/^\+?[\d(][\d\s().-]{5,}\d$/.test(text) && !/^\d+(?:\.\d+){3}$/.test(text)) return { href: 'tel:' + text.replace(/[^\d+]/g, ''), added: 'tel:' };
   // "example.com:8080", "localhost:3000" and "nas:5000" have a port, not a scheme. "tel:112" has a number of its own.
   const [, scheme, rest] = /^([a-z][a-z\d+.-]*):(.*)$/i.exec(text) || [], port = /^(\d{1,5})(?:[/?#]|$)/.exec(rest)?.[1];

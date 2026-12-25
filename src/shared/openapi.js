@@ -28,10 +28,10 @@ function follow(spec, value) {
 function serverAddress(servers, notes) {
   const server = Array.isArray(servers) ? servers.find(isObject) : undefined;
   if (typeof server?.url !== 'string') return '';
-  const url = server.url.trim().replace(/\{([^}]+)\}/g, (_, name) => valueText(server.variables?.[name]?.default ?? `<${name}>`));
-  if (/^[\w+.<>-]+:\/\//.test(url)) return url.replace(/\/+$/, '');
+  const url = server.url.trim().replace(/\{(?<!\{[^}]*?\{)([^}]+)\}/g, (_, name) => valueText(server.variables?.[name]?.default ?? `<${name}>`));
+  if (/^[\w+.<>-]+:\/\//.test(url)) return url.replace(/(?<!\/)\/+$/, '');
   notes.add(`The server address "${url}" has no host. ${placeholderHost} stands in for it.`);
-  if (url.startsWith('//')) return 'http:' + url.replace(/\/+$/, '');
+  if (url.startsWith('//')) return 'http:' + url.replace(/(?<!\/)\/+$/, '');
   const parts = [];
   for (const part of url.split('/')) if (part === '..') parts.pop(); else if (part && part !== '.') parts.push(part);
   return [placeholderHost, ...parts].join('/');
@@ -136,7 +136,7 @@ const cookies = list => list.map(parameter => `${parameter.name}=${placeholder(p
 function curlFor({ method, url, body, parameters }) {
   const required = place => sent({ parameters, body }, place).filter(parameter => parameter.required);
   const query = [...required('query').map(parameter => encodeURIComponent(parameter.name) + '=' + placeholder(parameter).replace(/[&#+%]/g, encodeURIComponent)), ...required('querystring').map(placeholder)].join('&');
-  const address = url.replace(/\{([^}]+)\}/g, (_, name) => placeholder({ name })) + (query ? (url.includes('?') ? '&' : '?') + query : '');
+  const address = url.replace(/\{(?<!\{[^}]*?\{)([^}]+)\}/g, (_, name) => placeholder({ name })) + (query ? (url.includes('?') ? '&' : '?') + query : '');
   const parts = curlStart(method, address);
   for (const parameter of required('header')) parts.push('-H ' + shellSingle(`${parameter.name}: ${placeholder(parameter)}`));
   if (required('cookie').length) parts.push('-b ' + shellSingle(cookies(required('cookie'))));

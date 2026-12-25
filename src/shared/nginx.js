@@ -110,7 +110,7 @@ export function nginxTokens(source) {
         else end++;
       }
       // A regular expression with {2,4} needs quotes, because nginx reads { as the start of a block.
-      const braces = end > i && /^\{\d*,?\d*\}[^\s;{}]*/.exec(text.slice(end, end + 200))?.[0];
+      const braces = end > i && /^\{\d*(?!\d),?\d*\}[^\s;{}]*/.exec(text.slice(end, end + 200))?.[0];
       if (braces && /\d/.test(braces)) { problems.push([line, 'Put quotes around a regular expression that has { } in it.']); end += braces.length; }
       push('word', text.slice(i, end));
       i = end;
