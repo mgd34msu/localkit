@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { processorTime } from '../browser.mjs';
 import { DISPLAY_P3, SRGB, colourProfile, withProfile, withPngChunk } from '../colour-profiles.mjs';
 import { pdfFile } from '../pdf-samples.mjs';
-import { difference, hasInk, qpdfCheck, readPdf, render, words } from '../pdf-read.mjs';
+import { difference, hasInk, qpdfCheck, readPdf, readPicture, render, words } from '../pdf-read.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 export const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
@@ -88,6 +88,19 @@ export async function studio(open, input, options) {
   if (input) await app.load(input);
   return app;
 }
+// The page as it is on the screen, and a part of a picture, in shares of it.
+const seen = async ({ page }) => readPicture(await page.locator('[data-rotor]').screenshot());
+const part = ({ width, height, pixels }, [left, top, right, bottom]) => {
+  const [x, y, x2, y2] = [left * width, top * height, right * width, bottom * height].map(Math.round);
+  return { width: x2 - x, height: y2 - y, pixels: Buffer.concat(Array.from({ length: y2 - y }, (_, i) => pixels.subarray(((y + i) * width + x) * 3, ((y + i) * width + x2) * 3))) };
+};
+// Everything that the status line says from now on
+const listen = (page) => page.evaluate(() => { window.said = []; const line = document.querySelector('#tool-widget [role=status]'); new MutationObserver(() => window.said.push(line.textContent)).observe(line, { childList: true, characterData: true, subtree: true }); });
+const drop = (page, selector, files) => page.locator(selector).evaluate((node, list) => {
+  const data = new DataTransfer();
+  for (const [name, text, type] of list) data.items.add(new File([Uint8Array.from(atob(text), (char) => char.charCodeAt(0))], name, { type }));
+  for (const type of ['dragover', 'drop']) node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+}, files.map(({ name, buffer, mimeType }) => [name, buffer.toString('base64'), mimeType]));
 const slowFiles = () => {
   const read = Blob.prototype.arrayBuffer;
   Blob.prototype.arrayBuffer = async function () { if (/^slow/.test(this.name)) await new Promise((resolve) => { window.finishSlow = resolve; }); return read.call(this); };
@@ -885,7 +898,7 @@ export const checks = [
       assert.doesNotMatch(await statusOf(page), /-\d/, `text, turned by ${turn}`);
       const found = words(await app.exported());
       assert.match(found, /BEGIN/, `text, turned by ${turn}`);
-      const [[key, by], [back, less]] = turn % 180 ? [['ArrowLeft', [-1, 0]], ['ArrowRight', [1, 0]]] : [['ArrowUp', [0, -1]], ['ArrowDown', [0, 1]]];
+      const [[key, by], [back, less]] = [['ArrowUp', [0, -1]], ['ArrowDown', [0, 1]]];
       await step(key, by, `text, turned by ${turn}`);
       await step(back, less, `text, turned by ${turn}`);
       await app.until(/^Text .* moved: /);
@@ -895,9 +908,8 @@ export const checks = [
       await add('Image stamp', 'image');
       assert.doesNotMatch(await statusOf(page), /-\d/, `picture, turned by ${turn}`);
       const picturePlace = await place();
-      const edge = { 0: picturePlace[1], 90: picturePlace[0] + picturePlace[2] - 792, 180: picturePlace[1] + picturePlace[3] - 792, 270: picturePlace[0] }[turn];
-      assert.ok(Math.abs(edge) < 1, `picture, turned by ${turn}: ${picturePlace.map(Math.round)}`);
-      await step(turn % 180 ? 'ArrowUp' : 'ArrowLeft', turn % 180 ? [0, -1] : [-1, 0], `picture, turned by ${turn}`);
+      assert.ok(Math.abs(picturePlace[1]) < 1, `picture, turned by ${turn}: ${picturePlace.map(Math.round)}`);
+      await step('ArrowLeft', [-1, 0], `picture, turned by ${turn}`);
       await app.click('[data-clear-anno]');
       await app.until(/^Page annotations cleared/);
       await app.settle(100);
@@ -1134,5 +1146,325 @@ export const checks = [
     await app.click('[data-page-op="dup"]');
     await page.waitForFunction(() => document.querySelectorAll('.page-card').length === 4);
     assert.doesNotMatch(await statusOf(page), /could not be shown/);
+  }),
+  check('a text or stamp that is added to a turned page stands upright, on the page and in the file, also after moving, another turn and a reload', async ({ open }) => {
+    // Square pages look the same at every turn, apart from "Page 1" at an edge.
+    const app = await studio(open, file('square.pdf', manyPages(2, { size: () => [600, 600], rotate: (n) => (n - 1) * 90 }))), { page } = app;
+    // Red above blue, with a green part on the left
+    await page.locator('[data-stamp-file]').setInputFiles(file('three.png', picture('(', '-size', '30x40', 'xc:#00a000', '(', '-size', '60x20', 'xc:#d00000', 'xc:#0000d0', '-append', ')', '+append', ')', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    await page.evaluate(() => { document.querySelector('[data-stamp-width]').value = 25; });
+    const area = [0.28, 0.28, 0.72, 0.72], looks = async (number) => { await page.evaluate(() => document.activeElement.blur()); return [part(await seen(app), area), part(render(await app.exported(), number, 144), area)]; };
+    let wanted;
+    for (const [number, turn] of [[1, 0], [1, 90], [1, 180], [1, 270], [2, 0], [2, 90]]) {
+      const what = `page ${number}, turned by ${turn}`;
+      await app.goTo(number);
+      if (turn) await app.click('[data-page-op="rotr"]');
+      await page.waitForFunction((angle) => (document.querySelector('[data-page-info]').textContent.match(/rotated (\d+)/)?.[1] || '0') === String(angle), turn);
+      await app.tool('text');
+      await page.locator('[data-anno-text]').fill('Approved');
+      await app.tap(0.3, 0.3);
+      await app.tool('image');
+      await app.tap(0.3, 0.45);
+      const [shown, written] = await looks(number);
+      wanted ||= [shown, written];
+      assert.ok(difference(wanted[0], shown) < 0.12, `${what}: on the page, ${difference(wanted[0], shown)}`);
+      assert.ok(difference(wanted[1], written) < 0.05, `${what}: in the file, ${difference(wanted[1], written)}`);
+      // Both can be grabbed where they are seen, and go where the pointer goes.
+      await app.tool('select');
+      for (const [selector, x, y] of [['.anno-text', 0.35, 0.32], ['.anno-img', 0.4, 0.55]]) {
+        const before = await app.place(selector);
+        await app.drag(x, y, x + 0.1, y + 0.05);
+        near(await app.place(selector), [before[0] + 0.1, before[1] + 0.05, ...before.slice(2)], 0.004, `${what}: ${selector} moved`);
+      }
+      await app.click('[data-menu-action="undo"]');
+      await app.click('[data-menu-action="undo"]');
+      await app.settle();
+      if (number === 1 || !turn) { await app.click('[data-clear-anno]'); await app.settle(); }
+    }
+    // A further turn takes them along, as everything on the page.
+    await app.click('[data-page-op="rotr"]');
+    await app.settle();
+    near((await app.place('.anno-text')).slice(1, 2), [0.3], 0.004, 'text after a further turn');
+    const last = await looks(2);
+    await app.stored();
+    await page.reload();
+    await app.until(/^Restored/);
+    await app.goTo(2);
+    await app.settle();
+    const again = await looks(2);
+    assert.ok(difference(last[0], again[0]) < 0.12 && difference(last[1], again[1]) < 0.02, 'after a reload');
+  }, 120000),
+  ...[false, true].map((touch) => check(`one mark can be deleted with ${touch ? 'the button on a phone' : 'the keys Delete and Backspace, the button and the menu'}, and Undo brings it back`, async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1)), touch ? { plainHttp: true, viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } } : {}), { page } = app;
+    const marks = () => page.locator('[data-annotations] > *').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label').split(',')[0]));
+    const press = async (x, y) => { const point = await app.at(x, y); if (touch) await page.touchscreen.tap(...point); else await page.mouse.click(...point); await app.settle(150); };
+    const button = page.locator('[data-delete-mark]');
+    for (const [tool, top] of [['highlight', 20], ['highlight', 40], ['text', 60], ['rect', 70]]) {
+      await app.tool(tool);
+      const panel = page.locator('[data-opt-pdf]:not([hidden])');
+      await panel.locator('[data-place-left]').fill('20');
+      await panel.locator('[data-place-top]').fill(String(top));
+      await panel.locator('[data-add-mark]').click();
+      await app.until(/ added to page 1/);
+      await app.settle(150);
+    }
+    const all = ['Text "Note"', 'Highlight', 'Highlight', 'Rectangle'];
+    assert.deepEqual(await marks(), all);
+    await app.tool('select');
+    await page.locator('[data-rotor]').scrollIntoViewIfNeeded();
+    await press(0.9, 0.05);
+    assert.equal(await button.isDisabled(), true, 'nothing is chosen');
+    if (touch) {
+      await press(0.3, 0.42);
+      await button.tap();
+      await app.until(/^Highlight deleted from page 1\. Undo brings it back\./);
+      assert.deepEqual([await marks(), await button.isDisabled()], [[all[0], all[1], all[3]], true]);
+      near(await app.place('.shape-el'), [0.2, 0.2, 0.5, 0.04], 0.01, 'the other one stays');
+      return;
+    }
+    await press(0.3, 0.42);
+    await page.keyboard.press('Delete');
+    await app.until(/^Highlight deleted from page 1/);
+    assert.match(await page.locator('[data-page-info]').textContent(), / · 1 text, 0 image stamps, 2 shapes/);
+    near((await app.place('.shape-el')).slice(0, 2), [0.2, 0.2], 0.01, 'the other one stays');
+    // The same key once more has nothing to delete.
+    await page.keyboard.press('Delete');
+    await app.settle();
+    assert.deepEqual(await marks(), [all[0], all[1], all[3]]);
+    await press(0.22, 0.615);
+    await page.keyboard.press('Backspace');
+    await app.until(/^Text "Note" deleted/);
+    await press(0.3, 0.22);
+    await button.click();
+    await app.until(/^Highlight deleted/);
+    await press(0.3, 0.8);
+    await page.locator('[data-menu="Edit"]').click();
+    await page.locator('[data-menu-action="del-mark"]').click();
+    await app.until(/^Rectangle deleted/);
+    assert.deepEqual(await marks(), []);
+    assert.doesNotMatch(words(await app.exported()), /Note/);
+    await page.locator('[data-menu="Edit"]').click();
+    await page.locator('[data-menu-action="del-mark"]').click();
+    await app.until(/^Click a text, image stamp, shape or highlight/);
+    for (let i = 0; i < 4; i++) { await app.click('[data-menu-action="undo"]'); await app.until(/^Undo: Delete annotation/); await app.settle(150); }
+    assert.deepEqual(await marks(), all);
+    // A key in a text field stays there.
+    await app.tool('text');
+    await page.locator('[data-anno-text]').press('Backspace');
+    assert.equal((await marks()).length, 4);
+  }, 90000)),
+  check('the page, its ink and the thumbnails have as many pixels as the screen of a phone', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', letter(3)), { plainHttp: true, viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, deviceScaleFactor: 3 } }), { page } = app;
+    const sizes = (selector) => page.locator(selector).first().evaluate((node) => [node.width, node.height, node.getBoundingClientRect().width, node.getBoundingClientRect().height]);
+    const [wide, high, width, height] = await sizes('[data-preview]');
+    assert.ok(width > 250 && width < 390, `${width}`);
+    near([wide, high], [width * 3, height * 3], 3, 'pixels of the page');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.waitForFunction(() => document.querySelector('.page-card canvas').width > 150);
+    // Inside of its border
+    const [thumb, shown, tall] = await page.locator('.page-card canvas').first().evaluate((node) => [node.width, node.clientWidth, node.offsetHeight]);
+    assert.ok(thumb >= shown * 3 && tall === 96, JSON.stringify([thumb, shown, tall]));
+    await page.evaluate(() => { document.querySelector('[data-stamp-footer]').value = 'Footer'; document.querySelector('[data-stamp-footer]').dispatchEvent(new Event('input', { bubbles: true })); });
+    for (const selector of ['[data-scribble]', '[data-stamps]']) near(await sizes(selector), [wide, high, width, height], 1, selector);
+    // Everything lies where the pointer put it, here and in the file.
+    for (const [tool, ...way] of [['draw', 0.2, 0.5, 0.7, 0.5], ['rect', 0.2, 0.6, 0.7, 0.8]]) {
+      await app.tool(tool);
+      await page.locator('[data-rotor]').evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await app.drag(...way);
+    }
+    near(await app.place('.shape-el'), [0.2, 0.6, 0.5, 0.2], 0.012, 'rectangle');
+    const written = render(await app.exported());
+    for (const image of [await seen(app), written]) {
+      const at = (x, y) => { const { width: w, height: h } = image; return hasInk(image, [x * w - w / 80, y * h - h / 80, x * w + w / 80, y * h + h / 80].map(Math.round)); };
+      assert.deepEqual([at(0.25, 0.5), at(0.68, 0.5), at(0.75, 0.5), at(0.2, 0.7), at(0.7, 0.7), at(0.45, 0.7)], [true, true, false, true, true, false]);
+    }
+  }),
+  check('a new document begins with the usual file name, page number 1 and the usual sizes', async ({ open }) => {
+    const app = await studio(open), { page } = app, names = ['export-name', 'stamp-watermark', 'stamp-header', 'stamp-numbers', 'stamp-num-start', 'stamp-hf-size', 'stamp-wm-size', 'stamp-wm-opacity', 'number-format', 'stamp-num-pos'];
+    const read = () => page.evaluate((all) => [...all.map((name) => { const node = document.querySelector(`[data-${name}]`); return node.type === 'checkbox' ? node.checked : node.value; }), document.querySelector('[data-stamp-wm-opacity-value]').textContent], names);
+    const write = (values) => page.evaluate((all) => { for (const [name, value] of Object.entries(all)) { const node = document.querySelector(`[data-${name}]`); if (node.type === 'checkbox') node.checked = value; else node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); } }, values);
+    const usual = await read(), own = { 'export-name': 'invoice-A.pdf', 'stamp-watermark': 'PAID', 'stamp-header': 'Invoice', 'stamp-numbers': true, 'stamp-num-start': '7', 'stamp-hf-size': '20', 'stamp-wm-size': '40', 'stamp-wm-opacity': '60', 'number-format': 'page', 'stamp-num-pos': 'tr' };
+    // What was typed before the first document belongs to it.
+    await write(own);
+    await app.load(file('first.pdf', letter(3)));
+    assert.deepEqual(await read(), [...Object.values(own), '60%']);
+    await app.load(file('second.pdf', letter(2)));
+    assert.deepEqual(await read(), usual);
+    await app.exported();
+    assert.equal(await page.locator('[data-export-result] a').getAttribute('download'), 'edited-document.pdf');
+    await write(own);
+    await app.click('[data-create-open]');
+    await app.click('[data-create-go]');
+    await app.until(/^Created/);
+    assert.deepEqual(await read(), usual);
+    // An earlier project brings its own back.
+    await page.locator('.earlier-projects .text-button', { hasText: 'first.pdf' }).first().click();
+    await app.until(/^Restored/);
+    assert.deepEqual(await read(), [...Object.values(own), '60%']);
+  }),
+  check('dark text stays dark under a highlight, on the page and in the file', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await page.evaluate(() => { document.querySelector('[data-hl-opacity]').value = 80; });
+    await app.tool('highlight');
+    // "Page 1" stands at 60, 60 from the lower left corner, 30 points large.
+    await app.drag(0.05, 0.86, 0.6, 0.96);
+    for (const [name, image] of [['on the page', await seen(app)], ['in the file', render(await app.exported(), 1, 144)]]) {
+      const { pixels, width, height } = part(image, [0.09, 0.88, 0.25, 0.93]);
+      let darkest = 765, paper = [0, 0, 0];
+      for (let i = 0; i < width * height * 3; i += 3) { const sum = pixels[i] + pixels[i + 1] + pixels[i + 2]; darkest = Math.min(darkest, sum); if (sum > paper[0] + paper[1] + paper[2]) paper = [...pixels.subarray(i, i + 3)]; }
+      assert.ok(darkest < 60, `${name}: the darkest place of the text adds up to ${darkest}`);
+      near(paper, [255, 233, 126], 4, `${name}: the paper`);
+    }
+  }),
+  check('a text or stamp near the right edge is moved left until it fits, and a text that is wider than the page is named', async ({ open }) => {
+    const app = await studio(open, file('two.pdf', letter(2))), { page } = app;
+    const right = async () => { const [x, , width] = await app.place('.anno-text, .anno-img'); return x + width; };
+    await app.tool('text');
+    await page.locator('[data-anno-text]').fill('Please pay within 30 days to account 4711');
+    for (const turn of [0, 90]) {
+      if (turn) { await app.click('[data-clear-anno]'); await app.click('[data-page-op="rotr"]'); await page.waitForFunction(() => document.querySelector('[data-page-info]').textContent.includes('rotated 90°')); }
+      await app.tap(0.75, 0.4);
+      near([await right()], [1], 0.004, 'text on the page');
+      const written = part(render(await app.exported()), [0, 0.38, 1, 0.46]), box = [Infinity, -1];
+      for (let i = 0; i < written.width * written.height; i++) if (written.pixels[i * 3 + 1] < 150) { box[0] = Math.min(box[0], i % written.width); box[1] = Math.max(box[1], i % written.width); }
+      // 41 letters at 18 points are 335 points wide.
+      assert.ok(box[1] < written.width && box[1] - box[0] > 325, `turned by ${turn}, in the file: ${box}`);
+    }
+    // It cannot be moved out of the page either.
+    await app.tool('select');
+    const [x, y] = await app.place('.anno-text');
+    await app.drag(x + 0.1, y + 0.01, x + 0.3, y + 0.01);
+    near([await right()], [1], 0.004, 'text after dragging');
+    await app.click('[data-clear-anno]');
+    await page.locator('[data-stamp-file]').setInputFiles(file('green.png', picture('-size', '40x20', 'xc:#00c000', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    await app.tool('image');
+    await app.tap(0.9, 0.4);
+    near([await right()], [1], 0.004, 'stamp');
+    await app.click('[data-clear-anno]');
+    await app.tool('text');
+    await page.locator('[data-anno-text]').fill('Please pay within 30 days to account 4711. '.repeat(4));
+    await app.tap(0.5, 0.4);
+    await app.until(/^A text is wider than its page, so its end is cut off\. Make it smaller or split it\./);
+    near((await app.place('.anno-text')).slice(0, 1), [0], 0.003, 'a text that is wider than the page');
+    await app.exported();
+    assert.match(await statusOf(page), /^Exported 2 pages\. A text is wider than its page/);
+  }),
+  check('single pages are selected with a finger on their boxes', async ({ open }) => {
+    const app = await studio(open, file('five.pdf', letter(5)), { plainHttp: true, viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), { page } = app;
+    const cards = page.locator('.page-card'), count = page.locator('[data-rail-count]');
+    await cards.nth(0).tap();
+    await cards.nth(2).locator('.page-box').tap();
+    assert.equal(await count.textContent(), '5 pages · 2 selected');
+    assert.deepEqual(await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-selected'))), ['true', 'false', 'true', 'false', 'false']);
+    await page.locator('[data-extract]').evaluate((node) => node.click());
+    await app.until(/^Exported 2 pages as a new PDF/);
+    await cards.nth(0).locator('.page-box').tap();
+    assert.equal(await count.textContent(), '5 pages');
+    await app.shows(3);
+    // A tap beside the box still shows that page alone.
+    await cards.nth(0).locator('.page-box').tap();
+    await cards.nth(1).locator('small').tap();
+    await app.shows(2);
+    assert.equal(await count.textContent(), '5 pages');
+  }),
+  check('the page list works with the keyboard and says which pages are selected', async ({ open }) => {
+    const app = await studio(open, file('five.pdf', letter(5))), { page } = app;
+    const list = page.getByRole('listbox', { name: 'Pages' }), options = list.getByRole('option');
+    assert.equal(await options.count(), 5);
+    await page.locator('[data-page-op="del"]').first().focus();
+    await page.keyboard.press('Tab');
+    const at = () => page.evaluate(() => [document.activeElement.className.split(' ')[0], Number(document.activeElement.dataset.page) + 1]);
+    const selected = () => options.evaluateAll((nodes) => nodes.flatMap((node, i) => (node.getAttribute('aria-selected') === 'true' ? [i + 1] : [])));
+    assert.deepEqual([await at(), await selected()], [['page-card', 1], [1]]);
+    await page.keyboard.press('ArrowDown');
+    await app.shows(2);
+    assert.deepEqual([await at(), await selected()], [['page-card', 2], [2]]);
+    for (const key of ['Control+ArrowRight', 'Control+ArrowRight', 'Space']) await page.keyboard.press(key);
+    await app.shows(4);
+    assert.deepEqual([await at(), await selected(), await page.locator('[data-rail-count]').textContent()], [['page-card', 4], [2, 4], '5 pages · 2 selected']);
+    // The focus stays on the page when the list changes.
+    await page.evaluate(() => document.querySelector('[data-page-op="rotr"]').click());
+    await app.settle();
+    assert.deepEqual(await options.allTextContents(), ['Page 1', 'Page 2 · 90°', 'Page 3', 'Page 4 · 90°', 'Page 5']);
+    await page.evaluate(() => document.querySelector('[data-page-op="left"]').click());
+    await app.shows(3);
+    assert.deepEqual([await at(), await selected()], [['page-card', 3], [2, 3]]);
+    await page.keyboard.press('Space');
+    assert.deepEqual(await selected(), [2]);
+    await page.keyboard.press('Enter');
+    await app.shows(3);
+    assert.deepEqual(await selected(), [3]);
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+ArrowDown');
+    assert.deepEqual([await at(), await selected()], [['page-card', 5], [3, 4, 5]]);
+    await page.keyboard.press('ArrowDown');
+    assert.deepEqual([await at(), await selected()], [['page-card', 5], [3, 4, 5]]);
+    await page.keyboard.press('Home');
+    await app.shows(1);
+    await page.keyboard.press('Control+a');
+    assert.deepEqual(await selected(), [1, 2, 3, 4, 5]);
+    // Only one stop for the Tab key, however many pages there are
+    assert.equal(await options.evaluateAll((nodes) => nodes.filter((node) => node.tabIndex === 0).length), 1);
+    // A pressed page and the keys go together: the next page comes with the right arrow, as everywhere in PDF Studio.
+    await options.nth(1).click();
+    await page.keyboard.press('ArrowRight');
+    await app.shows(3);
+  }),
+  check('the status line says that a merge has begun, and which files of several were not opened', async ({ open }) => {
+    const app = await studio(open, file('five.pdf', letter(5))), { page } = app, said = () => page.evaluate(() => window.said.splice(0));
+    await listen(page);
+    await page.locator('[data-merge-file]').setInputFiles(file('big.pdf', letter(60)));
+    await app.until(/^Merged big\.pdf/);
+    assert.equal((await said())[0], 'Merging big.pdf…');
+    const [one, two, three] = [1, 2, 3].map((n) => file(`part${n}.pdf`, letter(n)));
+    await drop(page, '[data-preview-wrap]', [one, two]);
+    await app.until(/^Loaded part1\.pdf — 1 page\. part2\.pdf was not opened, because one PDF is open at a time\. Drop it on the page list to add it to the document\.$/);
+    await app.settle();
+    await drop(page, '[data-preview-wrap]', [one, two, three, file('photo.png', picture('-size', '4x4', 'xc:red', 'png:-'), 'image/png')]);
+    await app.until(/^Loaded part1\.pdf — 1 page\. The other 2 PDFs were not opened, because one is open at a time\. Drop them on the page list to add them to the document\. 1 file is not a PDF and is not used\.$/);
+    await app.settle();
+    await said();
+    await drop(page, '.page-card', [two, three]);
+    await app.until(/^Merged part3\.pdf — now 6 pages/);
+    const all = await said();
+    assert.deepEqual(['Merging part2.pdf…', 'Merged part2.pdf — now 3 pages.', 'Merging part3.pdf…'].map((text) => all.includes(text)), [true, true, true], JSON.stringify(all));
+  }),
+  check('several PDFs dropped on the empty page list are all in the document', async ({ open }) => {
+    const app = await studio(open), { page } = app;
+    await drop(page, '.pdf-pages-rail', [2, 3].map((n) => file(`part${n}.pdf`, letter(n))));
+    await app.until(/^Merged part3\.pdf — now 5 pages/);
+    assert.equal((await app.rail()).length, 5);
+  }),
+  check('Enter in a field of the New dialog creates the document, and its tabs name the chosen one', async ({ open }) => {
+    const app = await studio(open), { page } = app, tabs = page.getByRole('dialog', { name: 'Create new PDF document' }).getByRole('tab');
+    await page.locator('[data-create-open]').evaluate((node) => node.click());
+    const state = () => tabs.evaluateAll((nodes) => nodes.map((node) => [node.textContent, node.getAttribute('aria-selected'), node.getAttribute('aria-pressed')]));
+    assert.deepEqual(await state(), [['Page sizes', 'true', null], ['Custom', 'false', null]]);
+    await tabs.nth(1).click();
+    assert.deepEqual(await state(), [['Page sizes', 'false', null], ['Custom', 'true', null]]);
+    await page.locator('[data-create-name]').fill('Letter to Anna');
+    await page.locator('[data-create-name]').press('Enter');
+    await app.until(/^Created "Letter to Anna" — 1 blank page/);
+    assert.equal(await page.locator('[data-create-dialog]').isVisible(), false);
+    await page.locator('[data-create-open]').evaluate((node) => node.click());
+    await page.locator('[data-create-pages]').fill('3');
+    await page.locator('[data-create-pages]').press('Enter');
+    await app.until(/ — 3 blank pages at /);
+    assert.equal((await app.rail()).length, 3);
+  }),
+  check('a barcode that the preview cannot show is named after a reload as well', async ({ open }) => {
+    // A barcode field without a drawing: only a program that knows barcodes can show it.
+    const bytes = pdfFile({
+      1: '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) >> >>', 2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >>',
+      6: '<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4097 /T (code) /V (SUM\tJane Doe) /Rect [20 60 200 120] /P 3 0 R /F 4 /DA (/Helv 0 Tf 0 g) /PMD << /Type /PaperMetaData /Symbology /QRCode /Version 1 /Resolution 300 /XSymWidth 10 /ECC 1 >> >>',
+    });
+    const app = await studio(open, file('code.pdf', bytes)), missing = /A barcode on page 1 of the preview is missing/;
+    assert.match(await statusOf(app.page), missing);
+    await app.stored();
+    await app.page.reload();
+    await app.until(/^Restored your autosaved PDF\./);
+    assert.match(await statusOf(app.page), missing);
   }),
 ];
