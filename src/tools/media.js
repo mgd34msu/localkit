@@ -4,6 +4,7 @@ import { packageFiles } from './files.js';
 import { encodingNote, subtitleEncodings } from '../shared/decode.js';
 import { drawSmooth } from '../shared/canvas.js';
 import { isMissingPart } from '../shared/loading.js';
+import { nextTurn } from '../shared/turns.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec;
@@ -384,7 +385,7 @@ tools['audio-spectrogram'] = tool('Show how audio frequencies change over time u
     // Long recordings take seconds.
     if (performance.now() - paused < 50) continue;
     progress?.(`Measuring frequencies… ${Math.round(x / canvas.width * 100)}%`);
-    await new Promise(resolve => setTimeout(resolve));
+    await nextTurn();
     signal?.throwIfAborted();
     paused = performance.now();
   }
