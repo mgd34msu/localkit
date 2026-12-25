@@ -30,6 +30,36 @@ export const checks = [
     const { item: [{ request }] } = JSON.parse((await run({ input, mode: 'Postman collection' })).text);
     assert.deepEqual([request.url.path, request.url.query, request.header], [['pets', ':petId'], [{ key: 'limit', value: '<limit>' }], [{ key: 'X-K', value: '<X-K>' }]]);
   }),
+  check('openapi-explorer', 'keeps the order of the keys in a JSON document', async (run) => {
+    const example = '{"default":1,"404":2,"200":3}', input = `{"openapi":"3.0.0","paths":{"/a":{"post":{"requestBody":{"content":{"application/json":{"example":${example}}}}}}}}`;
+    const { text } = await run({ input, mode: 'cURL snippets' });
+    assert.ok(text.includes(`-d '${example}'`), text);
+  }),
+  check('yaml-json', 'JSON to YAML names a key that an object has twice', async (run) => {
+    const { text, content } = await run({ input: '{"a":1,"a":2}', mode: 'JSON to YAML' });
+    assert.equal(text.trim(), 'a: 2');
+    assert.match(content, /This key appears more than once in the same object: a\. Only the last value was kept\./);
+  }),
+  check('http-client', 'a byte order mark tells the encoding, whatever the server names', async (run) => {
+    const text = '\ufeffcafé Köln', swapped = Buffer.from(text, 'utf16le').swap16();
+    const answers = {
+      '/utf8': ['text/plain; charset=iso-8859-1', Buffer.from(text)], '/utf16le': ['text/plain; charset=iso-8859-1', Buffer.from(text, 'utf16le')], '/utf16be': ['text/plain', swapped], '/both': ['text/plain; charset=utf-16', swapped],
+      '/pieces': ['text/plain; charset=iso-8859-1', Buffer.from(text)], '/empty': ['text/plain', Buffer.alloc(0)], '/one': ['text/plain; charset=iso-8859-1', Buffer.of(0xef)],
+    };
+    const server = http.createServer(async ({ url }, response) => {
+      const [type, body] = answers[url];
+      response.writeHead(200, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' });
+      if (url === '/pieces') for (const byte of body.subarray(0, 3)) { response.write(Buffer.of(byte)); await new Promise((done) => setTimeout(done, 60)); }
+      response.end(url === '/pieces' ? body.subarray(3) : body);
+    });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    try {
+      const get = async (path) => (await run({ url: `http://127.0.0.1:${server.address().port}${path}` })).text;
+      for (const path of ['/utf8', '/utf16le', '/utf16be', '/both', '/pieces']) assert.equal(await get(path), 'café Köln', path);
+      assert.equal(await get('/one'), 'ï');
+      assert.ok(!await get('/empty'));
+    } finally { server.closeAllConnections(); server.close(); }
+  }),
   check('http-client', 'reads the answer in the encoding that the server names', async (run) => {
     const answers = {
       '/latin1': ['text/plain; charset=iso-8859-1', Buffer.from('café Köln', 'latin1')], '/quoted': ['text/html;Charset="ISO-8859-1"', Buffer.from('café Köln', 'latin1')], '/utf16': ['text/plain; charset=utf-16le', Buffer.from('café Köln', 'utf16le')],
@@ -54,6 +84,20 @@ export const checks = [
     assert.match(nothing.content, /Nothing in this list fits “nosuch”/);
     assert.doesNotMatch(nothing.content, /0 of 0/);
   }),
+  check('mime-lookup', 'compares a file name only with the extensions', async (run) => {
+    assert.match((await run({ query: 'main.go' })).content, /Nothing in this list fits “main\.go”/);
+    assert.deepEqual((await run({ query: 'a.tar.gz' })).table, [['gz', 'application/gzip']]);
+    const { table, content } = await run({ query: 'main.rs' });
+    assert.deepEqual(table, [['rss', 'application/rss+xml']]);
+    assert.match(content, /The extension \.rs is not in this list\. These begin with it\./);
+    assert.deepEqual((await run({ query: 'git checkout -b' }, 'git-commands')).table.map(([command]) => command), ['git checkout -b <branch>']);
+  }),
+  check('curl-converter', 'makes a header of every line in a value', async (run) => {
+    for (const [option, first] of [["-H $'X-A: b\\r\\nX-D: e'", '"X-A": "b"'], ["-A $'q\\nX-D: e'", '"User-Agent": "q"']]) {
+      const { text } = await run({ input: 'curl http://127.0.0.1/ ' + option, target: 'Fetch' });
+      assert.ok(text.includes(first) && text.includes('"X-D": "e"'), text);
+    }
+  }),
   check('tailwind-sorter', 'puts unknown classes first and hover: last, and sees two display classes', async (run) => {
     const { text, table, stats } = await run({ input: 'flex hidden p-2 hover:p-1 custom mt-4' });
     assert.deepEqual([text, table, stats.Conflicts], ['custom mt-4 flex hidden p-2 hover:p-1', [['display', 'flex, hidden']], '1']);
@@ -62,6 +106,9 @@ export const checks = [
     assert.match((await run({ operation: 'Create branch', branch: 'my new feature' })).error ?? '', /Write my-new-feature instead/);
     assert.match((await run({ operation: 'Commit', message: '' })).error ?? '', /Enter a commit message/);
     assert.equal((await run({ operation: 'Create branch', branch: 'feat/x origin/main' })).text, 'git switch -c feat/x origin/main');
+    assert.match((await run({ operation: 'Switch branch', branch: 'my new feature --quiet' })).error ?? '', /Write my-new-feature instead/);
+    assert.match((await run({ operation: 'Create branch', branch: '"my feature" main' })).error ?? '', /Write my-feature main instead/);
+    assert.doesNotMatch((await run({ operation: 'Create branch', branch: 'hot2 HEAD~0' })).content, /hot2-HEAD/);
   }),
   check('conventional-commit', 'asks for a summary', async (run) => {
     assert.match((await run({})).error ?? '', /Enter a summary/);
@@ -96,6 +143,12 @@ export const checks = [
       assert.equal(text, 'x\na\nc\n', id);
       assert.match(content, /Hunk 1 was applied at line 2, 1 line below/, id);
     }
+  }),
+  check('patch-applier', 'puts a hunk that ends without a line break at the end of such a text', async (run) => {
+    const patch = '--- a\n+++ b\n@@ -1,3 +1,3 @@\n if (x) {\n-  run();\n+  stop();\n }\n\\ No newline at end of file\n', block = 'if (x) {\n  run();\n}';
+    const { text, content } = await run({ input: `${block}\n\n\n\n${block}`, patch });
+    assert.equal(text, `${block}\n\n\n\n${block.replace('run', 'stop')}`);
+    assert.match(content, /Hunk 1 was applied at line 7, 6 lines below/);
   }),
   check('regex-explainer', 'reads /…/ with flags as an expression in JavaScript code', async (run) => {
     const { table, content } = await run({ input: '/ab+/gi' });

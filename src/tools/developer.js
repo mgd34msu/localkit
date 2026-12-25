@@ -415,8 +415,8 @@ function readCurl(input) {
       const line = file(value, written), at = line.search(/[:;]/);
       if (at < 0) return;
       const key = line.slice(0, at).trim(), content = line.slice(at + 1).trim();
-      // "Name:" removes a header that curl would add, and "Name;" sends it empty.
-      if (line[at] === ':' ? content : !content) headers.push([key, line[at] === ':' ? content : '']);
+      // "Name:" removes a header that curl would add, also with more lines behind it, and "Name;" sends it empty.
+      if (line[at] === ':' ? /^[ \t]*\S/.test(line.slice(at + 1)) : !content) headers.push([key, line[at] === ':' ? content : '']);
       else if (line[at] === ':') headers.push([key, null]);
     } else if (['data', 'data-ascii', 'data-binary'].includes(name)) { append(file(value, written)); form = true; }
     else if (name === 'data-raw') { append(value); form = true; }
@@ -459,13 +459,26 @@ function readCurl(input) {
   const notes = [], left = [...redirects, rest.trim()].filter(Boolean);
   if (left.length) notes.push('Only the first command was converted. Left out: ' + left.join(' '));
   if (dropped.length) notes.push(`Not converted: ${[...new Set(dropped)].join(', ')}.`);
+  // curl sends a value with line breaks as it stands, so every further line is a header of its own. A line that begins
+  // with a space goes on with the one before it.
+  const unread = [], sent = headers.filter(([name, value, fromOption]) => value !== null && !(fromOption && typed.has(name.toLowerCase()))).flatMap(([name, value]) => {
+    const [first, ...more] = lines(value), found = [[name, first]];
+    for (const line of more) {
+      const at = line.indexOf(':');
+      if (/^[ \t]/.test(line)) found.at(-1)[1] = (found.at(-1)[1] + ' ' + line.trim()).trim();
+      else if (at > 0) found.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
+      else if (line) unread.push(line);
+    }
+    return found;
+  });
+  if (unread.length) notes.push(`Left out, because it is no header with a name and a value: ${unread.join(', ')}.`);
   if (variables.length) notes.push(`${variables.join(', ')} is filled in by the shell. Replace it with its value.`);
-  return { url, method: method || (head ? 'HEAD' : data !== null && !get ? 'POST' : 'GET'), headers: headers.filter(([name, value, fromOption]) => value !== null && !(fromOption && typed.has(name.toLowerCase()))), body, notes };
+  return { url, method: method || (head ? 'HEAD' : data !== null && !get ? 'POST' : 'GET'), headers: sent, body, notes };
 }
 tools['curl-converter'] = tool('Convert a cURL command into JavaScript code for Fetch or Axios, or into an HTTPie command.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], async ({ input, target }) => {
   await needQuote();
   const { url, method, headers, body, notes } = readCurl(input);
-  const { note, ...result } = requestCode({ url, method, headers: headers.map(([key, value]) => [key, value]), body }, target);
+  const { note, ...result } = requestCode({ url, method, headers, body }, target);
   return { ...result, note: [note, ...notes].filter(Boolean).join(' ') };
 });
 const status = { 100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used', 300: 'Multiple Choices', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 305: 'Use Proxy', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 402: 'Payment Required', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Authentication Required', 408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 411: 'Length Required', 412: 'Precondition Failed', 413: 'Content Too Large', 414: 'URI Too Long', 415: 'Unsupported Media Type', 416: 'Range Not Satisfiable', 417: 'Expectation Failed', 418: "I'm a teapot", 421: 'Misdirected Request', 422: 'Unprocessable Content', 423: 'Locked', 424: 'Failed Dependency', 425: 'Too Early', 426: 'Upgrade Required', 428: 'Precondition Required', 429: 'Too Many Requests', 431: 'Request Header Fields Too Large', 451: 'Unavailable For Legal Reasons', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 505: 'HTTP Version Not Supported', 506: 'Variant Also Negotiates', 507: 'Insufficient Storage', 508: 'Loop Detected', 510: 'Not Extended', 511: 'Network Authentication Required' };
@@ -492,22 +505,32 @@ const gitCommands = pairs(': ', `git status --short: Show working tree changes|g
   git branch -vv: List branches with their remote branch and last commit|git switch <branch>: Switch to a branch|git switch -: Switch to the previous branch|git branch -m <name>: Rename the current branch|git branch -d <branch>: Delete a merged branch|git push origin --delete <branch>: Delete a remote branch|
   git merge <branch>: Merge a branch into the current one|git merge --abort: Give up a merge with conflicts|git rebase <branch>: Replay your commits on top of another branch|git rebase -i <commit>: Reorder, combine or edit commits|git rebase --continue: Go on after a conflict is solved|git rebase --abort: Give up a rebase|git cherry-pick <commit>: Copy a commit to this branch|
   git pull --rebase: Fetch and replay your commits on top|git push: Send commits to the remote branch|git push -u origin <branch>: Send a new branch and follow it|git push --force-with-lease: Replace the remote branch unless it has new commits|
-  git restore <file>: Discard changes in a file|git reset --soft HEAD~1: Undo the last commit and keep its changes staged|git reset --hard <commit>: Move the branch and discard all changes|git clean -n: List untracked files that a clean would delete|git clean -fd: Delete untracked files and folders|git reflog: Find commits that no branch points to|
+  git restore <file>: Discard changes in a file|
+  git checkout <branch>: Switch to a branch, the older form of git switch <branch>|git checkout -b <branch>: Create and switch to a branch, the older form of git switch -c <branch>|git checkout -- <file>: Discard changes in a file, the older form of git restore <file>|git checkout <commit>: Look at the files of an old commit, the older form of git switch --detach <commit>|git checkout <commit> -- <file>: Bring back a file as it was in a commit|
+  git reset --soft HEAD~1: Undo the last commit and keep its changes staged|git reset --hard <commit>: Move the branch and discard all changes|git clean -n: List untracked files that a clean would delete|git clean -fd: Delete untracked files and folders|git reflog: Find commits that no branch points to|
   git stash list: List stored changes|git stash pop: Apply and remove the last stored changes|git show <commit>: Show a commit and its changes|git blame <file>: Show who last changed each line|git log -p <file>: Show the history of a file with its changes|git log -S <text>: Find commits that added or removed a text|git grep <text>: Search the tracked files|
   git tag -a <name> -m <message>: Mark a commit with a described tag|git push origin <tag>: Send a tag|git worktree add <path> <branch>: Check out a branch in a second folder|git submodule update --init --recursive: Fetch the submodules|git archive -o <file.zip> HEAD: Export the files without history`);
-// `names` gives other forms of the filter that stand for the same entry, such as "html" for ".html".
-function lookup(description, headers, entries, names = () => []) {
+const exactFirst = (rows, name) => { const exact = row => String(row[0]).toLowerCase() === name; return [...rows.filter(exact), ...rows.filter(row => !exact(row))]; };
+// `find` returns { rows, note } for a filter that is not searched as a piece of text, and nothing for all others.
+function lookup(description, headers, entries, find = () => undefined) {
   return tool(description, [field('query', 'Filter')], ({ query }) => {
-    const wanted = query.trim();
-    for (const name of [...names(wanted), wanted].map(name => name.toLowerCase())) {
-      const rows = entries.filter(row => row.join(' ').toLowerCase().includes(name)), exact = row => String(row[0]).toLowerCase() === name;
-      if (rows.length) return { table: { headers, rows: [...rows.filter(exact), ...rows.filter(row => !exact(row))] } };
-    }
+    const wanted = query.trim(), name = wanted.toLowerCase();
+    const { rows, note } = find(name) ?? { rows: exactFirst(entries.filter(row => row.join(' ').toLowerCase().includes(name)), name) };
+    if (rows.length) return { table: { headers, rows }, ...(note && { note }) };
     return { text: `Nothing in this list fits “${wanted}”. Try a shorter or another word.` };
   }, { auto: true, live: true });
 }
+// ".html", "*.html" and "index.html" stand for an extension.
+function findExtension(name) {
+  const [, extension] = /^\*?\.(\w*)$/.exec(name) || /^(?!vnd\.)[^/]+\.(\w+)$/.exec(name) || [];
+  if (extension === undefined) return;
+  const rows = exactFirst(mime.filter(([known]) => known.startsWith(extension)), extension);
+  if (rows.length) return { rows, note: extension && rows[0][0] !== extension ? `The extension .${extension} is not in this list. These begin with it.` : '' };
+  // A piece of a media type can look like a file name, such as "oasis.opendocument.text".
+  return { rows: name.startsWith('.') || name.startsWith('*') ? [] : mime.filter(([, type]) => [...'/.+-'].some(mark => type.includes(mark + name))) };
+}
 tools['http-status'] = lookup('Look up standard HTTP status codes.', ['Code', 'Meaning'], Object.entries(status));
-tools['mime-lookup'] = lookup('Look up the MIME type (content type) that belongs to a file extension.', ['Extension', 'Media type'], mime, query => /^[^/]*\.\w+$/.test(query) && !/^vnd\./i.test(query) ? [query.split('.').at(-1)] : []);
+tools['mime-lookup'] = lookup('Look up the MIME type (content type) that belongs to a file extension.', ['Extension', 'Media type'], mime, findExtension);
 tools['http-headers-reference'] = lookup('Look up commonly used HTTP headers.', ['Header', 'Purpose'], httpHeaders);
 tools['git-commands'] = lookup('Find common Git commands and their purposes.', ['Command', 'Purpose'], gitCommands);
 tools['gitignore-generator'] = tool('Create a .gitignore file for Node.js, Python, Rust, editors and operating systems.', [toggle('node', 'Node.js', true), toggle('python', 'Python'), toggle('rust', 'Rust'), toggle('ide', 'IDE settings', true), toggle('os', 'OS and environment files', true)], options => Object.entries({
@@ -693,7 +716,10 @@ for (const [id, about] of Object.entries({
   map(id, about, async (input, { mode }) => {
     await needConfigText();
     const yaml = await import('yaml');
-    if (mode === 'JSON to YAML') return writeYAML(parseJSON(input, { exact: true }));
+    if (mode === 'JSON to YAML') {
+      const written = await writeYAML(parseJSON(input, { exact: true })), note = (await import('../shared/repeated-keys.js')).repeatedNote(input);
+      return note ? { text: written, note } : written;
+    }
     if (mode !== 'YAML to JSON') {
       const documents = await readYAMLStream(input);
       for (const document of documents) if (document.errors.length) throw document.errors[0];
@@ -1069,12 +1095,12 @@ tools['changelog-generator'] = tool('Turn git log lines into a grouped Markdown 
 
 // Finds the lines of a hunk in the text, the way GNU patch does: `guess` is where its header and the hunks before it put
 // it, and nothing before `from` can match. `at` is -1 when they stand nowhere, `places` tells for a hunk that is not where
-// it was expected how many places fit.
-function findHunk(source, old, { guess, from, atStart, atEnd }) {
+// it was expected how many places fit. `lastLine` says that the hunk ends with the last line of the text.
+function findHunk(source, old, { guess, from, atStart, atEnd, lastLine }) {
   if (!old.length) return { at: guess <= source.length ? guess : -1 };
   const last = source.length - old.length, fits = at => at >= from && at <= last && old.every((line, i) => source[at + i] === line);
   // Fewer unchanged lines on one side than on the other mean that the text begins or ends there.
-  const edge = atStart ? 0 : atEnd ? last : guess, sure = [edge, guess].find(fits);
+  const edge = lastLine ? last : atStart ? 0 : atEnd ? last : guess, sure = [edge, guess].find(fits);
   if (sure === guess) return { at: guess };
   let at = -1, places = 0;
   for (let place = from; place <= last; place++) {
@@ -1120,7 +1146,7 @@ function applyUnifiedPatch(source, patch) {
     const guess = start + offset, old = changes.filter(([marker]) => marker !== '+');
     if (guess < cursor) throw new Error('Hunks overlap or are out of order near line ' + (start + 1) + '.');
     const before = changes.findIndex(([marker]) => marker !== ' '), after = changes.length - 1 - changes.findLastIndex(([marker]) => marker !== ' ');
-    const { at, places } = findHunk(sourceLines, old.map(([, content]) => content), { guess, from: cursor, atStart: before >= 0 && before < after && start <= 0, atEnd: before >= 0 && after < before });
+    const { at, places } = findHunk(sourceLines, old.map(([, content]) => content), { guess, from: cursor, atStart: before >= 0 && before < after && start <= 0, atEnd: before >= 0 && after < before, lastLine: oldOpen && !newline });
     if (at < 0) {
       if (guess >= sourceLines.length) throw new Error(`The patch starts a hunk at line ${start + 1}, but the text has ${sourceLines.length} lines${old.length ? ', and the lines of the hunk stand nowhere in it' : ''}.`);
       const wrong = old.findIndex(([, content], n) => sourceLines[guess + n] !== content), [marker, content] = old[wrong];
@@ -1948,20 +1974,28 @@ function systemdToCron(input) {
   return { text: cron.join('\n'), note: 'Cron starts jobs at second 0, in the time zone of the cron service.' + (cron.length > 1 ? ' Where two of these lines name the same minute, cron starts the command for each, and systemd only once.' : '') };
 }
 tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], async ({ mode, input }) => { await needReaders(); return mode === 'Cron to systemd' ? cronToSystemd(input) : systemdToCron(input); });
-// No branch name has spaces. "Create branch" takes a starting point behind the name, and the other two take one name.
+// The rules of "git check-ref-format --branch".
+const branchName = /^(?!-|HEAD$|@$)(?!.*(?:\.\.|@\{|\.lock(?:\/|$)))[^/.\x00-\x20\x7f~^:?*[\\][^/\x00-\x20\x7f~^:?*[\\]*(?:\/[^/.\x00-\x20\x7f~^:?*[\\][^/\x00-\x20\x7f~^:?*[\\]*)*(?<!\.)$/;
+// No branch name has spaces. A starting point may follow the name of a new branch, and otherwise there is one name.
 function branchNote(operation, given) {
-  const most = { 'Create branch': 2, 'Switch branch': 1, 'Worktree add': 1 }[operation];
-  if (!most) return;
-  const plain = given.filter(word => !word.startsWith('-')), spaced = plain.some(word => /\s/.test(word)), joined = plain.join(' ').trim().replace(/\s+/g, '-');
-  if (spaced || plain.length > most && (most === 2 || plain.length === given.length)) throw new Error(`A branch name cannot have spaces. Write ${joined} instead.${most === 2 ? ' Only a starting point may follow the name, as in feat/x origin/main.' : ''}`);
-  if (given.length === 2 && plain.length === 2 && most === 2 && !plain[1].includes('/')) return `This creates the branch ${plain[0]} from ${plain[1]}. For one branch name without spaces, write ${joined}.`;
+  if (!['Create branch', 'Switch branch', 'Worktree add'].includes(operation)) return;
+  // The word behind --conflict or --reason is no name.
+  const plain = given.filter((word, i) => !word.startsWith('-') && !/^--(?:con|rea)[a-z]*$/.test(given[i - 1]));
+  const creates = operation === 'Create branch' || given.some(word => /^-[a-z]*[cb]|^--(?:cr|force-)/i.test(word)), most = creates ? 2 : 1;
+  const hyphens = text => text.trim().replace(/\s+/g, '-'), joined = hyphens(plain.join(' ')), spaced = plain.find(word => /\s/.test(word));
+  if (spaced || plain.length > most) {
+    // Quotes show where the name ends. Without them, all words may belong to it.
+    const [name, start] = !spaced || plain.length > 2 ? [joined] : creates ? plain.map(hyphens) : [hyphens(spaced)];
+    throw new Error(`A branch name cannot have spaces.${branchName.test(name) ? ` Write ${start ? name + ' ' + start : name} instead.` : ''}${creates ? ' Only a starting point may follow the name, as in feat/x origin/main.' : ''}`);
+  }
+  if (operation === 'Create branch' && given.length === 2 && plain.length === 2 && !plain[1].includes('/') && branchName.test(joined)) return `This creates the branch ${plain[0]} from ${plain[1]}. For one branch name without spaces, write ${joined}.`;
 }
 tools['git-command-builder'] = tool('Build a git command to branch, commit, push, pull, stash, show the log or add a worktree.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], async ({ operation, branch, message, remote, path, all }) => {
   await needQuote();
   const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
   if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');
   if (needs === '') throw new Error(operation === 'Worktree add' ? 'Enter a path for the worktree.' : 'Enter a branch name.');
-  const split = value => (/^\s*(?:"[^"]*"|'[^']*')\s*$/.test(value) ? [value.trim()] : value.trim().split(/\s+/)).map(unquoted);
+  const split = value => (value.match(/(?:"[^"]*"|'[^']*')(?!\S)|\S+/g) || []).map(unquoted);
   const note = branchNote(operation, split(branch).filter(Boolean));
   // A path that starts with a dash would be read as an option.
   const folder = shellPath(path.trim().replace(/^-/, './-')), words = (...values) => values.flatMap(split).filter(Boolean).map(value => ' ' + shellQuote(value)).join('');

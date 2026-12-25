@@ -42,9 +42,12 @@ async function latestRelease({ id, seconds }) {
   } catch { self.postMessage({ id, reached: false, status: null }); }
 }
 
-// Reads the bytes of an answer in the encoding that its Content-Type names. Without one, or with a name that browsers do
-// not know, it is UTF-8.
-function bodyDecoder(contentType) {
+// Reads the bytes of an answer as browsers do: a byte order mark tells the encoding, otherwise the Content-Type does.
+// Without both, or with a name that browsers do not know, it is UTF-8.
+const byteOrderMarks = [[[0xef, 0xbb, 0xbf], 'utf-8'], [[0xff, 0xfe], 'utf-16le'], [[0xfe, 0xff], 'utf-16be']];
+function bodyDecoder(contentType, bytes) {
+  const [, marked] = byteOrderMarks.find(([mark]) => mark.every((byte, i) => bytes[i] === byte)) || [];
+  if (marked) return new TextDecoder(marked);
   const [, quoted, plain] = /;\s*charset\s*=\s*(?:"([^"]*)"|([^\s;,"]+))/i.exec(contentType || '') || [];
   try { return new TextDecoder(quoted ?? plain ?? 'utf-8'); } catch { return new TextDecoder(); }
 }
@@ -75,23 +78,21 @@ self.onmessage = async ({ data }) => {
     let body = '', truncated = false;
     if (response.body) {
       const reader = response.body.getReader();
-      const decoder = bodyDecoder(response.headers.get('content-type'));
-      const max = 1024 * 1024;
+      const max = 1024 * 1024, chunks = [];
       let total = 0;
-      while (true) {
+      while (!truncated) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (value.length + total > max) {
-          body += decoder.decode(value.slice(0, max - total), { stream: true });
-          truncated = true;
-          await reader.cancel();
-          break;
-        }
-        total += value.length;
-        body += decoder.decode(value, { stream: true });
+        truncated = value.length + total > max;
+        chunks.push(truncated ? value.subarray(0, max - total) : value);
+        total += chunks.at(-1).length;
       }
+      if (truncated) await reader.cancel();
+      const bytes = new Uint8Array(total);
+      let at = 0;
+      for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
       // At the limit, the last character may be cut in two.
-      if (!truncated) body += decoder.decode();
+      body = bodyDecoder(response.headers.get('content-type'), bytes).decode(bytes, { stream: truncated });
     }
     self.postMessage({ status: response.status, statusText: response.statusText, url: response.url, headers: [...response.headers], body, truncated });
   } catch (error) {

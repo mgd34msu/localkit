@@ -109,9 +109,9 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
   const file = chosen?.[0];
   const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { decodeText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
   const source = file ? decodeText(await bytesOf(file)).text : input;
-  const { parseYAML, valueText } = await import('../shared/numbers.js');
+  const { parseJSON, parseYAML, valueText } = await import('../shared/numbers.js');
   let spec;
-  try { spec = JSON.parse(source); } catch {
+  try { spec = parseJSON(source); } catch {
     try { spec = await parseYAML(source, { maxAliasCount: 100 }); } catch (error) { throw new Error('Could not parse the OpenAPI document: ' + error.message); }
   }
   if (!spec || typeof spec !== 'object' || !spec.paths || typeof spec.paths !== 'object') throw new Error('This does not look like an OpenAPI document (no paths object).');

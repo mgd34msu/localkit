@@ -1,5 +1,5 @@
 // Developer tools: look-alike characters, requests from an OpenAPI document, lookup tables, the Tailwind sorter and git commands.
-// Also commits, request headers, password hashes, HAR files, data URLs, moved patches, expressions with flags and SSH addresses.
+// Also commits, request headers, curl commands, password hashes, HAR files, data URLs, moved patches, expressions with flags and SSH addresses.
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -98,6 +98,27 @@ test('OpenAPI Explorer writes path variables, parameters and examples into a Pos
   assert.deepEqual([xml.url.raw, xml.url.variable, xml.body.raw], ['http://h:81/v1/files/{{name}}.xml', undefined, '<a>1</a>']);
 });
 
+test('OpenAPI Explorer keeps the order of the keys and long numbers of a JSON document', async () => {
+  const example = '{"default":1,"404":2,"200":12345678901234567890}', input = `{"openapi":"3.0.0","paths":{"/a":{"post":{"requestBody":{"content":{"application/json":{"example":${example}}}}}}}}`;
+  assert.ok((await run('openapi-explorer', { input, mode: 'cURL snippets' }, playgrounds)).text.includes(`-d '${example}'`));
+});
+
+test('JSON to YAML names a key that an object has twice', async () => {
+  const convert = (input) => run('yaml-json', { input, mode: 'JSON to YAML' });
+  const { text, note } = await convert('{"a":1,"b":{"c":1,"c":3},"a":2}');
+  assert.equal(text, 'a: 2\nb:\n  c: 3\n');
+  assert.match(note, /more than once in the same object: b\.c, a\. Only the last value of each was kept\.$/);
+  assert.deepEqual(await convert('{"a":1,"b":{"a":2}}'), { text: 'a: 1\nb:\n  a: 2\n' });
+});
+
+test('MIME Type Lookup compares an extension or a file name only with the extensions', async () => {
+  const find = async (query) => { const { table, text, note } = await run('mime-lookup', { query }); return table ? [table.rows.map(([name]) => name).join(' '), note] : text; };
+  for (const query of ['main.go', '.go', '*.go', '.x-tar']) assert.equal(await find(query), `Nothing in this list fits “${query}”. Try a shorter or another word.`);
+  for (const [query, names] of Object.entries({ '*.png': 'png', 'a.tar.gz': 'gz', '.HTM': 'htm html', 'vnd.rar': 'rar', 'oasis.opendocument.text': 'odt', google: 'kml kmz' })) assert.deepEqual(await find(query), [names, undefined], query);
+  assert.deepEqual(await find('main.rs'), ['rss', 'The extension .rs is not in this list. These begin with it.']);
+  assert.deepEqual((await find('.c'))[0].split(' ').filter((name) => !name.startsWith('c')), []);
+});
+
 test('the lookup tables know common entries, take an extension with its dot and say when nothing fits', async () => {
   const first = async (id, query) => (await run(id, { query })).table?.rows[0];
   // Values of /etc/mime.types and Python's mimetypes, and of IANA.
@@ -106,7 +127,7 @@ test('the lookup tables know common entries, take an extension with its dot and 
     woff: 'font/woff', flac: 'audio/flac', epub: 'application/epub+zip', ico: 'image/vnd.microsoft.icon', '.html': 'text/html', '.JSON': 'application/json', '*.png': 'image/png', 'Report v1.2.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'vnd.ms-excel': 'application/vnd.ms-excel',
   })) assert.equal((await first('mime-lookup', query))?.[1], type, query);
   assert.equal((await first('http-headers-reference', 'content-security-policy'))[0], 'Content-Security-Policy');
-  for (const word of ['git merge', 'git rebase', 'git clone']) assert.ok((await first('git-commands', word))[0].startsWith(word));
+  for (const word of ['git merge', 'git rebase', 'git clone', 'git checkout', 'git checkout -b']) assert.ok((await first('git-commands', word))[0].startsWith(word));
   for (const id of ['mime-lookup', 'http-headers-reference', 'git-commands', 'http-status']) {
     const { table, text } = await run(id, { query: 'no such thing' });
     assert.deepEqual([table, text], [undefined, 'Nothing in this list fits “no such thing”. Try a shorter or another word.'], id);
@@ -148,6 +169,10 @@ test('Git Command Builder refuses names and messages that git refuses', async ()
   for (const branch of ['my new feature', '"my new feature"']) await assert.rejects(run('git-command-builder', { operation: 'Create branch', branch }), /cannot have spaces\. Write my-new-feature instead/);
   for (const operation of ['Switch branch', 'Worktree add']) await assert.rejects(run('git-command-builder', { operation, branch: 'my feature' }), /Write my-feature instead\.$/);
   assert.match((await run('git-command-builder', { operation: 'Create branch', branch: 'new feature' })).note, /creates the branch new from feature\..* write new-feature\./);
+  for (const [operation, branch, name] of [['Switch branch', 'my new feature --quiet', 'my-new-feature'], ['Worktree add', 'my new branch --force', 'my-new-branch'], ['Create branch', '"my feature" main', 'my-feature main'], ['Switch branch', '-c "my feature" main', 'my-feature main'], ['Switch branch', "'my feature'", 'my-feature'], ['Switch branch', '-c my new feature', 'my-new-feature']])
+    await assert.rejects(run('git-command-builder', { operation, branch }), (error) => error.message.startsWith(`A branch name cannot have spaces. Write ${name} instead.`), branch);
+  await assert.rejects(run('git-command-builder', { operation: 'Create branch', branch: 'a b c~1' }), /cannot have spaces\. Only a starting point/);
+  for (const branch of ['hot2 HEAD~0', 'hot2 v1^', 'hot2 @{-1}']) assert.equal((await run('git-command-builder', { operation: 'Create branch', branch })).note, undefined, branch);
   for (const message of ['', ' \n']) await assert.rejects(run('git-command-builder', { operation: 'Commit', message }), /Enter a commit message/);
   assert.equal((await run('git-command-builder', { operation: 'Stash push', message: '' })).text, 'git stash push');
 });
@@ -156,7 +181,12 @@ test('git runs the branch commands of the builder', { skip: !has('git') }, async
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const sh = (command) => { const { status, stderr } = spawnSync('sh', ['-c', command], { cwd: folder, encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.test', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.test' } }); assert.equal(status, 0, command + '\n' + stderr); };
   sh('git init -q -b main . && git commit -q --allow-empty -m one && git branch dev/x');
-  for (const [operation, branch] of [['Create branch', 'a dev/x'], ['Create branch', 'b --no-track main'], ['Switch branch', 'a'], ['Switch branch', '-'], ['Switch branch', '-c c main'], ['Switch branch', '--detach main'], ['Worktree add', '-b d main']]) sh((await run('git-command-builder', { operation, branch, path: './tree' })).text);
+  for (const [operation, branch] of [['Create branch', 'a dev/x'], ['Create branch', 'b --no-track main'], ['Switch branch', 'a'], ['Switch branch', '-'], ['Switch branch', '-c c main'], ['Switch branch', '--detach main'], ['Switch branch', '--conflict diff3 main'], ['Switch branch', '-qc e main'], ['Create branch', 'f --conflict merge main'], ['Worktree add', '-b d main'], ['Worktree add', '--lock --reason moving dev/x']]) sh((await run('git-command-builder', { operation, branch, path: './tree-' + branch.length })).text);
+  // The note offers the joined words exactly when git takes them as a name.
+  for (const word of ['HEAD', '@', 'x.lock', 'x.lock.y', '.x', 'x.', 'a..b', 'a@{b', '@{1}', 'a:b', 'a?', 'a*', '[a', 'a\\b', 'a~1', 'a^', 'ä', '{x}', '%', '#1']) {
+    const valid = spawnSync('git', ['check-ref-format', '--branch', 'n-' + word], { cwd: folder, timeout: 20000 }).status === 0;
+    assert.equal(Boolean((await run('git-command-builder', { operation: 'Create branch', branch: 'n ' + word })).note), valid, word);
+  }
 });
 
 test('Conventional Commit Builder asks for a summary of one line and a scope without parentheses', async () => {
@@ -175,6 +205,26 @@ test('request generators name a header line that has no colon or no name', async
   // Headers that curl takes from an option were never typed as lines.
   assert.match((await run('curl-converter', { input: "curl http://x/ -H 'X-A: 1' -H 'X-E;'", target: 'Fetch' })).text, /"X-A": "1",\s+"X-E": ""/);
 });
+test('cURL Converter makes a header of every line in a value, as curl does', { skip: !has('curl') }, async (t) => {
+  // curl sends a line break without \r as it is, which Node's server takes only with this option.
+  const seen = [], server = createServer({ insecureHTTPParser: true }, ({ headers }, response) => { seen.push(headers); response.end(); });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  for (const [option, value] of [['-H', 'X-A: b\nX-D: e'], ['-H', 'X-A: b\r\nX-D: e'], ['-H', 'X-A:\r\nX-D: e'], ['-A', 'q\r\nX-D: e'], ['-e', 'q\r\nX-D: e'], ['-b', 'a=1\r\nX-D: e']]) {
+    const input = `curl ${url} ${option} $'${value.replaceAll('\r', '\\r').replaceAll('\n', '\\n')}'`, name = { '-H': 'x-a', '-A': 'user-agent', '-e': 'referer', '-b': 'cookie' }[option];
+    await new Promise((done, fail) => execFile('curl', ['-s', url, option, value], { timeout: 20000 }, (error) => error ? fail(error) : done()));
+    const { text } = await run('curl-converter', { input, target: 'Fetch' });
+    await fetch(url, JSON.parse(/, (\{[^]*\})\);\n/.exec(text)[1]));
+    const [real, made] = seen.splice(0).map((headers) => [headers[name], headers['x-d']]);
+    assert.deepEqual(made, real, input);
+    assert.equal((await run('curl-converter', { input, target: 'HTTPie' })).text.endsWith(" 'X-D:e'"), real[1] === 'e', input);
+  }
+  const { text, note } = await run('curl-converter', { input: "curl http://h/ -H $'X-A: b\\n more\\nloose'", target: 'HTTPie' });
+  assert.equal(text, "http GET 'http://h/' 'X-A:b more'");
+  assert.match(note, /Left out, because it is no header with a name and a value: loose\.$/);
+});
+
 test('Hash Identifier knows the password formats of Linux, web servers and MySQL', async () => {
   const rows = async (input) => (await run('hash-identifier', { input })).table.rows.map(([, name, , note]) => [name, note.split('.')[0]]);
   const hashes = [
@@ -251,6 +301,19 @@ test('patch tools find a hunk that has moved, and say where', async () => {
   await assert.rejects(apply('x\na\nd\n'), /^Error: Context mismatch at line 1: expected "a", found "x"\. The lines of hunk 1 stand nowhere else in the text either\.$/);
   await assert.rejects(apply('b\n', '@@ -7,0 +8 @@\n+z\n'), /starts a hunk at line 8, but the text has 1 lines\.$/);
 });
+test('patch tools put a hunk that ends without a line break at the end of such a text', async () => {
+  const block = 'if (x) {\n  run();\n}', changed = block.replace('run', 'stop');
+  const patch = '--- a\n+++ b\n@@ -1,3 +1,3 @@\n if (x) {\n-  run();\n+  stop();\n }\n\\ No newline at end of file\n', apply = (input, diff = patch) => run('patch-applier', { input, patch: diff });
+  for (const start of ['', '// new\n']) {
+    const { text, note } = await apply(`${start}${block}\n\n\n\n${block}`);
+    assert.equal(text, `${start}${block}\n\n\n\n${changed}`);
+    assert.match(note, start ? /applied at line 8, 7 lines below/ : /applied at line 7, 6 lines below/);
+  }
+  assert.equal((await apply('a\n}\nb\nc\n}', '@@ -2 +2 @@\n-}\n\\ No newline at end of file\n+}\n')).text, 'a\n}\nb\nc\n}\n');
+  // Without these lines at the end, and in a text that ends in a line break, the nearest place counts.
+  assert.equal((await apply(`${block}\nz`)).text, `${changed}\nz`);
+  assert.equal((await apply(`${block}\n`)).text.trimEnd(), changed);
+});
 test('patch tools put moved hunks where GNU patch puts them', { skip: !has('patch') || !has('diff') }, async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'lk-patch-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
@@ -258,20 +321,21 @@ test('patch tools put moved hunks where GNU patch puts them', { skip: !has('patc
   const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
   const words = ['a', 'b', 'c', '', '}'], word = () => words[random(words.length)];
   const change = (list, from, to, times) => { const next = [...list]; for (; times; times--) next.splice(from + random(to - from + 1), random(3), ...Array.from({ length: random(3) }, word)); return next; };
-  const write = (name, list) => writeFileSync(join(folder, name), list.map((line) => line + '\n').join(''));
+  const joined = (list, open) => open ? list.join('\n') : list.map((line) => line + '\n').join(''), write = (name, list, open) => writeFileSync(join(folder, name), joined(list, open));
   let moved = 0;
   for (let n = 0; n < 250; n++) {
-    const before = Array.from({ length: 12 + random(20) }, word);
-    write('a', before);
-    write('b', change(before, 4, 12, 1 + random(3)));
+    // Every fifth text has no line break at its end, and its last line changes.
+    const open = n % 5 === 4, before = Array.from({ length: 12 + random(20) }, word).concat(open ? '}' : []);
+    write('a', before, open);
+    write('b', open ? change(before, before.length - 3, before.length - 2, 1) : change(before, 4, 12, 1 + random(3)), open);
     // The text has changed at its beginning since the patch was made.
     const text = change(before, 0, 3, 1 + random(2));
-    write('f', text);
+    write('f', text, open);
     const patch = spawnSync('diff', ['-U' + (1 + random(3)), 'a', 'b'], { cwd: folder, encoding: 'utf8', timeout: 30000 }).stdout;
     if (!patch) continue;
     const { status, stdout } = spawnSync('patch', ['-F0', '-s', '--no-backup-if-mismatch', '-r', '-', '-o', '-', 'f'], { cwd: folder, input: patch, encoding: 'utf8', timeout: 30000 });
     if (status !== 0) continue;
-    const result = await run('patch-applier', { input: text.map((line) => line + '\n').join(''), patch });
+    const result = await run('patch-applier', { input: joined(text, open), patch });
     assert.equal(result.text, stdout, JSON.stringify({ text, patch }));
     if (result.note) moved++;
   }
