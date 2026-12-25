@@ -7,6 +7,7 @@
 // Only headingIds(), markdownTable() and htmlToMarkdown() for text without tables work without a browser.
 import { splitFrontmatter } from './frontmatter.js';
 import { linkOf, PREFIX } from './shown-links.js';
+import { displayWidth } from './words.js';
 
 const inert = html => new DOMParser().parseFromString(html, 'text/html');
 const name = node => node.localName?.toLowerCase();
@@ -39,7 +40,7 @@ const escapeMarkup = text => text.replace(TAG_START, '\\<').replace(ENTITY_START
 // address is written depends on what stands around it, which is known only later. Until then it is between two marks.
 const START = '\ufdd0', END = '\ufdd1', WEB = /(?:https?|ftp):\/\/|www\./gi;
 // Text of the next elements that follows without a space belongs to the address. The third part is what ends it, if not a space.
-const MARKED = /\ufdd0([^\ufdd0\ufdd1]*)\ufdd1((?:\\[^a-z\d\s]|[^\\\s*_[\]`<!\ufdd0]|!(?!\[))*)(?=(\S?))/gi;
+const MARKED = /\ufdd0([^\ufdd0\ufdd1]*)\ufdd1((?:\\[^a-z\d\s]|[^\\\s*_[\]`<!~\ufdd0]|~(?!~)|!(?!\[))*)(?=(\S?))/gi;
 const MAIL = /(?<![\w.!#$%&'*+/=?^{|}~\\-])(?:[\w.!#$%&'*+/=?^{|}~-]|\\[_*`~]){1,64}@[a-z\d-]{1,63}(?:\.[a-z\d-]{1,63})+/gi;
 // A star, or an underscore that is not between letters, can begin or end emphasis.
 const EMPHASIS = /\*|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u;
@@ -322,7 +323,7 @@ export function tableGrid(table) {
   return grid.map(row => Array.from({ length: width }, (_, x) => row[x] ?? null));
 }
 
-// An aligned Markdown table. Cells hold text in which "|" is not yet escaped. escaped: true means that their backslashes are.
+// An aligned Markdown table, in which Chinese, Japanese and Korean characters take two columns. Cells hold text in which "|" is not yet escaped. escaped: true means that their backslashes are.
 // Without a header the first line stays blank, because Markdown tables must have one. aligned: false adds no spaces, for
 // long tables in which one long cell would widen every row.
 export function markdownTable(rows, { header = true, align = [], escaped = false, aligned = true } = {}) {
@@ -331,8 +332,8 @@ export function markdownTable(rows, { header = true, align = [], escaped = false
   const cells = rows.map(row => row.map(cell => cell.trim().replace(/(\\*)\|/g, bar).replace(/\s*[\r\n]\s*/g, '<br>')));
   const width = cells.reduce((most, row) => Math.max(most, row.length), 0);
   if (!header) cells.unshift([]);
-  const widths = Array.from({ length: width }, (_, x) => cells.reduce((most, row) => Math.max(most, (row[x] || '').length), 3));
-  const line = row => '| ' + widths.map((size, x) => (row[x] || '').padEnd(aligned ? size : 0)).join(' | ') + ' |';
+  const widths = Array.from({ length: width }, (_, x) => cells.reduce((most, row) => Math.max(most, displayWidth(row[x] || '')), 3));
+  const line = row => '| ' + widths.map((size, x) => (row[x] || '') + (aligned ? ' '.repeat(size - displayWidth(row[x] || '')) : '')).join(' | ') + ' |';
   const rule = widths.map(size => aligned ? size : 3).map((size, x) => align[x] === 'center' ? ':' + '-'.repeat(size - 2) + ':' : align[x] === 'right' ? '-'.repeat(size - 1) + ':' : '-'.repeat(size));
   return [line(cells[0] || []), '| ' + rule.join(' | ') + ' |', ...cells.slice(1).map(line)].join('\n');
 }
@@ -341,8 +342,21 @@ export function markdownTable(rows, { header = true, align = [], escaped = false
 export async function htmlToMarkdown(source, { plain = false, ...options } = {}) {
   const { default: Turndown } = await import('turndown');
   const service = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', ...options });
-  service.remove(['script', 'style']);
+  service.remove(['script', 'style', 'title']);
   let written = text => text; // see writeAddresses(). `node` is the element that the text is from.
+  // A checkbox at the start of a list item makes it a task. Others are shown as text.
+  const isBlank = node => node.nodeType === 8 || node.nodeType === 3 && !/\S/.test(node.data);
+  const startsItem = node => {
+    for (let at = node; at.parentNode?.nodeType === 1; at = at.parentNode) {
+      for (let before = at.previousSibling; before; before = before.previousSibling) if (!isBlank(before)) return false;
+      if (name(at.parentNode) === 'li') return true;
+    }
+    return false;
+  };
+  service.addRule('checkbox', { filter: node => name(node) === 'input' && node.getAttribute('type')?.toLowerCase() === 'checkbox', replacement: (content, node) => {
+    const box = node.hasAttribute('checked') ? '[x]' : '[ ]', { nextSibling: next } = node;
+    return (plain || startsItem(node) ? box : box.replace(/[[\]]/g, '\\$&')) + (next?.nodeType === 3 && /^\s/.test(next.data) ? '' : ' ');
+  } });
   if (plain) {
     service.escape = text => text;
     service.addRule('pictureText', { filter: 'img', replacement: (content, node) => node.getAttribute('alt') || '' });
@@ -366,12 +380,13 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
     const inCode = node => name(node) === 'code';
     service.addRule('pictureAttributes', { filter: rules.image.filter, replacement: (content, node) => rules.image.replacement(content, attributes(node)) });
     service.addRule('linkAttributes', { filter: rules.inlineLink.filter, replacement: (content, node) => within(node, inCode) ? content : rules.inlineLink.replacement(noPair(unmarked(content)), attributes(node)) });
-    // The character before (side 'previousSibling') or behind an element in its line, or 'em', 'strong' or 'code' next to one of these.
+    const inlineTags = { em: rules.emphasis.filter, strong: rules.strong.filter, del: ['del', 's', 'strike'] };
+    // The character before (side 'previousSibling') or behind an element in its line, or 'em', 'strong', 'del' or 'code' next to one of these.
     const beside = (node, side) => {
       while (!node[side] && node.parentNode?.nodeType === 1 && !BLOCK_NAMES.has(name(node.parentNode))) node = node.parentNode;
       let at = node[side];
       while (at?.nodeType === 1 && at.childNodes.length) {
-        for (const [rule, tag] of [['emphasis', 'em'], ['strong', 'strong']]) if (rules[rule].filter.includes(name(at))) return tag;
+        for (const tag in inlineTags) if (inlineTags[tag].includes(name(at))) return tag;
         if (inCode(at)) return 'code';
         at = at[side === 'nextSibling' ? 'firstChild' : 'lastChild'];
       }
@@ -392,19 +407,30 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
       return parts.map(({ link, text }) => link ? rules.inlineLink.replacement(code(text), attributes(link)) : text.trim() ? code(text) : text).join('');
     } });
     const isWord = char => /[\p{L}\p{N}]/u.test(char);
-    for (const [rule, signs, tag] of [['emphasis', ['_', '*'], 'em'], ['strong', ['**'], 'strong']]) service.addRule(rule + 'Marks', {
-      filter: rules[rule].filter,
+    for (const [tag, signs] of [['em', ['_', '*']], ['strong', ['**']], ['del', ['~~']]]) service.addRule(tag + 'Marks', {
+      filter: inlineTags[tag],
       replacement(content, node) {
         // Emphasis inside the same emphasis needs no marks of its own, and inside code they would be shown.
-        if (!content.trim() || within(node, at => rules[rule].filter.includes(name(at)) || inCode(at))) return content;
+        if (!content.trim() || within(node, at => inlineTags[tag].includes(name(at)) || inCode(at))) return content;
+        // Struck-out paragraphs, list items and headings get their marks one by one, because no mark reaches over a blank line.
+        if (tag === 'del' && /\n/.test(content.trim())) {
+          let fenced = false;
+          return written(content, node).replace(/^((?:[ \t]*(?:#{1,6}|[*+>-]|\d{1,9}[.)])[ \t]+(?:\[[ x]\][ \t]+)?)*[ \t]*)(\S.*?)([ \t]*)$/gm, (line, start, text, end) => {
+            const fence = text.startsWith('```');
+            if (fence) fenced = !fenced;
+            return fence || fenced || text.startsWith('|') ? line : `${start}~~${text}~~${end}`;
+          });
+        }
         const text = noPair(written(content, node)), { textContent } = node;
         const before = /^\s/.test(textContent) ? '' : beside(node, 'previousSibling'), behind = /\s$/.test(textContent) ? '' : beside(node, 'nextSibling');
         // Next to a letter only stars work, and only with a letter on their inner side. Two groups of marks would be read as one.
-        const works = sign => before !== 'em' && before !== 'strong' && [[before, text[0]], [behind, text.at(-1)]].every(([outer, inner]) => outer.length > 1 || !isWord(outer) || sign !== '_' && isWord(inner));
+        const works = sign => (tag === 'del' ? before !== 'del' && behind !== 'del' && before !== '~' && behind !== '~' && !/^~|~$/.test(text) : before !== 'em' && before !== 'strong') && [[before, text[0]], [behind, text.at(-1)]].every(([outer, inner]) => outer.length > 1 || !isWord(outer) || sign !== '_' && isWord(inner));
         const sign = signs.find(works);
         return sign ? sign + text + sign : `<${tag}>${text}</${tag}>`;
       },
     });
+    // Markdown has no marks for raised and lowered characters. Its readers take the HTML.
+    service.addRule('raised', { filter: ['sup', 'sub'], replacement: (content, node) => (!content.trim() || within(node, inCode) ? content : `<${name(node)}>${written(content, node)}</${name(node)}>`) });
   }
   const grids = new WeakMap(), texts = new WeakMap();
   // Tables that only arrange a page (nested, one column, or headings and lists without header cells) stay ordinary text.

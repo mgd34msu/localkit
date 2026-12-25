@@ -118,7 +118,7 @@ test('pay is calculated as far as the hours and weeks allow, and messages name t
   assert.deepEqual(await pay({ per: 'Week', hourly: 1000, hours: 0 }), ['Weekly,1000 Monthly,4333.33333333 Annual,52000', without('Weekly hours', 'hourly')]);
   assert.deepEqual(await pay({ per: 'Hour', hourly: 35, hours: 0 }), ['Weekly,0 Monthly,0 Annual,0', '']);
   // Every other calculator of the group: the message is about a field that the page shows.
-  for (const [id, field] of [['profit-margin', 'price'], ['profit-margin', 'cost'], ['roi-calculator', 'cost'], ['roas-calculator', 'cost'], ['conversion-rate', 'visits'], ['ctr-calculator', 'impressions'], ['cpm-calculator', 'impressions'], ['cpc-calculator', 'clicks'], ['freelance-rate-calculator', 'billable']]) {
+  for (const [id, field] of [['conversion-rate', 'visits'], ['ctr-calculator', 'impressions'], ['cpm-calculator', 'impressions'], ['cpc-calculator', 'clicks']]) {
     const { fields, run } = tools[id], values = Object.fromEntries(fields.map((own) => [own.id, own.value]));
     await assert.rejects(async () => run({ ...values, [field]: 0 }), { message: `Enter a number above 0 for ${fields.find((own) => own.id === field).label}.` }, id);
   }

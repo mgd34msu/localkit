@@ -1,8 +1,10 @@
 // The numbers of lists and headings in Word files, as Word shows them. mammoth only tells whether a paragraph is in a
 // numbered list and how deep, so numberWordLists() writes each number or bullet into its paragraph before mammoth reads the file.
 //
-//   const { bytes, failed } = await numberWordLists(file);   // bytes of a .docx file for mammoth
+//   const { bytes, lost, failed } = await numberWordLists(file);   // bytes of a .docx file for mammoth
 //   '<li>\ufdd02:7.\ufdd1seventh</li>'                        // what mammoth makes of it; wordMarker finds label and width
+//
+// It also takes out hidden text, which mammoth would show, and counts in `lost` what mammoth leaves out (wordLeftOut()).
 //
 // The label stands between two code points that no text contains, after the length of the longest label of its list.
 export const wordMarker = /\ufdd0(\d+):([^\ufdd1]*)\ufdd1/;
@@ -158,9 +160,128 @@ export function writeWordLabels(root, number) {
   return found.length > 0;
 }
 
-// Returns { bytes } with the labels written in, or { bytes, failed: true } with the file as it is when its lists cannot be read.
+// ---- What Word shows and mammoth does not, and the other way round ----
+
+const isOn = node => !/^(?:0|false|off|none)$/.test(attribute(node, 'val') ?? '');
+const inside = (node, name) => Array.from(node.getElementsByTagNameNS('*', name));
+const hasText = node => inside(node, 't').some(({ textContent }) => /\S/.test(textContent));
+const FORMATS = ['vanish', 'strike', 'dstrike', 'b', 'i'];
+// The formats that styles turn on, as { vanish, strike, dstrike, b, i, vertAlign }. A style takes those of the one it is based on.
+function readFormats(styles) {
+  const known = new Map(kids(styles, 'style').map(node => [attribute(node, 'styleId'), node])), done = new Map();
+  const usual = [...known.values()].find(node => attribute(node, 'type') === 'paragraph' && attribute(node, 'default') && !/^(?:0|false|off)$/.test(attribute(node, 'default')));
+  const own = properties => {
+    const out = {};
+    for (const name of FORMATS) if (kid(properties, name)) out[name] = isOn(kid(properties, name));
+    if (kid(properties, 'vertAlign')) out.vertAlign = value(properties, 'vertAlign');
+    // LibreOffice writes raised and lowered characters as a distance from the line, in half points.
+    else if (Math.abs(value(properties, 'position')) >= 4) out.vertAlign = Number(value(properties, 'position')) > 0 ? 'superscript' : 'subscript';
+    return out;
+  };
+  const ofStyle = (id, seen = []) => {
+    const node = known.get(id);
+    if (!node || seen.includes(id)) return {};
+    if (!done.has(id)) done.set(id, { ...ofStyle(value(node, 'basedOn'), [...seen, id]), ...own(kid(node, 'rPr')) });
+    return done.get(id);
+  };
+  // The format of a run: its own, or else those of its styles. One that both styles turn on is off, as in Word.
+  return (properties, paragraph) => {
+    const lines = ofStyle(value(paragraph, 'pStyle') ?? (usual && attribute(usual, 'styleId'))), letters = ofStyle(value(properties, 'rStyle')), out = { vertAlign: letters.vertAlign ?? lines.vertAlign };
+    for (const name of FORMATS) out[name] = Boolean(lines[name]) !== Boolean(letters[name]);
+    return { ...out, ...own(properties) };
+  };
+}
+// Takes the hidden text out of a text part, writes the formats that come from styles into the runs, because mammoth knows only
+// those of the runs themselves, and adds to `lost` what mammoth leaves out. Returns whether it has changed the part.
+export function prepareWordText(root, styles, lost) {
+  const formats = readFormats(styles), space = root.namespaceURI, document = root.ownerDocument;
+  let changed = false;
+  for (const paragraph of inside(root, 'p').filter(node => node.namespaceURI === space)) {
+    const properties = kid(paragraph, 'pPr'), runs = inside(paragraph, 'r').filter(run => run.namespaceURI === space && nearest(run, 'p') === paragraph);
+    let hidden = 0;
+    for (const run of runs) {
+      let own = kid(run, 'rPr');
+      const format = formats(own, properties);
+      if (format.vanish) {
+        hidden++;
+        // Fields and their marks stay, so that what follows them is read as before.
+        const content = Array.from(run.childNodes).filter(node => /^(?:t|tab|sym|br|drawing|pict|object|AlternateContent|noBreakHyphen|softHyphen|footnoteReference|endnoteReference)$/.test(node.localName));
+        if (hasText(run) || content.some(node => !/^(?:t|tab|br)$/.test(node.localName))) lost.hidden++;
+        for (const node of content) { run.removeChild(node); changed = true; }
+        continue;
+      }
+      const wanted = { strike: format.strike || format.dstrike, b: format.b && !/^heading/i.test(value(properties, 'pStyle')), i: format.i };
+      const put = (name, text) => {
+        if (!own) { own = document.createElementNS(space, (run.prefix ? run.prefix + ':' : '') + 'rPr'); run.insertBefore(own, run.firstChild); }
+        const node = document.createElementNS(space, (run.prefix ? run.prefix + ':' : '') + name);
+        if (text) node.setAttributeNS(space, (run.prefix || 'w') + ':val', text);
+        own.appendChild(node); changed = true;
+      };
+      for (const name of ['strike', 'b', 'i']) if (wanted[name] && !(kid(own, name) && isOn(kid(own, name)))) { if (kid(own, name)) own.removeChild(kid(own, name)); put(name); }
+      if (/^(?:super|sub)script$/.test(format.vertAlign) && !kid(own, 'vertAlign')) put('vertAlign', format.vertAlign);
+    }
+    // A paragraph that is hidden with its end takes no line and no number.
+    if (hidden && hidden === runs.length && formats(kid(properties, 'rPr'), properties).vanish && !inside(paragraph, 'oMath').length && !kid(properties, 'sectPr')) { paragraph.parentNode.removeChild(paragraph); changed = true; }
+  }
+  const seen = node => { for (let up = node.parentNode; up; up = up.parentNode) if (/^(?:Fallback|oMath|del|moveFrom)$/.test(up.localName)) return false; return true; };
+  lost.equations += inside(root, 'oMath').filter(seen).length;
+  lost.comments += inside(root, 'commentReference').length;
+  if (inside(root, 'delText').some(({ textContent }) => /\S/.test(textContent))) lost.deleted++;
+  for (const node of [...inside(root, 'drawing'), ...inside(root, 'pict')].filter(seen)) {
+    // Of two versions of a drawing mammoth reads the second. It takes pictures, and the text of boxes in the older format.
+    const choice = nearest(node, 'AlternateContent'), read = choice ? kid(choice, 'Fallback') : node;
+    if (nearest(node, 'drawing') || nearest(node, 'pict') || read && (inside(read, 'blip').length || inside(read, 'imagedata').length || inside(read, 'textbox').some(hasText))) continue;
+    if (node.localName === 'pict' && inside(node, '*').some(shape => Array.from(shape.attributes).some(({ localName }) => localName === 'hr'))) continue; // a line across the page
+    const kind = inside(node, 'graphicData')[0]?.getAttribute('uri') || '';
+    if (/\/chart(?:ex)?$/.test(kind)) lost.charts++; else if (/\/diagram$/.test(kind)) lost.diagrams++; else lost.drawings++;
+  }
+  return changed;
+}
+function nearest(node, name) { for (let up = node.parentNode; up; up = up.parentNode) if (up.localName === name) return up; return null; }
+// Whether a header or footer shows more than the number of the page, which the PDF has as well.
+function saysMore(root) {
+  let depth = 0, code = '', result = false, text = '';
+  for (const node of inside(root, '*')) {
+    if (node.localName === 'fldChar') {
+      const type = attribute(node, 'fldCharType');
+      if (type === 'begin') { if (!depth++) code = ''; result = false; } else if (type === 'separate') result = true; else if (type === 'end') { depth = Math.max(0, depth - 1); result = false; }
+    } else if (node.localName === 'instrText') code += node.textContent;
+    else if (node.localName === 't' && !(depth && result && /^\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(code)) && !/^\s*(?:PAGE|NUMPAGES)\b/i.test(attribute(nearest(node, 'fldSimple'), 'instr') || '')) text += node.textContent;
+    else if (/^(?:blip|imagedata)$/.test(node.localName)) return true;
+  }
+  return /[\p{L}\p{N}]/u.test(text);
+}
+// Word prints the header of the first page or of even pages only where the document asks for one.
+async function countHeaders(root, target, parse, settings, lost) {
+  const counted = new Set();
+  for (const section of inside(root, 'sectPr')) for (const [name, key] of [['headerReference', 'headers'], ['footerReference', 'footers']]) for (const node of kids(section, name)) {
+    const type = attribute(node, 'type'), path = target(Array.from(node.attributes).find(({ localName }) => localName === 'id')?.value);
+    const wanted = type === 'first' ? kid(section, 'titlePg') : type === 'even' ? kid(settings, 'evenAndOddHeaders') : true;
+    if (!path || !wanted || wanted !== true && !isOn(wanted) || counted.has(path)) continue;
+    counted.add(path);
+    const part = await parse(path).catch(() => null);
+    if (part && saysMore(part)) lost[key]++;
+  }
+}
+const counted = (count, one, more = one + 's') => count && `${count} ${count === 1 ? one : more}`;
+// A sentence about the parts of a Word file that the PDF does not have, or ''.
+export function wordLeftOut({ headers = 0, footers = 0, equations = 0, charts = 0, diagrams = 0, drawings = 0, comments = 0, deleted = 0, hidden = 0 } = {}) {
+  const parts = [counted(headers, 'header'), counted(footers, 'footer'), counted(equations, 'equation'), counted(charts, 'chart'), counted(diagrams, 'diagram'), counted(drawings, 'drawing'), counted(comments, 'comment'),
+    deleted && 'text that was deleted while changes were recorded', hidden && 'hidden text'].filter(Boolean);
+  return parts.length ? `Left out: ${parts.join(', ')}.` : '';
+}
+
+// Returns { bytes, lost } with the labels written in and without hidden text. `lost` is for wordLeftOut(). `failed` is true when
+// the lists of the file cannot be read.
 export async function numberWordLists(file) {
-  const bytes = await file.arrayBuffer();
+  const bytes = await file.arrayBuffer(), lost = { headers: 0, footers: 0, equations: 0, charts: 0, diagrams: 0, drawings: 0, comments: 0, deleted: 0, hidden: 0 };
+  const head = new Uint8Array(bytes, 0, Math.min(8, bytes.byteLength));
+  // The container of the older formats. Word puts documents with a password into it as well, and names that part in it.
+  if ([0xd0, 0xcf, 0x11, 0xe0].every((value, i) => head[i] === value)) {
+    const name = file.name ? `"${file.name}"` : 'This file', parts = new TextDecoder('utf-16le').decode(new Uint8Array(bytes, 0, bytes.byteLength & ~1));
+    if (parts.includes('EncryptedPackage')) throw new Error(`${name} has a password. Open it in Word and save a copy without a password.`);
+    if (parts.includes('WordDocument')) throw new Error(`${name} is in the old format of Word 97 to 2003 (.doc). Open it in Word or LibreOffice and save it as .docx.`);
+  }
   const { ZipReader, ZipWriter, Uint8ArrayReader, Uint8ArrayWriter, TextReader } = await import('@zip.js/zip.js');
   const plain = { useWebWorkers: false }, reader = new ZipReader(new Uint8ArrayReader(new Uint8Array(bytes)));
   try {
@@ -175,20 +296,27 @@ export async function numberWordLists(file) {
     // The file at the other end of a relationship, found as mammoth finds it.
     const relations = async name => {
       const root = await parse(name.replace(/[^/]*$/, '_rels/$&.rels'));
-      return (kind, usual) => kids(root, 'Relationship').filter(node => node.getAttribute('Type').endsWith('/relationships/' + kind))
-        .map(node => new URL(node.getAttribute('Target'), 'http://package/' + name).pathname.slice(1)).map(decodeURI).find(target => entries.has(target)) || usual;
+      const target = node => decodeURI(new URL(node.getAttribute('Target'), 'http://package/' + name).pathname.slice(1));
+      const found = kind => kids(root, 'Relationship').filter(node => node.getAttribute('Type').endsWith('/relationships/' + kind)).map(target).find(target => entries.has(target));
+      return Object.assign((kind, usual) => found(kind) || usual, { byId: id => { const node = kids(root, 'Relationship').find(node => node.getAttribute('Id') === id); return node && target(node); } });
     };
     const main = (await relations(''))('officeDocument', 'word/document.xml'), part = await relations(main);
-    const numbering = await parse(part('numbering', 'word/numbering.xml'));
-    if (!numbering) return { bytes };
-    const number = readWordLists(numbering, await parse(part('styles', 'word/styles.xml'))), changed = new Map();
+    const styles = await parse(part('styles', 'word/styles.xml')).catch(() => null), roots = new Map(), changed = new Map();
     for (const name of new Set([main, part('footnotes', 'word/footnotes.xml'), part('endnotes', 'word/endnotes.xml')])) {
       const root = await parse(name);
-      if (root && writeWordLabels(root, number)) changed.set(name, new XMLSerializer().serializeToString(root));
+      if (!root) continue;
+      roots.set(name, root);
+      if (prepareWordText(root, styles, lost)) changed.set(name, root);
     }
-    if (!changed.size) return { bytes };
+    await countHeaders(roots.get(main), part.byId, parse, await parse(part('settings', 'word/settings.xml')).catch(() => null), lost);
+    let failed = false;
+    try {
+      const numbering = await parse(part('numbering', 'word/numbering.xml')), number = numbering && readWordLists(numbering, styles);
+      if (number) for (const [name, root] of roots) if (writeWordLabels(root, number)) changed.set(name, root);
+    } catch { failed = true; }
+    if (!changed.size) return { bytes, lost, failed };
     const writer = new ZipWriter(new Uint8ArrayWriter(), { ...plain, level: 0 });
-    for (const [name, entry] of entries) await writer.add(name, changed.has(name) ? new TextReader(changed.get(name)) : new Uint8ArrayReader(await read(entry)));
-    return { bytes: (await writer.close()).buffer };
-  } catch { return { bytes, failed: true }; } finally { await reader.close(); }
+    for (const [name, entry] of entries) await writer.add(name, changed.has(name) ? new TextReader(new XMLSerializer().serializeToString(changed.get(name))) : new Uint8ArrayReader(await read(entry)));
+    return { bytes: (await writer.close()).buffer, lost, failed };
+  } catch { return { bytes, lost, failed: true }; } finally { await reader.close(); }
 }
