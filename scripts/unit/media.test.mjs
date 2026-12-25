@@ -6,7 +6,7 @@ import {
 } from '../../src/shared/media.js';
 import { depthOf, fft, spectrum, wavBlob } from '../../src/shared/sound.js';
 import { joinOverlaps, leaveOutDrawings, onlyDrawings, readSubtitles } from '../../src/shared/subtitle-files.js';
-import { cueLines, cueSpans, inOrder, readAss, subtitleText, vttPlaces, withOwnFont } from '../../src/shared/subtitles.js';
+import { breakLongWords, cueLines, cueSpans, inOrder, readAss, subtitleText, vttPlaces, withOwnFont } from '../../src/shared/subtitles.js';
 import { tools } from '../../src/tools/media.js';
 
 const root = new URL('../../src/', import.meta.url);
@@ -146,6 +146,30 @@ test('LK-122 styling inside a cue is kept when the browser draws it', () => {
   assert.deepEqual(looks('plain {\\i1}slanted{\\i0} end\\N{\\b1}{\\u1}x{\\s1\\fs24}y', style), [[['plain ', '', 16, white], ['slanted', 'i', 16, white], [' end', '', 16, white]], [['x', 'bu', 16, white], ['y', 'bus', 24, white]]]);
   // Other tags that begin with the same letters, animations and a return to the style.
   assert.deepEqual(looks('{\\bord3\\blur2\\shad1\\clip(0,0,9,9)\\fscx90\\t(0,99,\\fs40)}a{\\b700}b{\\r}c{\\rSign}d', style, new Map([['Sign', { Fontsize: '30', Bold: '-1' }]])), [[['a', '', 16, white], ['b', 'b', 16, white], ['c', '', 16, white], ['d', 'b', 30, '#fff']]]);
+});
+test('words that are wider than the picture get places to break, whatever styles are inside', () => {
+  // Every sign is as wide as its font size, times its stretch, plus the spacing.
+  const widthOf = (text, look) => text.replace(/[\p{M}\p{Cf}]/gu, '').length * look.size * look.stretch + look.spacing;
+  const broken = (raw, most = 100, style = { Fontsize: '10' }) => breakLongWords(raw, { style, most, widthOf });
+  assert.equal(broken('abcdefghijklmnopqrstuvwxyz'), 'abcdefghij\\Nklmnopqrst\\Nuvwxyz');
+  // Text that fits stays exactly as it is, and only the long word is changed.
+  for (const raw of ['ten signs. and more of them', 'one\\Ntwo\\nthree\\hfour', '{\\i1}ab{\\i0}cd \\{ef\\}', '{\\p1}m 0 0 l 1000 0 1000 1000{\\p0}']) assert.equal(broken(raw), raw);
+  assert.equal(broken('see abcdefghijkl now'), 'see abcdefghij\\Nkl now');
+  // It breaks between its parts, if they fit.
+  assert.equal(broken('abcdef/ghijkl/mn'), 'abcdef/\\Nghijkl/mn');
+  // Letters stay with their marks, and invisible signs with the one before them.
+  assert.equal(broken('e\u0301'.repeat(12)), 'e\u0301'.repeat(10) + '\\N' + 'e\u0301'.repeat(2));
+  assert.equal(broken('\\\u2060'.repeat(12)), '\\\u2060'.repeat(10) + '\\N' + '\\\u2060'.repeat(2));
+  assert.equal(broken('\\{'.repeat(12)), '\\{'.repeat(10) + '\\N' + '\\{'.repeat(2));
+  // Styles count for the letters behind them, and stay there.
+  assert.equal(broken('abcd{\\fs20}efghi{\\r}jk'), 'abcd{\\fs20}efg\\Nhi{\\r}jk');
+  assert.equal(broken('{\\fscx50}' + 'a'.repeat(21)), '{\\fscx50}' + 'a'.repeat(20) + '\\Na');
+  assert.equal(broken('{\\fsp10}abcdef'), '{\\fsp10}abcde\\Nf');
+  assert.equal(broken('abcdef', 100, { Fontsize: '10', ScaleX: '200' }), 'abcde\\Nf');
+  // The same without Intl.Segmenter, where only signs are known.
+  const { Segmenter } = Intl;
+  try { delete Intl.Segmenter; assert.equal(broken('see abcdefghijkl now'), 'see abcdefghij\\Nkl now'); }
+  finally { Intl.Segmenter = Segmenter; }
 });
 test('LK-122 pieces of a line keep their order in both directions of writing', () => {
   const seen = (...texts) => inOrder(texts.map((text) => ({ text }))).map(({ text }) => text);

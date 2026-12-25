@@ -84,12 +84,16 @@ async function measureLoudness(job, target, seconds) {
 }
 // The filters that bring a recording to a loudness in LUFS. Its true peaks stay below PEAK, in dB. One gain does it where they
 // leave room for that. Otherwise a limiter holds them down, by at most HELD dB, because more sounds distorted. As that takes
-// loudness away again, the filters are tried and measured, and the closest result counts.
-const PEAK = -1.5, HELD = 10;
+// loudness away again, the filters are tried and measured, and the closest result counts. A recording whose loudness cannot
+// be measured keeps its level, unless its peaks are too high, and `unmeasured` holds a note about that for its job.
+const PEAK = -1.5, HELD = 10, unmeasured = new WeakMap();
 async function loudnessFilter(level, job) {
   const seconds = await job.duration('audio'), rate = needTrack(await job.probe(), 'audio').sample_rate, found = await measureLoudness(job, level, seconds), { measured } = found, own = Number(measured.input_i);
-  // Too quiet or too short to be measured.
-  if (!(found.level > -70)) return `loudnorm=I=${level}:LRA=11:TP=${PEAK},aformat=sample_rates=${rate}`;
+  if (!(found.level > -70)) {
+    const less = found.peak > PEAK ? found.peak - PEAK : 0;
+    unmeasured.set(job, `${seconds < SHORTEST_LOUDNESS ? tooShort(seconds) : 'This recording is silent or too quiet to measure.'} ${less ? `So it was only turned down by ${precision(Number(less.toFixed(1)))} dB, to keep its peaks below ${PEAK} dB.` : 'So it was not made louder or quieter.'}`);
+    return less ? `volume=${(-less).toFixed(3)}dB` : '';
+  }
   // `first` is a filter in front of the gain, and `from` holds loudness and peak behind it.
   const closest = async (first, from) => {
     // Peaks between the samples are seen at a high rate.
@@ -97,16 +101,34 @@ async function loudnessFilter(level, job) {
     const free = PEAK - from.peak, wished = level - from.level;
     if (wished <= free) return { filter: filters(wished), miss: 0 };
     let best = { gain: free, filter: filters(free), miss: wished - free }, gain = Math.min(wished, free + HELD), limit = PEAK, top;
+    const tried = [free], attempt = async gain => {
+      tried.push(gain);
+      for (let again = 2; ; again--) {
+        const filter = filters(gain, limit), made = await levelsBehind(job, job.names[0], filter, seconds), miss = Math.abs(level - made.level), over = made.peak - PEAK;
+        if (miss > best.miss || over <= .1) return { gain, filter, miss, level: made.level };
+        // The way back to the rate of the file can raise peaks again.
+        if (!again) return { gain, miss: Infinity };
+        limit -= over;
+      }
+    };
     for (let tries = 0; tries < 7 && best.miss > .15 && Math.abs(gain - best.gain) > .2; tries++) {
-      const filter = filters(gain, limit), made = await levelsBehind(job, job.names[0], filter, seconds), miss = Math.abs(level - made.level), over = made.peak - PEAK;
+      const made = await attempt(gain), closer = best.miss - made.miss;
       // Where pauses get loud enough to be counted, more gain can make the whole quieter.
-      if (miss > best.miss) { top = gain; gain = (best.gain + top) / 2; continue; }
-      // The way back to the rate of the file can raise peaks again.
-      if (over > .1) { limit -= over; continue; }
-      const closer = best.miss - miss;
-      best = { gain, filter, miss };
+      if (closer < 0) { top = gain; gain = (best.gain + top) / 2; continue; }
+      best = made;
       if (closer < .1 && !top) break;
       gain = top ? (gain + top) / 2 : Math.min(free + HELD, gain + (level - made.level) * (made.level < level ? 1.5 : 1));
+    }
+    // Even the best gain so far can lie behind such a drop, so when the loudness is missed others are tried over the whole way:
+    // the same for every target, so that a louder one does not end quieter. The best place is often right before a drop.
+    if (best.miss > .5) {
+      const better = async next => {
+        if (next > free + HELD || tried.some(gain => Math.abs(gain - next) < .2)) return;
+        const made = await attempt(next);
+        if (made.miss < best.miss) best = made;
+      };
+      for (let step = 1; step <= 4; step++) await better(free + HELD * step / 4);
+      for (let step = HELD / 8; step > .3; step /= 2) await better(best.gain + step);
     }
     return best;
   };
@@ -121,6 +143,14 @@ async function loudnessFilter(level, job) {
   const plain = await closest('', found);
   return evened?.miss <= plain.miss ? evened.filter : plain.filter;
 }
+// Says which parts the format cannot hold, listed as `coverName()` and the others name them.
+const notHeld = (format, parts, joined) => `Left out, because ${format} cannot hold ${parts.length > 1 || !/^(?:1 [^,]*|the cover picture)$/.test(parts[0]) ? 'them' : 'it'}: ${parts.join(joined)}.`;
+// Says that fades of these lengths did not fit into a recording, or nothing.
+const fadeNote = (wished, made) => {
+  if (made[0] + made[1] >= wished[0] + wished[1] - .001) return '';
+  const lengths = made.map(value => precision(Number(value.toFixed(2))) + ' s'), only = wished.every(value => value > 0) ? -1 : Number(!(wished[0] > 0));
+  return only < 0 ? `The recording is shorter than both fades together, so they were shortened to ${lengths.join(' and ')}.` : `The recording is shorter than the ${['fade-in', 'fade-out'][only]}, so that was shortened to ${lengths[only]}.`;
+};
 const listed = words => words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words.join('');
 // Description, fields and filter of each tool. Where the timing changes, a function returns another one that gives the new
 // time for an old one, for the chapters. The last function gets the lines of the engine and more about the finished file, and
@@ -141,11 +171,9 @@ const mediaAudio = {
   }],
   'reverse-audio': ['Play samples in reverse and export the result.', [], () => 'areverse', async (values, { duration }) => { const total = await duration('audio'); return time => total - time; }],
   'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], ({ level }, job) => loudnessFilter(level, job), undefined, async (_, { level }, { job, output }) => {
+    if (unmeasured.has(job)) return { note: unmeasured.get(job) };
     const { level: reached, peak } = await levelsBehind(job, output);
-    if (!(reached > -70)) {
-      const seconds = await job.duration('audio');
-      return { note: seconds < SHORTEST_LOUDNESS ? tooShort(seconds) : 'This recording is silent or too quiet to measure.' };
-    }
+    if (!(reached > -70)) return { note: 'The result is too quiet to measure.' };
     const reason = reached < level && peak > PEAK - 1 ? ' Its peaks leave no room for more without distortion.' : '';
     return { stats: { 'Integrated loudness (LUFS)': reached }, note: Math.abs(reached - level) >= .5 ? `The result has ${reached} LUFS instead of ${level}.${reason}` : '' };
   }],
@@ -169,7 +197,7 @@ async function encodeSound(job, format, output, { values = {}, before = [], args
   const bytes = await job.result(output, { audio: true, empty });
   const lost = [covers.lost && coverName(covers.lost), within.length && !(await job.probe(output)).chapters?.length && 'the chapters'].filter(Boolean);
   const note = [
-    lost.length && `Left out, because ${format} cannot hold ${lost.length > 1 ? 'them' : 'it'}: ${lost.join(' and ')}. Choose M4A to keep everything.`,
+    lost.length && notHeld(format, lost, ' and ') + ' Choose M4A to keep everything.',
     further && `Only the first of ${further + 1} sound tracks is in the new file.`,
     !lost.includes('the chapters') && opened.note,
     format === 'WAV' && track.codec_name.startsWith('pcm_f64') && 'The new file has 32 bits per sample instead of 64, because browsers do not play the others.',
@@ -190,7 +218,7 @@ for (const [id, [description, fields, filter, newTimes, about]] of Object.entrie
     });
     const shorter = id === 'audio-fade' && fitFades(await job.duration('audio'), values.from, values.to);
     const { stats, note: said } = await about?.(lines, values, { isFloat, job, output }) || {};
-    const notes = [said, shorter && shorter[0] + shorter[1] < values.from + values.to - .001 && `The recording is shorter than both fades together, so they were shortened to ${shorter.map(value => precision(value) + ' s').join(' and ')}.`, note].filter(Boolean).join(' ');
+    const notes = [said, shorter && fadeNote([values.from, values.to], shorter), note].filter(Boolean).join(' ');
     return { ...(stats && { stats }), files: [download(basename(values.files[0].name) + '-' + output, bytes, audioTypes[values.format])], ...(notes ? { note: notes } : {}) };
   }, context); });
 }
@@ -629,7 +657,7 @@ tools['subtitle-extractor'] = tool('Extract a subtitle stream from a video file.
 const coverName = count => count > 1 ? `${count} cover pictures` : 'the cover picture';
 // Note about parts of the source that the output format cannot hold, after other notes.
 const leftOut = (format, parts, notes = []) => {
-  const note = [...notes, parts.some(Boolean) && `Left out, because ${format} cannot hold it: ${parts.filter(Boolean).join(', ')}. Choose MKV to keep everything.`].filter(Boolean).join(' ');
+  const note = [...notes, parts.some(Boolean) && notHeld(format, parts.filter(Boolean), ', ') + ' Choose MKV to keep everything.'].filter(Boolean).join(' ');
   return note ? { note } : {};
 };
 // The subtitle tracks of a video for an output in this format, as { inputs, subtitles, notes, drawn }: files inside the engine
@@ -1227,8 +1255,8 @@ tools['deshake'] = tool('Steady a shaky, hand-held video with the FFmpeg deshake
   const most = searchRange(block);
   const source = requireFile(files, 'video file');
   return engineTask([source], async job => {
-    const { bytes, left, notes } = await filterVideo(job, () => `deshake=rx=${most}:ry=${most}`, 'MP4', 'output.mp4'), lost = left.filter(Boolean).join(' and ');
-    return { stats: { 'Largest movement (px)': most }, files: [download(basename(source.name) + '-stable.mp4', bytes, 'video/mp4')], ...(lost || notes.length ? { note: [...notes, lost && `Left out, because MP4 cannot hold it: ${lost}.`].filter(Boolean).join(' ') } : {}) };
+    const { bytes, left, notes } = await filterVideo(job, () => `deshake=rx=${most}:ry=${most}`, 'MP4', 'output.mp4'), lost = left.filter(Boolean);
+    return { stats: { 'Largest movement (px)': most }, files: [download(basename(source.name) + '-stable.mp4', bytes, 'video/mp4')], ...(lost.length || notes.length ? { note: [...notes, lost.length && notHeld('MP4', lost, ' and ')].filter(Boolean).join(' ') } : {}) };
   }, context);
 });
 tools['deshake'].upgrade = ({ block, ...values }) => block == null ? values : { ...values, block: String(searchRange(block)) };

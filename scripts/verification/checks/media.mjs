@@ -1098,7 +1098,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     async run({ open }) {
       const events = [['1', '2', 'Words here'], ['3', '4', '{\\p1}m 0 0 l 100 0 100 100{\\p0}And words'], ['5', '6', '{\\p1}m 0 0 l 100 0 100 100{\\p0}']];
       const ass = text('mixed.ass', `[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${events.map(([from, to, words]) => `Dialogue: 0,0:00:0${from}.00,0:00:0${to}.00,Default,,0,0,0,,${words}\n`).join('')}`);
-      for (const [format, note] of [['WebM', 'Left out, because WebM cannot hold it: the drawings in the subtitle file. Choose MKV to keep everything.'], ['MP4', 'Left out, because MP4 cannot hold it: the drawings in the subtitle file. Choose MKV to keep everything.'], ['MKV', undefined]]) {
+      for (const [format, note] of [['WebM', 'Left out, because WebM cannot hold them: the drawings in the subtitle file. Choose MKV to keep everything.'], ['MP4', 'Left out, because MP4 cannot hold them: the drawings in the subtitle file. Choose MKV to keep everything.'], ['MKV', undefined]]) {
         assert.equal((await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: ass, format })).note, note, format);
       }
       // A cue whose time cannot be read is still counted.
@@ -1334,8 +1334,66 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
         if (reached < level - 0.6) assert.match(result.note, /no room for more/, label);
         if (Math.abs(reached - level) < 0.4) assert.equal(result.note, undefined, label);
       }
-      const beep = await run(open, 'normalize-audio', { files: once('beep.wav', () => source('aevalsrc=0.5*sin(2*PI*440*t):s=44100:d=0.3')) });
-      assert.equal(beep.note, 'Loudness needs at least 0.4 seconds of sound, and this recording has only 0.3.');
+    },
+  },
+  {
+    tool: 'normalize-audio', name: 'a sound that cannot be measured keeps its level, and only peaks that are too high are held down', timeout,
+    async run({ open }) {
+      const peak = (path) => Number(toolCommand('sh', ['-c', 'exec ffmpeg "$@" 2>&1', 'ffmpeg', '-nostats', '-i', path, '-af', 'volumedetect', '-f', 'null', '-']).toString().match(/max_volume: (-?[\d.]+)/)[1]);
+      const few = 'Loudness needs at least 0.4 seconds of sound, and this recording has only 0.3. So it was ', none = 'This recording is silent or too quiet to measure. So it was not made louder or quieter.';
+      for (const [name, level, seconds, expected, note] of [
+        ['beep', 0.5, 0.3, -6, few + 'not made louder or quieter.'], ['loud-beep', 0.98, 0.3, -1.5, few + 'only turned down by 1.3 dB, to keep its peaks below -1.5 dB.'], ['hush', 0.0003, 2, -70.5, none],
+      ]) {
+        const files = once(name + '.wav', () => [...source(`aevalsrc=${level}*sin(2*PI*440*t):s=44100:d=${seconds}`), '-c:a', 'pcm_s24le']);
+        const result = await run(open, 'normalize-audio', { files, level: -16 });
+        near(peak(result.read().path), expected, 0.3, name);
+        assert.equal(result.note, note, name);
+      }
+    },
+  },
+  {
+    tool: 'normalize-audio', name: 'a louder target does not give a quieter result', timeout,
+    async run({ open }) {
+      // Where the noise between the strokes gets loud enough to be counted, more gain makes the whole quieter.
+      const files = once('drums.wav', () => [...source('anoisesrc=d=20:c=white:r=48000:a=0.3:seed=3'), '-af', "volume='if(lt(mod(t,1),0.05),1,0.05)':eval=frame"]), reached = [];
+      for (const level of [-17, -14, -8, -5]) reached.push(Number((await run(open, 'normalize-audio', { files, level })).stats['Integrated loudness (LUFS)']));
+      // The engine rounds loudness and peaks to 0.1.
+      reached.forEach((value, i) => assert.ok(!i || value >= reached[i - 1] - 0.15, reached.join()));
+    },
+  },
+  {
+    tool: 'audio-fade', name: 'a note names the fades that were shortened, and only those', timeout,
+    async run({ open }) {
+      const files = once('one-second.wav', () => source('sine=440:d=1:r=44100'));
+      for (const [from, to, note] of [
+        [0, 3, 'The recording is shorter than the fade-out, so that was shortened to 1 s.'], [3, 0, 'The recording is shorter than the fade-in, so that was shortened to 1 s.'],
+        [2, 0.2, 'The recording is shorter than both fades together, so they were shortened to 0.91 s and 0.09 s.'], [0, 1, undefined],
+      ]) assert.equal((await run(open, 'audio-fade', { files, from, to })).note, note);
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'a word that is wider than the picture is broken into lines, also in a styled file and with letters of the engine', timeout,
+    async run({ open }) {
+      const address = 'https://example.org/' + 'abcdefghij'.repeat(12), accents = 'e\u0301'.repeat(120);
+      const styled = (words, style = '') => `[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n${style}\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, Bold, ScaleX, ScaleY, Outline, Alignment, MarginL, MarginR, MarginV\nStyle: Default,Arial,24,&H00FFFFFF,0,100,100,1,2,10,10,10\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,${words}\n`;
+      const box = async (subs) => {
+        const { path: made } = (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs, format: 'MP4' })).read();
+        const gray = toolCommand('ffmpeg', ['-v', 'error', '-ss', '1', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+        let [left, right, top, bottom] = [640, 0, 360, 0];
+        for (let y = 0; y < 360; y++) for (let x = 0; x < 640; x++) if (gray[y * 640 + x] > 90) [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+        return { left, right, tall: bottom - top };
+      };
+      for (const [name, contents, from, rows] of [
+        ['address.srt', `1\n00:00:00,000 --> 00:00:03,000\n${address}\n`, 5, 60], ['accents.srt', `1\n00:00:00,000 --> 00:00:03,000\n${accents}\n`, 5, 30],
+        ['address.ass', styled(`{\\fad(100,0)}See {\\b1}${address}`), 5, 60], ['place.ass', styled(`{\\an7\\pos(40,60)}${address}`), 38, 60],
+        // The browser draws this one, because of the note.
+        ['place-drawn.ass', styled(`{\\an7\\pos(40,60)}${address}\u266a`), 38, 60],
+      ]) {
+        const { left, right, tall } = await box(text(name, contents));
+        assert.ok(left >= from && right <= 634 && right > 560 && tall >= rows, `${name}: from ${left} to ${right}, ${tall} high`);
+      }
+      // A file can ask for lines that are never broken.
+      assert.ok((await box(text('one-line.ass', styled(address, 'WrapStyle: 2\n')))).tall < 30);
     },
   },
   {
@@ -1344,7 +1402,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       const list = text('late-chapters.txt', ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2600\ntitle=One\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=2600\nEND=4000\ntitle=Two\n');
       const files = once('late-chapters.mka', () => ['-i', file('stereo.wav'), '-i', list, '-map_chapters', '1', '-c:a', 'flac']);
       for (const format of ['M4A', 'WAV']) assert.equal((await run(open, 'audio-trimmer', { files, duration: 0.9, format })).note, undefined, format);
-      assert.match((await run(open, 'audio-trimmer', { files, duration: 2, format: 'WAV' })).note, /^Left out, because WAV cannot hold it: the chapters\./);
+      assert.match((await run(open, 'audio-trimmer', { files, duration: 2, format: 'WAV' })).note, /^Left out, because WAV cannot hold them: the chapters\./);
       const kept = await run(open, 'audio-trimmer', { files, duration: 2, format: 'M4A' });
       assert.match(kept.note, /a chapter "Start" was added/);
       assert.equal(JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-show_chapters', '-of', 'json', kept.read().path])).chapters.length, 2);

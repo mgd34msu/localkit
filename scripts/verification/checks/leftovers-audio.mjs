@@ -153,7 +153,7 @@ export const checks = [
       assert.deepEqual(chaptersOf((await run(open, 'reverse-audio', { files: book(), format: 'M4A' })).path), [['Three', 0, 2], ['Two', 2, 6], ['One', 6, 10]]);
       const { path: plain, note } = await run(open, 'audio-tempo', { files: book(), speed: 2, format: 'WAV' });
       assert.deepEqual(chaptersOf(plain), []);
-      assert.match(note, /WAV cannot hold it: the chapters/);
+      assert.match(note, /WAV cannot hold them: the chapters/);
     },
   },
   {

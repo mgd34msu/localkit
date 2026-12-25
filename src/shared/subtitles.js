@@ -164,34 +164,44 @@ const color = (value, fallback) => {
   const hex = (digits ?? (decimal && (Number(decimal) >>> 0).toString(16)))?.padStart(8, '0').slice(-8);
   return hex ? `rgba(${[6, 4, 2].map(i => Number.parseInt(hex.slice(i, i + 2), 16)).join(',')},${(255 - Number.parseInt(hex.slice(0, 2), 16)) / 255})` : fallback;
 };
-// Text of a cue with its styling: one list per line of { text, bold, italic, underline, strike, size, fill, stroke }.
-// `size` is in the units of the file.
-export function cueLines(raw, style = {}, styles = new Map()) {
+// The texts of a cue between its style blocks, without drawings, as { text, at, look }. `at` is the place in the result of
+// hideBraces(), and `look` is { bold, italic, underline, strike, size, fill, stroke, stretch, spacing }, with sizes in the units
+// of the file.
+function cueParts(hidden, style, styles) {
   const on = value => Boolean(Number(value));
-  const base = from => ({ bold: on(from.Bold), italic: on(from.Italic), underline: on(from.Underline), strike: on(from.StrikeOut), size: Number(from.Fontsize) || 16, fill: color(from.PrimaryColour, '#fff'), stroke: color(from.legacy ? from.BackColour : from.OutlineColour, '#000') });
+  const base = from => ({ bold: on(from.Bold), italic: on(from.Italic), underline: on(from.Underline), strike: on(from.StrikeOut), size: Number(from.Fontsize) || 16, stretch: (Number(from.ScaleX) || 100) / 100, spacing: Number(from.Spacing) || 0, fill: color(from.PrimaryColour, '#fff'), stroke: color(from.legacy ? from.BackColour : from.OutlineColour, '#000') });
   const start = base(style), names = { b: 'bold', i: 'italic', u: 'underline', s: 'strike' };
-  let now = start, drawing = false;
-  const lines = [[]];
-  for (const part of hideBraces(raw).split(/(\{[^}]*\})/)) {
+  let now = start, drawing = false, at = 0;
+  const parts = [];
+  for (const part of hidden.split(/(\{[^}]*\})/)) {
+    const from = at;
+    at += part.length;
     if (/^\{.*\}$/s.test(part)) {
       // After \p1 come the lines of a drawing and no text.
       for (const [, scale] of part.matchAll(/\\p(\d+)/g)) drawing = Number(scale) > 0;
       // Animated values, as in \t(\fs40), are not drawn.
-      for (const [, key, value] of part.replace(/\\t\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/\\(r|(?:fs|1c|3c|c|[bius])(?![a-z]))([^\\}]*)/g)) {
+      for (const [, key, value] of part.replace(/\\t\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/\\(r|(?:fscx|fsp|fs|1c|3c|c|[bius])(?![a-z]))([^\\}]*)/g)) {
         if (key === 'r') now = base(styles.get(value.trim()) || style);
         else if (key === 'fs') now = { ...now, size: Number(value) || start.size };
+        else if (key === 'fscx') now = { ...now, stretch: value.trim() ? Number(value) / 100 || 0 : start.stretch };
+        else if (key === 'fsp') now = { ...now, spacing: value.trim() ? Number(value) || 0 : start.spacing };
         else if (key === '3c') now = { ...now, stroke: color(value, start.stroke) };
         else if (key === 'c' || key === '1c') now = { ...now, fill: color(value, start.fill) };
         else now = { ...now, [names[key]]: value.trim() ? Number(value) === 1 || Number(value) >= 600 : start[names[key]] };
       }
       continue;
     }
-    if (drawing) continue;
-    plain(part).split('\n').forEach((text, i) => {
-      if (i) lines.push([]);
-      if (text) lines.at(-1).push({ ...now, text });
-    });
+    if (part && !drawing) parts.push({ text: part, at: from, look: now });
   }
+  return parts;
+}
+// Text of a cue with its styling: one list per line of { text, ...look } with the look from cueParts().
+export function cueLines(raw, style = {}, styles = new Map()) {
+  const lines = [[]];
+  for (const { text: part, look } of cueParts(hideBraces(raw), style, styles)) plain(part).split('\n').forEach((text, i) => {
+    if (i) lines.push([]);
+    if (text) lines.at(-1).push({ ...look, text });
+  });
   return lines;
 }
 // The first letter decides, or a mark in front of it that is there to set the direction.
@@ -233,14 +243,64 @@ const simplePieces = new RegExp(`${EMOJI}|[${UNSPACED}]\\p{M}*|(?:(?!${EMOJI})[^
 const linePieces = text => Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text) : Array.from(text.matchAll(simplePieces), ({ 0: segment, index }) => ({ segment, index }));
 // The signs of a piece that is wider than the picture, such as 80 notes or a long address.
 const SIGN = new RegExp(`${EMOJI}|[^]\\p{M}*`, 'gu');
-const signs = text => Array.from(Intl.Segmenter ? new Intl.Segmenter().segment(text) : text.matchAll(SIGN), part => ({ segment: part.segment ?? part[0], index: part.index }));
+// Making a segmenter takes longer than its work on a word, so there is only one.
+let segmenter;
+const signs = text => Array.from(Intl.Segmenter ? (segmenter ??= new Intl.Segmenter()).segment(text) : text.matchAll(SIGN), part => ({ segment: part.segment ?? part[0], index: part.index }));
+// The engine breaks lines only at spaces, so a word that is wider than the picture would lose its ends on both sides. This puts
+// line breaks into such words of a cue and returns its text. `most` is the room for a line, and `widthOf` measures a sign with
+// a look from cueParts().
+export function breakLongWords(raw, { style = {}, styles = new Map(), most, widthOf }) {
+  const hidden = hideBraces(raw), words = [[]];
+  for (const { text, at, look } of cueParts(hidden, style, styles)) for (const { 0: found, 1: space, index } of text.matchAll(/(\\[Nn]|[ \t])|\\h|\\|[^\\ \t]+/g)) {
+    if (space) words.push([]);
+    else for (const sign of found === '\\h' ? [{ segment: found, index: 0 }] : signs(found)) {
+      const word = words.at(-1);
+      // An invisible sign such as the joiner of engineText() stays with the sign that it belongs to.
+      if (word.length && /^\p{Cf}/u.test(sign.segment)) continue;
+      const shown = plain(sign.segment);
+      word.push({ text: shown, at: at + index + sign.index, wide: widthOf(shown, look) });
+    }
+  }
+  const total = list => list.reduce((sum, sign) => sum + sign.wide, 0), breaks = [];
+  for (const word of words) {
+    if (total(word) <= most) continue;
+    let used = 0, place = 0, next = 0;
+    for (const { segment } of linePieces(word.map(sign => sign.text).join(''))) {
+      const piece = [];
+      for (const end = place + segment.length; place < end; place += word[next++].text.length) piece.push(word[next]);
+      for (const part of total(piece) <= most ? [piece] : piece.map(sign => [sign])) {
+        if (!part.length) continue;
+        if (used && used + total(part) > most) { breaks.push(part[0].at); used = 0; }
+        used += total(part);
+      }
+    }
+  }
+  if (!breaks.length) return raw;
+  return [0, ...breaks].map((from, i) => hidden.slice(from, breaks[i])).join('\\N').replace(/\ue000/g, '\\{').replace(/\ue001/g, '\\}');
+}
+// Pixels of the picture for one unit of the file, down and across.
+const unitsOf = ({ size }, { width, height }) => ({ scale: height / (size.height || 288), scaleX: width / (size.width || 384) });
+const styleOf = (ass, cue) => ass.styles.get(cue.style) || ass.styles.get('Default') || {};
+// A cue can have margins of its own. 0 stands for those of the style.
+const marginOf = (cue, style, name) => Number(cue.values[cue.columns.indexOf(name)]) || Number(style[name] || 10);
+// The place of a cue as on a number pad, and the point that it is tied to, in units of the file.
+const tagOf = (cue, pattern) => cue.raw.match(pattern)?.[1];
+const alignOf = (cue, style) => Number(tagOf(cue, /\\an(\d)/) || legacyAlignment[tagOf(cue, /\\a(\d+)/)] || (style.legacy ? legacyAlignment[Number(style.Alignment)] : Number(style.Alignment)) || 2);
+const pointOf = cue => cue.raw.match(/\\pos\(\s*([\d.-]+)\s*,\s*([\d.-]+)/)?.slice(1).map(Number);
+// The pixels that a line of a cue can take. A text that is tied to a point has the room beside it, unless it was meant to run
+// out of the picture there.
+function roomOf(cue, style, width, scaleX) {
+  const [left, right] = ['MarginL', 'MarginR'].map(name => marginOf(cue, style, name) * scaleX), x = pointOf(cue)?.[0] * scaleX;
+  const most = width - left - right, beside = [width - right - x, 2 * Math.min(x - left, width - right - x), x - left][(alignOf(cue, style) - 1) % 3];
+  return beside > most / 3 ? Math.min(most, beside) : most;
+}
 async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) {
   const faces = fonts.map((font, i) => new FontFace(`LocalKit subtitle ${i >> 1}`, font.bytes.slice().buffer, { weight: font.weight }));
   await Promise.all(faces.map(face => face.load()));
   for (const face of faces) document.fonts.add(face);
   try {
     const families = [...new Set(faces.map(face => face.family.replaceAll('"', '')))].map(name => `"${name}"`).join(', ') + ', sans-serif';
-    const scale = height / (ass.size.height || 288), scaleX = width / (ass.size.width || 384);
+    const { scale, scaleX } = unitsOf(ass, { width, height });
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const fontOf = piece => `${piece.italic ? 'italic ' : ''}${piece.bold ? 700 : 400} ${piece.line / lineHeight}px ${families}`;
@@ -256,20 +316,18 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
     };
     // Sizes are in units of the file. Outlines are in pixels of the video unless the file asks for the same units.
     const layout = cue => {
-      const style = ass.styles.get(cue.style) || ass.styles.get('Default') || {};
-      const tag = pattern => cue.raw.match(pattern)?.[1];
-      const align = Number(tag(/\\an(\d)/) || legacyAlignment[tag(/\\a(\d+)/)] || (style.legacy ? legacyAlignment[Number(style.Alignment)] : Number(style.Alignment)) || 2);
-      // A cue can have margins of its own. 0 stands for those of the style.
-      const margin = name => Number(cue.values[cue.columns.indexOf(name)]) || Number(style[name] || 10);
-      const [left, right] = ['MarginL', 'MarginR'].map(name => margin(name) * scaleX);
-      const lines = cueLines(cue.raw, style, ass.styles).map(line => line.map(piece => ({ ...piece, line: piece.size * enlarge * scale })));
+      const style = styleOf(ass, cue);
+      const [left, right] = ['MarginL', 'MarginR'].map(name => marginOf(cue, style, name) * scaleX);
+      const lineOf = piece => ({ ...piece, line: piece.size * enlarge * scale }), most = width - left - right, room = roomOf(cue, style, width, scaleX);
+      // Between words the lines are broken as the engine does it, whose lines are as long at every place.
+      const raw = room < most ? breakLongWords(cue.raw, { style, styles: ass.styles, most: room, widthOf: (text, look) => measure([lineOf({ ...look, text })]) }) : cue.raw;
+      const lines = cueLines(raw, style, ass.styles).map(line => line.map(lineOf));
       // Empty lines before and after the text are left out, those inside keep their height.
       while (lines.length > 1 && !lines[0].some(piece => piece.text.trim())) lines.shift();
       while (lines.length > 1 && !lines.at(-1).some(piece => piece.text.trim())) lines.pop();
       const rows = lines.flatMap(pieces => {
         const text = pieces.map(piece => piece.text).join('');
         const ranges = [[0, 0]];
-        const most = width - left - right;
         const small = Array.from(linePieces(text)).flatMap(({ index, segment }) => measure(cut(pieces, index, index + segment.length)) <= most ? [{ index, segment }]
           : signs(segment).map(sign => ({ segment: sign.segment, index: index + sign.index })));
         for (const { index, segment } of small) {
@@ -282,8 +340,8 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
           return { pieces: row, wide: measure(row), tall: Math.max(...(row.length ? row : [{ line: (Number(style.Fontsize) || 16) * enlarge * scale }]).map(piece => piece.line)) };
         });
       });
-      const at = cue.raw.match(/\\pos\(\s*([\d.-]+)\s*,\s*([\d.-]+)/);
-      return { rows, align, at: at && [Number(at[1]) * scaleX, Number(at[2]) * scale], left, right, edge: margin('MarginV') * scale, outline: Number(style.Outline ?? 1) * (ass.scaledBorder ? scale : 1) };
+      const at = pointOf(cue);
+      return { rows, align: alignOf(cue, style), at: at && [at[0] * scaleX, at[1] * scale], left, right, edge: marginOf(cue, style, 'MarginV') * scale, outline: Number(style.Outline ?? 1) * (ass.scaledBorder ? scale : 1) };
     };
     const spans = cueSpans(cues), layouts = new Map(cues.map(cue => [cue, layout(cue)]));
     for (const span of spans) {
@@ -452,6 +510,24 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
   const foreign = cues.filter(cue => !/\\p[1-9]/.test(cue.raw) && ![...cue.text].every(canDraw));
   // Plain subtitles get one look throughout. In a styled file the engine keeps drawing the cues it can.
   const drawn = foreign.length && !styled ? cues : foreign;
+  // The width of a sign with the fonts of the engine, in pixels. Letters are joined to marks and to each other a little closer.
+  const { scale, scaleX } = unitsOf(ass, { width, height }), bold = fonts.filter(font => font.weight === '700'), advances = new Map();
+  const advanceOf = (char, isBold) => {
+    const key = char + isBold;
+    if (!advances.has(key)) {
+      const at = Math.max(0, known.findIndex(font => font.charToGlyphIndex(char) > 0)), font = isBold ? bold[at].font ??= parse(bold[at].bytes.slice().buffer) : known[at];
+      advances.set(key, /\p{Cf}/u.test(char) ? 0 : font.charToGlyph(char).advanceWidth / font.unitsPerEm);
+    }
+    return advances.get(key);
+  };
+  const widthOf = (text, look) => [...text].reduce((sum, char) => sum + advanceOf(char, look.bold), 0) * look.size * enlarge / lineHeight * scale * look.stretch + look.spacing * scaleX;
+  // Files can also ask for lines that are never broken, and a banner runs through the picture in one line.
+  const wrapping = source.match(/^\s*WrapStyle\s*:\s*(\d)/im)?.[1];
+  for (const cue of cues) {
+    if (drawn.includes(cue) || (Array.from(cue.raw.matchAll(/\\q([0-3])/g)).at(-1)?.[1] ?? wrapping) === '2' || /^\s*Banner/i.test(cue.values[cue.columns.indexOf('Effect')])) continue;
+    const style = styleOf(ass, cue), broken = breakLongWords(cue.raw, { style, styles: ass.styles, most: roomOf(cue, style, width, scaleX), widthOf });
+    if (broken !== cue.raw) ass.lines[cue.at] = ass.lines[cue.at].slice(0, -cue.raw.length) + broken;
+  }
   const lines = withOwnFont(ass);
   for (const cue of drawn) lines[cue.at] = '';
   await job.ffmpeg.writeFile('burn.ass', new TextEncoder().encode(lines.join('\n')), { signal: job.signal });
