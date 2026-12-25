@@ -75,6 +75,21 @@ export async function drawAll(app, note = 'Hgp Ag') {
   await app.tool('select');
 }
 export const compareAll = (shown, written, what, limit) => Object.fromEntries(Object.entries(AREAS).map(([name, area]) => [name, apart(shown, written, area, `${name}, ${what}`, limit)]));
+// A form with a yellow field, a field without a background, an empty one, and a green annotation. Places are [left, bottom, right, top].
+export function coveredPdf(changed = {}) {
+  const places = { company: [72, 600, 372, 640], kept: [72, 500, 372, 530], empty: [72, 430, 372, 470], stamp: [206, 330, 406, 420], ...changed };
+  const look = ([x, y, x2, y2], content) => [`<< /Type /XObject /Subtype /Form /BBox [0 0 ${x2 - x} ${y2 - y}] /Resources << /Font << /F1 5 0 R >> >> >>`, content];
+  const text = (value) => `/Tx BMC BT 0 g /F1 14 Tf 8 14 Td (${value}) Tj ET EMC`, area = ([x, y, x2, y2], color) => `${color} rg 0 0 ${x2 - x} ${y2 - y} re f `;
+  const field = (name, at, drawing, value) => `<< /Type /Annot /Subtype /Widget /FT /Tx /T (${name}) ${value ? `/V (${value})` : ''} /F 4 /P 3 0 R /DA (/F1 14 Tf 0 g) /Rect [${at.join(' ')}] /AP << /N ${drawing} 0 R >> >>`;
+  return { places, bytes: pdfFile({
+    1: '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 8 0 R 10 0 R] /CO [6 0 R 8 0 R] /DR << /Font << /F1 5 0 R >> >> /DA (/F1 14 Tf 0 g) >> >>', 2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R 8 0 R 10 0 R 12 0 R] >>', 4: ['<< >>', 'BT /F1 20 Tf 72 720 Td (Order form) Tj ET'], 5: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    6: field('Company', places.company, 7, 'ACME Corporation'), 7: look(places.company, area(places.company, '1 1 0.5') + text('ACME Corporation')),
+    8: field('Kept', places.kept, 9, 'Still a field'), 9: look(places.kept, text('Still a field')),
+    10: field('Empty', places.empty, 11), 11: look(places.empty, '/Tx BMC EMC'),
+    12: `<< /Type /Annot /Subtype /Stamp /Contents (What the reviewer wrote) /F 4 /P 3 0 R /Rect [${places.stamp.join(' ')}] /AP << /N 13 0 R >> >>`, 13: look(places.stamp, area(places.stamp, '0.5 1 0.5')),
+  }) };
+}
 export async function withStamp(open, input) {
   const app = await studio(open, input);
   await app.click('[data-zoom-actual]');
@@ -336,5 +351,97 @@ export const checks = [
     const files = await new ZipReader(new BlobReader(new Blob([data]))).getEntries(), found = [];
     for (const entry of files) found.push([entry.filename, ...words(Buffer.from(await entry.getData(new Uint8ArrayWriter()))).match(/\d+ of \d+/g)]);
     assert.deepEqual(found, [['page-001.pdf', '11 of 13'], ['page-002.pdf', '12 of 13'], ['page-003.pdf', '13 of 13']]);
+  }),
+  check('marks over form fields and annotations lie above them in the file as on the page, and all other fields stay', async ({ open }) => {
+    const { bytes, places } = coveredPdf();
+    const app = await studio(open, file('order.pdf', bytes)), { page } = app;
+    await app.click('[data-zoom-actual]');
+    await page.locator('[data-stamp-file]').setInputFiles(file('red.png', picture('-size', '60x30', 'xc:#c01010', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    const share = ([x, y, x2, y2]) => [x / 612, 1 - y2 / 792, x2 / 612, 1 - y / 792];
+    await fill(page, { 'stamp-width': 12, 'anno-size': 20, 'anno-text': 'HHHH', 'anno-color': '#0000ff', 'shape-size': 6, 'shape-color': '#ff00ff' });
+    // Over the yellow field a note, over the green annotation a picture and a line, around the field "Kept" a frame, on the empty field a note
+    const [company, stamp, kept, empty] = ['company', 'stamp', 'kept', 'empty'].map((name) => share(places[name]));
+    await app.tool('text');
+    await app.tap(company[0] + 0.3, company[1] + 0.012);
+    await app.tap(empty[0] + 0.02, empty[1] + 0.012);
+    await app.tool('image');
+    await app.tap(stamp[0] + 0.02, stamp[1] + 0.02);
+    await app.tool('line');
+    await app.drag(stamp[0] - 0.05, stamp[3] - 0.01, stamp[2] + 0.05, stamp[3] - 0.01);
+    await app.tool('rect');
+    await app.drag(kept[0] - 0.02, kept[1] - 0.02, kept[2] + 0.02, kept[3] + 0.02);
+    await app.tool('select');
+    await app.settle();
+    const shown = await screen(app), made = await app.exported(), written = sheet(made, 1);
+    // The share of the points of one color in an area
+    const part = ({ width, height, pixels }, [x, y, x2, y2], wanted) => {
+      let found = 0, all = 0;
+      for (let row = Math.round(y * height); row < y2 * height; row++) for (let column = Math.round(x * width); column < x2 * width; column++) { const at = (row * width + column) * 3; all++; if (wanted.every((value, i) => Math.abs(value - pixels[at + i]) < 90)) found++; }
+      return found / all;
+    };
+    for (const [name, area, color] of [['note on the field', company, [0, 0, 255]], ['picture on the annotation', stamp, [192, 16, 16]], ['line on the annotation', stamp, [255, 0, 255]], ['note on the empty field', empty, [0, 0, 255]], ['yellow field', company, [255, 255, 128]], ['green annotation', stamp, [128, 255, 128]]]) {
+      const [seen, held] = [part(shown, area, color), part(written, area, color)];
+      assert.ok(seen > 0.01 && Math.abs(seen - held) < seen * 0.3, `${name}: ${seen} on the page, ${held} in the file`);
+    }
+    assert.match(await statusOf(page), /^Exported 1 page\. 1 form field under what you added is now part of the page and can no longer be filled in\. 1 annotation under what you added is now drawn on the page itself\.$/);
+    const { form, text } = await readPdf(made);
+    assert.deepEqual(Object.keys(form).sort(), ['Empty', 'Kept'], 'fields that can still be filled in');
+    assert.match(words(made), /ACME Corporation/);
+    assert.match(text, /What the reviewer wrote/, 'the text of the annotation');
+    // Turned pages, the selected pages and a split are made in the same way.
+    await app.click('[data-page-op="rotr"]');
+    await app.settle();
+    for (const button of ['[data-extract]', '[data-split]']) {
+      await page.locator('[data-export-result]').evaluate((node) => { node.textContent = ''; });
+      await app.click(button);
+      await app.until(/1 form field under what you added .* 1 annotation under what you added /);
+    }
+    const turned = render(await app.exported()), across = ([x, y, x2, y2]) => [1 - y2, x, 1 - y, x2];
+    assert.ok(part(turned, across(company), [0, 0, 255]) > 0.01 && part(turned, across(stamp), [192, 16, 16]) > 0.05, 'turned page');
+  }, 90000),
+  check('a watermark leaves the form fields as they are, lies above annotations, and says what covers it', async ({ open }) => {
+    const { bytes, places } = coveredPdf();
+    const app = await studio(open, file('order.pdf', bytes)), { page } = app;
+    await fill(page, { 'stamp-watermark': 'HHHHHHHH', 'stamp-wm-size': 30, 'stamp-wm-color': '#000000', 'stamp-wm-opacity': 100 });
+    const made = await app.exported(), written = sheet(made, 1), [x, y, x2, y2] = places.stamp;
+    const box = extent({ ...written, pixels: written.pixels }, [x, 792 - y2, x2, 792 - y], 60);
+    assert.ok(box[2] - box[0] > 60 && box[3] - box[1] > 40, `the watermark on the annotation: ${box}`);
+    assert.deepEqual(Object.keys((await readPdf(made)).form).sort(), ['Company', 'Empty', 'Kept']);
+    assert.match(await statusOf(page), /^Exported 1 page\. 1 annotation under what you added is now drawn on the page itself\./);
+    // A footer on the yellow field at the foot of the page
+    const low = await studio(open, file('low.pdf', coveredPdf({ company: [72, 10, 540, 50] }).bytes));
+    await fill(low.page, { 'stamp-footer': 'Footer of this page', 'stamp-hf-size': 12 });
+    await low.exported();
+    assert.match(await statusOf(low.page), /^Exported 1 page\. 1 form field or annotation may cover a part of what you added\.$/);
+  }, 90000),
+  check('ink lies above the fields and annotations that it crosses, also ink of version 1.1.0', async ({ open }) => {
+    const { bytes } = coveredPdf(), app = await studio(open), { page } = app;
+    // The old ink is a picture of the page: a bar over the yellow field, at 300 to 350 points from the left and 170 from the top.
+    const ink = picture('-size', '306x396', 'xc:none', '-fill', '#0000ff', '-draw', 'rectangle 150,80 175,90', 'png:-');
+    await page.evaluate(() => { location.hash = '#/browse'; });
+    await page.waitForFunction(() => !document.querySelector('#tool-widget'));
+    await page.waitForTimeout(500);
+    await page.evaluate(async ([text, files]) => {
+      const folder = await navigator.storage.getDirectory();
+      for (const [name, data] of files) {
+        const writer = await (await folder.getFileHandle(encodeURIComponent('main:autosave:' + name), { create: true })).createWritable();
+        await writer.write(Uint8Array.from(atob(data), (char) => char.charCodeAt(0)));
+        await writer.close();
+      }
+      localStorage.setItem('localkit:autosave-pdf', text);
+    }, [JSON.stringify({ order: [{ src: 0, rot: 0, crop: null }], fields: {}, annotations: [{ texts: [], shapes: [], images: [], scribble: 'pdf-scribble-0' }] }), [['pdf-src', bytes], ['pdf-scribble-0', ink]].map(([name, data]) => [name, data.toString('base64')])]);
+    await page.evaluate(() => { location.hash = '#/tool/pdf-suite'; });
+    await app.until(/^Restored your autosaved PDF\.$/);
+    await app.settle();
+    await app.exported();
+    assert.match(await statusOf(page), /^Exported 1 page\. 1 form field under what you added is now part of the page and can no longer be filled in\.$/);
+    await fill(page, { 'pen-size': 9, 'draw-color': '#0000ff' });
+    await app.tool('draw');
+    await app.drag(0.3, 0.52, 0.7, 0.52);
+    const made = await app.exported(), { width, pixels } = render(made, 1), at = (x, y) => [...pixels.subarray((y * width + x) * 3, (y * width + x) * 3 + 3)];
+    for (const [name, x, y] of [['old ink on the field', 325, 170], ['new ink on the annotation', 306, 412]]) assert.deepEqual(at(x, y), [0, 0, 255], name);
+    assert.deepEqual(Object.keys((await readPdf(made)).form).sort(), ['Empty', 'Kept']);
+    assert.match(await statusOf(page), / 1 annotation under what you added is now drawn on the page itself\.$/);
   }),
 ];

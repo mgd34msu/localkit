@@ -1001,4 +1001,138 @@ export const checks = [
     await drag(text.x + text.width / 2, text.y + text.height - 3, 30);
     near([(await box('.anno-text')).y, (await box('.shape-el >> nth=1')).y], [text.y + 30, line.y], 1.5, 'text beside a line');
   }, 120000)),
+  ...[false, true].map((touch) => check(`a line, a thin highlight or a small text on top of a larger mark can be grabbed from beside it with a ${touch ? 'finger' : 'mouse'}, and the larger one everywhere else`, async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1)), touch ? { viewport: { width: 800, height: 1200 }, context: { hasTouch: true } } : {}), { page } = app, far = touch ? 20 : 11;
+    await page.locator('[data-stamp-file]').setInputFiles(file('red.png', picture('-size', '60x30', 'xc:#c01010', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    const put = async (tool, fields) => {
+      await app.tool(tool);
+      const panel = page.locator('[data-opt-pdf]:not([hidden])');
+      for (const [name, value] of Object.entries(fields)) await panel.locator(`[data-${name}]`).fill(String(value));
+      await panel.locator('[data-add-mark]').click();
+      await app.until(/ added to page 1/);
+      await app.settle(150);
+    };
+    // The kind of mark that a press takes, `down` pixels below the middle of a mark
+    const taken = async (selector, down, side = 0) => {
+      await page.evaluate(() => document.activeElement.blur());
+      const [x, y] = await page.locator(selector).last().evaluate((node, share) => { const box = node.getBoundingClientRect(); return [box.x + box.width * (0.5 + share), box.y + box.height / 2]; }, side);
+      if (touch) await page.touchscreen.tap(x, y + down); else await page.mouse.click(x, y + down);
+      await app.settle(80);
+      return page.evaluate(() => document.activeElement.getAttribute('aria-label')?.split(/[ ,]/)[0]);
+    };
+    const large = { 'place-left': 10, 'place-top': 20, 'place-width': 70, 'place-height': 25 };
+    const line = ['line', { 'place-from-left': 20, 'place-from-top': 30, 'place-to-left': 60, 'place-to-top': 30 }, 'Line', '.shape-el'];
+    for (const [below, name, fields] of [['rect', 'Rectangle', large], ['highlight', 'Highlight', large], ['ellipse', 'Ellipse', large], ['image', 'Image', { 'stamp-width': 60, 'place-left': 10, 'place-top': 18 }]]) {
+      for (const [tool, place, thin, selector] of below === 'rect' ? [line, ['highlight', { 'place-left': 30, 'place-top': 30, 'place-width': 30, 'place-height': 0 }, 'Highlight', '.shape-el']] : [line]) {
+        await put(below, fields);
+        await put(tool, place);
+        await app.tool('select');
+        await page.locator(selector).last().scrollIntoViewIfNeeded();
+        for (const down of [-far, -4, 0, 4, far]) assert.equal(await taken(selector, down), thin, `${tool} on ${below}, ${down} pixels beside it`);
+        for (const down of [-far * 2.2, far * 2.2]) assert.equal(await taken(selector, down), name, `${below} below ${tool}, ${down} pixels beside it`);
+        await app.click('[data-clear-anno]');
+        await app.settle(150);
+      }
+    }
+    // What was drawn later than the line comes first where it lies.
+    await put(...line);
+    await put('rect', large);
+    await app.tool('select');
+    assert.equal(await page.locator('.shape-el').first().evaluate((node, down) => { const box = node.getBoundingClientRect(); return document.elementFromPoint(box.x + box.width / 2, box.y + down) !== node; }, 4), true);
+    for (const down of [4, far]) {
+      await page.evaluate(() => document.activeElement.blur());
+      const [x, y] = await page.locator('.shape-el').first().evaluate((node) => { const box = node.getBoundingClientRect(); return [box.x + box.width / 2, box.y]; });
+      if (touch) await page.touchscreen.tap(x, y + down); else await page.mouse.click(x, y + down);
+      await app.settle(80);
+      assert.match(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), /^Rectangle/, `a rectangle on a line, ${down} pixels beside the line`);
+    }
+    // A text that a line goes through can still be grabbed above and below the line.
+    await app.click('[data-clear-anno]');
+    await put('text', { 'anno-text': 'Through and through', 'anno-size': 30, 'place-left': 20, 'place-top': 30 });
+    const middle = await page.evaluate(() => { const [text, sheet] = ['.anno-text', '[data-inner]'].map((name) => document.querySelector(name).getBoundingClientRect()); return (text.y + text.height / 2 - sheet.y) / sheet.height * 100; });
+    await put('line', { 'place-from-left': 20, 'place-from-top': middle, 'place-to-left': 60, 'place-to-top': middle });
+    await app.tool('select');
+    assert.deepEqual([await taken('.shape-el', 4), await taken('.shape-el', -14), await taken('.shape-el', 14)], ['Line', 'Text', 'Text']);
+  }, 120000)),
+  check('a double click on Add to page puts one mark there, and later clicks and other places are further ones', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app, marks = () => page.locator('[data-annotations] > *').count();
+    let expected = 0;
+    for (const tool of ['highlight', 'text', 'line']) {
+      await app.tool(tool);
+      const add = page.locator('[data-opt-pdf]:not([hidden]) [data-add-mark]');
+      await add.dblclick();
+      await app.settle();
+      assert.equal(await marks(), ++expected, `${tool}, double click`);
+      await app.settle(500);
+      await add.click();
+      await app.settle();
+      assert.equal(await marks(), ++expected, `${tool}, another click`);
+    }
+    // Enter does the same, also for two places that follow each other at once.
+    await app.tool('highlight');
+    await page.evaluate(() => {
+      const field = document.querySelector('[data-opt-pdf="highlight"] [data-place-top]'), enter = () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      field.value = 40; enter(); enter();
+      field.value = 60; enter();
+    });
+    await app.settle();
+    assert.equal(await marks(), expected + 2);
+  }),
+  check('the message about a moved mark does not replace a newer message', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await app.tool('text');
+    await app.tap(0.3, 0.3);
+    await app.tool('select');
+    await page.locator('.anno-text').focus();
+    await page.keyboard.press('ArrowDown');
+    await app.until(/^Text "Note" moved: /);
+    await page.evaluate(() => {
+      document.querySelector('.anno-text').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      document.querySelector('[data-export]').click();
+    });
+    await page.locator('[data-export-result] a').waitFor();
+    await app.settle(700);
+    assert.match(await statusOf(page), /^Exported 1 page\./);
+  }),
+  check('a stamp is as wide and high on the page as in the file, however high it is', async ({ open }) => {
+    const app = await studio(open, null, { viewport: { width: 1400, height: 1100 } }), { page } = app;
+    for (const [size, width, share] of [['300x300', 90, 0.9 * 612 / 792], ['300x600', 60, 1.2 * 612 / 792], ['20x100', 50, 2.5 * 612 / 792]]) {
+      await app.load(file('one.pdf', letter(1)));
+      await page.locator('[data-stamp-file]').setInputFiles(file('red.png', picture('-size', size, 'gradient:#c01010-#1010c0', 'png:-'), 'image/png'));
+      await app.until(/^Stamp image ready/);
+      await app.tool('image');
+      const panel = page.locator('[data-opt-pdf="image"]');
+      for (const [name, value] of [['stamp-width', width], ['place-left', 0], ['place-top', 0]]) await panel.locator(`[data-${name}]`).fill(String(value));
+      await panel.locator('[data-add-mark]').click();
+      await app.until(/ added to page 1/);
+      await app.settle();
+      near(await app.place('.anno-img'), [0, 0, width / 100, share], 0.003, size);
+      // The same part of the picture stands in the middle of the page as in the file.
+      const [r, g, b] = await page.locator('.anno-img').evaluate(async (node) => {
+        await node.decode();
+        const canvas = document.createElement('canvas'), sheet = document.querySelector('[data-inner]').getBoundingClientRect(), own = node.getBoundingClientRect(), ctx = canvas.getContext('2d');
+        [canvas.width, canvas.height] = [1, node.naturalHeight];
+        ctx.drawImage(node, 0, 0, 1, canvas.height);
+        return [...ctx.getImageData(0, Math.round((sheet.y + sheet.height / 2 - own.y) / own.height * node.naturalHeight), 1, 1).data];
+      }), written = render(await app.exported()), at = (Math.round(written.height / 2) * written.width + Math.round(written.width * width / 200)) * 3;
+      near([r, g, b], [...written.pixels.subarray(at, at + 3)], 8, `${size}: the color in the middle of the page`);
+    }
+  }, 90000),
+  check('a page number with a fraction turns to a page, and the page can be duplicated', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', letter(3))), { page } = app, jump = page.locator('[data-page-jump]');
+    for (const [typed, number] of [['2.5', 3], ['1.4', 1], ['2.2', 2], ['0.3', 1], ['3.6', 3], ['-1.5', 1]]) {
+      await jump.fill(typed);
+      await jump.press('Enter');
+      await app.shows(number, 5000).catch(() => assert.fail(`${typed} did not turn to page ${number}`));
+      assert.equal(await jump.inputValue(), String(number), typed);
+      assert.equal(await page.locator('.page-card.is-active').count(), 1, typed);
+    }
+    await jump.fill('2.4');
+    await jump.press('Enter');
+    await app.shows(2);
+    await app.click('[data-page-op="dup"]');
+    await page.waitForFunction(() => document.querySelectorAll('.page-card').length === 4);
+    assert.doesNotMatch(await statusOf(page), /could not be shown/);
+  }),
 ];

@@ -38,6 +38,8 @@
 /* A finger that draws, crops or moves something must not scroll the page. The tools that only tap still let it scroll. */
 .pdf-studio:has([data-pdf-tool]:is([data-pdf-tool="draw"], [data-pdf-tool="highlight"], [data-pdf-tool="rect"], [data-pdf-tool="ellipse"], [data-pdf-tool="line"], [data-pdf-tool="crop"])[aria-pressed="true"]) .pdf-inner, .pdf-studio .annotation-layer > * { touch-action: none; }
 .video-studio:has(:is([data-crop-mode], [data-place-text])[aria-pressed="true"]) .video-preview-wrap { touch-action: none; }
+/* A stamp has the size that it gets in the file, not that of a preview picture in a tool. */
+.pdf-studio .annotation-layer > .anno-img { max-width: none; max-height: none; margin: 0; }
 .shape-el { position: absolute; }
 .shape-preview { position: absolute; pointer-events: none; }
 .pdf-side .editor-group label, .pdf-studio .pdf-center-col label { display: block; margin: 8px 0; }

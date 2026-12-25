@@ -13,10 +13,11 @@ import { canvasOf, drawSmooth, imageBlob, isOpaque } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
 import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
+import { boxShape, coveredNote, frameShapes, layUnder, lineShape } from './shared/pdf-covered.js';
 import { placeOnPage, placeSeen, turnedSize } from './shared/pdf-places.js';
 import { barcodeNote, undrawnBarcodes, viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onePress, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { fileName } from './shared/words.js';
 import { checkEnd, isCutOff } from './shared/pdf-open.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, openPdf, pageView, pdfSource, removeUnused } from './shared/pdf-pages.js';
@@ -236,7 +237,8 @@ export function mountPdfStudio(host) {
   </div>`;
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  let moveTimer = null; // for the message about a move, which comes a moment later and must not replace a newer one
+  const say = text => { clearTimeout(moveTimer); status.textContent = text; };
   const sentence = (...parts) => parts.filter(Boolean).join(' ');
   // The Document group is in the Document settings, which are closed during a quick export, so the Page group shows the
   // link as well. Where everything stands in one column, that group is far below, and the link is also under the message.
@@ -846,7 +848,7 @@ export function mountPdfStudio(host) {
   const goToPage = async i => {
     if (!order.length) return;
     finishDrag();
-    selected = clampN(i, 0, order.length - 1);
+    selected = clampN(Math.round(i), 0, order.length - 1);
     selectedSet = new Set([selected]);
     markCards();
     revealCard();
@@ -1353,8 +1355,10 @@ export function mountPdfStudio(host) {
   host.querySelectorAll('[data-opt-pdf]').forEach(panel => {
     const button = panel.querySelector('[data-add-mark]');
     if (!button) return;
-    button.addEventListener('click', addMark);
-    onEnter(panel, addMark);
+    // Another place, text or page is another mark.
+    const add = onePress(addMark, () => [annoTool, order[selected]?.src, selected, ...[...panel.querySelectorAll('input')].map(input => input.type === 'checkbox' ? input.checked : input.value)]);
+    button.addEventListener('click', add);
+    onEnter(panel, add);
   });
   // How far a mark can be moved from where it was at `start`. Its first corner stays on the page, and a text or picture
   // stays whole at the lower edge. A mark that is outside of them is not put back by a movement in another direction.
@@ -1371,7 +1375,6 @@ export function mountPdfStudio(host) {
   };
   const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   let keyMove = null; // { step, item }: what the arrow keys moved last, and its step in the history
-  let moveTimer = null;
   $('[data-annotations]').addEventListener('keydown', event => {
     const el = event.target, item = marks.get(el), arrow = ARROWS[event.key];
     if (!item || dragState || marked !== order[selected] || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1394,23 +1397,32 @@ export function mountPdfStudio(host) {
   });
   const innerEl = $('[data-inner]');
   // The mark that a pointer gets: the one that it is on, or else the nearest of those that are so thin or small that a place
-  // of 24 pixels, or 44 for a finger, is kept around them. `at` is an event or a touch.
+  // of 24 pixels, or 44 for a finger, is kept around them. Where such a mark lies on top of a larger one, it has that place
+  // there too, but no more than leaves half of the larger one to grab. `at` is an event or a touch.
   const markAt = (at, isTouch = at.pointerType === 'touch') => {
     // Not at.target: for a finger Chromium puts a neighbour there that is a few pixels away.
-    const hit = document.elementFromPoint(at.clientX, at.clientY)?.closest('[data-annotations] > *');
-    if (marks.has(hit)) return hit;
-    const p = toPoints(at), scale = previewScale();
+    const found = document.elementFromPoint(at.clientX, at.clientY)?.closest('[data-annotations] > *'), hit = marks.has(found) ? found : null;
+    const p = toPoints(at), scale = previewScale(), all = [...marks], [px, py] = [p.x * scale, p.y * scale];
+    // A mark as a box around the middle of its left side, which a line is turned around
+    const shapeOf = (el, item) => ({ angle: item.kind === 'line' ? Math.atan2(item.y2 - item.y, item.x2 - item.x) : 0, long: el.offsetWidth, half: el.offsetHeight / 2, x: el.offsetLeft, y: el.offsetTop + el.offsetHeight / 2 });
+    const seenFrom = ({ angle, x, y }, atX, atY) => [(atX - x) * Math.cos(angle) + (atY - y) * Math.sin(angle), (atY - y) * Math.cos(angle) - (atX - x) * Math.sin(angle)];
+    const below = hit && shapeOf(hit, marks.get(hit)), most = Math.min(isTouch ? 22 : 12, below ? Math.min(below.long, below.half * 2) / 4 : Infinity);
     let nearest = null, least = Infinity;
-    for (const [el, item] of marks) {
-      const angle = item.kind === 'line' ? Math.atan2(item.y2 - item.y, item.x2 - item.x) : 0, [width, height] = [el.offsetWidth / 2, el.offsetHeight / 2];
-      // From the middle of the left side of the mark, along it and across
-      const x = p.x * scale - el.offsetLeft, y = p.y * scale - el.offsetTop - height;
-      const along = Math.abs(x * Math.cos(angle) + y * Math.sin(angle) - width) - width, across = Math.abs(y * Math.cos(angle) - x * Math.sin(angle)) - height;
-      const reach = half => Math.max(0, (isTouch ? 22 : 12) - (item.kind === 'line' ? 0 : half));
-      const away = Math.hypot(Math.max(0, along), Math.max(0, across));
-      if (along <= reach(width) && across <= reach(height) && away <= least) { nearest = el; least = away; }
+    for (const [el, item] of hit ? all.slice(all.findIndex(([el]) => el === hit) + 1) : all) {
+      const own = shapeOf(el, item), [along, across] = seenFrom(own, px, py);
+      const beside = [Math.max(-along, along - own.long), Math.abs(across) - own.half], reach = half => Math.max(0, most - (item.kind === 'line' ? 0 : half));
+      const away = Math.hypot(...beside.map(distance => Math.max(0, distance)));
+      if (beside[0] > reach(own.long / 2) || beside[1] > reach(own.half) || away > least) continue;
+      if (below) {
+        // Only where its nearest place is on the larger mark
+        const [a, b] = [clampN(along, 0, own.long), clampN(across, -own.half, own.half)], [cos, sin] = [Math.cos(own.angle), Math.sin(own.angle)];
+        const [x, y] = seenFrom(below, own.x + a * cos - b * sin, own.y + a * sin + b * cos);
+        if (x < 0 || x > below.long || Math.abs(y) > below.half) continue;
+      }
+      nearest = el;
+      least = away;
     }
-    return nearest;
+    return nearest || hit;
   };
   // A finger that moves a mark does not scroll the page. The style sheet says that only for a finger on the mark itself.
   innerEl.addEventListener('touchstart', event => {
@@ -1628,6 +1640,27 @@ export function mountPdfStudio(host) {
     const typed = $('[data-export-name]').value.trim().replace(/\.pdf$/i, '');
     return fileName(typed + (typed && ending), { fallback }) + '.pdf';
   };
+  // Where the marks of a page are, for layUnder()
+  const shapesOf = (anno, { w, h }) => {
+    const shapes = [
+      ...anno.texts.map(t => boxShape(t.x, shownY(t, h), textWidth(t.str, t), t.size * 1.2)),
+      ...anno.images.map(im => boxShape(im.x, shownY(im, h), im.w, im.h)),
+      ...anno.shapes.flatMap(s => s.kind === 'line' ? [lineShape(s.x, s.y, s.x2, s.y2, s.width)] : s.fillOnly || s.fill ? [boxShape(s.x, s.y, s.w, s.h)] : frameShapes(s.x, s.y, s.w, s.h, s.width, s.kind === 'ellipse')),
+      ...anno.ink.flatMap(({ width, points }) => Array.from({ length: Math.max(1, points.length / 2 - 1) }, (_, i) => lineShape(points[i * 2], points[i * 2 + 1], points[i * 2 + 2] ?? points[0], points[i * 2 + 3] ?? points[1], width))),
+    ];
+    if (anno.scribble) {
+      // The ink of version 1.1.0 is a picture as large as the page: every row of it that is not empty, in pieces.
+      const canvas = canvasOf(200, Math.max(1, Math.round(200 * h / w))), ctx = canvas.getContext('2d'), { width, height } = canvas;
+      drawSmooth(ctx, anno.scribble.bitmap, 0, 0, width, height);
+      const { data } = ctx.getImageData(0, 0, width, height), isInk = (x, y) => x < width && data[(y * width + x) * 4 + 3] > 8;
+      for (let y = 0; y < height; y++) for (let x = 0, end; x < width; x = end + 1) {
+        end = x;
+        while (isInk(end, y)) end++;
+        if (end > x) shapes.push(boxShape(x * w / width, y * h / height, (end - x) * w / width, h / height));
+      }
+    }
+    return shapes;
+  };
   // Everything that an export needs, as it is now. The document can be changed while the file is being made.
   const exportState = () => ({ ...snap(), stamps: stampFields(), info: metaValues() });
   // `part`: the pages leave the document, so its attachments stay behind. `first` and `total` number the pages: how many
@@ -1641,6 +1674,14 @@ export function mountPdfStudio(host) {
       textWriter(out, { plain: [...notes, stamps.header, stamps.footer, stamps.numbers && 'Page 0123456789 of'], bold: [stamps.watermark] }),
       loadStampFonts(stamps), textFonts(notes),
     ]) : [];
+    const laid = await pdfSource(out), covered = { fields: 0, notes: 0, above: 0 };
+    // Fields and annotations would lie above everything that is drawn here.
+    const lay = async (n, shapes, options) => {
+      const found = await layUnder(laid, n, shapes, options);
+      for (const name of Object.keys(covered)) covered[name] += found[name];
+      for (const name of ['lost', 'older', 'unformatted']) report[name] += found[name] || 0;
+      if (found.missing) report.missing = [...new Set([...report.missing || [], ...found.missing])];
+    };
     const pictures = new Map(); // a picture that is used more than once is stored once
     const embed = ({ blob }) => {
       if (!pictures.has(blob)) pictures.set(blob, pictureForPDF(blob, 'A picture on the page').then(picture => embedPicture(out, picture)));
@@ -1651,6 +1692,7 @@ export function mountPdfStudio(host) {
       const item = state.order[idx];
       const page = out.getPage(n);
       const anno = state.annotations[idx] || blankAnno();
+      if (isMarked(anno)) { const { width: w, height: h } = pageView(page); await lay(n, shapesOf(anno, { w, h })); }
       if (isMarked(anno)) await drawOnView(page, async ({ width: pw, height: ph }) => {
         for (const t of anno.texts) await write(page, t.str, { x: t.x, y: ph - shownY(t, ph) - t.size, size: t.size, color: t.color });
         for (const im of anno.images) {
@@ -1682,16 +1724,23 @@ export function mountPdfStudio(host) {
         page.setCropBox(area.x, area.y, area.width, area.height);
       }
       if (item.rot) page.setRotation(lib.degrees((rotation + item.rot) % 360));
-      if (isStamped) await drawOnView(page, async size => {
-        for (const { text, ...place } of pageStamps(size, { ...stamps, number: stamps.start + first + n, last: stamps.start + total - 1 })) await write(page, text, place);
-      });
+      if (isStamped) {
+        const { width: w, height: h } = pageView(page), texts = pageStamps({ width: w, height: h }, { ...stamps, number: stamps.start + first + n, last: stamps.start + total - 1 });
+        // A field does not stop being one because of a watermark.
+        await lay(n, texts.map(({ text, x, y, size, bold, angle = 0 }) => {
+          const turn = -angle * Math.PI / 180, up = size * .3, along = textWidth(text, { size, bold });
+          const [x1, y1] = [x + Math.sin(turn) * up, h - y - Math.cos(turn) * up];
+          return lineShape(x1, y1, x1 + Math.cos(turn) * along, y1 + Math.sin(turn) * along, size);
+        }), { fields: false });
+        await drawOnView(page, async () => { for (const { text, ...place } of texts) await write(page, text, place); });
+      }
     }
     writeInfo(out, state.info);
     if (!out.context.lookup(out.context.trailerInfo.Info).has(lib.PDFName.of('CreationDate'))) out.setCreationDate(new Date());
     // The XMP copy of these entries still has the old values.
     out.catalog.delete(lib.PDFName.of('Metadata'));
     await removeUnused(out);
-    return { bytes: await out.save({ useObjectStreams: true }), report, note: write?.note() || '' };
+    return { bytes: await out.save({ useObjectStreams: true }), report, covered, note: write?.note() || '' };
   };
   // Makes a file and offers it, unless the document was changed in the meantime. `make` returns { blob, name, done }, and
   // `selection` holds the pages that the file is made of when it depends on which are selected.
@@ -1715,32 +1764,33 @@ export function mountPdfStudio(host) {
   const doExport = async () => {
     if (!order.length) return;
     await offer('Building PDF…', 'Export failed', async state => {
-      const { bytes, report, note } = await buildPdf(state, state.order.map((_, i) => i));
-      return { blob: pdfBlob(bytes), name: exportName('edited-document'), done: sentence(`Exported ${count(state.order.length, 'page')}.`, note, assemblyNote(report)) };
+      const { bytes, report, covered, note } = await buildPdf(state, state.order.map((_, i) => i));
+      return { blob: pdfBlob(bytes), name: exportName('edited-document'), done: sentence(`Exported ${count(state.order.length, 'page')}.`, note, coveredNote(covered), assemblyNote(report)) };
     });
   };
   const doExtract = async () => {
     if (!order.length) return;
     const indices = targetIndices(), { length } = indices;
     await offer('Building selected pages PDF…', 'Export failed', async state => {
-      const { bytes, report, note } = await buildPdf(state, indices, { part: true });
-      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages', '-selected-pages'), done: sentence(`Exported ${count(length, 'page')} as a new PDF.`, note, assemblyNote(report)) };
+      const { bytes, report, covered, note } = await buildPdf(state, indices, { part: true });
+      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages', '-selected-pages'), done: sentence(`Exported ${count(length, 'page')} as a new PDF.`, note, coveredNote(covered), assemblyNote(report)) };
     }, length === 1 ? '' : indices.join());
   };
   const doSplit = async () => {
     if (!order.length) return;
     await offer('Splitting pages…', 'Split failed', async state => {
-      const files = [], reports = [], total = state.order.length;
+      const files = [], reports = [], covered = { fields: 0, notes: 0, above: 0 }, total = state.order.length;
       const source = await pdfSource(state.workDoc);
       let note = '';
       for (let i = 0; i < total; i++) {
         const made = await buildPdf(state, [i], { part: true, source, first: i, total });
         reports.push(made.report);
         note ||= made.note;
+        for (const name of Object.keys(covered)) covered[name] += made.covered[name];
         files.push({ name: `page-${String(i + 1).padStart(3, '0')}.pdf`, blob: pdfBlob(made.bytes) });
       }
       const packed = await packageFiles(files, 'pdf-pages');
-      return { ...packed, done: sentence(`Split into ${count(files.length, 'PDF')}, packed as ${packed.name}.`, note, assemblyNote(reports)) };
+      return { ...packed, done: sentence(`Split into ${count(files.length, 'PDF')}, packed as ${packed.name}.`, note, coveredNote(covered), assemblyNote(reports)) };
     });
   };
   $('[data-export]').addEventListener('click', doExport);
