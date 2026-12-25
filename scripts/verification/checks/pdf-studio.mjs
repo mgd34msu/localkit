@@ -50,7 +50,7 @@ export async function studio(open, input, options) {
     settle: (time = 350) => page.waitForTimeout(time),
     until: (pattern, timeout = 60000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
       .catch(async () => assert.fail(`The status line says "${await statusOf(page)}" instead of ${pattern}`)),
-    async load(chosen) { await page.locator('[data-open]').setInputFiles(chosen); await app.until(/^Loaded/); await app.settle(); },
+    async load(chosen) { await page.locator('[data-open]').setInputFiles(chosen); await app.until(/^Loaded/); await app.shows(1); await app.settle(); },
     click: (selector) => page.locator(selector).first().evaluate((node) => node.click()),
     tool: (name) => page.locator(`[data-pdf-tool="${name}"]`).click(),
     async tap(x, y) { await page.mouse.click(...await at(x, y)); await app.settle(200); },

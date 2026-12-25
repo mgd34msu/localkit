@@ -1,7 +1,6 @@
 // Calculators and everyday tools in the page
 import assert from 'node:assert/strict';
-import { BarcodeFormat } from '@zxing/library';
-import { decodeCode } from '../downloads.mjs';
+import { BarcodeFormat, decodeCode } from '../downloads.mjs';
 
 export const checks = [];
 const check = (tool, name, run) => checks.push({ tool, name, run });

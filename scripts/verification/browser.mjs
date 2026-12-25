@@ -197,10 +197,38 @@ export async function exportedFile(page, act, { timeout = 60000 } = {}) {
   return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
 }
 
+// What stands on the page when a tool, widget or Studio is there, or the message that its code could not be loaded. While
+// the code is on its way, "Loading…" stands in its place.
+export const openedTool = '#tool-form, #tool-widget > :not([data-studio-wait])';
+
+// Waits until the browser can hold a file of this many megabytes. Chromium has room for about 500 in the first seconds
+// after the first file of a new browser, before it looks how much the computer has. The pages of one session share the room.
+export async function roomForFile(context, megabytes) {
+  const page = await context.newPage();
+  try {
+    await page.evaluate(async (megabytes) => {
+      await new Blob(['a']).arrayBuffer();
+      const part = new Uint8Array(8 * 2 ** 20).fill(7);
+      for (const end = performance.now() + 40000; ; await new Promise((done) => setTimeout(done, 2000))) {
+        const file = new Blob(Array.from({ length: Math.ceil(megabytes / 8) }, () => new Blob([part])));
+        const last = await file.slice(-65536).arrayBuffer().catch((error) => error);
+        if (last instanceof ArrayBuffer) return;
+        if (performance.now() > end) throw new Error(`This browser cannot hold a file of ${megabytes} MB: ${last.message}`);
+      }
+    }, megabytes);
+  } finally {
+    await page.close();
+  }
+}
+
 // How long the page may take for one step. Only a page that hangs reaches it, so it leaves room for a very busy computer.
 export const patience = 60000;
 
-// Opens a fresh browser profile. `log` collects page errors, console errors, failed requests and
+// How Chromium, Firefox and WebKit call a request that the page gave up, because it was left or needs the answer no more.
+// A server that does not answer has other words.
+const givenUp = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
+
+// Opens a fresh browser profile. `log` collects page errors, console errors, failed requests except canceled ones, and
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
 export async function openSession(browser, origin, options = {}) {
   const { plainHttp = false, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
@@ -225,17 +253,21 @@ export async function openSession(browser, origin, options = {}) {
   page.on('console', (message) => {
     if (['error', 'warning'].includes(message.type())) log.push(`console.${message.type()}: ${message.text().slice(0, 400)}`);
   });
-  page.on('requestfailed', (request) => log.push(`requestfailed: ${request.url().slice(0, 200)} ${request.failure()?.errorText}`));
+  page.on('requestfailed', (request) => {
+    const reason = request.failure()?.errorText;
+    if (!givenUp.test(reason)) log.push(`requestfailed: ${request.url().slice(0, 200)} ${reason}`);
+  });
   page.on('dialog', (dialog) => {
     log.push(`dialog ${dialog.type()}: ${dialog.message().slice(0, 300)}`);
     (dialogs === 'dismiss' ? dialog.dismiss() : dialog.accept()).catch(() => {});
   });
 
-  // Opens a tool, widget or Studio by its catalog id and waits until it is on the page.
-  async function openTool(id) {
+  // Opens a tool, widget or Studio by its catalog id and waits until it is on the page. A check that holds back its code
+  // goes on at once with `loading: true`.
+  async function openTool(id, { loading = false } = {}) {
     await page.goto('about:blank');
     await page.goto(`${target}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => document.querySelector('#tool-form, #tool-widget > *'));
+    await page.waitForFunction((shown) => document.querySelector(shown), loading ? '#tool-form, #tool-widget' : openedTool);
     return page;
   }
 

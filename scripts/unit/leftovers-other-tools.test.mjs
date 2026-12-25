@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { processorTime } from './processor-time.mjs';
 
 globalThis.CSS ??= { supports: (_, value) => /^#[\da-f]{3,8}$/i.test(value) };
 const load = async (name) => (await import(`../../src/tools/${name}.js`)).tools;
@@ -16,7 +17,7 @@ const run = async (id, values = {}) => {
 };
 const fails = async (id, values) => { try { await run(id, values); } catch (error) { return error.message; } return 'no error'; };
 const has = (program) => !spawnSync(program, ['--version']).error;
-const cpu = async (work) => { const from = process.cpuUsage().user; await work(); return (process.cpuUsage().user - from) / 1e6; };
+const cpu = async (work) => { const from = processorTime(); await work(); return (processorTime() - from) / 1000; };
 const least = async (times, work) => { let best = Infinity; for (let i = 0; i < times; i++) best = Math.min(best, await cpu(work)); return best; };
 const file = (name, data) => new File([data], name);
 const bytesOf = async (entry) => new Uint8Array(await entry.blob.arrayBuffer());

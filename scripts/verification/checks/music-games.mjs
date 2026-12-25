@@ -340,7 +340,7 @@ export const checks = [
     async run({ open }) {
       const { openTool } = await open();
       const page = await openTool('minesweeper');
-      await page.locator('[data-new]').focus();
+      await page.locator('[data-flags]').focus();
       await page.keyboard.press('Tab');
       assert.equal(await focusedCell(page), '0');
       for (const key of ['ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowRight']) await page.keyboard.press(key);

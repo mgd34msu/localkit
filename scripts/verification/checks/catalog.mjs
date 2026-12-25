@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ExcelJS from 'exceljs';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
+import { openedTool } from '../browser.mjs';
 import { imageDimensions, pixelData } from '../images.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'catalog-'));
@@ -52,7 +53,7 @@ async function searched(session, query, wanted) {
 }
 const followed = async page => {
   await page.locator('#search-results a.search-item').first().click();
-  await page.waitForSelector('#tool-form, #tool-widget > *');
+  await page.waitForSelector(openedTool);
 };
 
 // A RAR 4 and a RAR 5 archive of the same two stored files, written from the format descriptions.

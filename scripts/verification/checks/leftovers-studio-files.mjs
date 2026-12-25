@@ -567,7 +567,7 @@ export const checks = [
         await page.close();
         const next = await session.context.newPage();
         await next.goto(`${session.origin}/#/tool/${tool}`);
-        await next.waitForFunction(() => document.querySelector('#tool-widget [role=status]')?.textContent);
+        await next.waitForFunction(() => document.querySelector('#tool-widget :not([data-studio-wait]) > [role=status]')?.textContent);
         await says(next, back, 8000);
         await next.close();
       }

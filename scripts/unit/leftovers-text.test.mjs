@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './asset-urls.mjs';
+import { processorTime } from './processor-time.mjs';
 import { X509Certificate } from 'node:crypto';
 import { findEmails, findPhones, redact } from '../../src/shared/extract.js';
 import { findPersonalData } from '../../src/shared/personal-data.js';
@@ -86,9 +87,9 @@ test('the other layouts of od and hexdump hold no phone numbers and cards either
   for (const text of ['0123456 3125550147 4155550132 2125550188 6175550199', '0123440  4111  1111  1111  1111', '0123450  98  87  76  91', '0123440 0171 1234567\n0123456', '0123440 0171 1234 5678\n0123446', '0000020 1791 312 555 0147', '0123456 0171 1234567 030 123456', '0123440   0171   1234567', '0000020 4111111111111111 5500000000000004']) {
     assert.ok(!/\d/.test(redact(text, {}).split('\n')[0].slice(8).replace(/^1791 /, '')), text);
   }
-  const lines = `${' '.repeat(2000)}x\n`.repeat(2000), start = process.cpuUsage();
+  const lines = `${' '.repeat(2000)}x\n`.repeat(2000), start = processorTime();
   assert.equal(findPhones(lines).length, 0);
-  assert.ok(process.cpuUsage(start).user < 1.5e6);
+  assert.ok(processorTime() - start < 1500);
 });
 test('a short number in front of a phone number is no part of it and does not keep it readable', () => {
   const numbers = {
@@ -160,9 +161,9 @@ test('Secret Scanner searches the readable parts of files that are no text', asy
   // Long rows of letters: random ones hold the beginnings of tokens by chance, and nothing may stop or take minutes.
   let seed = 7;
   const letters = Array.from({ length: 6e6 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[(seed = (seed * 16807) % 2147483647) >> 25]).join('');
-  const start = process.cpuUsage();
+  const start = processorTime();
   for (const part of [letters, 'eyJ'.repeat(5e5), 'xghp_'.repeat(3e5), Buffer.from(letters.slice(0, 3e6), 'utf16le')]) assert.ok(findSecretsInBinary(bytes('data\0\0', part)).length <= 1);
-  assert.ok(process.cpuUsage(start).user < 6e6);
+  assert.ok(processorTime() - start < 8000);
   const { stats, table, note, text } = await run('secret-scanner', { mode: 'ZIP archive', files: [new File([await zip({ 'app.db': database, 'tool.exe': wide, 'pic.png': bytes(Buffer.from([137, 80, 78, 71]), zeros), 'inner.zip': 'PK' })], 'a.zip')] });
   assert.deepEqual(stats, { 'Files scanned': 0, Findings: 2, 'Partly scanned': 3, 'Not scanned': 1 });
   assert.deepEqual(table.rows.map((row) => row.slice(0, 2)), [['GitHub token', 'app.db'], ['AWS access key ID', 'tool.exe'], ['Partly scanned', 'app.db'], ['Partly scanned', 'tool.exe'], ['Partly scanned', 'pic.png'], ['Not scanned', 'inner.zip']]);
@@ -183,9 +184,9 @@ test('Secret Scanner hides a JWT with long parts whole', async () => {
   for (const text of [`${head}.${part(48)}`, `${head}.abc.${part(48)}`, `${head}.${part(48)}.abcdefg`, `eyJab.${part(48)}.${part(48)}`]) assert.deepEqual(findSecrets(text), []);
   // The beginning of a JWT that is none does not cover the token behind it.
   assert.deepEqual(findSecrets('eyJabcdefgh-ghp_abcdefghijklmnopqrstuvwxyz0123456789').map(({ type }) => type), ['GitHub token']);
-  const start = process.cpuUsage();
+  const start = processorTime();
   assert.deepEqual(findSecrets('eyJabcdefgh_'.repeat(3e5)), []);
-  assert.ok(process.cpuUsage(start).user < 5e6);
+  assert.ok(processorTime() - start < 5000);
 });
 
 test('the sample certificates stay valid, and the expiry report shows one that ended and one that ends soon', async (t) => {

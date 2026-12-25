@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openedTool } from '../browser.mjs';
 import { askServer, serverRequest } from '../target.mjs';
 
 // A server of its own in front of the tested one, so that a check can stop it, remove files from it
@@ -144,7 +145,7 @@ export const checks = [
       }
       for (const { url, name } of parsed.shortcuts) {
         await page.goto(origin + url);
-        await page.waitForSelector('#tool-form, #tool-widget > *');
+        await page.waitForSelector(openedTool);
         assert.equal(await page.getByText('Tool unavailable').count(), 0, name);
       }
     },

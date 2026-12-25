@@ -61,20 +61,23 @@ function samePages(bytes, first = render(bytes, 1, 72)) {
 }
 
 // PDF Studio with real mouse input. Positions are shares of the page as the preview shows it.
-async function studio(open, input, options = {}) {
+export async function studio(open, input, options = {}) {
   const session = await open({ viewport: { width: 1400, height: 1200 }, ...options });
   const page = await session.openTool('pdf-suite');
   const status = () => page.locator('[role=status]').first().textContent();
   const until = (words) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), words.source);
   await page.locator('[data-open]').setInputFiles(input);
   await until(/^Loaded/);
+  // The first page is drawn after this message. It puts its own number into the field for the page.
+  const shows = (number) => page.waitForFunction((n) => document.querySelector('[data-page-info]').textContent.startsWith(`Page ${n} of `), number);
+  await shows(1);
   await page.locator('[data-zoom-actual]').click();
   const settle = () => page.waitForTimeout(350);
   await settle();
   const at = async (x, y) => { const box = await page.locator('[data-rotor]').boundingBox(); return [box.x + box.width * x, box.y + box.height * y]; };
   const api = {
     page, status, settle, until,
-    async goTo(number) { await page.locator('[data-page-jump]').fill(String(number)); await page.locator('[data-page-jump]').press('Enter'); await page.waitForFunction((n) => document.querySelector('[data-page-info]').textContent.startsWith(`Page ${n} of `), number); await settle(); },
+    async goTo(number) { await page.locator('[data-page-jump]').fill(String(number)); await page.locator('[data-page-jump]').press('Enter'); await shows(number); await settle(); },
     async press(name) { await page.locator(name).first().click(); await settle(); },
     async tool(name) { await page.locator(`[data-pdf-tool="${name}"]`).click(); },
     async click(x, y) { await page.mouse.click(...await at(x, y)); await settle(); },

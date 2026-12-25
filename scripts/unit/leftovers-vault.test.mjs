@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { carelessCatches } from '../verification/load-catches.mjs';
+import { processorTime } from './processor-time.mjs';
 
 const loading = await import('../../src/shared/loading.js');
 const { guessPassword } = await import('../../src/shared/password-guesses.js');
@@ -96,10 +97,10 @@ test('joining two large vaults is quick, and new entries stand behind the one th
   assert.equal(join([1, 2, 3], ['x', 1, 3], [1, 2, 'c', 3, 'd']), 'x 1 c 3 d');
   assert.equal(join([1, 2, 3], ['x', 3], [2, 'c', 3]), 'c x 3');
   assert.equal(join([], ['x'], ['a', 'b']), 'a b x');
-  const many = Array.from({ length: 8000 }, (_, i) => i), before = vault(many), theirs = vault([...many, 'x']), mine = vault(['a', ...many]), start = process.cpuUsage();
-  const joined = mergeVaults(before, theirs, mine), { user } = process.cpuUsage(start);
+  const many = Array.from({ length: 8000 }, (_, i) => i), before = vault(many), theirs = vault([...many, 'x']), mine = vault(['a', ...many]), start = processorTime();
+  const joined = mergeVaults(before, theirs, mine), time = processorTime() - start;
   assert.equal(joined.entries.length, 8002);
-  assert.ok(user < 1e6, `${user / 1000} ms`);
+  assert.ok(time < 1000, `${time} ms`);
 });
 test('a short IV for AES-GCM is refused with the reason', async () => {
   const { aesEncrypt } = await import('../../src/shared/crypto.js');

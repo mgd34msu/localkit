@@ -262,7 +262,7 @@ const openFromLibrary = async (page, tool) => {
   await goTo(page, 'gallery');
   await page.click('[data-action="lib-open-with"]');
   await page.click(`[data-lib-target="${tool}"]`);
-  await page.waitForSelector('#tool-widget [role=status]');
+  await page.waitForSelector('#tool-widget :not([data-studio-wait]) > [role=status]', { state: 'attached' });
 };
 const editor = (page) => page.locator('#tool-widget textarea').first();
 
@@ -851,7 +851,7 @@ export const checks = [
       await empty(page);
       await settled(page, studio);
       await page.reload();
-      await page.waitForSelector('#tool-widget [role=status]');
+      await page.waitForSelector('#tool-widget :not([data-studio-wait]) > [role=status]', { state: 'attached' });
       await wait(2500);
       assert.doesNotMatch(await statusOf(page), /Restored/);
       assert.deepEqual([await shown(page), await projects(page)], [[], []]);

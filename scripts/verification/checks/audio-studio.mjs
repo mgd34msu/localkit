@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { roomForFile } from '../browser.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected} ± ${tolerance}, got ${actual}`);
@@ -434,8 +435,10 @@ export const checks = [
     name: 'LK-357 a mix of more than 50 minutes can be encoded as MP3',
     timeout: 120000,
     async run({ open }) {
-      const { page } = await studio(open, {}, wav('end.wav', 1, tone(0.5), 8000));
+      const { page, session } = await studio(open, {}, wav('end.wav', 1, tone(0.5), 8000));
       await setField(page, '[data-offset]', '3060');
+      // The mix has 587 MB.
+      await roomForFile(session.context, 592);
       await choose(page, 'exp:mp3');
       // The encoder has begun. The rest takes too long for this check.
       await page.waitForFunction(() => /Processing media|failed/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 100000 });
