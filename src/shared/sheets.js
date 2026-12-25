@@ -248,11 +248,17 @@ export function typedValue(value) {
   if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === 'true';
   return cellNumber(value) === null ? value : exactNumber(jsonDigits(value.trim()));
 }
+const typedCell = (cell, marks) => { const value = typedValue(marks && typeof cell === 'string' ? withPoint(cell, marks) : cell); return typeof value === 'string' ? cell : value; };
+// Which columns have a cell that is text, as typedRows() finds them, for a table that is written in parts.
+export function columnsWithText(rows, marks = '') {
+  const text = [];
+  for (const row of rows) for (let c = 0; c < row.length; c++) text[c] ||= row[c] !== '' && typeof typedCell(row[c], marks) === 'string';
+  return text;
+}
 // Rows of text cells as typed values, for JSON. Empty cells are null in columns without text and '' in the others. `marks`
 // is what decimalMarks() gives for the sheet.
 export function typedRows(rows, marks = '') {
-  const read = cell => { const value = typedValue(marks && typeof cell === 'string' ? withPoint(cell, marks) : cell); return typeof value === 'string' ? cell : value; };
-  const typed = rows.map(row => row.map(read)), text = [];
+  const typed = rows.map(row => row.map(cell => typedCell(cell, marks))), text = [];
   for (const row of typed) row.forEach((value, i) => { text[i] ||= typeof value === 'string' && value !== ''; });
   return typed.map(row => row.map((value, i) => value === '' && !text[i] ? null : value));
 }

@@ -8,8 +8,9 @@ import { loadProblem, pageBuild } from './shared/loading.js';
 import { decimalMarks, decimalNote, extent, meanNumbers, sumNumbers, withMarks } from './shared/numbers.js';
 import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
-import { excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
+import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
+import { repeatedNote } from './shared/repeated-keys.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
 import { sortedIndexes } from './shared/tables.js';
 import { fileName } from './shared/words.js';
@@ -186,8 +187,8 @@ export function mountDataStudio(host) {
         <div class="create-head"><strong>New sheet</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
         <div class="create-body"><div>
           <div class="create-tabs" role="tablist">
-            <button type="button" role="tab" data-create-tab="templates" aria-pressed="true">Templates</button>
-            <button type="button" role="tab" data-create-tab="blank" aria-pressed="false">Blank sheet</button>
+            <button type="button" role="tab" data-create-tab="templates" aria-selected="true">Templates</button>
+            <button type="button" role="tab" data-create-tab="blank" aria-selected="false">Blank sheet</button>
           </div>
           <div class="create-presets" data-create-presets></div>
           <p class="hint" data-create-summary></p>
@@ -348,21 +349,44 @@ export function mountDataStudio(host) {
       return formula ? { formula, result } : result;
     }));
   };
+  // Every column of a table through all changes of its name and its place, and the column that the user chose in each list of
+  // columns: headers -> { columns, picked }. Undo brings the same headers back, and with them what belongs to them.
+  const followed = new WeakMap();
+  const columnsOf = list => followed.get(list) ?? followed.set(list, { columns: list.map(() => ({})), picked: {} }).get(list);
+  // Gives the open table other headers. from[c] is the place that column c had before. Those beyond the last one are new.
+  const changeHeaders = (next, from = [...next.keys()]) => {
+    const { columns, picked } = columnsOf(headers);
+    followed.set(next, { columns: from.map(c => columns[c] ?? {}), picked });
+    headers = next;
+  };
+  // Where column c of the headers `before` is now, or -1. In another table that has taken the place of theirs, such as the
+  // result of a query, it is the column with the same name.
+  const columnNow = (before, c) => {
+    const old = columnsOf(before), now = columnsOf(headers), name = before[c];
+    if (old.picked === now.picked) return now.columns.indexOf(old.columns[c]);
+    if (before.slice(0, c + 1).every((text, i) => text === headers[i])) return c;
+    return headers.indexOf(name) === headers.lastIndexOf(name) ? headers.indexOf(name) : -1;
+  };
   const toCsv = (hdrs, data, delim = ',') => writeDelimited([hdrs, ...data], delim, hdrs.length);
   // A table with more columns than this has only those in view on the page, and the lists of its columns are made when their
   // tool is used.
   const MANY = 200;
   const LISTS = { sort: ['sort-col'], filter: ['filter-col'], pivot: ['pivot-group', 'pivot-value'], chart: ['chart-cat', 'chart-val'] };
   const listed = {}; // the headers in each list
-  const picked = new Set(); // the lists in which the user has chosen, or drawn a chart or built a pivot table with the choice
+  // Keeps the choice in a list, which the user made or drew a chart or built a pivot table with.
+  const pick = name => { const { columns, picked } = columnsOf(listed[name]); picked[name] = columns[$(`[data-${name}]`).value]; };
+  const isPicked = name => { const { columns, picked } = columnsOf(headers); return columns.includes(picked[name]); };
   let dataTool = 'select';
   const refreshSelects = (tools = headers.length > MANY ? [dataTool] : Object.keys(LISTS)) => {
     const names = tools.flatMap(tool => LISTS[tool] ?? []).filter(name => listed[name] !== headers);
     const opts = names.length && headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${esc(h)}</option>`).join('');
+    const { columns, picked } = columnsOf(headers);
     for (const name of names) {
-      const select = $(`[data-${name}]`), chosen = select.value, before = listed[name] ?? [];
+      const before = listed[name], other = before && columnsOf(before), at = other && !(name in picked) ? other.columns.indexOf(other.picked[name]) : -1, now = at < 0 ? -1 : columnNow(before, at);
+      if (now >= 0) picked[name] = columns[now]; // chosen in another sheet or table
+      const select = $(`[data-${name}]`);
       select.innerHTML = (name === 'filter-col' ? '<option value="-1">Any column</option>' : '') + opts;
-      if (before[chosen] !== undefined && before[chosen] === headers[chosen]) select.value = chosen; else picked.delete(name);
+      if (isPicked(name)) select.value = columns.indexOf(picked[name]);
       listed[name] = headers;
     }
     suggestColumns();
@@ -372,8 +396,8 @@ export function mountDataStudio(host) {
   const suggestColumns = (tool = dataTool) => {
     if (tool !== 'chart' && tool !== 'pivot') return;
     const [names, values] = LISTS[tool], namesList = $(`[data-${names}]`), valuesList = $(`[data-${values}]`);
-    if (!picked.has(values)) {
-      const own = calc(), used = isWide() && usedColumns(), taken = picked.has(names) ? Number(namesList.value) : -1;
+    if (!isPicked(values)) {
+      const own = calc(), used = isWide() && usedColumns(), taken = isPicked(names) ? Number(namesList.value) : -1;
       const others = [...headers.keys()].slice(1).concat(0).filter(c => c !== taken), filled = used ? others.filter(c => used.has(c)) : others;
       // Dates are no amounts, and neither are codes such as 007.
       const isMostlyAmounts = c => {
@@ -383,9 +407,9 @@ export function mountDataStudio(host) {
       };
       valuesList.value = filled.find(isMostlyAmounts) ?? filled.find(c => own.column(c).some(value => amountIn(value) !== null)) ?? others[0] ?? 0;
     }
-    if (!picked.has(names)) namesList.value = valuesList.value === '0' && headers.length > 1 ? 1 : 0;
+    if (!isPicked(names)) namesList.value = valuesList.value === '0' && headers.length > 1 ? 1 : 0;
   };
-  for (const name of [...LISTS.pivot, ...LISTS.chart]) $(`[data-${name}]`).addEventListener('change', () => { picked.add(name); suggestColumns(); });
+  for (const name of Object.values(LISTS).flat()) $(`[data-${name}]`).addEventListener('change', () => { pick(name); suggestColumns(); });
   const chosenColumn = name => { const tools = Object.keys(LISTS).filter(tool => LISTS[tool].includes(name)); refreshSelects(tools); suggestColumns(tools[0]); return Number($(`[data-${name}]`).value || 0); };
   let counted = {}; // the statistics shown last
   const columnStats = c => {
@@ -664,16 +688,19 @@ export function mountDataStudio(host) {
     scrollTable(top * rowHeight);
     drawRows();
   };
+  // The largest row number stands unseen in the first cell of the head, so the columns keep their width in every part of the
+  // table. Safari scrolls back to the field with the focus when its width changes.
   const renderHead = () => {
     if (shownHead !== headers || !gridHead.rows.length) {
       drawing = true; // as in arrange()
-      gridHead.innerHTML = '<tr aria-rowindex="1"><th></th>' + slots.map(headMarkup).join('') + '</tr>';
+      gridHead.innerHTML = '<tr aria-rowindex="1"><th><span class="grid-numbers" aria-hidden="true"></span></th>' + slots.map(headMarkup).join('') + '</tr>';
       drawing = false;
     } else if (headSlots !== slots) {
       const [line] = gridHead.rows, old = new Map([...line.cells].map(cell => [cell.firstElementChild?.dataset.header, cell]));
       arrange(line, [line.cells[0], ...slots.map(slot => slot.gap ? markup(headMarkup(slot)) : old.get(String(slot.c)) ?? markup(headMarkup(slot)))]);
     }
     [shownHead, headSlots] = [headers, slots];
+    gridHead.querySelector('.grid-numbers').textContent = rows.length;
     gridHead.querySelectorAll('[data-sort-head]').forEach(button => {
       const dir = sortState?.c === Number(button.dataset.sortHead) ? sortState.dir : 0;
       button.textContent = '⇅' + (dir > 0 ? ' ↑' : dir < 0 ? ' ↓' : '');
@@ -747,9 +774,14 @@ export function mountDataStudio(host) {
     if (input) { input.focus(); input.select(); }
   };
   // Gives the focus to the table, when the button that had it can no longer be used. On a phone or tablet the focus in a cell
-  // would open the keyboard of the screen.
-  const enterTable = () => {
-    if (matchMedia('(hover: none) and (pointer: coarse)').matches) scroller.focus({ preventScroll: true }); else focusCell(sel.r, sel.c);
+  // would open the keyboard of the screen. The filter can hide the selected cell. With `stay` nothing is scrolled, so only a
+  // cell that can be seen gets the focus.
+  const enterTable = ({ stay = false } = {}) => {
+    const input = inputAt(sel.r, sel.c), { x, y, width, height } = input?.getBoundingClientRect() ?? {};
+    const isSeen = input && document.elementFromPoint(x + width / 2, y + height / 2) === input;
+    if (matchMedia('(hover: none) and (pointer: coarse)').matches || positionOf(sel.r) < 0 || stay && !isSeen) scroller.focus({ preventScroll: true });
+    else if (stay) { input.focus({ preventScroll: true }); input.select(); }
+    else focusCell(sel.r, sel.c);
   };
 
   // ---- Editing cells
@@ -779,7 +811,7 @@ export function mountDataStudio(host) {
   const storeHeader = field => {
     const c = Number(field.dataset.header);
     if (field.value === headers[c].replace(LINE_BREAK, '\n')) return;
-    headers = headers.with(c, field.value);
+    changeHeaders(headers.with(c, field.value));
     shownHead = headers; // the field shows it already
     const at = { ...place(), c };
     commit('Rename column', at, { still: true, after: at });
@@ -893,7 +925,7 @@ export function mountDataStudio(host) {
       next[to] = filled(next[to] ?? [], line);
     });
     if (viewRows && added.length) viewRows = [...viewRows, ...added];
-    if (r < 0 || names.length > headers.length) headers = r < 0 ? filled(names, block[0]) : names;
+    if (r < 0 || names.length > headers.length) changeHeaders(r < 0 ? filled(names, block[0]) : names);
     rows = next;
     if (r >= 0) sel = { r, c };
     return `Pasted ${block.length} row${block.length === 1 ? '' : 's'} × ${width} column${width === 1 ? '' : 's'}.`;
@@ -979,7 +1011,7 @@ export function mountDataStudio(host) {
   };
   const keepColumns = kept => {
     const stays = new Set(kept), removed = headers.map((_, c) => c).filter(c => !stays.has(c));
-    headers = kept.map(c => headers[c]);
+    changeHeaders(kept.map(c => headers[c]), kept);
     rows = rows.map(row => row.filter((_, c) => stays.has(c))).map(follow({ columns: removing(removed) }));
     sortState = kept.includes(sortState?.c) ? { ...sortState, c: kept.indexOf(sortState.c) } : null;
   };
@@ -999,7 +1031,7 @@ export function mountDataStudio(host) {
     return 'Row added.';
   }));
   $('[data-add-col]').addEventListener('click', () => edit('Add column', () => {
-    headers = [...headers, 'Column ' + colLetter(headers.length)];
+    changeHeaders([...headers, 'Column ' + colLetter(headers.length)]);
     rows = [...rows]; // for a calculator of its own
     return 'Column added.';
   }, { still: true }));
@@ -1103,7 +1135,7 @@ export function mountDataStudio(host) {
       const number = Number(agg === 'sum' ? sumNumbers(nums) : agg === 'avg' ? meanNumbers(nums) : extent(nums)[agg === 'min' ? 0 : 1]);
       return [key, own.write(asKind(number, kind))];
     });
-    LISTS.pivot.forEach(name => picked.add(name));
+    LISTS.pivot.forEach(pick);
     const note = agg === 'count' || !left ? '' : canAdd ? ` ${left} cell${left === 1 ? '' : 's'} without a number ${left === 1 ? 'is' : 'are'} left out.` : ' Dates cannot be added up. Choose count, avg, min or max.';
     return { headers: [headers[g] || 'Group', `${agg}(${headers[v] || 'value'})`], rows: outRows, agg, g, v, note };
   };
@@ -1150,7 +1182,7 @@ export function mountDataStudio(host) {
     replaceTable('Load pivot', pd, 'Pivot loaded into grid. Undo restores the source grid.');
     enterTable();
   });
-  $('[data-pivot-close]').addEventListener('click', () => { closePivot(); enterTable(); });
+  $('[data-pivot-close]').addEventListener('click', () => { closePivot(); enterTable({ stay: true }); });
   // Draws a chart of the open sheet and says whether it could.
   const drawChart = ({ type, catC, valC, title, color }) => {
     const own = calc(), values = own.column(valC).map(amountIn), labels = rows.map((_, r) => own.shown(r, catC));
@@ -1171,11 +1203,11 @@ export function mountDataStudio(host) {
     say(`Chart drawn: ${said}.${note}`);
     return true;
   };
-  // Draws the chart from the table as it is now. Its columns are found by their names, because others may have been deleted.
+  // Draws the chart from the table as it is now. Its columns may have other names and places.
   const renewChart = () => {
-    const sameHead = headers.length === chart.headers.length && headers.every((name, c) => name === chart.headers[c]);
-    const columnNow = c => { const name = chart.headers[c]; return sameHead ? c : headers.indexOf(name) === headers.lastIndexOf(name) ? headers.indexOf(name) : -1; };
-    const catC = columnNow(chart.catC), valC = columnNow(chart.valC);
+    const [catC, valC] = [chart.catC, chart.valC].map(c => columnNow(chart.headers, c));
+    const lost = chart.headers[catC < 0 ? chart.catC : chart.valC], isOther = columnsOf(chart.headers).picked !== columnsOf(headers).picked;
+    if ((catC < 0 || valC < 0) && isOther && headers.includes(lost)) { say(`${lost.trim() ? `More than one column is called "${lost}"` : 'More than one column has no name'}, so it is not clear which one belongs to this chart. Choose it again and press “Draw chart”.`); return false; }
     if (catC < 0 || valC < 0) { say('The columns of this chart were renamed or taken out of the table. Choose them again and press “Draw chart”.'); return false; }
     return drawChart({ ...chart, catC, valC });
   };
@@ -1190,7 +1222,7 @@ export function mountDataStudio(host) {
   $('[data-chart-draw]').addEventListener('click', () => {
     const settings = { type: $('[data-chart-type]').value, catC: chosenColumn('chart-cat'), valC: chosenColumn('chart-val'), title: $('[data-chart-title]').value.trim(), color: $('[data-chart-color]').value };
     if (!drawChart(settings)) return;
-    LISTS.chart.forEach(name => picked.add(name));
+    LISTS.chart.forEach(pick);
     showResult($('[data-chart-panel]'));
   });
   $('[data-chart-show]').addEventListener('click', () => { $('[data-chart-panel]').hidden = false; });
@@ -1288,10 +1320,19 @@ export function mountDataStudio(host) {
     const typed = $('[data-export-name]').value.trim();
     return fileName(typed.toLowerCase().endsWith('.' + extension) ? typed.slice(0, -extension.length - 1) : typed, { fallback: 'data-studio' }) + '.' + extension;
   };
-  // The fewest characters that an empty cell takes in the formats that write it. Browsers have texts of up to 2 ** 29.
+  // The fewest characters that an empty cell takes in the formats that write it.
   const EMPTY = { md: 3, html: 9, json: 13 };
+  // The longest text of this browser: nearly 2 ** 29 characters in Chromium and 2 ** 30 in Firefox. Safari has longer ones,
+  // but its page ends for lack of memory with them. A text that is put together from two others takes no memory until it is read.
+  const longestText = () => {
+    try {
+      let text = 'a'.repeat(1024);
+      while (text.length < 2 ** 29) text += text;
+      return 2 ** 30;
+    } catch { return 2 ** 29; }
+  };
   const exportGrid = async kind => {
-    const file = (content, type) => new Blob([content], { type });
+    const file = (content, type) => new Blob([content].flat(), { type });
     if (kind === 'xlsx') {
       syncSheet();
       return file(await writeWorkbook(sheets.map(sheet => ({ name: sheet.name, headers: sheet.headers, rows: workbookRows(sheet), marks: sheet.marks }))), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -1301,15 +1342,34 @@ export function mountDataStudio(host) {
     if (kind === 'csv') return file(toCsv(headers, short, marksHere() ? ';' : ','), 'text/csv'); // so that 1,25 stays a number
     if (kind === 'tsv') return file(toCsv(headers, short, '\t'), 'text/tab-separated-values');
     const lacking = rows.reduce((count, row) => count + headers.length - row.length, 0);
-    const tooLong = () => new Error('The file would be longer than the browser allows. ' + (lacking ? 'This format writes the empty cells too. Use CSV or Excel, or remove empty columns with “Trim and drop empty” first.' : 'Use CSV or Excel.'));
-    if (lacking * EMPTY[kind] > 2 ** 29) throw tooLong();
+    const tooLong = (why = 'The file would be longer than the browser allows.') => new Error(why + ' ' + (lacking ? 'This format writes the empty cells too. Use CSV or Excel, or remove empty columns with “Trim and drop empty” first.' : 'Use CSV or Excel.'));
+    const longest = longestText();
+    if (lacking * EMPTY[kind] > longest) throw tooLong();
+    // The rows in several texts, because Firefox runs out of memory with a single long one.
+    const inParts = write => {
+      const parts = [];
+      for (let from = 0, size = 0; from < short.length; from += 500) {
+        parts.push(write(filledUp(short.slice(from, from + 500)), from));
+        size += parts.at(-1).length;
+        if (size > longest) throw tooLong();
+      }
+      return parts;
+    };
     try {
-      const computed = filledUp(short);
-      if (kind === 'json') return file(recordsText(headers, computed, marksHere()), 'application/json');
-      if (kind === 'md') return file(markdownTable([headers, ...computed], { aligned: false }), 'text/markdown');
+      if (kind === 'json') {
+        // An empty cell is written as "" in a column with text and as null in others. So each part begins with a row that
+        // has text in the same columns as the whole table, and that row is cut off again.
+        const marks = marksHere(), hasText = columnsWithText(short, marks), first = headers.map((_, c) => hasText[c] ? 'a' : ''), cut = recordsText(headers, [first], marks).length - 1;
+        return file(['[', ...inParts((list, from) => (from ? ',' : '') + recordsText(headers, [first, ...list], marks).slice(cut, -2)), '\n]'], 'application/json');
+      }
+      const markdown = list => markdownTable(list, { aligned: false }), afterRule = text => text.slice(text.indexOf('\n', text.indexOf('\n') + 1));
+      if (kind === 'md') return file([markdown([headers]), ...inParts(list => afterRule(markdown([[], ...list])))], 'text/markdown');
       const line = (cells, tag) => '<tr>' + cells.map(cell => `<${tag}>${esc(cell).replace(LINE_BREAK, '<br>')}</${tag}>`).join('') + '</tr>';
-      return file(`<!doctype html><meta charset="utf-8"><title>Data</title><table><thead>${line(headers, 'th')}</thead><tbody>${computed.map(row => line(row, 'td')).join('')}</tbody></table>`, 'text/html');
-    } catch (error) { throw error instanceof RangeError || error?.name === 'InternalError' ? tooLong() : error; } // InternalError: in Firefox
+      return file([`<!doctype html><meta charset="utf-8"><title>Data</title><table><thead>${line(headers, 'th')}</thead><tbody>`, ...inParts(list => list.map(row => line(row, 'td')).join('')), '</tbody></table>'], 'text/html');
+    } catch (error) {
+      // Firefox has an InternalError for a text that is too long, and throws the words "out of memory" alone.
+      throw error instanceof RangeError || error?.name === 'InternalError' ? tooLong() : error === 'out of memory' ? tooLong('The browser does not have enough memory for this file.') : error;
+    }
   };
   // For a file that is begun now: a function that gives the reason why it no longer holds the table, or ''.
   const watchTable = kind => {
@@ -1346,7 +1406,7 @@ export function mountDataStudio(host) {
     for (const field of host.querySelectorAll(':is(.data-side, [data-dock-modal-body]) :is(input:not([type=file], [data-sheet-name]), select, textarea)')) {
       if (field.matches('select')) field.selectedIndex = 0; else if (field.type === 'checkbox') field.checked = field.defaultChecked; else field.value = field.defaultValue;
     }
-    picked.clear();
+    for (const name of Object.keys(listed)) delete listed[name]; // and with them what was chosen there
     $('[data-sql-out]').hidden = true;
   };
   // Shows another workbook in the place of this one.
@@ -1436,7 +1496,7 @@ export function mountDataStudio(host) {
       const { text, note } = readTableText(bytes);
       if (['json', 'ndjson', 'jsonl'].includes(ext)) {
         const sheet = sheetFromRows(baseName(file), jsonCells(text, { byLine: ext !== 'json' }));
-        addSheets([sheet], loadedText(file, sheet, [note]), isResult);
+        addSheets([sheet], loadedText(file, sheet, [note, repeatedNote(text)]), isResult);
         return;
       }
       const [sheet, notes] = separatedSheet({ file, text, note });
@@ -1512,7 +1572,7 @@ export function mountDataStudio(host) {
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
-    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
     if (btn.dataset.createTab === 'blank') {
       $('[data-create-template]').value = 'blank';
       $('[data-create-presets]').style.display = 'none';

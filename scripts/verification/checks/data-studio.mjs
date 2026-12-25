@@ -371,12 +371,270 @@ export const checks = [
       const head = Array.from({ length: 2000 }, (_, i) => 'h' + i), line = (cells) => ('| ' + cells.join(' | ') + ' |').length;
       assert.equal(size, line(head) + 1 + line(head.map(() => '---')) + 10100 * (1 + line(head.map((_, i) => '12'[i] ?? ''))));
       assert.equal(end, ' |  |  |  |  |  |  |');
-      await load(10000, 20000);
+      await load(10000, 40000);
       for (const kind of ['md', 'json', 'html']) {
         await studio.menu('exp:' + kind);
         await says(page, 'Export failed.', 60000);
         assert.equal(await studio.status(), 'Export failed. The file would be longer than the browser allows. This format writes the empty cells too. Use CSV or Excel, or remove empty columns with “Trim and drop empty” first.');
       }
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'Close pivot leaves a long table at the place it was scrolled to, and the table gets the focus also when the filter hides every row',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      await studio.load('name,count\n' + Array.from({ length: 3000 }, (_, i) => `n${i % 7},${i}\n`).join(''));
+      const place = () => page.evaluate(() => { const box = document.querySelector('[data-grid-scroll]'), { x, y } = box.getBoundingClientRect(); return [Math.round(box.scrollTop), document.elementFromPoint(x + 90, y + 60)?.getAttribute('aria-label')]; });
+      const settled = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+      const focused = () => page.evaluate(() => document.activeElement.matches('[data-grid-scroll]') ? 'table' : document.activeElement.getAttribute('aria-label') ?? document.activeElement.tagName);
+      await page.click('[data-data-tool="pivot"]');
+      for (const press of ['mouse', 'keyboard']) {
+        await page.click('[data-pivot]');
+        await page.evaluate(() => { document.querySelector('[data-grid-scroll]').scrollTop = 50000; });
+        await settled();
+        const button = page.locator('[data-pivot-close]');
+        await button.focus();
+        const before = await place();
+        assert.ok(before[0] === 50000 && /^Cell A1[45]\d\d$/.test(before[1]), before.join());
+        if (press === 'mouse') await button.click(); else await page.keyboard.press('Enter');
+        await settled();
+        assert.deepEqual([await place(), await focused()], [before, 'table'], press);
+      }
+      // A selected cell that can be seen gets the focus itself.
+      await studio.cell('B1545').click();
+      const before = await place();
+      await page.click('[data-pivot]');
+      await page.evaluate(() => { scrollTo(0, 0); document.querySelector('[data-pivot-close]').click(); });
+      assert.deepEqual([await place(), await focused()], [before, 'Cell B1545']);
+      // No row is left to go to.
+      await page.click('[data-pivot]');
+      await studio.filter('zzz');
+      assert.equal(await studio.status(), '0 rows match "zzz".');
+      await page.focus('[data-pivot-close]');
+      await page.keyboard.press('Enter');
+      assert.equal(await focused(), 'table');
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'A column that was chosen for a chart, a pivot table, sorting or the filter stays chosen when it is renamed, when another one goes, and after Undo',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open), table = 'Id,Name,Low,High\n1,a,2,3\n2,b,4,5\n';
+      const lists = (...names) => page.evaluate((names) => names.map((name) => document.querySelector(`[data-${name}]`).selectedOptions[0].textContent), names);
+      const choose = (name, column) => page.selectOption(`[data-${name}]`, String(column));
+      const rename = async (c, name) => { await page.fill(`[data-header="${c}"]`, name); await page.press(`[data-header="${c}"]`, 'Tab'); };
+      const drop = async (cell) => { await studio.cell(cell).click(); await studio.menu('del-col'); };
+      await studio.load(table);
+      await page.click('[data-data-tool="sort"]');
+      await choose('sort-col', 2);
+      await page.click('[data-data-tool="filter"]');
+      await choose('filter-col', 1);
+      await page.click('[data-data-tool="chart"]');
+      await choose('chart-cat', 1);
+      await choose('chart-val', 3);
+      const all = ['chart-cat', 'chart-val', 'sort-col', 'filter-col'];
+      await rename(3, 'Max');
+      await page.click('[data-chart-draw]');
+      assert.equal(await studio.status(), 'Chart drawn: bar of Max by Name.');
+      await drop('A1');
+      assert.deepEqual(await lists(...all), ['A · Name', 'C · Max', 'B · Low', 'A · Name']);
+      // Without the chosen column the lists begin as they do in a new table, and with it they are as before.
+      await drop('C1');
+      assert.deepEqual(await lists(...all), ['A · Name', 'B · Low', 'B · Low', 'A · Name']);
+      await page.click('[data-undo-btn]');
+      await page.click('[data-undo-btn]');
+      assert.deepEqual(await lists(...all), ['B · Name', 'D · Max', 'C · Low', 'B · Name']);
+      await page.click('[data-data-tool="pivot"]');
+      await choose('pivot-group', 1);
+      await choose('pivot-value', 3);
+      await page.click('[data-pivot]');
+      await page.click('[data-pivot-load]');
+      assert.deepEqual(await studio.heads(), ['Name', 'sum(Max)']);
+      await page.click('[data-undo-btn]');
+      assert.deepEqual(await lists('pivot-group', 'pivot-value', ...all), ['B · Name', 'D · Max', 'B · Name', 'D · Max', 'C · Low', 'B · Name']);
+      // A sheet with the same columns takes the choice over, and the first one keeps its own. A new workbook begins again.
+      await studio.load('Id,Name,Low,Max\n7,c,8,9\n', 'next.csv');
+      assert.deepEqual(await lists('chart-cat', 'chart-val'), ['B · Name', 'D · Max']);
+      await page.click('[data-data-tool="chart"]');
+      await choose('chart-val', 2);
+      await page.click('[data-sheet-tab="0"]');
+      assert.deepEqual(await lists('chart-cat', 'chart-val'), ['B · Name', 'D · Max']);
+      assert.deepEqual(await lists('filter-col'), ['B · Name']);
+      await page.click('[data-sheet-tab="1"]');
+      await page.click('[data-data-tool="filter"]');
+      await choose('filter-col', -1);
+      await page.click('[data-sheet-tab="0"]');
+      await page.click('[data-sheet-tab="1"]');
+      assert.deepEqual(await lists('chart-val', 'filter-col'), ['C · Low', 'Any column']);
+      await studio.menu('new-book');
+      await studio.load(table);
+      await page.click('[data-data-tool="chart"]');
+      assert.deepEqual(await lists('sort-col', 'filter-col', 'chart-cat', 'chart-val'), ['A · Id', 'Any column', 'A · Id', 'C · Low']);
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'The picture of a chart is made again from columns whose names are there twice, are empty or have changed, and only an unclear one is refused',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      const draw = async (csv, values) => {
+        await studio.menu('new-book');
+        await studio.load(csv);
+        await page.click('[data-data-tool="chart"]');
+        await page.selectOption('[data-chart-cat]', '0');
+        await page.selectOption('[data-chart-val]', String(values));
+        await page.click('[data-chart-draw]');
+      };
+      const picture = async () => { await page.click('[data-chart-png]'); await says(page, 'Chart PNG ready.'); assert.deepEqual(await links(page), ['chart.png', 'chart.png']); return page.locator('[data-chart]').getAttribute('aria-label'); };
+      await draw('day,value,value\nMo,1,5\nDi,2,6\n', 1);
+      await studio.menu('add-col');
+      assert.equal(await picture(), 'Chart: bar of value by day. Mo 1, Di 2');
+      await studio.cell('B1').click();
+      await studio.menu('del-col');
+      await page.click('[data-chart-png]');
+      assert.equal(await studio.status(), 'The columns of this chart were renamed or taken out of the table. Choose them again and press “Draw chart”.');
+      await draw('day,value,value\nMo,1,5\nDi,2,6\n', 2);
+      await studio.cell('B1').click();
+      await studio.menu('del-col');
+      assert.equal(await picture(), 'Chart: bar of value by day. Mo 5, Di 6');
+      await draw('day,,\nMo,1,5\nDi,2,6\n', 1);
+      await studio.type('B1', '9');
+      await page.fill('[data-header="0"]', 'Tag');
+      await page.press('[data-header="0"]', 'Tab');
+      assert.equal(await picture(), 'Chart: bar of  by Tag. Mo 9, Di 2');
+      // What is pasted over the headers renames the columns.
+      await draw('day,n,value\nMo,1,5\nDi,2,6\n', 2);
+      await studio.cell('A1').click();
+      await page.evaluate((text) => { const field = document.createElement('textarea'); field.id = 'other-program'; field.value = text; document.body.append(field); field.select(); }, 'Tag\tzahl\tsumme\nMi\t3\t7\n');
+      await page.keyboard.press('Control+c');
+      await page.evaluate(() => document.querySelector('#other-program').remove());
+      await page.click('[data-header="0"]');
+      await page.keyboard.press('Control+v');
+      assert.equal(await picture(), 'Chart: bar of summe by Tag. Mi 7, Di 6');
+      // A pivot table in the place of the sheet: one column is found by its name, two with the same name are unclear.
+      for (const [csv, column, group] of [['n,g,v\nx,5,1\ny,6,2\n', 1, 1], ['n,sum(v),v\nx,5,1\ny,6,2\n', 1, 1]]) {
+        await draw(csv, column);
+        await page.selectOption('[data-chart-cat]', String(column));
+        await page.click('[data-chart-draw]');
+        await page.click('[data-data-tool="pivot"]');
+        await page.selectOption('[data-pivot-group]', String(group));
+        await page.selectOption('[data-pivot-value]', '2');
+        await page.click('[data-pivot]');
+        await page.click('[data-pivot-load]');
+        if (csv.startsWith('n,g')) { assert.equal(await picture(), 'Chart: bar of g by g. 5 5, 6 6'); continue; }
+        await page.click('[data-chart-png]');
+        assert.equal(await studio.status(), 'More than one column is called "sum(v)", so it is not clear which one belongs to this chart. Choose it again and press “Draw chart”.');
+      }
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'A key that a JSON file has twice in an object is named when Data Studio opens it',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      for (const [name, text, note] of [
+        ['r.json', '[{"a":1,"a":2},{"a":3}]', ' This key appears more than once in the same object: [].a. Only the last value was kept.'],
+        ['r.jsonl', '{"a":1,"b":1,"a":2,"b":2}\n{"a":3,"b":4}\n', ' These keys appear more than once in the same object: a, b. Only the last value of each was kept.'],
+        ['once.json', '[{"a":1},{"a":3}]', ''],
+      ]) {
+        await upload(page, name, text);
+        await says(page, 'Loaded ' + name);
+        const status = await studio.status();
+        assert.ok(status.startsWith(`Loaded ${name} — 2 rows × ${name === 'r.jsonl' ? 2 : 1} columns.${note}`), status);
+        if (!note) assert.doesNotMatch(status, /more than once/);
+      }
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'The tabs of the dialog for a new sheet say which one is open',
+    async run({ open }) {
+      const { page, errors } = await enter(open);
+      await page.click('[data-sheet-add]');
+      const tabs = () => page.evaluate(() => [...document.querySelectorAll('[data-create-tab]')].map((tab) => [tab.textContent, tab.getAttribute('aria-selected'), tab.hasAttribute('aria-pressed'), getComputedStyle(tab).borderBottomColor !== 'rgba(0, 0, 0, 0)']));
+      assert.deepEqual(await tabs(), [['Templates', 'true', false, true], ['Blank sheet', 'false', false, false]]);
+      await page.getByRole('tab', { name: 'Blank sheet', selected: false }).click();
+      assert.deepEqual(await tabs(), [['Templates', 'false', false, false], ['Blank sheet', 'true', false, true]]);
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'The columns keep their width in every part of a long table, and the wheel takes the table away from the cell with the focus',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open), count = 12000;
+      const turn = async () => {
+        const box = await page.locator('[data-grid-scroll]').boundingBox(), seen = [];
+        const state = () => page.evaluate(() => { const table = document.querySelector('[data-grid-scroll]'); return { top: table.scrollTop, numbers: table.querySelector('thead th').offsetWidth, field: document.activeElement.offsetWidth }; });
+        await page.mouse.move(box.x + 200, box.y + 200);
+        for (let i = 0; i < 8; i++) {
+          const before = i ? seen.at(-1).top : 0;
+          await page.mouse.wheel(0, 700);
+          await page.waitForFunction((before) => document.querySelector('[data-grid-scroll]').scrollTop > before + 300, before, { timeout: 15000 });
+          await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+          seen.push(await state());
+        }
+        await studio.scrollTo(.9);
+        await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+        seen.push(await state());
+        assert.ok(seen.at(-1).top > 200000, JSON.stringify(seen));
+        assert.deepEqual([new Set(seen.map(({ numbers }) => numbers)).size, new Set(seen.map(({ field }) => field)).size], [1, 1], JSON.stringify(seen));
+      };
+      for (const table of ['n,v\n' + Array.from({ length: count }, (_, i) => i % 90 === 60 ? '"a\nb",x' : `${i + 1},x`).join('\n'), 'a,b,c,d,e,f,g,h,i\n' + Array.from({ length: count }, (_, i) => Array.from({ length: 9 }, (_, c) => i * c).join()).join('\n')]) {
+        await studio.menu('new-book');
+        await studio.load(table);
+        await studio.cell('A4').click();
+        await turn();
+      }
+      // The number that keeps the room is not shown and not read out.
+      assert.deepEqual(await page.locator('.grid-numbers').evaluate((node) => [node.textContent, getComputedStyle(node).visibility, node.getAttribute('aria-hidden')]), [String(count), 'hidden', 'true']);
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    timeout: 300000,
+    name: 'Whether a table is too long for a text is decided by the browser that is running',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open), columns = 1000, rows = 62000;
+      await upload(page, 'wide.csv', Array.from({ length: columns }, (_, i) => 'h' + i).join() + '\n' + '1,2\n'.repeat(rows));
+      await says(page, 'Loaded wide.csv', 60000);
+      // The file has 558,694,978 bytes, as in version 1.1.0: more than a text of Chromium holds, and less than one of Firefox or Safari.
+      const isEnough = await page.evaluate(() => { try { let text = 'a'.repeat(1024); while (text.length < 2 ** 29) text += text; return true; } catch { return false; } });
+      await studio.menu('exp:html');
+      await page.waitForFunction(() => /^Export (?:ready|failed)/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 200000 });
+      if (!isEnough) assert.match(await studio.status(), /^Export failed\. The file would be longer than the browser allows\./);
+      else {
+        assert.equal(await studio.status(), 'Export ready: data-studio.html');
+        const [size, end] = await page.evaluate(async () => { const file = await (await fetch(document.querySelector('[data-export-links] a').href)).blob(); return [file.size, await file.slice(-32).text()]; });
+        assert.ok(size > 558e6 && size < 559e6, String(size));
+        assert.ok(end.endsWith('<td></td></tr></tbody></table>'), end);
+      }
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'A long table, which is exported in parts, has every row once, and an empty cell is written the same in all of them',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open), count = 1001; // two parts and one row
+      const cells = (r) => r === 900 ? ['1.5', 'late', '', 'a|b'] : [String(r), '', r % 2 ? 'true' : '', ''];
+      const rows = Array.from({ length: count }, (_, r) => cells(r));
+      await studio.load(['n,t,e,x', ...rows.map((row) => row.join())].join('\n'));
+      assert.deepEqual(JSON.parse(await studio.text('json')), rows.map(([n, t, e, x]) => ({ n: Number(n), t, e: e ? true : null, x })));
+      const line = (row) => `| ${row.join(' | ')} |`;
+      assert.equal(await studio.text('md'), ['| n | t | e | x |', '| --- | --- | --- | --- |', ...rows.map((row) => line(row.map((cell) => cell.replace('|', '\\|'))))].join('\n'));
+      const html = await studio.text('html');
+      assert.equal(html.slice(html.indexOf('<tbody>')), `<tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      await studio.menu('new-book');
+      await studio.load('only\n5\n');
+      assert.deepEqual([JSON.parse(await studio.text('json')), await studio.text('md')], [[{ only: 5 }], '| only |\n| --- |\n| 5 |']);
       assert.deepEqual(errors(), []);
     },
   },

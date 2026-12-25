@@ -8,7 +8,7 @@ import { writeDelimited } from '../../src/shared/delimited.js';
 import { arrowColumns, cellText, loadFiles, stayLocal, valueText } from '../../src/shared/duck-tables.js';
 import { createCalculator, keepUsed, takeFormulas } from '../../src/shared/formulas.js';
 import { nameInQuery, sheetColumns, textHint } from '../../src/shared/sheet-sql.js';
-import { readWorkbook, writeWorkbook } from '../../src/shared/sheets.js';
+import { columnsWithText, readWorkbook, typedRows, writeWorkbook } from '../../src/shared/sheets.js';
 import { processorTime } from './processor-time.mjs';
 
 let made;
@@ -133,4 +133,12 @@ test('DuckDB keeps the order of the keys in objects, and a key that a JSON file 
   assert.deepEqual(notes, ['r.json: This key appears more than once in the same object: [].a. Only the last value was kept.', 'lines.jsonl: This key appears more than once in the same object: u.id. Only the last value was kept.']);
   assert.deepEqual([await shown('SELECT * FROM r'), await shown('SELECT u.id FROM lines')], [[['2', written], ['3', '']], [['2'], ['3']]]);
   connection.close();
+});
+test('The columns with text are those whose empty cells are no null in JSON', () => {
+  for (const marks of ['', ',.']) {
+    const rows = [['1', '', 'x', 'true', '', '007', '1,5', ' '], ['', '', '', '', '2'], ['2,5', '', '5', '', 'n/a', '', '', '']], full = rows.map(row => Array.from({ length: 8 }, (_, c) => row[c] ?? ''));
+    const text = columnsWithText(rows, marks), empty = typedRows([...full, Array(8).fill('')], marks).at(-1);
+    assert.deepEqual(empty, Array.from({ length: 8 }, (_, c) => text[c] ? '' : null), marks);
+    assert.deepEqual([text[0], text[1], text[5]], [!marks, false, true]);
+  }
 });

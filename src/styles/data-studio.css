@@ -17,6 +17,8 @@
 .data-grid { font-size: calc(13px * var(--grid-zoom, 1)); }
 .data-grid :is(input, textarea) { width: 100%; min-width: calc(118px * var(--grid-zoom, 1)); }
 .data-grid textarea { display: block; background: transparent; border: 1px solid transparent; color: inherit; padding: 3px; border-radius: 4px; resize: vertical; }
+.data-grid th:first-child { font-variant-numeric: tabular-nums; }
+.data-grid .grid-numbers { visibility: hidden; }
 .data-grid .grid-gap td { padding: 0; border-block: 0; }
 .data-grid .grid-side { padding: 0; border-inline: 0; }
 .formula-bar { flex: 1; min-width: 160px; position: relative; height: 42px; }
@@ -33,3 +35,4 @@
 .data-studio .pdf-create-dialog, .data-studio .data-create-dialog { position: fixed; inset: 0; }
 .data-create-dialog .create-panel { width: min(800px, 100%); }
 .data-grid-scroll, .data-studio .grid-scroll { overflow: auto; max-height: calc(56 * var(--vh)); }
+.data-create-dialog .create-tabs [aria-selected="true"] { border-bottom-color: var(--accent); font-weight: 700; }
