@@ -37,52 +37,68 @@ function findKeys(text) {
   // The key file of PuTTY, and a PEM file in Base64 as in a kubeconfig.
   for (const { 0: { length }, index } of text.matchAll(/^Private-Lines: \d+\r?\n(?:[A-Za-z\d+/=]+\r?\n?)+/gm)) found.push({ start: index, end: index + length });
   keyInBase64.lastIndex = 0;
-  for (let match; match = keyInBase64.exec(text);) {
-    const { end, isKey } = wrappedKey(text, match.index, match[0]);
+  for (let match, from = 0; match = keyInBase64.exec(text); keyInBase64.lastIndex = from) {
+    const { end, isKey } = wrappedKey(text, match.index, match[0], from);
     if (isKey) found.push({ start: match.index, end });
-    keyInBase64.lastIndex = end;
+    from = end;
   }
   return found;
 }
-const keyInBase64 = /LS0tLS1CRUdJT[A-Za-z\d+/=]+/g;
 // Programs break such text into lines, also with a sign between them: \ in a command, \n in JSON, "…" + in a program.
-const nextRow = /((?:["'][ \t]*[+,\\]?[ \t]*|\\)?\r?\n([ \t]*)["']?|(?:\\r)?\\n)([A-Za-z\d+/=]{40,}|[A-Za-z\d+/]+={0,2}|={1,2})(?=(["',\\]|[ \t]*\r?(?:\n|$))?)/y;
+const rowBreak = String.raw`(?:(?:["'][ \t]*(?:[+,\\][ \t]*)?|\\)?\r?\n[ \t]*["']?|(?:\\r)?\\n)`;
+const nextRow = new RegExp(String.raw`(${rowBreak})([A-Za-z\d+/=]{40,}|[A-Za-z\d+/]+={0,2}|={1,2})(?=(["',\\]|[ \t]*\r?(?:\n|$))?)`, 'y');
+// "-----BEGIN " in Base64 has three forms, by the number of characters in front of it. A line may end inside of it.
+const keyInBase64 = new RegExp(`(?=${['LS0tLS1CRUdJT', 'LS0tQkVHSU4g', 'LS0tLUJFR0lO'].map(begin => [...begin].join(`${rowBreak}?`)).join('|')})[A-Za-z\\d+/=]+`, 'g');
+const blockLine = /-----(?:(BEGIN) |END [A-Z\d. ]*-----)/g;
 // The end may be missing. Only one character too many cannot be decoded.
 const decodePart = part => atob(part.length % 4 === 1 ? part.slice(0, -1) : part);
-// Follows a key from line to line, as far as its END line. Some programs write it in parts that each end with =. When the end is missing,
-// the key goes on while the lines are long, or as long as the first one, and one shorter line may stand under them. Behind that one,
-// only the END line itself still belongs to the key.
-function wrappedKey(text, start, first) {
-  let end = start + first.length, open = '', tail = '', length = 0, isKey = false, isLast = false, under = null;
+// Follows a PEM text from line to line, as far as the END line of its last block: a certificate or the parameters of a curve often stand
+// in front of the key, and a name or other text between them. Some programs write it in parts that each end with =. When the end is
+// missing, the key goes on while the lines are long, or as long as the first one, and one shorter line may stand under them. Behind that
+// one, only the END line itself still belongs to the key. No text in front of the position from belongs to it.
+function wrappedKey(text, start, first, from) {
+  let end = start + first.length, at = end, open = '', tail = '', rest, length = 0, isKey = false, isLast = false, under = null, lineStart = start;
+  while (lineStart > from && /[A-Za-z\d+/]/.test(text[lineStart - 1])) lineStart--;
+  if (lineStart < start && text[lineStart] === 'n' && text[lineStart - 1] === '\\') lineStart++;
+  const width = end - lineStart;
+  // rest is the text behind the last END line, and undefined inside of a block. Tells whether a block begins.
   const read = row => {
     const parts = (open + row).split(/=+/), last = parts.pop(), whole = last.length - last.length % 4;
     open = last.slice(whole);
-    const seen = tail + parts.map(decodePart).join('') + atob(last.slice(0, whole));
-    tail = seen.slice(-200);
+    const seen = tail + parts.map(decodePart).join('') + atob(last.slice(0, whole)), all = seen + decodePart(open), lines = [...all.matchAll(blockLine)], line = lines.at(-1);
+    if (line) rest = line[1] ? undefined : all.slice(line.index + line[0].length);
+    tail = rest === undefined ? seen.slice(-200) : seen.slice(line.index);
     length += row.length;
-    isKey ||= seen.includes('PRIVATE KEY') || (seen + decodePart(open)).includes('PRIVATE KEY');
-    return (seen + decodePart(open)).match(/-----END [A-Z\d ]*-----([^]*)$/)?.[1];
+    isKey ||= all.includes('PRIVATE KEY');
+    return lines.some(([, begin]) => begin);
   };
-  let rest = read(first);
+  read(first);
   for (;;) {
-    nextRow.lastIndex = end;
+    nextRow.lastIndex = at;
     const next = nextRow.exec(text);
-    if (!next || next[3].startsWith('LS0tLS1CRUdJT') || isLast && !next[3].startsWith('LS0tLS1FTkQg')) break;
-    const [, , indent = '', row, isLine] = next, stop = nextRow.lastIndex;
+    if (!next || next[2].startsWith('LS0tLS1CRUdJT') || isLast && !next[2].startsWith('LS0tLS1FTkQg')) break;
+    const [, between, row, isLine] = next, indent = /\n([ \t]*)/.exec(between)?.[1] ?? '', stop = nextRow.lastIndex;
     if (rest !== undefined) {
-      // Behind the END line only the end of the line itself belongs to the key.
-      const more = read(row) ?? '';
-      if (!more.trim() && (more.length > rest.length || row[0] === '=' && !/[\w=]/.test(text[stop] ?? ''))) end = stop;
-      break;
+      // Behind the END line, the end of the line itself belongs to the key, and other text only when another block follows.
+      const before = rest.length, wasKey = isKey, isWhole = row.length >= 40 || isLine !== undefined;
+      if (read(row) && isWhole) { end = stop; under = indent; }
+      else {
+        isKey = wasKey;
+        if (rest === undefined) break;
+        if (!rest.trim() && (rest.length > before || row[0] === '=' && !/[\w=]/.test(text[stop] ?? ''))) end = stop;
+        if (!isWhole || rest.length > 4000 || /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(rest)) break;
+      }
+      at = stop;
+      continue;
     }
     if (under === null) {
-      const before = text.slice(text.lastIndexOf('\n', start) + 1, start);
+      const before = text.slice(text.lastIndexOf('\n', lineStart - 1) + 1, lineStart);
       under = /\S/.test(before) ? indent !== '' : indent === before;
     } else under = indent === under;
-    const isLong = row.length >= 40 || row.length >= 16 && (row.length === first.length || row.endsWith('=') && row.length % 4 === 0);
-    rest = read(row);
+    const isLong = row.length >= 40 || row.length >= 16 && (row.length === width || row.endsWith('=') && row.length % 4 === 0);
+    read(row);
     if (rest === undefined && row.length < 40 && (isLine === undefined || !isLong && !under && !row.endsWith('='))) break;
-    end = stop;
+    end = at = stop;
     under = indent;
     isLast = !isLong && rest === undefined;
   }

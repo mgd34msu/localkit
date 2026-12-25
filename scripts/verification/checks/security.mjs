@@ -24,6 +24,21 @@ export const checks = [
     },
   },
   {
+    tool: 'secret-scanner',
+    name: 'a private key behind a certificate, the parameters of a curve or attributes in the same Base64 text is hidden',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true }), key = pemBlock('PRIVATE KEY'), certificate = `${pemBlock('CERTIFICATE').trimEnd()}\n\n`, parameters = '-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n';
+      for (const width of [64, 76]) for (const text of [certificate + key, parameters + key, `Bag Attributes\n    friendlyName: ada\n${certificate}Bag Attributes\n    friendlyName: ada\n${key}`]) {
+        const lines = Buffer.from(text).toString('base64').match(new RegExp(`.{1,${width}}`, 'g'));
+        const { text: clean, stats } = await runTool('secret-scanner', { mode: 'Text', input: `tls.pem: |\n  ${lines.join('\n  ')}\nname: a` });
+        assert.match(clean, /^tls\.pem: \|\n(?:  [A-Za-z\d+/]+\n)*  [A-Za-z\d+/]*\[REDACTED Private key\]\nname: a$/);
+        assert.equal(stats.Findings, '1');
+        // The attributes in front of the first block may stay.
+        assert.ok(clean.length < 160, clean);
+      }
+    },
+  },
+  {
     tool: 'metadata-scrubber',
     name: 'the author of an article thread that only a page refers to is removed and named',
     async run({ open }) {

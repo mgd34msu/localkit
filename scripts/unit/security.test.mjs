@@ -50,6 +50,23 @@ test('a certificate in Base64 is no private key, and a key without its end stops
   const both = `${cut(base64(pemOf('PRIVATE KEY')), 30).join('\n')}\n`;
   assert.equal(await redacted(both + both), '<KEY>\n<KEY>\n');
 });
+test('Secret Scanner hides a private key behind other blocks and text in the same Base64 text', async () => {
+  const key = pemOf('PRIVATE KEY'), other = pemOf('EC PRIVATE KEY', 160), certificate = pemOf('CERTIFICATE').replace(/\n[^-]+/g, (data) => data.replace(/\w/g, 'Q')), parameters = '-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n';
+  const bag = 'Bag Attributes\n    friendlyName: Müller\nsubject=CN = test\n', secret = /MIIEvQ|DANBgk|qhkiG9|w0BAQE|FAASC/;
+  for (const [name, text] of Object.entries({
+    'certificate and key': certificate + key, 'three certificates and key': certificate.repeat(3) + key, 'parameters and key': parameters + other, 'key and certificate': key + certificate, 'two keys': key + other, 'keys around a certificate': other + certificate + key,
+    'attributes': `${bag}${certificate}${bag}Key Attributes: <No Attributes>\n${key}`, 'one character in front': 'x' + key, 'two characters in front': 'xx' + key, 'line ends of Windows': (certificate + key).replaceAll('\n', '\r\n'), 'other parameters': `-----BEGIN X9.42 DH PARAMETERS-----\nBggq\n-----END X9.42 DH PARAMETERS-----\n${key}`,
+  })) for (const width of [16, 32, 40, 60, 64, 70, 76, 1e6]) {
+    const lines = cut(base64(text), width);
+    for (const [start, join, end] of [['k: |\n  ', '\n  ', '\nname: a'], ['', '\n', '\nCheese\nword'], ['k:\r\n    ', '\r\n    ', '\r\nname: a'], ['{"k":"', '\\n', '","n":"a"}'], ["k = '", "' +\n  '", "';\nnext()"]]) {
+      const clean = await redacted(start + lines.join(join) + end), left = clean.slice(start.length, -end.length).split('<KEY>').map((part) => part.replace(/\\n|[^A-Za-z\d+/]/g, ''));
+      assert.ok(clean.startsWith(start) && clean.endsWith(end) && left.length > 1, `${name}, ${width}: ${clean}`);
+      for (const part of left) for (let at = 0; at < 4; at++) assert.doesNotMatch(Buffer.from(part.slice(at), 'base64').toString('latin1'), secret, `${name}, ${width}`);
+    }
+  }
+  const lines = cut(base64(certificate + certificate + bag), 64).join('\n');
+  assert.equal(await redacted(`${lines}\nPRIVATE KEY`), `${lines}\nPRIVATE KEY`);
+});
 test('Secret Scanner finds the logins of a curl command however it is written', async () => {
   for (const [input, clean] of [
     ['curl -x http://p \\\n  --proxy-user ada:geheim77 \\\n  --user bob:second22 \\\n  https://x', 'curl -x http://p \\\n  --proxy-user ada:# \\\n  --user bob:# \\\n  https://x'],
@@ -66,12 +83,14 @@ test('Secret Scanner finds the logins of a curl command however it is written', 
 });
 test('keys in Base64 and logins of curl are searched in even time', () => {
   const start = 'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCg==', time = (text) => { const before = processorTime(); findSecrets(text); return processorTime() - before; };
-  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd']) {
+  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd']) {
     let few = 20000;
     while (time(unit.repeat(few / unit.length)) < 20) few *= 2;
     const short = Math.min(...Array.from({ length: 3 }, () => time(unit.repeat(few / unit.length)))), long = time(unit.repeat(few * 8 / unit.length));
     assert.ok(long < 24 * Math.max(short, 5), `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
   }
+  // Spaces between a quotation mark and the end of the line: 7,600 ms when each number of them was tried.
+  assert.ok(time(`${start.slice(0, -4)}"${' '.repeat(100000)}x`) < 1000);
 });
 
 test('Metadata Scrubber finds article threads that only the pages refer to, and XMP data of a thread', async () => {
