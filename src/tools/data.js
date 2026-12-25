@@ -4,7 +4,8 @@ import { cborTags, messagePackTime, plainData, readAvro, readBSON } from '../sha
 import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { readWorkbook } from '../shared/sheets.js';
-import { fileName, isKeyword, uniqueNames, words } from '../shared/words.js';
+import { uniqueNames } from '../shared/file-names.js';
+import { fileName, isKeyword, words } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
 import { sortedIndexes } from '../shared/tables.js';
 
@@ -707,7 +708,7 @@ tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and exp
   // The preview starts at the first row that is not empty. The CSV files keep empty rows, so that row numbers stay the same.
   const first = Math.max(0, selected.rows.findIndex(row => row.some(cell => cell !== '')));
   const headers = selected.rows[first] || [], exported = mode === 'CSV for every sheet' ? sheets : [selected];
-  const names = uniqueNames(exported.map(item => fileName(item.name + '.csv')));
+  const names = uniqueNames(exported.map(item => fileName(item.name + '.csv')), { ignoreCase: true });
   return {
     stats: { Sheets: sheets.length, 'Selected sheet': selected.name, Rows: selected.rows.length, Columns: headers.length },
     table: { headers: headers.length ? headers : ['(empty sheet)'], rows: selected.rows.slice(first + 1) },

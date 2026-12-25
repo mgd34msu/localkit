@@ -122,3 +122,17 @@ self.addEventListener('message', event => {
   if (event.data === 'keep') event.waitUntil(keeping ||= keepFiles().catch(() => {}).finally(() => { keeping = null; }));
   if (event.data === 'shared') event.waitUntil(handOver(event.ports[0]));
 });
+
+// A tap on "… finished" brings the tab with that tool to the front, or else the LocalKit tab that was used last.
+// The tag of the notification ends with the id of the tool. Without an open tab, the tool opens in a new one.
+async function showPage(tag) {
+  const tool = /^localkit-(.+)/.exec(tag)?.[1];
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const page = pages.find(({ url }) => tool && url.split(/[/?=,#]/).includes(encodeURIComponent(tool))) || pages[0];
+  // A tab that was closed in the meantime cannot be shown.
+  if (!page || !await page.focus().catch(() => null)) await self.clients.openWindow(tool ? '/#/tool/' + encodeURIComponent(tool) : '/');
+}
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil(showPage(event.notification.tag));
+});

@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import { TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import { excelFormula, readTableText, readWorkbook, sheetNames, typedRows, workbookKind, writeWorkbook } from '../../src/shared/sheets.js';
 import { stringifyJSON } from '../../src/shared/numbers.js';
-import { uniqueNames } from '../../src/shared/words.js';
+import { uniqueNames } from '../../src/shared/file-names.js';
 import { tools } from '../../src/tools/data.js';
 
 process.env.TZ = 'America/Chicago';
@@ -168,7 +168,7 @@ test('LK-375 LK-510 merged values appear once, empty rows stay and times are tim
 test('LK-461 every sheet gets its own file name in its own script', async () => {
   const { files } = await run('spreadsheet-studio', { files: [fileOf('plan.xlsx', await plan())], mode: 'CSV for every sheet' });
   assert.deepEqual(files.map((file) => file.name), ['Plan.csv', '売上.csv', '在庫.csv', 'Budget 2025.csv', 'Budget+2025.csv', 'budget 2025.csv.csv']);
-  assert.deepEqual(uniqueNames(['a.csv', 'A.csv', 'a.csv', 'a (2).csv', 'x', 'x', '.env', '.env']), ['a.csv', 'A (3).csv', 'a (4).csv', 'a (2).csv', 'x', 'x (2)', '.env', '.env (2)']);
+  assert.deepEqual(uniqueNames(['a.csv', 'A.csv', 'a.csv', 'a-2.csv', 'x', 'x', '.env', '.env'], { ignoreCase: true }), ['a.csv', 'A-3.csv', 'a-4.csv', 'a-2.csv', 'x', 'x-2', '.env', '.env-2']);
 });
 test('LK-509 a sheet name is found in any case, and an unknown one is an error', async () => {
   const files = [fileOf('plan.xlsx', await plan())];

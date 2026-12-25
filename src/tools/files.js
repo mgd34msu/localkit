@@ -8,6 +8,7 @@ const archive = files('application/zip,.zip', false, 'Choose a ZIP archive');
 const key = field('password', 'Password (optional)', '', 'password', { optional: true });
 const namesOnly = value => value.replaceAll('\\', '/').split('/').map(part => part.replace(/[<>:"|?*\u0000-\u001f]/g, '_')).filter(part => part && part !== '.' && part !== '..').join('/');
 const EXTRACT_LIMIT = 536870912;
+const nameList = names => names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
 const plural = (count, word) => count === 1 ? `1 ${word}` : `${count} ${word.replace(/y$/, 'ie')}s`;
 // Tools without a filter field extract as many files as fit in memory and say how many are left.
 function withinLimit(entries) {
@@ -280,13 +281,9 @@ tools['dicom-viewer'] = tool('Inspect a DICOM file: metadata elements and a pixe
 export async function packageFiles(items, title = 'archive', password = '') {
   const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/zip'));
-  const used = new Set();
+  const names = uniqueNames(items.map(item => namesOnly(item.name) || 'file'));
   for (const [index, item] of items.entries()) {
-    const original = namesOnly(item.name) || 'file';
-    let name = original, suffix = 1;
-    while (used.has(name)) name = original.replace(/[^/]*$/, file => `${index + 1}-${suffix++}-${file}`);
-    used.add(name);
-    await writer.add(name, new BlobReader(item.blob), { useWebWorkers: false, ...(password ? { password, encryptionStrength: 3 } : {}) });
+    await writer.add(names[index], new BlobReader(item.blob), { useWebWorkers: false, ...(password ? { password, encryptionStrength: 3 } : {}) });
   }
   return download(title + '.zip', await writer.close());
 }
@@ -506,33 +503,45 @@ function byInsidePath(files) {
   const paths = pathsInFolder(files) || files.map(relativePath);
   return new Map(files.map((file, i) => [paths[i], file]));
 }
-async function sameBytes(a, b) {
+async function sameBytes(a, b, progress) {
   const step = 4 * 1024 * 1024;
   for (let at = 0; at < a.size; at += step) {
+    if (at) progress?.(` (${Math.round(at / a.size * 100)}%)`);
     const [left, right] = await Promise.all([bytesOf(a.slice(at, at + step)), bytesOf(b.slice(at, at + step))]);
-    if (left.some((byte, i) => byte !== right[i])) return false;
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
   }
   return true;
 }
-tools['folder-compare'] = tool('Compare two folders by path, size, and modification time. Files that differ only in their time are compared byte by byte.', [{ ...files('', true, 'Choose first folder', 'folderA'), directory: true }, { ...files('', true, 'Choose second folder', 'folderB'), directory: true }, field('labelA', 'First folder label', 'A'), field('labelB', 'Second folder label', 'B')], async ({ folderA, folderB, labelA, labelB }, { progress }) => {
+tools['folder-compare'] = tool('Compare two folders by path, size, and modification time. Files that differ only in their time are compared byte by byte, or every file if you want.', [{ ...files('', true, 'Choose first folder', 'folderA'), directory: true }, { ...files('', true, 'Choose second folder', 'folderB'), directory: true }, field('labelA', 'First folder label', 'A'), field('labelB', 'Second folder label', 'B'), toggle('contents', 'Compare the contents of every file')], async ({ folderA, folderB, labelA, labelB, contents }, { progress }) => {
   requireFile(folderA, 'first folder');
   requireFile(folderB, 'second folder');
   const mapA = byInsidePath(folderList(folderA));
   const mapB = byInsidePath(folderList(folderB));
-  const rows = [];
-  let same = 0, changed = 0, onlyA = 0, onlyB = 0, redated = 0, done = 0;
+  const rows = [], unread = [];
+  const counts = { [`Only in ${labelA}`]: 0, [`Only in ${labelB}`]: 0, Changed: 0, 'Same contents': 0, ...(contents ? {} : { 'Same size and date': 0 }) };
+  let redated = 0, done = 0;
+  const add = (path, sizeA, sizeB, status) => { counts[status] = (counts[status] || 0) + 1; rows.push([path, sizeA, sizeB, status]); };
   for (const [path, fileA] of mapA) {
-    if (++done % 100 === 0) progress?.(`Comparing file ${done} of ${mapA.size}…`);
+    const step = `Comparing file ${++done} of ${mapA.size}`;
+    if (done % 100 === 0) progress?.(step + '…');
     const fileB = mapB.get(path);
-    if (!fileB) { onlyA++; rows.push([path, fileA.size, '—', `Only in ${labelA}`]); continue; }
+    if (!fileB) { add(path, fileA.size, '—', `Only in ${labelA}`); continue; }
     const sameTime = Math.round(fileA.lastModified / 1000) === Math.round(fileB.lastModified / 1000);
-    if (fileA.size === fileB.size && (sameTime || await sameBytes(fileA, fileB))) { same++; if (!sameTime) redated++; rows.push([path, fileA.size, fileB.size, 'Same']); }
-    else { changed++; rows.push([path, fileA.size, fileB.size, 'Changed']); }
+    let status = 'Changed';
+    if (fileA.size === fileB.size) {
+      if (sameTime && !contents && fileA.size) status = 'Same size and date';
+      else try { if (await sameBytes(fileA, fileB, part => progress?.(step + part + '…'))) status = 'Same contents'; }
+      catch { status = 'Not read'; unread.push(path); }
+    }
+    if (status === 'Same contents' && !sameTime) redated++;
+    add(path, fileA.size, fileB.size, status);
   }
-  for (const [path, fileB] of mapB) if (!mapA.has(path)) { onlyB++; rows.push([path, '—', fileB.size, `Only in ${labelB}`]); }
+  for (const [path, fileB] of mapB) if (!mapA.has(path)) add(path, '—', fileB.size, `Only in ${labelB}`);
   rows.sort((x, y) => String(x[0]).localeCompare(String(y[0])));
-  return { stats: { [`Only in ${labelA}`]: onlyA, [`Only in ${labelB}`]: onlyB, Changed: changed, Same: same }, table: { headers: ['Path', `${labelA} bytes`, `${labelB} bytes`, 'Status'], rows: rows.slice(0, 500) }, text: rows.map(row => `${row[3]}: ${row[0]}`).join('\n'),
-    note: [redated ? `${redated === 1 ? '1 file counts' : `${redated} files count`} as the same with another modification time, because the contents are equal.` : '', rows.length > 500 ? `The table shows the first 500 of ${rows.length} files. The text lists all of them.` : ''].filter(Boolean).join(' ') };
+  return { stats: counts, table: { headers: ['Path', `${labelA} bytes`, `${labelB} bytes`, 'Status'], rows: rows.slice(0, 500) }, text: rows.map(row => `${row[3]}: ${row[0]}`).join('\n'),
+    note: [unread.length ? `${unread.length === 1 ? 'This file' : 'These files'} could not be read: ${nameList(unread)}.` : '',
+      counts['Same size and date'] ? '“Same size and date” means that the contents were not read. A damaged copy can look like this. “Compare the contents of every file” reads them.' : '',
+      redated ? `${redated === 1 ? '1 file counts' : `${redated} files count`} as the same with another modification time, because the contents are equal.` : '', rows.length > 500 ? `The table shows the first 500 of ${rows.length} files. The text lists all of them.` : ''].filter(Boolean).join(' ') };
 });
 tools['empty-folders'] = tool('List the folders in a tree that are empty or hold only subfolders.', [{ ...files('', true, 'Choose or drop a folder'), directory: true, foldersOnly: true }], ({ files: chosen }) => {
   // The page reads the folders themselves where the browser allows it. Its simple folder picker gives
@@ -648,20 +657,22 @@ async function averageHash(file) {
 }
 tools['perceptual-duplicate-finder'] = tool('Find visually similar images with an average-hash fingerprint.', [{ ...files('image/*', true, 'Choose images'), folders: true }, number('threshold', 'Max Hamming distance (0-32)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { progress }) => {
   requireFile(files, 'image');
-  const hashes = [];
+  const hashes = [], unread = [];
   for (const [index, file] of files.entries()) {
     progress?.(`Fingerprinting ${index + 1} of ${files.length}…`);
-    hashes.push({ name: relativePath(file), hash: await averageHash(file).catch(() => null) });
+    try { hashes.push({ name: relativePath(file), hash: await averageHash(file) }); }
+    catch { unread.push(relativePath(file)); }
   }
+  if (!hashes.length) throw new Error(`${unread.length === 1 ? 'This file' : 'These files'} could not be read as ${unread.length === 1 ? 'an image' : 'images'}: ${nameList(unread)}.`);
   const rows = [];
   for (let i = 0; i < hashes.length; i++) {
     for (let j = i + 1; j < hashes.length; j++) {
-      if (!hashes[i].hash || !hashes[j].hash) continue;
       const distance = hashes[i].hash.reduce((sum, bit, k) => sum + (bit !== hashes[j].hash[k] ? 1 : 0), 0);
       if (distance <= Number(threshold)) rows.push([hashes[i].name, hashes[j].name, distance]);
     }
   }
-  return { stats: { Images: hashes.length, 'Similar pairs': rows.length }, table: rows.length ? { headers: ['First image', 'Second image', 'Hamming distance'], rows } : undefined, text: rows.length ? undefined : 'No images were similar within the chosen threshold.' };
+  return { stats: { Images: hashes.length, ...(unread.length ? { 'Not read': unread.length } : {}), 'Similar pairs': rows.length }, table: rows.length ? { headers: ['First image', 'Second image', 'Hamming distance'], rows } : undefined, text: rows.length ? undefined : 'No images were similar within the chosen threshold.',
+    note: unread.length ? `Not compared, because ${unread.length === 1 ? 'this file' : 'these files'} could not be read: ${nameList(unread)}.` : '' };
 });
 tools['hex-patcher'] = tool('Patch bytes in a file at an offset, or insert bytes there.', [single, number('offset', 'Offset (bytes)', 0, { min: 0 }), text('patch', 'Replacement bytes as hex', 'deadbeef'), choice('mode', 'Mode', ['Replace', 'Insert'])], async ({ files, offset, patch, mode }) => {
   const file = requireFile(files, 'file');
@@ -744,14 +755,16 @@ tools['filename-sanitizer'] = tool('Sanitize file names for Windows, slugs, or d
   const names = uniqueNames(wanted, { ignoreCase: true });
   return { stats: { Files: files.length, Changed: files.filter((file, i) => relativePath(file) !== names[i]).length }, ...await renamedFiles(files, wanted, names, 'Sanitized', 'sanitized-names') };
 });
-tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename template, delivered as a ZIP.', [{ ...files('image/*,.heic,.heif', true, 'Choose photos'), folders: true }, field('template', 'Name template ({date}, {name} and {ext})', '{date}_{name}'), choice('fallback', 'Missing date', ['Use file date', 'Keep original name'])], async ({ files, template, fallback }) => {
+tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename template, delivered as a ZIP.', [{ ...files('image/*,.heic,.heif', true, 'Choose photos'), folders: true }, field('template', 'Name template ({date}, {name} and {ext})', '{date}_{name}'), choice('fallback', 'Missing date', ['Use file date', 'Keep original name'])], async ({ files, template, fallback }, { progress } = {}) => {
   requireFile(files, 'photo');
-  const { parse } = await import('exifr');
-  const wanted = [];
-  for (const file of files) {
-    const meta = await parse(file, { tiff: true, exif: true }).catch(() => null);
-    const taken = meta?.DateTimeOriginal || meta?.CreateDate || meta?.ModifyDate;
-    const date = taken instanceof Date && !Number.isNaN(taken.getTime()) ? taken : fallback === 'Use file date' ? new Date(file.lastModified) : null;
+  const { readImageMetadata } = await import('../image-metadata.js');
+  const wanted = [], undated = [];
+  for (const [index, file] of files.entries()) {
+    progress?.(`Reading photo ${index + 1} of ${files.length}…`);
+    const { metadata: meta } = await readImageMetadata(file, { tiff: true, exif: true });
+    const taken = [meta?.DateTimeOriginal, meta?.CreateDate, meta?.ModifyDate].find(date => date instanceof Date && !Number.isNaN(date.getTime()));
+    if (!taken) undated.push(relativePath(file));
+    const date = taken || (fallback === 'Use file date' ? new Date(file.lastModified) : null);
     if (!date && template.includes('{date}')) { wanted.push(namesOnly(relativePath(file)) || 'photo'); continue; }
     const stamp = date ? `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}_${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}${String(date.getSeconds()).padStart(2, '0')}` : '';
     const { folder, stem, extension } = splitName(relativePath(file));
@@ -762,7 +775,10 @@ tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename
     if (!complete) name += extension;
     wanted.push(namesOnly(folder + (name && name !== extension ? name : stem + extension)) || 'photo');
   }
-  return { stats: { Files: files.length }, ...await renamedFiles(files, wanted, uniqueNames(wanted), 'Renamed', 'by-date') };
+  const result = await renamedFiles(files, wanted, uniqueNames(wanted), 'Renamed', 'by-date');
+  if (!template.includes('{date}') || !undated.length) return { stats: { Files: files.length }, ...result };
+  const missing = `No capture date was found in ${nameList(undated)}. ` + (fallback === 'Use file date' ? `The date of the ${undated.length === 1 ? 'file' : 'files'} was used, which is often the day of the download or copy.` : `${undated.length === 1 ? 'The name was' : 'The names were'} kept.`);
+  return { stats: { Files: files.length, 'Without capture date': undated.length }, ...result, note: [missing, result.note].filter(Boolean).join(' ') };
 });
 tools['iso-browser'] = tool('Browse files inside an ISO9660 image and extract entries.', [files('.iso', false, 'Choose an ISO image'), field('filter', 'Path contains (optional)'), toggle('extract', 'Extract listed files', true)], async ({ files, filter = '', extract }) => {
   const file = requireFile(files, 'ISO image');

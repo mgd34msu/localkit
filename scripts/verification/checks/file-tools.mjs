@@ -153,8 +153,8 @@ export const checks = [
       const old = new Date('2020-05-05T10:00:00Z');
       for (const name of ['photos/a.txt', 'photos-backup/a.txt', 'photos/new-date.txt', 'photos/sub/b.txt']) await utimes(join(root, name), old, old);
       const { stats, table, content } = await run({ folderA: join(root, 'photos'), folderB: join(root, 'photos-backup') });
-      assert.deepEqual(stats, { 'Only in A': '1', 'Only in B': '0', Changed: '1', Same: '2' });
-      assert.deepEqual(table.map((row) => [row[0], row[3]]), [['a.txt', 'Same'], ['new-date.txt', 'Same'], ['only.txt', 'Only in A'], ['sub/b.txt', 'Changed']]);
+      assert.deepEqual(stats, { 'Only in A': '1', 'Only in B': '0', Changed: '1', 'Same contents': '1', 'Same size and date': '1' });
+      assert.deepEqual(table.map((row) => [row[0], row[3]]), [['a.txt', 'Same size and date'], ['new-date.txt', 'Same contents'], ['only.txt', 'Only in A'], ['sub/b.txt', 'Changed']]);
       assert.match(content, /1 file counts as the same with another modification time/);
     });
   }),

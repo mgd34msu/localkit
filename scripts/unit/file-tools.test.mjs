@@ -235,7 +235,7 @@ test('LK-559 LK-561 folders', async () => {
 });
 test('LK-177 folder compare looks into files that have another date', async () => {
   const result = await run('folder-compare', { folderA: [inFolder('a/x', 'one', 1000), inFolder('a/y', 'one', 1000)], folderB: [inFolder('b/x', 'one', 9000), inFolder('b/y', 'two', 9000)], labelA: 'A', labelB: 'B' });
-  assert.deepEqual(result.table.rows.map((row) => [row[0], row[3]]), [['x', 'Same'], ['y', 'Changed']]);
+  assert.deepEqual(result.table.rows.map((row) => [row[0], row[3]]), [['x', 'Same contents'], ['y', 'Changed']]);
   // Files of two folders that were chosen together keep the names of the folders.
   const two = await run('folder-compare', { folderA: [inFolder('a/x'), inFolder('b/x')], folderB: [inFolder('a/x')], labelA: 'A', labelB: 'B' });
   assert.deepEqual(two.table.rows.map((row) => row[0]).sort(), ['a/x', 'b/x', 'x']);

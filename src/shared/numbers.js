@@ -279,28 +279,30 @@ export function stringifyJSON(value, indent, change) {
 }
 // yaml.parse that keeps whole numbers above 2^53 as BigInt. yaml.stringify writes them back unchanged.
 export async function parseYAML(text, options = {}) {
-  const { parse, isScalar } = await import('yaml');
-  return shortIntegers(parse(text, { ...yamlOptions(isScalar), ...options, intAsBigInt: true }));
+  const document = await readYAML('parseDocument', text, options);
+  if (document.errors.length) throw document.errors[0];
+  return shortIntegers(document.toJS(options));
 }
-function yamlOptions(isScalar) {
-  // 1 is a BigInt while reading and 1.0 is not, but both give the key "1", so compare them by value.
-  const numeric = value => typeof value === 'number' || typeof value === 'bigint';
-  return { uniqueKeys: (a, b) => a === b || isScalar(a) && isScalar(b) && (a.value === b.value || numeric(a.value) && numeric(b.value) && a.value == b.value) };
+// `read` is the name of the function of the yaml package.
+async function readYAML(read, text, { uniqueKeys = true, ...options }) {
+  const [yaml, { addRepeatedKeys }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
+  const lineCounter = new yaml.LineCounter();
+  const found = yaml[read](text, { lineCounter, ...options, uniqueKeys: false, intAsBigInt: true });
+  if (uniqueKeys) addRepeatedKeys(yaml, [found].flat(), text, options.lineCounter ?? lineCounter);
+  return found;
 }
 // Reads a YAML file with any number of documents, separated by ---. Each document keeps its comments: String(document)
 // writes it back with every number as it was typed. `data` holds the values, one per document.
 export async function parseYAMLDocuments(text, { maxAliasCount = 100, ...options } = {}) {
-  const { parseAllDocuments, isScalar } = await import('yaml');
   const typedNumber = tag => /:(int|float)$/.test(tag.tag) ? { ...tag, stringify: (item, ...rest) => item.source ?? tag.stringify?.(item, ...rest) ?? String(item.value) } : tag;
-  const documents = parseAllDocuments(text, { ...yamlOptions(isScalar), customTags: tags => tags.map(tag => typeof tag === 'object' ? typedNumber(tag) : tag), ...options, intAsBigInt: true });
+  const documents = await readYAML('parseAllDocuments', text, { customTags: tags => tags.map(tag => typeof tag === 'object' ? typedNumber(tag) : tag), ...options });
   for (const { errors } of documents) if (errors.length) throw errors[0];
   return { documents, data: documents.map(document => shortIntegers(document.toJS({ maxAliasCount }))) };
 }
 // Every document of a YAML stream, read like parseYAML reads one, with comments. Unlike parseYAMLDocuments() it leaves
 // mistakes in each document's errors. Whole numbers in toJS() are BigInt: pass the result through shortIntegers().
 export async function readYAMLStream(text, options = {}) {
-  const { parseAllDocuments, isScalar } = await import('yaml');
-  return parseAllDocuments(text, { ...yamlOptions(isScalar), ...options, intAsBigInt: true });
+  return readYAML('parseAllDocuments', text, options);
 }
 
 // JSONPath filters compare Numbers only. This replaces every number from 2^53 up, in the data and in the path, by

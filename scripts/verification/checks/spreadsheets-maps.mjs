@@ -242,7 +242,7 @@ check('line-ending-converter', 'LK-461 files with the same name are numbered whe
   await session.runTool('line-ending-converter', { files: [same('first\n'), same('second\n')] });
   await page.click('[data-action="save-folder"]');
   await page.waitForFunction(() => Object.keys(window.written).length === 2, null, { timeout: 5000 });
-  assert.deepEqual(await page.evaluate(() => window.written), { 'notes.txt': 'first\n', 'notes (2).txt': 'second\n' });
+  assert.deepEqual(await page.evaluate(() => window.written), { 'notes.txt': 'first\n', 'notes-2.txt': 'second\n' });
 }, { init: folder });
 
 const collection = { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [1, 2] }, { type: 'Polygon', coordinates: [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]], [[1, 1], [3, 1], [3, 3], [1, 3], [1, 1]]] }] };

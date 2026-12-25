@@ -498,7 +498,7 @@ test('LK-485 an offset is taken whole or not at all, also in an interval', async
 });
 
 test('small faults beside the findings: phone grouping, thread lengths', async () => {
-  assert.match(run('phone-formatter', { input: '+44 20 7946 0018' }).text, /^International: \+44 207 946 0018$/m);
+  assert.match(run('phone-formatter', { input: '+44 20 7946 0018' }).text, /^International: \+44 20 7946 0018$/m);
   // 1.1.0 kept 12 characters free for the number of a post.
   const [first] = await posts({ input: 'abcd '.repeat(60), limit: 100 });
   assert.equal(first, '1/4 ' + 'abcd '.repeat(19).trim());

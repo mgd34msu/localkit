@@ -179,6 +179,15 @@ function nationalFormat(digits, [dial, , , , trunk = '']) {
   // Chinese mobile numbers are dialled as they are.
   return (dial.startsWith('1') || dial === '86' && /^1\d{10}$/.test(digits) ? '' : trunk) + digits;
 }
+// The groups behind the dial code: those of the country where every number of this length has the same ones, otherwise
+// those that were typed. A number without any stays in one piece.
+function phoneGroups(digits, dial, source) {
+  if (dial === '1' && digits.length === 10) return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`;
+  if (dial === '55' && digits.length >= 10) return `${digits.slice(0, 2)} ${digits.slice(2, -4)}-${digits.slice(-4)}`;
+  const typed = source.match(/\d+/g) || [], groups = [];
+  for (let left = digits.length; left > 0 && typed.length; left -= groups[0].length) groups.unshift(typed.pop().slice(-left));
+  return groups.join('') === digits && groups.some(group => group.length > 1) ? groups.join(' ') : digits;
+}
 tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and international styles.', [
   text('input', 'Phone number', '+44 20 7946 0018'), choice('defaultCountry', 'If no country code is given, treat as', PHONE_COUNTRIES.map(countryLabel)),
 ], ({ input, defaultCountry }) => {
@@ -189,11 +198,11 @@ tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and int
   if (extension) source = source.slice(0, extension.index);
   const chosen = PHONE_COUNTRIES.find(c => countryLabel(c) === defaultCountry) || PHONE_COUNTRIES[0];
   let digits = source.replace(/[^\d+]/g, '');
+  // "+44 (0)20" shows the prefix for calls within the country, which is left out after the dial code.
+  const shown = /\(\s*0\s*\)\s*/;
   const prefix = digits.match(chosen[0].startsWith('1') ? /^(?:\++|00|011)/ : /^(?:\++|00)/)?.[0];
   let country = chosen;
   if (prefix) {
-    // "+44 (0)20" shows the prefix for calls within the country, which is left out after the dial code.
-    const shown = /\(\s*0\s*\)/;
     digits = source.replace(shown, '').replace(/\D/g, '').slice(prefix.startsWith('+') ? 0 : prefix.length);
     country = digits.startsWith('1') ? northAmerica(digits.slice(1))
       : [...PHONE_COUNTRIES].sort((a, b) => b[0].length - a[0].length).find(c => digits.startsWith(c[0]));
@@ -210,10 +219,7 @@ tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and int
   const dial = country[0].startsWith('1') ? '1' : country[0];
   const [, cname, minLen, maxLen] = country;
   const validLen = digits.length >= minLen && digits.length <= maxLen;
-  // North American numbers are written 3-3-4, others in threes without a single digit at the end.
-  const groups = dial === '1' && digits.length === 10 ? [digits.slice(0, 3), digits.slice(3, 6), digits.slice(6)] : digits.match(/\d{1,3}/g);
-  if (groups.length > 1 && groups.at(-1).length === 1) groups.splice(-2, 2, groups.at(-2) + groups.at(-1));
-  const international = `+${dial} ${groups.join(' ')}`;
+  const international = `+${dial} ${phoneGroups(digits, dial, source.replace(shown, '0'))}`;
   const national = nationalFormat(digits, country);
   const e164 = `+${dial}${digits}`;
   return {

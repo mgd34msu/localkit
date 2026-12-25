@@ -198,7 +198,7 @@ export const diffTool = tool('Compare two versions and see additions and removal
 });
 for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) tools[id] = diffTool;
 
-tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers. Names match as whole words in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card number patterns', true)], ({ input, names, emails, phones, cards }) =>
+tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers. Names match as whole words in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true)], ({ input, names, emails, phones, cards }) =>
   redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }), { live: true });
 
 tools['character-metrics'] = tool('Count graphemes, code points, UTF-16 units, and UTF-8 bytes.', [input], ({ input: value }) => {
@@ -641,6 +641,21 @@ const lineStart = '^(\\s*(?:[-*•‣▪◦]\\s+)?)';
 const amountLine = new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit})(.*)$`, 'iu');
 // A range that repeats the unit, as in "200 g to 250 g". The first unit is part of what stands between the amounts.
 const unitRangeLine = new RegExp(`${lineStart}(${amount})(\\s?${unitWord}\\.?(?:${rangeJoint}))(${amount})(?=\\s?${unitWord})(.*)$`, 'iu');
+// A range with the unit behind its first number only, as in "1 cup to 2", or with a thing behind both, as in "1 egg to 2 eggs".
+// A word behind the second number may say something else: "1 cup to 4 people", "10 g to 12 minutes".
+const spokenJoint = rangeJoint.replace('[-‒–—―~〜]|', '').replace('^\\s*', '');
+const openRangeLine = new RegExp(`${lineStart}(${amount})(\\s?${unitWord}\\.?(?:${spokenJoint}))(${amount})(?=\\s*(?:$|[(;]|[,.](?!\\d)))(.*)$`, 'iu');
+const word = "\\p{L}[\\p{L}\\p{M}'’-]*";
+const thingRangeLine = new RegExp(`${lineStart}(${amount})(\\s+(${word}(?:\\s+${word}){0,2}?)(?:${spokenJoint}|\\s+[-‒–—―]\\s+))(${amount})(?=\\s+${word})(.*)$`, 'iu');
+const laterRange = new RegExp(`[\\p{L}\\p{M}).](?:${spokenJoint}|\\s+[-‒–—―]\\s+)(?:${amount})(?![\\p{L}\\p{N}]|\\s*[%°])`, 'iu');
+// "egg" and "eggs", "large clove" and "large cloves", "Ei" and "Eier" are the same thing.
+function sameThing(before, after) {
+  const names = before.toLowerCase().split(/\s+/), next = after.trim().toLowerCase().split(/[\s,;(]+/);
+  return names.every((name, i) => {
+    const other = next[i] ?? '', shorter = Math.min(name.length, other.length);
+    return name === other || i === names.length - 1 && shorter > 1 && Math.abs(name.length - other.length) < 4 && name.slice(0, Math.max(2, shorter - 1)) === other.slice(0, Math.max(2, shorter - 1));
+  });
+}
 // What follows shows that only a part of an amount was read: a fraction, as in "1 1/2-pound", or the end of a range.
 const cutShort = new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fractionJoint})\\s*|-\\s*)?(?:\\d+\\s*[/⁄]\\s*\\d|${sign})|(?:${rangeJoint})[\\s-]*(?:\\d|${sign}))`, 'iu');
 const laterAmount = new RegExp(`(?<![\\p{L}\\p{N}])(?:${amount})\\s?${unit}`, 'iu');
@@ -691,7 +706,11 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
   let scaled = 0;
   const skipped = [], partly = [];
   const out = lines(recipe).map(line => {
-    const match = line.match(unitRangeLine) ?? line.match(amountLine);
+    let match = line.match(unitRangeLine) ?? line.match(openRangeLine);
+    if (!match) {
+      const [, start, first, joint, thing, second, rest] = line.match(thingRangeLine) ?? [];
+      match = thing && sameThing(thing, rest) ? [line, start, first, joint, second, rest] : line.match(amountLine);
+    }
     const [, start, first, joint, second, rest] = match ?? [];
     const one = match && scale(first), two = match && second && scale(second);
     // "1 - 1/2 cups" is one and a half written with spaces, and no range.
@@ -702,7 +721,7 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
       return line;
     }
     scaled++;
-    if (laterAmount.test(rest)) partly.push(line.trim());
+    if (laterAmount.test(rest) || laterRange.test(rest)) partly.push(line.trim());
     return start + one + (second ? joint + two : '') + rest;
   });
   const list = found => found.slice(0, 3).map(line => `“${line.length > 40 ? beginning(line, 40) + '…' : line}”`).join(', ') + (found.length > 3 ? ` and ${found.length - 3} more` : '');

@@ -15,7 +15,8 @@ import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { base64url, localDateTime, utf8 } from './tools/schema.js';
 import { openShownLink } from './shared/render.js';
-import { fileName, uniqueNames } from './shared/words.js';
+import { fileName } from './shared/words.js';
+import { uniqueNames } from './shared/file-names.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 import { withRemovedNotes } from './shared/svg.js';
 import { diffTextLines } from './shared/diff.js';
@@ -2035,12 +2036,12 @@ function guidePage() {
   </div>`;
 }
 const SHOWN_ROWS = 500;
-// Decides where a cell of a result table may break: not inside dates, numbers and codes, but inside very long words,
-// such as addresses, which would make the table endlessly wide.
+// Decides where a cell of a result table may break: not inside dates, numbers, codes and shortened words, but inside
+// very long words, such as addresses, which would make the table endlessly wide.
 function cellClass(cell) {
   const text = String(cell ?? '');
   if (/\S{30}/.test(text)) return ' class="long-word"';
-  return text.length <= 30 && /\p{Nd}/u.test(text) && !/\p{Lo}|\p{L}\S*\s.*\p{L}/u.test(text) ? ' class="unbroken"' : '';
+  return text.length <= 30 && /[\p{Nd}…]/u.test(text) && !/\p{Lo}|\p{L}\S*\s.*\p{L}/u.test(text) ? ' class="unbroken"' : '';
 }
 // Adds a filter, a row count and sorting by column to a table. `data` holds the rows of a result table, of which the
 // page shows the first 500. Without it the table is part of a shown document and all its rows are on the page.
@@ -3325,7 +3326,7 @@ app.addEventListener('click', async event => {
       if (!files.length) break;
       try {
         const directory = await window.showDirectoryPicker();
-        const names = uniqueNames(files.map(file => fileName(file.name.split('/').pop())));
+        const names = uniqueNames(files.map(file => fileName(file.name.split('/').pop())), { ignoreCase: true });
         for (const [index, file] of files.entries()) {
           const handle = await directory.getFileHandle(names[index], { create: true });
           const writable = await handle.createWritable();
@@ -3763,22 +3764,11 @@ app.addEventListener('click', async event => {
       const entries = loadLibrary();
       if (!entries.length) break;
       const files = [];
-      const used = new Set();
       let skipped = 0;
       for (const entry of entries) {
         const blob = await libraryBlob(entry);
         if (!blob) { skipped++; continue; }
-        let name = entry.name || 'file';
-        if (used.has(name)) {
-          const dot = name.lastIndexOf('.');
-          const stem = dot > 0 ? name.slice(0, dot) : name;
-          const ext = dot > 0 ? name.slice(dot) : '';
-          let counter = 2;
-          while (used.has(`${stem} (${counter})${ext}`)) counter++;
-          name = `${stem} (${counter})${ext}`;
-        }
-        used.add(name);
-        files.push({ name, blob });
+        files.push({ name: entry.name || 'file', blob });
       }
       if (!files.length) { toast('No readable files in the library to back up.'); break; }
       const packed = await packageFiles(files, 'localkit-library-backup');

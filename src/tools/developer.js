@@ -1495,7 +1495,7 @@ function tailwindFamily(token) {
   const variants = parts.slice(0, -1).join(':');
   const base = parts.at(-1).replace(/^-/, '');
   const families = [
-    [/^m([trblxyse])?-/, match => 'margin' + (match[1] || '')], [/^p([trblxyse])?-/, match => 'padding' + (match[1] || '')],
+    [/^([mp])([trblxyse])?-/, match => (match[1] === 'm' ? 'margin' : 'padding') + (match[2] ? '-' + match[2] : '')],
     [/^(min-w|max-w|min-h|max-h|w|h|size)-/, match => match[1]], [/^text-(left|center|right|justify|start|end)$/, () => 'text-align'],
     [/^text-(xs|sm|base|lg|xl|[0-9]+xl)$/, () => 'font-size'], [/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/, () => 'font-weight'],
     [/^gap(-[xy])?-/, match => 'gap' + (match[1] || '')], [/^rounded(-(?:tl|tr|br|bl|ss|se|ee|es|t|r|b|l|s|e))?(?=$|-)/, match => 'rounded' + (match[1] || '')],
@@ -1601,22 +1601,25 @@ function regexEscape(rest) {
   if ((match = /^\\([pP])\{([^}]*)\}/.exec(rest))) return [match[0], `${match[1] === 'p' ? 'A' : 'Any character but a'} character with the Unicode property ${match[2]} (needs the u or v flag)`];
   if ((match = /^\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2}))/.exec(rest))) return [match[0], 'The character U+' + (match[1] || match[2] || match[3]).toUpperCase().padStart(4, '0')];
   if ((match = /^\\c([A-Za-z])/.exec(rest))) return [match[0], `The control character Ctrl+${match[1].toUpperCase()}`];
-  const next = rest[1] || '';
+  const next = [...rest.slice(1, 3)][0] || '';
   return ['\\' + next, regexEscapes[next] || `Literal "${next}"`];
 }
+// Without these flags, JavaScript reads such a character as two halves. A quantifier then repeats only the second one, and
+// a class matches a half.
+const emoji = /[\u{10000}-\u{10ffff}]/u, wholeOnly = ' (needs the u or v flag)';
 tools['regex-explainer'] = tool('Explain the common tokens in a regular expression.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
   const pattern = input;
   const rows = [];
   let groups = 0, alternations = 0, quantifiers = 0;
   for (let i = 0; i < pattern.length;) {
-    const rest = pattern.slice(i), char = rest[0];
+    const rest = pattern.slice(i), char = String.fromCodePoint(rest.codePointAt(0));
     let token = char, meaning = `Literal "${char}"`, match;
     if (char === '\\') [token, meaning] = regexEscape(rest);
     else if (char === '[') {
       let end = rest[1] === '^' ? 2 : 1;
       while (end < rest.length && rest[end] !== ']') end += rest[end] === '\\' ? 2 : 1;
       token = rest.slice(0, end + 1);
-      meaning = 'Character class ' + rest.slice(1, end);
+      meaning = 'Character class ' + rest.slice(1, end) + (emoji.test(token) ? wholeOnly : '');
     } else if (char === '(') {
       const [prefix, label] = regexGroups.find(([start]) => start.test(rest));
       match = prefix.exec(rest);
@@ -1633,6 +1636,7 @@ tools['regex-explainer'] = tool('Explain the common tokens in a regular expressi
     else if (char === '$') meaning = 'End of string (or line in multiline mode)';
     else if (char === '.') meaning = 'Any character except newline';
     else if (char === ')') meaning = 'End of group';
+    else if (emoji.test(char) && /^(?:[*+?]|\{\d+(?:,\d*)?\})/.test(rest.slice(char.length))) meaning += wholeOnly;
     rows.push([token, meaning]);
     i += token.length;
   }

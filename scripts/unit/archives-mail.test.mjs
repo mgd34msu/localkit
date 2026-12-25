@@ -425,5 +425,5 @@ test('repeated paths in a ZIP result stay in their folder', async () => {
   const { ZipReader, BlobReader } = await import('@zip.js/zip.js');
   const result = await packageFiles(['a/b.txt', 'a/b.txt', 'c.txt', 'c.txt'].map((name) => ({ name, blob: new Blob(['x']) })));
   const names = (await new ZipReader(new BlobReader(result.blob)).getEntries()).map((entry) => entry.filename);
-  assert.deepEqual(names, ['a/b.txt', 'a/2-1-b.txt', 'c.txt', '4-1-c.txt']);
+  assert.deepEqual(names, ['a/b.txt', 'a/b-2.txt', 'c.txt', 'c-2.txt']);
 });

@@ -446,7 +446,7 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .log-drawer ol { margin: 6px 0 0; padding-left: 20px; max-height: 140px; overflow: auto; }
 .table-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 .table-tools input { max-width: 260px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); }
-.table-wrap :is(td, th) { overflow-wrap: break-word; }
+.table-wrap :is(td, th) { overflow-wrap: normal; }
 .table-wrap .unbroken { white-space: nowrap; }
 .table-wrap .long-word { min-width: 30ch; overflow-wrap: anywhere; }
 th[data-sortable] { cursor: pointer; }

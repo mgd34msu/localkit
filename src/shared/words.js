@@ -323,19 +323,3 @@ export function fileName(name, { fallback = 'file', maxBytes = 200 } = {}) {
   // A letter with hundreds of marks may be too long on its own.
   return (shorten(characters(body)) || shorten(body) || fallback) + extension;
 }
-// Numbers repeated file names before the extension, so that files saved side by side do not replace each other. The first
-// copy keeps its name. a.csv and A.csv count as the same, as they are on Windows and macOS.
-export function uniqueNames(names) {
-  const key = name => name.normalize('NFC').toLowerCase();
-  const taken = new Set(names.map(key)), used = new Set();
-  return names.map(name => {
-    let result = name;
-    if (used.has(key(name))) {
-      const [, stem, extension = ''] = name.match(/^(.+?)(\.[^.]*)?$/s) || [null, name];
-      for (let number = 2; result === name || taken.has(key(result)); number++) result = `${stem} (${number})${extension}`;
-      taken.add(key(result));
-    }
-    used.add(key(name));
-    return result;
-  });
-}

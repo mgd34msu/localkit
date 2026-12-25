@@ -56,6 +56,22 @@ const byDate = async ({ table, files }, { samplePath, sample }) => {
   for (const [from, to] of renamed) assert.ok(found.get(to).equals(await sample(from)), to);
 };
 
+const foldersCompared = (options, same, counts) => ({
+  input: { folderA: 'old/site', folderB: 'new/site', ...options },
+  stats: { 'Only in A': '1', 'Only in B': '1', Changed: '1', ...counts },
+  // In the order of the names
+  table: [
+    ['about.html', '14', '15', 'Changed'],
+    ['index.html', '14', '14', same],
+    ['new.html', '—', '14', 'Only in B'],
+    ['old.html', '14', '—', 'Only in A'],
+  ],
+  text: `Changed: about.html\n${same}: index.html\nOnly in B: new.html\nOnly in A: old.html`,
+  async check({ note }) {
+    if (options.contents) assert.ok(!note);
+    else assert.match(note, /means that the contents were not read/);
+  },
+});
 const about = (name, stats) => ({
   stats: { Name: name, ...stats },
   async check({ stats }, { samplePath, page }) {
@@ -244,18 +260,11 @@ export const exact = {
     table: [['inside.txt', '28', 'File']],
     files: { 'inside.txt': 'Alpha inside the 7z fixture\n' },
   },
-  'folder-compare': {
-    input: { folderA: 'old/site', folderB: 'new/site' },
-    stats: { 'Only in A': '1', 'Only in B': '1', Changed: '1', Same: '1' },
-    // In the order of the names
-    table: [
-      ['about.html', '14', '15', 'Changed'],
-      ['index.html', '14', '14', 'Same'],
-      ['new.html', '—', '14', 'Only in B'],
-      ['old.html', '14', '—', 'Only in A'],
-    ],
-    text: 'Changed: about.html\nSame: index.html\nOnly in B: new.html\nOnly in A: old.html',
-  },
+  // index.html has the same size, date and contents in both folders. Whether its contents were read stands in the table.
+  'folder-compare': [
+    foldersCompared({}, 'Same size and date', { 'Same contents': '0', 'Same size and date': '1' }),
+    foldersCompared({ contents: true }, 'Same contents', { 'Same contents': '1' }),
+  ],
   'empty-folders': {
     input: { files: 'old' },
     stats: { Folders: '2', 'No direct files': '1' },

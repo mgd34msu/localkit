@@ -8,9 +8,11 @@ export function splitName(path) {
   const extension = found && !/^\.*$/.test(name.slice(0, found.index)) ? found[0] : '';
   return { folder, stem: name.slice(0, name.length - extension.length), extension };
 }
-// Gives a repeated name a number in front of its extension: photo.jpg, photo-2.jpg.
+// Gives a repeated name a number in front of its extension: photo.jpg, photo-2.jpg. The first one keeps its name, and no
+// number leads to a name that is in the list already. With ignoreCase, a.csv and A.csv count as the same, as they do on
+// Windows and macOS. An é of one or of two characters is always the same.
 export function uniqueNames(names, { ignoreCase = false } = {}) {
-  const key = name => ignoreCase ? name.toLowerCase() : name;
+  const key = name => ignoreCase ? name.normalize('NFC').toLowerCase() : name.normalize('NFC');
   const taken = new Set(names.map(key)), used = new Set(), numbers = new Map();
   return names.map(name => {
     const wanted = key(name);
