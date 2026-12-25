@@ -262,17 +262,24 @@ export const exact = {
       ['192.168.1.20', '443/tcp', 'open', 'https'],
     ],
   },
-  'raid-calculator': {
-    input: { level: '6', drives: 6, size: 4, spares: 1 },
-    stats: {
-      'Usable capacity (TB)': 16,
-      'Usable capacity (TiB)': 16e12 / 2 ** 40,
-      'Drive failures tolerated': '2',
-      // 16 of 24 TB
-      'Capacity efficiency': '67%',
-      'Total drives incl. spares': '7',
+  'raid-calculator': [
+    {
+      input: { level: '6', drives: 6, size: 4, spares: 1 },
+      stats: {
+        'Usable capacity (TB)': 16,
+        'Usable capacity (TiB)': 16e12 / 2 ** 40,
+        'Drive failures tolerated': '2',
+        // 16 of 24 TB
+        'Capacity efficiency': '67%',
+        'Total drives incl. spares': '7',
+      },
     },
-  },
+    // Without parity, one drive's worth of data, one drive for parity, and pairs
+    { input: { level: '0', drives: 3, size: 4 }, stats: { 'Usable capacity (TB)': 12, 'Drive failures tolerated': '0', 'Capacity efficiency': '100%' } },
+    { input: { level: '1', drives: 3, size: 4 }, stats: { 'Usable capacity (TB)': 4, 'Drive failures tolerated': '2', 'Capacity efficiency': '33%' } },
+    { input: { level: '5', drives: 5, size: 4 }, stats: { 'Usable capacity (TB)': 16, 'Drive failures tolerated': '1', 'Capacity efficiency': '80%' } },
+    { input: { level: '10', drives: 6, size: 4 }, stats: { 'Usable capacity (TB)': 12, 'Drive failures tolerated': '1', 'Capacity efficiency': '50%' } },
+  ],
   'common-ports-reference': { stats: { Matches: '1' }, table: [['22', 'tcp', 'SSH']] },
   'wireguard-generator': {
     stats: { Peers: '1' },

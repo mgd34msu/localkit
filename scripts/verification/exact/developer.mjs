@@ -192,9 +192,26 @@ export const exact = {
     },
   },
   // 1724551110456258602 >> 22 = 411165940775, plus the epoch 1288834974657
-  'snowflake-decoder': {
-    stats: { Timestamp: '2023-11-14T22:13:20.000Z', 'Datacenter ID': '0', 'Worker ID': '3', Sequence: '42' },
-  },
+  // Every part is another number, so that bits read from the wrong place show.
+  'snowflake-decoder': [
+    {
+      input: { input: '1724551110459040978', layout: 'Twitter/X' },
+      stats: { Timestamp: '2023-11-14T22:13:20.000Z', 'Datacenter ID': '21', 'Worker ID': '10', Sequence: '1234' },
+    },
+    {
+      input: { input: '1174109841001194706', layout: 'Discord' },
+      stats: { Timestamp: '2023-11-14T22:13:20.000Z', 'Worker ID': '21', 'Process ID': '10', Increment: '1234' },
+    },
+    // The example in the Discord documentation
+    {
+      input: { input: '175928847299117063', layout: 'Discord' },
+      stats: { Timestamp: '2016-04-30T11:18:25.796Z', 'Worker ID': '1', 'Process ID': '0', Increment: '7' },
+    },
+    {
+      input: { input: '1724551110459040978', layout: 'Custom epoch', epoch: 1000000000000 },
+      stats: { Timestamp: '2014-09-19T22:17:05.343Z', 'Datacenter ID': '21', 'Worker ID': '10', Sequence: '1234' },
+    },
+  ],
   'ulid-generator': {
     varies: ['text'],
     check({ stats, text }) {

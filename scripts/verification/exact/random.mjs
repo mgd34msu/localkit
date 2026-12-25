@@ -13,7 +13,8 @@ async function again(page) {
   await page.waitForFunction(() => !document.querySelector('#result [data-before]') && document.querySelector('#result').firstElementChild && !document.querySelector('#tool-form[aria-busy]'), null, { timeout: 30000 });
   return readResult(page);
 }
-const random = (input, check, more = {}) => ({
+// `both` gets the lines of the two draws together, for what one draw alone would miss too often.
+const random = (input, check, { both, ...more } = {}) => ({
   input,
   varies: ['text'],
   ...more,
@@ -22,6 +23,7 @@ const random = (input, check, more = {}) => ({
     const other = await again(tools.page);
     assert.equal(other.error, undefined);
     assert.notEqual(other.text, shown.text, 'The second run gives the same values');
+    both?.(shown.text + '\n' + other.text);
   },
 });
 const linesOf = (text, count) => {
@@ -73,11 +75,10 @@ export const exact = {
     unique(linesOf(text, 100), /^.{40}$/);
     allOf(text.replaceAll('\n', ''), letters + '-_');
   }),
-  'pin-generator': random({ count: 100, length: 12 }, (text) => {
-    unique(linesOf(text, 100), /^\d{12}$/);
+  'pin-generator': random({ count: 100, length: 16 }, (text) => {
+    unique(linesOf(text, 100), /^\d{16}$/);
     allOf(text.replaceAll('\n', ''), '0123456789');
-    assert.ok(text.split('\n').some((pin) => pin[0] === '0'), 'No PIN starts with 0');
-  }),
+  }, { both: (text) => assert.match(text, /^0/m, 'No PIN starts with 0') }),
   'token-generator': random({ count: 10 }, (text) => unique(linesOf(text, 10), /^[0-9a-f]{32}$/), { stats: { Tokens: '10', 'Characters each': '32' } }),
   'passphrase-generator': random({ count: 30 }, (text) => {
     const words = text.split('-');

@@ -657,7 +657,7 @@ tools['pdf-delete-blank'] = tool('Find pages without text, form fields and visib
     if (!keep.length) throw new Error('Every page of this PDF is blank, so no file was made.');
     const { document, report } = await subset(await loadPDF(file, password, signal), keep);
     const made = await savePDF(document, 'without-blank-pages', report, blank.length ? `Removed as blank: page${blank.length === 1 ? '' : 's'} ${blank.join(', ')}.` : 'No blank pages were found.');
-    return { ...made, stats: { ...made.stats, 'Removed pages': blank.join(', ') || 'None' } };
+    return { ...made, stats: { ...made.stats, 'Removed pages': blank.length } };
   } finally { await view.loadingTask.destroy(); }
 }, press);
 async function comparisonPage(document, index) {

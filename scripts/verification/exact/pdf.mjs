@@ -241,7 +241,7 @@ export const exact = {
   'pdf-duplicate': pages(from(plain, 1, 1, 2, 2, 3, 3)),
   'pdf-extract-odd-even': [pages(from(plain, 1, 3)), pages(from(plain, 2), { input: { parity: 'Even' } })],
   // The second page is empty.
-  'pdf-delete-blank': pages(from(plain, 1, 3), { stats: { Pages: '2', 'Removed pages': '2' } }),
+  'pdf-delete-blank': pages(from(plain, 1, 3), { stats: { Pages: '2', 'Removed pages': '1' } }),
   'pdf-split': parts('Parts', undefined, all.map((page) => [page])),
   'pdf-remove-metadata': {
     ...pages(all),
