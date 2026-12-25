@@ -14,8 +14,9 @@ import { tools } from '../../src/tools/textkit.js';
 import { tools as pdfTools } from '../../src/tools/pdf.js';
 import { pdfFile, textPdf } from '../verification/pdf-samples.mjs';
 import { readPdf, words } from '../verification/pdf-read.mjs';
+import { processorTime } from './processor-time.mjs';
 
-const seconds = async (work) => { const start = process.cpuUsage(); await work(); const { user, system } = process.cpuUsage(start); return (user + system) / 1e6; };
+const seconds = async (work) => { const start = processorTime(); await work(); return (processorTime() - start) / 1000; };
 const form = (field, more = {}, extra = '') => pdfFile({
   1: `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] ${extra} /DR << /Font << /Helv 5 0 R >> >> >> >>`, 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 600 800] >>', 3: '<< /Type /Page /Parent 2 0 R /Resources << >> /Annots [6 0 R] >>',
   5: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', 6: `<< /Type /Annot /Subtype /Widget /FT /Tx /T (n) /P 3 0 R /F 4 ${field} >>`, ...more,

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import * as W from '../../src/shared/words.js';
 import * as X from '../../src/shared/extract.js';
 import { tools } from '../../src/tools/text.js';
+import { processorTime } from './processor-time.mjs';
 
 const run = (id, input, values = {}) => {
   const fields = Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value]));
@@ -208,10 +209,9 @@ test('LK-485 many different values and long words are read in one pass', () => {
   // One tool for each way of reading the text.
   const ids = ['text-redactor', 'extract-phone-numbers', 'extract-ips', 'extract-dates', 'extract-mac-addresses', 'markdown-link-extractor', 'extract-urls', 'extract-hashtags', 'extract-numbers', 'text-summarizer', 'sentence-case', 'fancy-to-plain-text'];
   const measure = (id, text, limit) => {
-    // Processor time of this process, so that other programs do not count.
-    const start = process.cpuUsage();
+    const start = processorTime();
     try { run(id, text, { names: 'alice' }); } catch (error) { assert.match(error.message, /No sentences/); }
-    const { user, system } = process.cpuUsage(start), time = (user + system) / 1000;
+    const time = processorTime() - start;
     if (process.env.SHOW_TIMES && time > limit / 4) console.log(id, JSON.stringify(text.slice(0, 20)), Math.round(time));
     assert.ok(time < limit, `${id} took ${Math.round(time)} ms on ${JSON.stringify(text.slice(0, 20))}`);
   };

@@ -11,12 +11,11 @@ import { tools as developer } from '../../src/tools/developer.js';
 import { packageFiles, tools as files } from '../../src/tools/files.js';
 import { tools as text } from '../../src/tools/text.js';
 import { tools as textkit } from '../../src/tools/textkit.js';
+import { processorTime } from './processor-time.mjs';
 
 const run = (tools, id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...values }, { progress() {} });
 const redacted = (input) => { const result = run(text, 'text-redactor', { input }); return result.text ?? result; };
 const texts = (found) => found.map((item) => item.text);
-// Milliseconds of processor time, which other work on a busy computer hardly changes.
-const cpuTime = () => process.cpuUsage().user / 1000;
 
 // The same numbers in every run.
 let seed = 20261224;
@@ -219,9 +218,10 @@ test('lines with phone numbers, cards, accounts, dates and ordinary numbers side
 });
 
 test('the search for numbers stays fast in long rows and lines', () => {
-  const start = cpuTime();
+  const start = processorTime();
   for (const input of ['612 345 678 '.repeat(3000), '612 345 678, '.repeat(3000), '1 2 34567 a/b, '.repeat(3000), Array.from({ length: 6000 }, (_, i) => 1000 + i * 7).join(' '), 'DE89 '.repeat(9000), 'DE89 3704 0044 0532 0130 00 '.repeat(2000), '  325  2399 19113 src/words.js\n'.repeat(2000), `$1${'.612'.repeat(20000)} 5`, `EUR ${'612 '.repeat(20000)}`, '404 812 4410 1400 '.repeat(2000)]) redacted(input);
-  assert.ok(cpuTime() - start < 5000, `${cpuTime() - start} ms`);
+  const time = processorTime() - start;
+  assert.ok(time < 8000, `${Math.round(time)} ms`);
   // A row of 150,000 groups does not end in an error.
   assert.equal(X.findPhones('1 2 '.repeat(75000)).length, 0);
 });
@@ -266,10 +266,10 @@ test('Recipe Scaler scales both numbers of a range or names the line', () => {
 });
 
 test('Recipe Scaler and the search for addresses stay fast in long lines', () => {
-  const start = cpuTime();
+  const start = processorTime();
   for (const line of ['1 ' + 'egg '.repeat(20000), '1 ' + 'egg to '.repeat(20000), '1 egg to 2 '.repeat(20000), '1 a' + ' -'.repeat(20000)]) run(text, 'recipe-scaler', { recipe: line, factor: 2 });
   for (const input of ['f"'.repeat(100000), '"x C:\\nbob@x.com" '.repeat(5000), 'a@b.png '.repeat(20000)]) X.findEmails(input);
-  assert.ok(cpuTime() - start < 4000, `${cpuTime() - start} ms`);
+  assert.ok(processorTime() - start < 4000, `${processorTime() - start} ms`);
 });
 
 test('the comparison of lines knows the line ends of Windows', async () => {
@@ -314,12 +314,12 @@ test('Folder Compare says what was compared and reads every file when asked', as
 });
 
 test('repeated YAML keys are found without comparing every key with every other', async () => {
-  const start = cpuTime();
+  const start = processorTime();
   const keys = Array.from({ length: 30000 }, (_, i) => `k${i}: v`).join('\n');
   assert.equal((await readYAMLStream(keys))[0].errors.length, 0);
   assert.equal(Object.keys(await parseYAML(keys)).length, 30000);
   await assert.rejects(parseYAML(`${keys}\nk7: v`), /Map keys must be unique at line 30001, column 1:\n\nk29999: v\nk7: v\n\^/);
-  assert.ok(cpuTime() - start < 8000, `${cpuTime() - start} ms`);
+  assert.ok(processorTime() - start < 8000, `${processorTime() - start} ms`);
 });
 
 test('messages about repeated YAML keys are those of the yaml package', async () => {

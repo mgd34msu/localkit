@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { dicomFile, isoFile, picture, rleFrame } from '../verification/file-samples.mjs';
 import { tools } from '../../src/tools/files.js';
+import { processorTime } from './processor-time.mjs';
 
 const shared = (name) => import(`../../src/shared/${name}.js`);
 const sha = (value) => createHash('sha256').update(value).digest('hex');
@@ -10,9 +11,6 @@ const files = (...names) => names.map((name) => new File([name], name));
 const run = (id, values) => tools[id].run(values, { progress() {} });
 const inFolder = (path, value = '', lastModified = 0) => Object.defineProperty(new File([value], path.split('/').at(-1), { lastModified }), 'webkitRelativePath', { value: path });
 const names = (result) => result.table.rows.map((row) => row[1]);
-
-// Milliseconds of processor time, which other work on a busy computer hardly changes.
-const cpuTime = () => process.cpuUsage().user / 1000;
 
 test('LK-172 names are split into folder, stem and extension', async () => {
   const { splitName, uniqueNames } = await shared('file-names');
@@ -84,16 +82,16 @@ test('LK-172 long lists of files with the same name are checked quickly', async 
   const { checkManifest } = await shared('checksums');
   const count = 6000, chosen = Array.from({ length: count }, (_, i) => inFolder(`proj/node_modules/pkg${i}/index.js`));
   for (const front of ['proj/', '', 'other/']) {
-    const start = cpuTime();
+    const start = processorTime();
     const rows = await checkManifest(chosen.map((_, i) => ({ name: `${front}node_modules/pkg${i}/index.js`, hash: 'x' })), chosen, async () => 'x');
     assert.ok(rows.length === count && rows.every((row) => row.status === 'OK'), front);
-    assert.ok(cpuTime() - start < 2500, `${front} ${cpuTime() - start} ms`);
+    assert.ok(processorTime() - start < 2500, `${front} ${processorTime() - start} ms`);
   }
   // Chosen without their folders, with as many entries that no file fits
-  const loose = Array.from({ length: 12000 }, () => ({ name: 'index.js' })), hashes = new Map(loose.map((file, i) => [file, 'x' + i])), start = cpuTime();
+  const loose = Array.from({ length: 12000 }, () => ({ name: 'index.js' })), hashes = new Map(loose.map((file, i) => [file, 'x' + i])), start = processorTime();
   const rows = await checkManifest([...loose, ...loose].map((_, i) => ({ name: `p${i}/index.js`, hash: 'x' + i })), loose, async (file) => hashes.get(file));
   assert.deepEqual([rows.filter((row) => row.status === 'OK').length, rows.at(-1).status], [loose.length, 'Missing']);
-  assert.ok(cpuTime() - start < 2500, `${cpuTime() - start} ms`);
+  assert.ok(processorTime() - start < 2500, `${processorTime() - start} ms`);
 });
 test('LK-172 LK-894 files keep their folder and extension when they are renamed', async () => {
   const chosen = files('trip/one.two.jpg', 'trip/b.jpg', 'c');
@@ -192,12 +190,12 @@ test('LK-553 LK-554 elements of sequences, unknown types and cut files', async (
   // not listed, and the elements behind them are read.
   for (const form of ['.1', '', '.2']) {
     const plain = dicomFile(form, rest), all = (await readDicom(new Uint8Array(plain))).elements.map((entry) => entry.tag);
-    const before = dicomFile(form, rest.slice(0, 3)).length, start = cpuTime();
+    const before = dicomFile(form, rest.slice(0, 3)).length, start = processorTime();
     for (const size of [6, 512, 1048576]) {
       const { cut, elements } = await readDicom(new Uint8Array(Buffer.concat([plain.subarray(0, before), Buffer.alloc(size), plain.subarray(before)])));
       assert.deepEqual([cut, elements.map((entry) => entry.tag)], [true, all], `form ${form}, ${size} bytes`);
     }
-    assert.ok(cpuTime() - start < 2500, `${cpuTime() - start} ms`);
+    assert.ok(processorTime() - start < 2500, `${processorTime() - start} ms`);
     // What follows them can also be the middle of an element.
     const rough = await readDicom(new Uint8Array(Buffer.concat([plain, Buffer.alloc(512), ...Array.from({ length: 300 }, () => Buffer.from([5, 0, 0, 0, 0, 0, 0, 0]))])));
     assert.deepEqual([rough.cut, rough.elements.length], [true, all.length], 'form ' + form);
@@ -227,10 +225,10 @@ test('LK-559 LK-561 folders', async () => {
   assert.deepEqual(known.table.rows, [['t', 'Only subfolders', 2], ['t/void', 'Empty', 0]]);
   assert.match(known.note, /1 folder could not be read completely, for example "t\/locked"/);
   const many = Array.from({ length: 16000 }, (_, i) => inFolder(`p/d${i % 400}/__init__${i}.py`));
-  const start = cpuTime();
+  const start = processorTime();
   const { text } = await run('folder-size-report', { files: many, mode: 'Tree' });
   assert.equal(text.trimEnd().split('\n').length, 1 + 400 + 16000);
-  assert.ok(cpuTime() - start < 2500);
+  assert.ok(processorTime() - start < 2500);
   assert.equal((await run('folder-size-report', { files: files('same.txt', 'same.txt'), mode: 'Tree' })).text, 'same.txt  (8 B)\nsame.txt  (8 B)\n');
 });
 test('LK-177 folder compare looks into files that have another date', async () => {

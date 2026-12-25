@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { processorTime } from './processor-time.mjs';
 
 const load = async (name) => (await import(`../../src/tools/${name}.js`)).tools;
 const homelab = await load('homelab'), developer = await load('developer'), playgrounds = await load('playgrounds');
@@ -16,7 +17,7 @@ const runTool = async (tool, values = {}, helpers = {}) => {
 };
 const net = (id, values) => runTool(homelab[id], values), dev = (id, values) => runTool(developer[id], values), play = (id, values) => runTool(playgrounds[id], values);
 const has = (program) => !spawnSync(program, ['--version']).error;
-const cpu = async (work) => { const from = process.cpuUsage().user; await work(); return (process.cpuUsage().user - from) / 1e6; };
+const cpu = async (work) => { const from = processorTime(); await work(); return (processorTime() - from) / 1000; };
 
 // --- docker run ---
 test('an empty `#comment` or $( ) between the options of a command is dropped, as bash does', { skip: !has('bash') }, async () => {

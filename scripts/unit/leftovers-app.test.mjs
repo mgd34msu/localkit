@@ -11,6 +11,7 @@ import { tools as files } from '../../src/tools/files.js';
 import { tools as images } from '../../src/tools/images.js';
 import { tools as security } from '../../src/tools/security.js';
 import { tools as textkit } from '../../src/tools/textkit.js';
+import { processorTime } from './processor-time.mjs';
 
 const file = (name, content, type = '') => new File([content], name, { type });
 const latin1 = (text) => Buffer.from(text, 'latin1');
@@ -51,9 +52,9 @@ test('SVG text of Graphviz and Illustrator is recognised, other markup is not', 
   for (const text of ['', '<p><svg></svg></p>', '<!-- <svg> -->', '<!DOCTYPE html><svg></svg>', '<svgx>', 'text <svg>', '<!DOCTYPE svg [<!ENTITY a "b">']) assert.equal(isSvg(text), false, text);
 });
 test('many comments before other markup are read quickly', () => {
-  const text = '<!-- Licensed under the Apache License, Version 2.0 -->\n'.repeat(20000) + '<project/>', start = process.cpuUsage();
+  const text = '<!-- Licensed under the Apache License, Version 2.0 -->\n'.repeat(20000) + '<project/>', start = processorTime();
   assert.equal(textAsFile(text, { accept: '.svg' }), null);
-  assert.ok(process.cpuUsage(start).user / 1000 < 1500);
+  assert.ok(processorTime() - start < 1500);
 });
 
 test('a choice of the user keeps text and files out of the fields of another choice', () => {

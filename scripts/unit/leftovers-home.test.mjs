@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sortedIndexes } from '../../src/shared/tables.js';
 import { createToolSearch } from '../../src/shared/search.js';
+import { processorTime } from './processor-time.mjs';
 
 const sorted = (...cells) => sortedIndexes(cells).map((at) => cells[at]).join(' ');
 
@@ -30,9 +31,10 @@ const names = (query) => find(query).map((tool) => tool.name);
 test('a pasted text is answered at once', () => {
   const letter = 'hiermit widerrufe ich den von mir abgeschlossenen Vertrag über den Kauf der folgenden Waren ';
   for (const [what, text] of [['a letter', letter.repeat(80)], ['JSON', JSON.stringify(Array.from({ length: 3000 }, (_, id) => ({ id, pdf: 'merge' + id })))], ['words of tools', 'image pdf word text '.repeat(500)]]) {
-    const start = performance.now();
+    const start = processorTime();
     assert.deepEqual(names(text), [], what);
-    assert.ok(performance.now() - start < 1500, `${what} took ${Math.round(performance.now() - start)} ms`);
+    const time = processorTime() - start;
+    assert.ok(time < 1500, `${what} took ${Math.round(time)} ms`);
   }
 });
 

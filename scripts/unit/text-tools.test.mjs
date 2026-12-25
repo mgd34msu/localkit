@@ -7,6 +7,7 @@ import { fileName } from '../../src/shared/words.js';
 import { tools as textTools } from '../../src/tools/text.js';
 import { tools as socialTools } from '../../src/tools/social.js';
 import { tools as kitTools } from '../../src/tools/textkit.js';
+import { processorTime } from './processor-time.mjs';
 
 const tools = { ...textTools, ...socialTools, ...kitTools };
 const run = (id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...values });
@@ -377,10 +378,10 @@ test('LK-936 numeronyms keep accented words and contractions whole', () => {
 // Engines of 2024, as in Node 22.13, look back from every position when a pattern begins with a look behind.
 test('long runs of marks, spaces and dots are read in one pass', () => {
   const limit = (name, work) => {
-    const start = process.cpuUsage();
+    const start = processorTime();
     work();
-    const { user, system } = process.cpuUsage(start);
-    assert.ok((user + system) / 1000 < 1000, `${name} took ${(user + system) / 1000} ms`);
+    const time = processorTime() - start;
+    assert.ok(time < 1000, `${name} took ${Math.round(time)} ms`);
   };
   const marks = 'क' + '\u093c'.repeat(3e4) + '\u200dख';
   limit('invisible characters', () => run('invisible-char-inspector', { input: marks }));

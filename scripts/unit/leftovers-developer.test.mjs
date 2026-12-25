@@ -2,13 +2,14 @@
 // converters between YAML, JSON, TOML and XML, file names in archives and CSV rows.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from './processor-time.mjs';
 
 const load = async name => (await import(`../../src/tools/${name}.js`)).tools;
 const run = async (name, id, values = {}, helpers = {}) => {
   const tool = (await load(name))[id];
   return tool.run({ ...Object.fromEntries(tool.fields.map(field => [field.id, field.value])), ...values }, { progress() {}, ...helpers });
 };
-const seconds = async work => { const from = process.cpuUsage().user; await work(); return (process.cpuUsage().user - from) / 1e6; };
+const seconds = async work => { const from = processorTime(); await work(); return (processorTime() - from) / 1000; };
 
 // --- Dockerfile Linter and GitHub Actions Linter ---
 const lint = async run_ => (await run('homelab', 'dockerfile-linter', { input: `FROM alpine:3.20\nRUN ${run_}\nUSER a\nHEALTHCHECK NONE\n` })).table?.rows.map(row => row[2]) ?? [];

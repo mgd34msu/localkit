@@ -1,6 +1,7 @@
 // Path data and its geometry in src/shared/svg-path.js, which Vector Studio uses for opened files.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { processorTime } from './processor-time.mjs';
 
 const load = path => import(path).catch(() => ({}));
 const { ellipsePoints, mappedBox, mappedPoints, multiply, numbersIn, partsOf, pathBox, pathText, pointOn, readPath, rectPoints, segmentsOf, splitSegment, withoutPoint } = await load('../../src/shared/svg-path.js');
@@ -79,13 +80,12 @@ test('LK-093 keeps several parts, open and closed ones, and joins them again', (
 test('LK-817 reads and measures a path with 200,000 curves', () => {
   let d = 'M0 500';
   for (let i = 0; i < 200000; i++) d += `c.01 ${i % 7} .01-${i % 5} .015 ${((i * 7919) % 11) - 5}`;
-  // Processor time, because a busy computer keeps the test waiting.
-  const from = process.cpuUsage(), { points, closed } = readPath(d), area = pathBox(points, closed), out = pathText(points, closed);
+  const from = processorTime(), { points, closed } = readPath(d), area = pathBox(points, closed), out = pathText(points, closed);
   assert.equal(points.length, 200001);
   near(area, { x: 0, w: 3000 }, .1);
   assert.ok(out.length > 4000000);
-  const { user, system } = process.cpuUsage(from);
-  assert.ok((user + system) / 1000 < 8000, `${(user + system) / 1000} ms`);
+  const time = processorTime() - from;
+  assert.ok(time < 8000, `${Math.round(time)} ms`);
 });
 
 test('LK-095 a circle, an ellipse and round corners as curves are off by less than a thousandth', () => {

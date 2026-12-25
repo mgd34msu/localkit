@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { resultText } from '../../src/shared/results.js';
 import { sortedIndexes, tableMarkup, tableText } from '../../src/shared/tables.js';
 import { tools as dataTools } from '../../src/tools/data.js';
+import { processorTime } from './processor-time.mjs';
 
 const sorted = (cells, options) => sortedIndexes(cells, { dayFirst: false, ...options }).map((i) => cells[i]);
 // Each list is in the right order. Sorting it from another order has to give the same list again.
@@ -106,12 +107,11 @@ test('LK-046 LK-462 a text or tree without a value is not a result', () => {
   assert.equal(resultText({ text: undefined, table: { headers: ['a'], rows: [['1']] } }), 'a\n1');
   assert.equal(resultText({ text: undefined, tree: undefined }), null);
 });
-// Processor time, because the elapsed time says more about what else the computer is doing.
 test('LK-317 sorting 100,000 rows is quick', () => {
   const cells = Array.from({ length: 100000 }, (_, i) => String((i * 7919) % 100000).replace(/\B(?=\d{3}$)/, ',') + '.5');
-  const start = process.cpuUsage();
+  const start = processorTime();
   const order = sortedIndexes(cells);
-  const { user, system } = process.cpuUsage(start), used = (user + system) / 1000;
+  const used = processorTime() - start;
   assert.ok(used < 4000, used + ' ms');
   assert.equal(cells[order[0]], '0.5');
   assert.equal(cells[order.at(-1)], '99,999.5');

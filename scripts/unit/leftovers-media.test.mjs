@@ -6,6 +6,7 @@ import { playableDuration } from '../../src/shared/media.js';
 import { listFit } from '../../src/shared/pdf-pages.js';
 import { bareVtt, hasStyleBlocks, readSubtitles } from '../../src/shared/subtitle-files.js';
 import { engineAss, readAss } from '../../src/shared/subtitles.js';
+import { processorTime } from './processor-time.mjs';
 
 const styles = '[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Top,Arial,30,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1\n';
 const events = '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
@@ -113,9 +114,9 @@ test('pages with a page number are compared quickly, however many there are', ()
   assert.equal(alike(one, other), -1);
   // Two hundred files make 19,900 pairs. The best of several measurements counts, because the computer may be busy.
   const times = Array.from({ length: 5 }, () => {
-    const from = process.cpuUsage();
+    const from = processorTime();
     for (let i = 0; i < 40; i++) compareContent(one, other);
-    return process.cpuUsage(from).user / 40000;
+    return (processorTime() - from) / 40;
   });
   assert.ok(Math.min(...times) < 1, `${Math.min(...times).toFixed(2)} ms for a pair`);
 });
