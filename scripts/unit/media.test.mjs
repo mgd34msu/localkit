@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
-  audioArgs, canCopy, engineMessage, frameRate, frameRateText, hevcMark, needTrack, pictureArgs, pictureSize, pixelAspect, progressText, rotationOf, samePixels, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs,
+  audioArgs, canCopy, engineMessage, frameRate, frameRateText, h264Name, headerLength, hevcMark, mediaType, needTrack, openChapters, pictureArgs, pictureSize, pixelAspect, progressText, rotationOf, samePixels, statedLength, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs, wavCodec,
 } from '../../src/shared/media.js';
-import { fft, spectrum } from '../../src/shared/sound.js';
+import { depthOf, fft, spectrum, wavBlob } from '../../src/shared/sound.js';
 import { joinOverlaps, readSubtitles } from '../../src/shared/subtitle-files.js';
 import { cueLines, cueSpans, inOrder, readAss, subtitleText, vttPlace, withOwnFont } from '../../src/shared/subtitles.js';
 import { tools } from '../../src/tools/media.js';
@@ -254,4 +254,57 @@ test('a spectrogram misses no short sound in a long recording', () => {
   const [first, second] = spectrum([long.subarray(0, 100)], n, 2);
   assert.deepEqual(first, second);
   assert.equal(strongest(first), 16);
+});
+test('WAV output keeps the depth of lossless sound', () => {
+  const track = (codec_name, sample_fmt, bits_per_raw_sample, bits_per_sample = 0) => ({ codec_name, sample_fmt, bits_per_raw_sample, bits_per_sample });
+  const cases = [[track('pcm_s24le', 's32', '24', 24), 'pcm_s24le'], [track('flac', 's32', '24'), 'pcm_s24le'], [track('alac', 's32p', '24'), 'pcm_s24le'], [track('pcm_s32le', 's32', '32', 32), 'pcm_s32le'],
+    [track('pcm_f32le', 'flt', undefined, 32), 'pcm_f32le'], [track('pcm_f64le', 'dbl', undefined, 64), 'pcm_f32le'], [track('pcm_u8', 'u8', undefined, 8), 'pcm_s16le'], [track('mp3', 'fltp'), 'pcm_s16le'], [track('aac', 'fltp'), 'pcm_s16le']];
+  for (const [stream, codec] of cases) assert.equal(wavCodec([stream]), codec, stream.codec_name);
+  assert.equal(wavCodec(cases.slice(0, 2).map(([stream]) => stream).concat(cases[6][0])), 'pcm_s24le');
+  assert.deepEqual(audioArgs('WAV', { wav: 'pcm_s24le' }), ['-c:a:0', 'pcm_s24le']);
+  assert.deepEqual(audioArgs('WAV'), ['-c:a:0', 'pcm_s16le']);
+  assert.deepEqual(audioArgs('MP3', { wav: 'pcm_s24le' }), ['-c:a:0', 'libmp3lame']);
+});
+test('WAV files of 24 bits and of decimals are written exactly', async () => {
+  const left = Float32Array.of(0, 0.5, -0.5, 1, -1, 1.5, 1 / 8388608), right = Float32Array.from(left, (value) => -value);
+  const deep = new DataView(await wavBlob([left, right], 48000, 1, 0, 24).arrayBuffer());
+  assert.equal(depthOf(new Uint8Array(deep.buffer)), 24);
+  assert.deepEqual([4, 28, 40].map((at) => deep.getUint32(at, true)), [36 + 42, 288000, 42]);
+  assert.deepEqual([20, 32, 34].map((at) => deep.getUint16(at, true)), [1, 6, 24]);
+  const values = Array.from(left, (_, i) => deep.getUint16(44 + i * 6, true) + deep.getInt8(46 + i * 6) * 65536);
+  assert.deepEqual(values, [0, 4194304, -4194304, 8388607, -8388608, 8388607, 1]);
+  const decimals = new DataView(await wavBlob([left], 48000, 1, 0, 32).arrayBuffer());
+  assert.equal(depthOf(new Uint8Array(decimals.buffer)), 32);
+  assert.deepEqual([decimals.getUint16(20, true), decimals.getFloat32(44 + 5 * 4, true)], [3, 1.5]);
+  // An odd number of bytes is filled up, which the length of the whole file includes.
+  const odd = await wavBlob([left], 48000, 1, 0, 24).arrayBuffer();
+  assert.deepEqual([odd.byteLength, new DataView(odd).getUint32(4, true), new DataView(odd).getUint32(40, true)], [66, 58, 21]);
+  assert.equal(depthOf(new Uint8Array(await wavBlob([left], 48000).arrayBuffer())), 16);
+});
+test('MP4 files get a chapter in front of a first one that starts later', () => {
+  const chapters = [{ start: 1, end: 4, tags: { title: 'A' } }, { start: 4, end: 9, tags: { title: 'B' } }], times = (list) => list.map(({ start, end, tags }) => [start, end, tags.title]);
+  const { chapters: opened, note } = openChapters('MP4', chapters);
+  assert.deepEqual(times(opened), [[0, 1, 'Start'], [1, 4, 'A'], [4, 9, 'B']]);
+  assert.match(note, /^MP4 .*"Start"/);
+  assert.deepEqual(times(openChapters('M4A', chapters, 0.5, 3).chapters), [[0.5, 1, 'Start'], [1, 4, 'A']]);
+  // Other formats, a part that begins inside of a chapter or ends before the first one, a few hundredths, and no chapters.
+  for (const args of [['MKV', chapters], ['MP3', chapters], ['MP4', chapters, 2], ['MP4', chapters, 0, 1], ['MP4', [{ start: 0.02, end: 4, tags: {} }]], ['MP4', []]]) assert.deepEqual(openChapters(...args), { chapters: args[1], note: '' });
+});
+test('the length that a file states', () => {
+  const info = (format, ...streams) => ({ format, streams });
+  const picture = { codec_type: 'video', tags: { DURATION: '00:00:10.000000000' } }, cues = { codec_type: 'subtitle', tags: { DURATION: '00:00:14.000000000' } };
+  assert.equal(statedLength(info({ duration: '14.0' }, picture, cues)), 10);
+  assert.equal(statedLength(info({ duration: '14.0' }, { codec_type: 'video' }, cues)), 0);
+  assert.equal(statedLength(info({ duration: '7.5' }, { codec_type: 'audio' })), 7.5);
+  assert.equal(statedLength(info({ format_name: 'matroska,webm', duration: '20', start_time: '10' }, { codec_type: 'video', tags: { DURATION: '00:00:20.0' } })), 10);
+  const wav = (size) => { const view = new DataView(new ArrayBuffer(100)); [...'RIFF    WAVEfmt '].forEach((sign, i) => view.setUint8(i, sign.charCodeAt(0))); view.setUint32(16, 16, true); view.setUint32(28, 88200, true); [...'data'].forEach((sign, i) => view.setUint8(36 + i, sign.charCodeAt(0))); view.setUint32(40, size, true); return new Uint8Array(view.buffer); };
+  assert.equal(headerLength(wav(441000)), 5);
+  // Programs that cannot go back to the header write the largest size.
+  assert.equal(headerLength(wav(0xffffffff)), 0);
+  assert.equal(headerLength(new Uint8Array(80)), 0);
+});
+test('type and H.264 profile of a result', () => {
+  assert.deepEqual([['mp4', true], ['m4a', false], ['mov', true], ['mkv', true], ['webm', false], ['mp3', false], ['nut', true]].map((args) => mediaType(...args)), ['video/mp4', 'audio/mp4', 'video/quicktime', 'video/x-matroska', 'audio/webm', 'audio/mpeg', 'application/octet-stream']);
+  assert.equal(h264Name(Uint8Array.of(0x47, 0, 0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 0x67, 0x64, 0, 0x1f, 0xac)), 'avc1.64001f');
+  assert.equal(h264Name(Uint8Array.of(0, 0, 1, 9)), '');
 });

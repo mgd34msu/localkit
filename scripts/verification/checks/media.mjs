@@ -1,6 +1,6 @@
 // Media engine: encoder settings, probing, time limit and Stop. Results are read with the system's ffprobe and ffmpeg.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
@@ -297,7 +297,7 @@ const list = [
       const saved = path('ladder.zip');
       writeFileSync(saved, files[0].bytes);
       const names = toolCommand('bsdtar', ['-tf', saved]).toString();
-      for (const height of [480, 360]) {
+      for (const height of [360]) {
         assert.match(names, new RegExp(`${height}/index_vtt\\.m3u8`));
         const subtitle = toolCommand('bsdtar', ['-xOf', saved, height + '/index0.vtt']).toString();
         assert.match(subtitle, /^WEBVTT[\s\S]*Un[\s\S]*Deux/);
@@ -1012,6 +1012,120 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       for (const [name, format] of cases) assert.deepEqual(kept((await run(open, 'audio-converter', { files: song(name), format })).files[0]), tags, `${name} to ${format}`);
       assert.deepEqual(kept((await run(open, 'ringtone-maker', { files: song('song.ogg'), format: 'MP3' })).files[0]), tags, 'ringtone');
       assert.deepEqual(kept((await run(open, 'audio-joiner', { files: [song('song.ogg'), song('song.opus')], format: 'MP3' })).files[0]), tags, 'joined');
+    },
+  },
+  {
+    tool: 'chapter-editor', name: 'a first chapter that starts later keeps its time, also in MP4 files', timeout,
+    async run({ open }) {
+      const list = '00:00:01 A\n00:00:02.600 B', marks = (chapters) => chapters.map(({ start_time: at, tags }) => [Number(at), tags.title]);
+      const film = await run(open, 'chapter-editor', { files: file('clip.mp4'), chapters: list }), first = film.read();
+      assert.deepEqual(marks(first.chapters), [[0, 'Start'], [1, 'A'], [2.6, 'B']]);
+      assert.match(film.note, /^MP4 files show their first chapter from the beginning, so a chapter "Start" was added/);
+      const kept = await run(open, 'chapter-editor', { files: once('plain.mkv', () => ['-i', file('clip.mp4'), '-c', 'copy']), chapters: list }), second = kept.read();
+      assert.deepEqual(marks(second.chapters), [[1, 'A'], [2.6, 'B']]);
+      assert.equal(kept.note, undefined);
+      // The files have a type, so the page shows a player.
+      assert.deepEqual([film, kept].map(({ files }) => files[0].type), ['video/mp4', 'video/x-matroska']);
+      // The list can be put back as it is.
+      const { text: listed } = await run(open, 'chapter-editor', { files: second.path, mode: 'List chapters' });
+      assert.equal(listed.trim(), list);
+      // Tools that change the format of a video keep the time as well.
+      for (const [id, values, begin] of [['video-converter', {}, 1], ['video-trim', { start: 0.5, duration: 2 }, 0.5], ['video-speed', { speed: 2 }, 0.5], ['extract-audio', { format: 'M4A' }, 1], ['video-joiner', { files: [second.path, second.path] }, 1]]) {
+        const { chapters } = (await run(open, id, { files: second.path, ...values })).read();
+        assert.deepEqual(chapters.slice(0, 2).map(({ tags }) => tags.title), ['Start', 'A'], id);
+        near(Number(chapters[1].start_time), begin, 0.03, id);
+      }
+    },
+  },
+  {
+    tool: 'scene-detector', name: 'the times of cuts are exact', timeout,
+    async run({ open }) {
+      const cuts = once('cuts.mp4', () => [...['red', 'blue', 'white'].flatMap((name, i) => source(`color=${name}:s=320x180:r=25:d=${[2.6, 3.04, 1][i]}`)), '-filter_complex', '[0][1][2]concat=n=3', ...h264]);
+      const { text: found } = await run(open, 'scene-detector', { files: cuts });
+      assert.equal(found.trim(), '00:00:02.600  (2.6s)\n00:00:05.640  (5.64s)');
+    },
+  },
+  {
+    tool: 'audio-trimmer', name: 'WAV files keep the depth of a lossless recording', timeout,
+    async run({ open }) {
+      const deep = once('deep.wav', () => [...tone(440, 3, 44100), '-c:a', 'pcm_s24le']);
+      const sums = (from, part = []) => toolCommand('ffmpeg', ['-v', 'error', '-i', from, ...part, '-c:a', 'pcm_s32le', '-f', 'md5', '-']).toString();
+      const copy = (name, codec) => once(name, () => ['-i', deep, '-c:a', codec]);
+      for (const [from, codec] of [[deep, 'pcm_s24le'], [copy('deep.flac', 'flac'), 'pcm_s24le'], [copy('decimals.wav', 'pcm_f32le'), 'pcm_f32le'], [copy('shallow.wav', 'pcm_s16le'), 'pcm_s16le'], [copy('lossy.mp3', 'libmp3lame'), 'pcm_s16le']]) {
+        const result = (await run(open, 'audio-trimmer', { files: from, start: 1, duration: 1.5 })).read();
+        assert.equal(result.audio[0].codec_name, codec, from);
+        if (!from.endsWith('.mp3')) assert.equal(sums(result.path), sums(from, ['-ss', '1', '-t', '1.5']), from);
+      }
+      assert.equal((await run(open, 'audio-joiner', { files: [file('stereo.wav'), deep] })).read().audio[0].codec_name, 'pcm_s24le');
+      const { files } = await run(open, 'silence-splitter', { files: deep }), saved = path('deep.zip'), part = path('segment.wav');
+      writeFileSync(saved, files[0].bytes);
+      writeFileSync(part, toolCommand('bsdtar', ['-xOf', saved, 'segment-01.wav']));
+      assert.equal(sums(part), sums(deep));
+    },
+  },
+  {
+    tool: 'audio-volume', name: 'a note says when a louder recording is cut off at full scale', timeout,
+    async run({ open }) {
+      const full = once('full.wav', () => source('aevalsrc=0.98*sin(2*PI*440*t):s=44100:d=2'));
+      assert.match((await run(open, 'audio-volume', { files: full })).note, /^At 125 % the loudest places go 1\.8 dB past full scale.* can take up to 102 %\..*Normalize Audio/);
+      assert.equal((await run(open, 'audio-volume', { files: full, gain: 102 })).note, undefined);
+    },
+  },
+  {
+    tool: 'normalize-audio', name: 'the loudness that was reached is shown, and a note says when it is not the target', timeout,
+    async run({ open }) {
+      const measured = (result) => Number(toolCommand('sh', ['-c', 'exec ffmpeg "$@" 2>&1', 'ffmpeg', '-nostats', '-i', result.path, '-af', 'ebur128=framelog=quiet', '-f', 'null', '-']).toString().match(/I: +(-?[\d.]+) LUFS/)[1]);
+      // Short strokes on a quiet hum: their peaks stand far above the loudness, as in speech.
+      const strokes = once('strokes.wav', () => source("aevalsrc='0.02*sin(2*PI*200*t)+0.5*sin(2*PI*300*t)*exp(-20*mod(t,0.6))':s=44100:d=12"));
+      const missed = await run(open, 'normalize-audio', { files: strokes, level: -9 }), reached = measured(missed.read());
+      near(Number(missed.stats['Integrated loudness (LUFS)']), reached, 0.11, 'shown loudness');
+      assert.ok(reached < -9.5, String(reached));
+      assert.match(missed.note, new RegExp(`^The result has -[\\d.]+ LUFS instead of -9\\. Getting closer would cut off its peaks\\.$`));
+      const met = await run(open, 'normalize-audio', { files: strokes, level: -30 });
+      near(measured(met.read()), -30, 0.15, 'target');
+      assert.equal(met.note, undefined);
+      assert.match((await run(open, 'normalize-audio', { files: once('nothing.wav', () => source('anullsrc=r=44100:cl=mono:d=2')) })).note, /silent or too quiet/);
+    },
+  },
+  {
+    tool: 'video-converter', name: 'a note says when a file breaks off before the length that it states', timeout,
+    async run({ open }) {
+      const cut = (name, args) => { const whole = readFileSync(once(name, args)), at = path('cut-' + name); if (!made.has(at)) { writeFileSync(at, whole.subarray(0, Math.round(whole.length * 0.45))); made.set(at, at); } return at; };
+      const film = ['-i', file('long.mp4'), '-t', '6', '-vf', 'scale=320:180', ...h264], says = /^This file breaks off early: it states a length of 6(?:\.\d+)? s, but its picture and sound end after [1-4](?:\.\d+)? s\. The rest is missing\.$/;
+      const broken = cut('part.mkv', () => [...film, '-c:a', 'aac']);
+      for (const [id, values] of [['video-converter', { files: broken }], ['video-trim', { files: broken, format: 'MKV' }], ['video-converter', { files: cut('part.avi', () => [...film, '-c:a', 'libmp3lame']) }], ['video-converter', { files: cut('part.mp4', () => [...film, '-c:a', 'aac', '-movflags', '+faststart']) }], ['video-inspector', { files: broken }]]) {
+        const { note, error } = await run(open, id, values);
+        assert.equal(error, undefined);
+        assert.match(note, says, `${id} ${values.files}`);
+      }
+      assert.equal((await run(open, 'video-trim', { files: broken, start: 0, duration: 1 })).note, undefined);
+      await failsWith(open, 'video-trim', { files: broken, start: 5 }, /^The result is empty.* This file breaks off early/);
+      // Sound, also of files that name no wrong length to the engine.
+      for (const name of ['stereo.flac', 'stereo.wav', 'stereo.mp3']) assert.match((await run(open, 'audio-converter', { files: cut(name, () => recipes[name]) })).note, /breaks off early: .* but its sound ends after/, name);
+      // Complete files: pictures that stand for five seconds, subtitles that last longer than the film, a film that begins at 10 s, and
+      // an MP3 file without a stated length.
+      const slides = once('slides.mp4', () => [...moving('320x180', 30, 0.2), ...h264]), late = once('starts-later.mkv', () => ['-i', file('clip.mp4'), '-c', 'copy', '-output_ts_offset', '10']);
+      for (const from of [slides, withTrack('late', 'mkv', 'srt'), late, once('guessed.mp3', () => ['-i', file('stereo.wav'), '-q:a', '6', '-write_xing', '0'])]) assert.equal((await run(open, 'video-inspector', { files: from })).note, undefined, from);
+    },
+  },
+  {
+    tool: 'hls-ladder', name: 'no version is larger than the video, and the playlist names the codecs', timeout,
+    async run({ open }) {
+      const small = once('small.mp4', () => [...moving('320x180', 2), ...tone(440, 2), ...h264, '-c:a', 'aac']);
+      const versions = ({ text: playlist }) => [...playlist.matchAll(/RESOLUTION=(\w+),CODECS="([^"]*)"/g)].map(([, size, codecs]) => [size, codecs]);
+      const one = await run(open, 'hls-ladder', { files: small });
+      assert.deepEqual(versions(one), [['320x180', 'avc1.64000d,mp4a.40.2']]);
+      assert.match(one.note, /^This video is 320 × 180, so 720p, 480p and 360p were left out/);
+      // ffprobe reads the profile and the level of the same picture: High and 1.3.
+      const saved = path('small.zip'), segment = path('segment.ts');
+      writeFileSync(saved, one.files[0].bytes);
+      writeFileSync(segment, toolCommand('bsdtar', ['-xOf', saved, '180/index0.ts']));
+      assert.match(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=profile,level', '-of', 'csv=p=0', segment]).toString(), /^High,13\b/);
+      const two = await run(open, 'hls-ladder', { files: file('silent.mp4'), ladder: '480p + 360p' });
+      assert.deepEqual(versions(two).map(([size, codecs]) => [size, codecs.includes('mp4a')]), [['320x240', false]]);
+      // The size of the video takes the place of a larger version, unless the next one comes close.
+      const three = await run(open, 'hls-ladder', { files: once('between.mp4', () => [...moving('1066x600', 1), ...h264]) });
+      assert.deepEqual(versions(three).map(([size]) => size.split('x')[1]), ['600', '480', '360']);
     },
   },
   {

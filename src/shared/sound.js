@@ -1,6 +1,6 @@
 // Sound samples for the tools that measure, draw or cut recordings: all channels at the file's own sample rate,
 // WAV files, places to split at and loudness. For Audio Studio also waveforms, two channels from any number and fades.
-import { engineTask, needTrack, storedDuration } from './media.js';
+import { engineTask, needTrack, storedDuration, wavCodec } from './media.js';
 import { extent, sumNumbers } from './numbers.js';
 
 const MP3_RATES = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
@@ -134,6 +134,15 @@ export function sampleRateOf(bytes) {
   return 0;
 }
 
+// Bits per sample of a WAV or FLAC file as wavParts() can write them: 24, 32 for more and for decimals, and 16 for all others.
+export function depthOf(bytes) {
+  const view = viewOf(bytes);
+  let bits = 0;
+  if (nameAt(bytes, 0) === 'RIFF' || nameAt(bytes, 0) === 'RF64') {
+    for (let at = 12; at + 24 <= bytes.length; at += 8 + view.getUint32(at + 4, true) + view.getUint32(at + 4, true) % 2) if (nameAt(bytes, at) === 'fmt ') { bits = view.getUint16(at + 22, true); break; }
+  } else if (nameAt(bytes, 0) === 'fLaC' && bytes.length > 21) bits = ((bytes[20] & 1) << 4 | bytes[21] >> 4) + 1;
+  return bits > 24 ? 32 : bits > 16 ? 24 : 16;
+}
 // Speaker positions as in WAV files, one bit each: 8 is the bass channel, 0x730 are those behind and beside the listener.
 const SPEAKERS = {
   mono: 0x4, stereo: 0x3, 2.1: 0xb, '3.0': 0x7, '3.0(back)': 0x103, '4.0': 0x107, quad: 0x33, 'quad(side)': 0x603, 3.1: 0xf, '5.0': 0x37, '5.0(side)': 0x607, 4.1: 0x10f,
@@ -149,8 +158,8 @@ export function channelWeights(count, speakers = 0) {
   return Array.from({ length: count }, (_, i) => bits[i] === 8 ? 0 : bits[i] & 0x730 ? 1.41 : 1);
 }
 
-// Samples of the first sound track as { sampleRate, channels, speakers }: one Float32Array per channel, at the file's own
-// sample rate or, when that is lower, at `lowest`.
+// Samples of the first sound track as { sampleRate, channels, speakers, bits }: one Float32Array per channel, at the file's own
+// sample rate or, when that is lower, at `lowest`. `bits` is the depth for a WAV file that is to keep that of the recording.
 export async function decodeSound(file, context, { lowest = 0 } = {}) {
   // The browser converts the sound to the rate it is asked for. It does not tell which channel is which, so for more than
   // two the media engine is asked first.
@@ -162,13 +171,14 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
   const data = await file.arrayBuffer();
   const stated = sampleRateOf(new Uint8Array(data));
   if (stated) {
-    try { const sound = await decode(data, Math.max(stated, lowest)); if (sound) return sound; } catch { /* The media engine reads more formats. */ }
+    const bits = depthOf(new Uint8Array(data));
+    try { const sound = await decode(data, Math.max(stated, lowest)); if (sound) return { ...sound, bits }; } catch { /* The media engine reads more formats. */ }
   }
   const read = async job => {
     const info = await job.probe(), track = needTrack(info, 'audio');
-    const sampleRate = Math.max(Number(track.sample_rate), lowest), count = track.channels;
+    const sampleRate = Math.max(Number(track.sample_rate), lowest), count = track.channels, bits = { pcm_s16le: 16, pcm_s24le: 24 }[wavCodec([track])] || 32;
     if (!stated && count < 3) {
-      try { const sound = await decode(await file.arrayBuffer(), sampleRate); if (sound) return sound; } catch { /* Not a format of this browser. */ }
+      try { const sound = await decode(await file.arrayBuffer(), sampleRate); if (sound) return { ...sound, bits }; } catch { /* Not a format of this browser. */ }
     }
     // Pieces of five minutes, so that a long recording is not held twice.
     const seconds = storedDuration(info, 'audio') || undefined;
@@ -185,7 +195,7 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
       length += frames;
     }
     if (!length) throw new Error('This file has no sound.');
-    return { sampleRate, channels: channels.map(channel => channel.subarray(0, length)), speakers: speakersOf(count, track.channel_layout) };
+    return { sampleRate, channels: channels.map(channel => channel.subarray(0, length)), speakers: speakersOf(count, track.channel_layout), bits };
   };
   try { return await engineTask([file], read, context); }
   catch (error) {
@@ -321,25 +331,28 @@ export function edgeFades({ from, to, length, reverse = false }) {
 }
 
 const FRAMES = 2 ** 20;
-// The parts of a 16-bit WAV file: the header and then about a million samples of every channel at a time. For more than two
-// channels it can name the `speakers`, as speakersOf() returns them.
-export function* wavParts(channels, rate, gain = 1, speakers = 0) {
-  const count = channels.length, length = channels[0].length, bytes = length * count * 2, named = count > 2 && speakers > 0, head = named ? 68 : 44;
-  if (bytes + head - 8 > 0xffffffff) throw new Error(`A WAV file holds up to 4 GB, which is ${Math.floor(0xffffffff / (rate * count * 2) / 3600)} hours of this sound.`);
+// The parts of a WAV file: the header and then about a million samples of every channel at a time. For more than two
+// channels it can name the `speakers`, as speakersOf() returns them. `bits` is 16, 24 or 32, which stands for decimals.
+export function* wavParts(channels, rate, gain = 1, speakers = 0, bits = 16) {
+  const size = bits / 8, kind = bits === 32 ? 3 : 1;
+  const count = channels.length, length = channels[0].length, bytes = length * count * size, padding = bytes % 2, named = count > 2 && speakers > 0, head = named ? 68 : 44;
+  if (bytes + padding + head - 8 > 0xffffffff) throw new Error(`A WAV file holds up to 4 GB, which is ${Math.floor(0xffffffff / (rate * count * size) / 3600)} hours of this sound.`);
   const header = new DataView(new ArrayBuffer(head));
   const text = (at, value) => [...value].forEach((letter, i) => header.setUint8(at + i, letter.charCodeAt(0)));
-  text(0, 'RIFF'); header.setUint32(4, bytes + head - 8, true); text(8, 'WAVEfmt ');
-  header.setUint32(16, head - 28, true); header.setUint16(20, named ? 0xfffe : 1, true); header.setUint16(22, count, true);
-  header.setUint32(24, rate, true); header.setUint32(28, rate * count * 2, true);
-  header.setUint16(32, count * 2, true); header.setUint16(34, 16, true);
+  text(0, 'RIFF'); header.setUint32(4, bytes + padding + head - 8, true); text(8, 'WAVEfmt ');
+  header.setUint32(16, head - 28, true); header.setUint16(20, named ? 0xfffe : kind, true); header.setUint16(22, count, true);
+  header.setUint32(24, rate, true); header.setUint32(28, rate * count * size, true);
+  header.setUint16(32, count * size, true); header.setUint16(34, bits, true);
   if (named) {
-    header.setUint16(36, 22, true); header.setUint16(38, 16, true); header.setUint32(40, speakers, true);
-    [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71].forEach((value, i) => header.setUint8(44 + i, value));
+    header.setUint16(36, 22, true); header.setUint16(38, bits, true); header.setUint32(40, speakers, true);
+    [kind, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71].forEach((value, i) => header.setUint8(44 + i, value));
   }
   text(head - 8, 'data'); header.setUint32(head - 4, bytes, true);
   yield header;
   for (let from = 0; from < length; from += FRAMES) {
-    const frames = Math.min(FRAMES, length - from), part = new Int16Array(frames * count);
+    const frames = Math.min(FRAMES, length - from);
+    if (bits !== 16) { yield deepPart(channels, from, frames, gain, bits); continue; }
+    const part = new Int16Array(frames * count);
     channels.forEach((data, channel) => {
       for (let i = 0, at = channel; i < frames; i++, at += count) {
         const value = data[from + i] * gain;
@@ -349,6 +362,20 @@ export function* wavParts(channels, rate, gain = 1, speakers = 0) {
     });
     yield part;
   }
+  if (padding) yield new Uint8Array(1);
+}
+// The same samples with 24 bits, or as decimals of 32 bits, which keep values past full scale.
+function deepPart(channels, from, frames, gain, bits) {
+  const size = bits / 8, view = new DataView(new ArrayBuffer(frames * channels.length * size));
+  channels.forEach((data, channel) => {
+    for (let i = 0, at = channel * size; i < frames; i++, at += channels.length * size) {
+      const value = data[from + i] * gain;
+      if (bits === 32) { view.setFloat32(at, value, true); continue; }
+      const whole = Math.max(-8388608, Math.min(8388607, Math.round(value * 8388608)));
+      view.setUint16(at, whole & 0xffff, true); view.setInt8(at + 2, whole >> 16);
+    }
+  });
+  return view;
 }
 export const wavBlob = (...sound) => new Blob([...wavParts(...sound)], { type: 'audio/wav' });
 

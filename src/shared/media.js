@@ -8,6 +8,11 @@ export const extension = file => file.name.split('.').at(-1).toLowerCase().repla
 
 export const audioTypes = { WAV: 'audio/wav', MP3: 'audio/mpeg', FLAC: 'audio/flac', OGG: 'audio/ogg', M4A: 'audio/mp4', OPUS: 'audio/ogg' };
 export const videoTypes = { MP4: 'video/mp4', WebM: 'video/webm', MKV: 'video/x-matroska' };
+// The type of a file for players, from the ending of its name. `film` says whether it has a picture track.
+export function mediaType(ending, film) {
+  const kind = { mp4: 'mp4', m4v: 'mp4', m4a: 'mp4', m4b: 'mp4', m4r: 'mp4', mkv: 'x-matroska', mka: 'x-matroska', webm: 'webm', ogg: 'ogg', oga: 'ogg', ogv: 'ogg', opus: 'ogg', mp3: 'mpeg' }[ending];
+  return ending === 'mov' ? 'video/quicktime' : kind ? (film ? 'video/' : 'audio/') + kind : 'application/octet-stream';
+}
 const audioCodecs = { WAV: 'pcm_s16le', MP3: 'libmp3lame', FLAC: 'flac', OGG: 'libvorbis', M4A: 'aac', OPUS: 'libopus', MP4: 'aac', MKV: 'aac', WebM: 'libopus' };
 // Tracks that can be moved into a container unchanged. MKV takes everything.
 const copyable = {
@@ -64,16 +69,27 @@ function mixInto(speakers, layout) {
 function placeSpeakers(codec, channels, layout = '') {
   const speakers = speakersOf(layout), fixed = /libopus|libvorbis/.test(codec), wanted = channels > 2 && fixed ? knownLayout(channels, speakers) : '';
   const foreign = speakers?.some(name => !/^(?:[FBS][LRC]|LFE|F[LR]C)$/.test(name)), many = speakers?.length > 8;
-  if (codec === 'pcm_s16le' || !speakers || !(fixed || many || (foreign && codec !== 'flac'))) return { wanted, filter: '' };
+  if (codec.startsWith('pcm_') || !speakers || !(fixed || many || (foreign && codec !== 'flac'))) return { wanted, filter: '' };
   const to = wanted || knownLayout(channels, speakers), side = { SL: 'BL', SR: 'BR' };
   return { wanted, filter: speakers.every(name => [name, side[name]].some(other => layouts[to].includes(other))) || (channels < 3 && !foreign) ? '' : mixInto(speakers, to) };
+}
+// The codec that keeps the depth of these audio tracks (streams from probe()) in a WAV file. Lossy sound has no depth of its own.
+// Decimals of 64 bits become ones of 32 bits, because browsers do not play the others.
+export function wavCodec(streams) {
+  const codecs = ['pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'];
+  return codecs[Math.max(...streams.map(({ codec_name: codec, sample_fmt: format = '', bits_per_raw_sample: raw, bits_per_sample: bits }) => {
+    if (/^(?:pcm_f|wavpack)/.test(codec) && /^(?:flt|dbl)/.test(format)) return 3;
+    const depth = Number(raw) || Number(bits) || 16;
+    return depth > 24 ? 2 : depth > 16 ? 1 : 0;
+  }))];
 }
 // The filters that turn an audio track, a stream from probe(), into stereo sound.
 export const stereoFilter = ({ channels, channel_layout: layout }) => [placeSpeakers('aac', channels, layout).filter, 'aformat=channel_layouts=stereo'].filter(Boolean).join(',');
 // Encoder arguments for one audio track. `track` numbers the audio tracks of the output. `channels` and `layout`
 // describe the sound, as ffprobe reports them in `channels` and `channel_layout`. `filter` changes the sound before that.
-export function audioArgs(format, { channels = 2, layout = '', track = 0, filter = '' } = {}) {
-  const at = ':a:' + track, codec = audioCodecs[format], { wanted, filter: mix } = placeSpeakers(codec, channels, layout);
+// `wav` is the codec for WAV, from wavCodec().
+export function audioArgs(format, { channels = 2, layout = '', track = 0, filter = '', wav = audioCodecs.WAV } = {}) {
+  const at = ':a:' + track, codec = format === 'WAV' ? wav : audioCodecs[format], { wanted, filter: mix } = placeSpeakers(codec, channels, layout);
   const args = [...(filter || mix ? ['-filter' + at, [filter, mix].filter(Boolean).join(',')] : []), '-c' + at, codec];
   if (codec === 'libopus') {
     const count = Math.min(channels, layouts[wanted]?.length || 8);
@@ -180,6 +196,14 @@ export const moveChapters = (chapters, time, length = Infinity) => chapters.map(
   const times = [start, end].map(at => Math.min(length, Math.max(0, time(at))));
   return { start: Math.min(...times), end: Math.max(...times), tags };
 }).filter(({ start, end }) => end - start > .001).sort((a, b) => a.start - b.start);
+// Chapters for a part of a file from `start` that is `length` seconds long, as { chapters, note }. MP4 and MOV keep the titles in
+// a track that begins with the file, so players would show a first chapter that starts later from there on. These get
+// one more chapter in front of it.
+export function openChapters(format, chapters, start = 0, length = Infinity) {
+  const from = chapters.findIndex(({ end }) => end > start), first = chapters[from]?.start;
+  if (!/^(?:MP4|M4A)$/.test(format) || !(first - start > .05 && first < start + length)) return { chapters, note: '' };
+  return { chapters: [{ start, end: first, tags: { title: 'Start' } }, ...chapters.slice(from).filter(chapter => chapter.start < start + length)], note: `${format} files show their first chapter from the beginning, so a chapter "Start" was added in front of the others.` };
+}
 // Arguments that give an output these chapters in place of those of its inputs. `inputs` belong behind the other inputs,
 // of which there are `count`.
 export async function chapterArgs(job, chapters, count = 1) {
@@ -237,12 +261,48 @@ export function segmentRates(segments, target) {
   });
   return { average: Math.ceil(average), peak: Math.ceil(peak) };
 }
+// The name that playlists state for H.264, such as avc1.64001f, from the settings in front of the first picture, or ''.
+export function h264Name(bytes) {
+  for (let at = 0; at + 7 <= bytes.length; at++) {
+    if (!bytes[at] && !bytes[at + 1] && bytes[at + 2] === 1 && (bytes[at + 3] & 31) === 7) return 'avc1.' + Array.from(bytes.subarray(at + 4, at + 7), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  return '';
+}
 const clockSeconds = text => { const match = String(text || '').match(/^(\d+):(\d+):(\d+(?:\.\d+)?)/); return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0; };
 // Length in seconds as stored in the file, or 0 when the file does not state it.
 export function storedDuration(info, kind) {
   const track = kind && tracksOf(info)[kind][0];
   return [track?.duration, clockSeconds(track?.tags?.DURATION), info.format.duration].map(Number).find(seconds => seconds > 0 && Number.isFinite(seconds)) || 0;
 }
+// How long picture and sound last by what the file states, without subtitles, or 0.
+export function statedLength(info) {
+  const { video, audio, subtitle } = tracksOf(info), whole = Number(info.format.duration) || 0;
+  // MKV counts from 0, also when nothing plays before a later start.
+  const before = /matroska/.test(info.format.format_name) ? Math.max(0, Number(info.format.start_time) || 0) : 0;
+  const tracks = Math.max(0, ...[...video, ...audio].map(stream => Number(stream.duration) || clockSeconds(stream.tags?.DURATION)));
+  return Math.max(0, (tracks ? Math.min(tracks, whole || tracks) : subtitle.length ? 0 : whole) - before);
+}
+// Whether an MP3 file says how long it is. For others the engine guesses from the first data rate.
+async function statesLength(file) {
+  const read = async (from, to) => new Uint8Array(await file.slice(from, to).arrayBuffer());
+  const head = await read(0, 10), at = head[0] === 73 && head[1] === 68 && head[2] === 51 ? 10 + (head[6] << 21 | head[7] << 14 | head[8] << 7 | head[9]) : 0;
+  return /Xing|Info|VBRI/.test(String.fromCharCode(...await read(at, at + 2048)));
+}
+// Seconds that the header of a WAV or AVI file states. The engine goes by the size of the file and names only what is there.
+// Sizes that no real sound has stand for "unknown". Without a header, or for other files, 0.
+export function headerLength(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), name = at => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (name(0) !== 'RIFF' || bytes.length < 60) return 0;
+  // The header of an AVI file has the microseconds per picture and, as its fifth number, the count of pictures.
+  if (name(8) === 'AVI ') return name(24) === 'avih' ? view.getUint32(32, true) * view.getUint32(48, true) / 1e6 : 0;
+  let rate = 0;
+  if (name(8) === 'WAVE') for (let at = 12; at + 20 <= bytes.length; at += 8 + view.getUint32(at + 4, true) + view.getUint32(at + 4, true) % 2) {
+    if (name(at) === 'fmt ') rate = view.getUint32(at + 16, true);
+    else if (name(at) === 'data') { const size = view.getUint32(at + 4, true); return rate && size < 0x7ffff000 ? size / rate : 0; }
+  }
+  return 0;
+}
+const isShort = (seconds, full) => full - seconds > Math.max(.5, full * .01);
 
 const damaged = 'The file is damaged or not in a format this tool can read.';
 // The line in which the engine says that it is going to decode AV1, with the number of the input. A copied track is no such line.
@@ -275,6 +335,8 @@ export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'Abort
 //   exec(args, { seconds })     runs FFmpeg; `seconds` is the expected length of the output, for the progress
 //   probe(name)                 streams and format of a file, as ffprobe reports them
 //   duration(kind, name)        length in seconds, measured when the file does not state it
+//   contentEnd(name)            where the last picture or sound of a file ends
+//   brokenOff(name, …)          a sentence for a file that ends long before the length that it states, or ''
 //   cueTimes(name)              start times of the cues in a file with one subtitle track
 //   fullPicture(from, to)       whether a picture that needs no earlier ones starts between two times of the first file
 //   result(name, { … })         reads an output after checking that it holds the expected tracks and is not empty. FFmpeg
@@ -367,6 +429,26 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       await exec(['-i', name, '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-']).catch(error => { if (signal?.aborted) throw error; });
       return Math.max(0, ...logs.map(line => clockSeconds(line.match(/time=\s*(\d+:\d+:[\d.]+)/)?.[1])));
     };
+    // Such files come from downloads that stopped early. With the name of a result and the length that it should have, the
+    // file is read again only when the result is shorter.
+    const brokenOff = async (name = names[0], made, wanted) => {
+      const info = await probe(name), file = files[names.indexOf(name)];
+      const full = Math.max(statedLength(info), /^(?:avi|wav)$/.test(info.format.format_name) ? headerLength(new Uint8Array(await file.slice(0, 65536).arrayBuffer())) : 0);
+      if (made && !isShort(statedLength(await probe(made)), wanted ?? full)) return '';
+      if (info.format.format_name === 'aac' || info.format.format_name === 'mp3' && !await statesLength(file)) return '';
+      let end = await contentEnd(name);
+      if (!end || !isShort(end, full)) return '';
+      // Pictures that stand for seconds end long after the place where the last one is stored.
+      const begin = Number(info.format.start_time) || 0;
+      const { packets = [] } = await readInfo(name, ['-read_intervals', `${begin + Math.max(0, end - 1)}%`, '-show_entries', 'packet=stream_index,pts_time,duration_time']);
+      for (const { index } of [...tracksOf(info).video, ...tracksOf(info).audio]) {
+        const times = packets.filter(packet => packet.stream_index === index && packet.pts_time > -Infinity).sort((a, b) => a.pts_time - b.pts_time), [last, before] = [times.at(-1), times.at(-2)];
+        if (last) end = Math.max(end, last.pts_time - begin + (Number(last.duration_time) || last.pts_time - (before?.pts_time ?? last.pts_time)));
+      }
+      if (!isShort(end, full)) return '';
+      const { video, audio } = tracksOf(info);
+      return `${files.length > 1 ? `"${file.name}"` : 'This file'} breaks off early: it states a length of ${Number(full.toFixed(2))} s, but its ${video.length && audio.length ? 'picture and sound end' : video.length ? 'picture ends' : 'sound ends'} after ${Number(end.toFixed(2))} s. The rest is missing.`;
+    };
     const duration = async (kind, name = names[0]) => {
       const info = await probe(name);
       const stored = storedDuration(info, kind);
@@ -383,10 +465,10 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       }
       const info = await probe(name).catch(error => { if (signal?.aborted) throw error; });
       const tracks = info && tracksOf(info);
-      if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error(empty);
+      if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error([empty, await brokenOff().catch(() => '')].filter(Boolean).join(' '));
       return ffmpeg.readFile(name, undefined, { signal });
     };
-    return await job({ ffmpeg, exec, probe, duration, contentEnd, cueTimes, fullPicture, result, names, signal, progress });
+    return await job({ ffmpeg, exec, probe, duration, contentEnd, brokenOff, cueTimes, fullPicture, result, names, signal, progress });
   } catch (error) {
     if (signal?.aborted) throw stopped();
     // The engine reports its own crashes as plain text.

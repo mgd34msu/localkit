@@ -6,8 +6,8 @@ import { drawSmooth } from '../shared/canvas.js';
 import { isMissingPart } from '../shared/loading.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
-let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, hevcMark, keepOff, lengthFrom, moveChapters, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes;
-const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, hevcMark, keepOff, lengthFrom, moveChapters, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes } = await import('../shared/media.js')); };
+let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec;
+const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); };
 let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
 const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
 let flattenLayers, psdNotes, readPsdFile;
@@ -52,12 +52,36 @@ async function timesAfterSilence(values, job) {
   const left = Array.from(new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.length / 4)), value => value / faint);
   return time => { const at = left.findIndex(value => value >= time); return at < 0 ? left.length / rate : at / rate - Math.min(1 / rate, left[at] - time); };
 }
+// Runs `work` and hands every line that the engine writes meanwhile to `hear`.
+async function listen(job, hear, work) {
+  const handler = ({ message }) => { hear(String(message)); };
+  job.ffmpeg.on('log', handler);
+  try { return await work(); } finally { job.ffmpeg.off?.('log', handler); }
+}
+const loudnessIn = lines => lines.join('\n').match(/^\s*I:\s*(-?[\d.]+|-inf)/m)?.[1];
+// Loudness of the first sound track: { integrated, gate, range } as the engine writes them, `level` and `peak` as numbers, and
+// `measured`, what the filter loudnorm says with this target. It knows only a few layouts: it counts the bass channel of 2.1
+// and ignores the last channels of 7.1. For the others (`other`) another filter measures.
+async function measureLoudness(job, target, seconds) {
+  const { channels, channel_layout: layout } = needTrack(await job.probe(), 'audio'), other = channels > 2 && !/^(quad|5\.[01])/.test(layout), lines = [];
+  await listen(job, line => lines.push(line), () => job.exec(['-i', job.names[0], '-map', '0:a:0', '-vn', '-af', (other ? 'ebur128=framelog=verbose,' : '') + `loudnorm=I=${target}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'], { seconds }));
+  const joined = lines.join('\n');
+  const measured = [...joined.matchAll(/\{[\s\S]*?\}/g)].map(match => { try { return JSON.parse(match[0]); } catch { return null; } }).filter(Boolean).at(-1);
+  if (!measured?.input_i) throw new Error('The loudness measurement did not return data. The engine logs were: ' + joined.slice(-400));
+  const [integrated, gate, range] = other ? [loudnessIn(lines), ...[/Threshold:\s*(-?[\d.]+)/, /^\s*LRA:\s*(-?[\d.]+)/m].map(pattern => joined.match(pattern)?.[1])] : [measured.input_i, measured.input_thresh, measured.input_lra];
+  return { other, integrated, gate, range, measured, level: Number(integrated), peak: Number(measured.input_tp) };
+}
+const listed = words => words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words.join('');
 // Description, fields and filter of each tool. Where the timing changes, a function returns another one that gives the new
-// time for an old one, for the chapters.
+// time for an old one, for the chapters. The last function gets the lines of the engine and more about the finished file, and
+// returns { stats, note }.
 const mediaAudio = {
   'audio-trimmer': ['Cut a part out of an audio file by start time and duration.', [...span], () => ''],
   'extract-audio': ['Save the sound of a video as an MP3, WAV, FLAC, OGG, M4A or Opus file.', [...span], () => ''],
-  'audio-volume': ['Make an audio file louder or quieter by a percentage.', [percent('gain', 'Volume (%)', 125)], ({ gain }) => 'volume=' + gain / 100],
+  'audio-volume': ['Make an audio file louder or quieter by a percentage.', [percent('gain', 'Volume (%)', 125)], ({ gain }) => `volume=${gain / 100},astats=measure_perchannel=none:measure_overall=Peak_level`, undefined, (lines, { gain }, { isFloat }) => {
+    const over = Number(lines.join('\n').match(/Peak level dB:\s*(-?[\d.]+)/)?.[1]);
+    return over > .01 && !isFloat ? { note: `At ${gain} % the loudest places go ${over.toFixed(1)} dB past full scale, so they are cut off and sound distorted. This recording can take up to ${Math.floor(gain / 10 ** (over / 20))} %. To make it louder than that, use Normalize Audio, which keeps the peaks below the limit.` } : {};
+  }],
   'audio-fade': ['Let an audio file start softly and end softly, with the seconds you set.', [dec('from', 'Fade-in seconds', 2), dec('to', 'Fade-out seconds', 2)], async ({ from, to }, { duration }) => fades(from, to, await duration('audio'))],
   'audio-speed': ['Change playback speed and pitch together.', [dec('speed', 'Speed multiplier', 1.25, .1, 5)], ({ speed }) => `aresample=48000,asetrate=${Math.round(48000 * speed)},aresample=48000`, ({ speed }) => time => time / (Math.round(48000 * speed) / 48000)],
   'audio-tempo': ['Change audio tempo while keeping pitch stable.', [dec('speed', 'Tempo multiplier', 1.25, .1, 5)], ({ speed }) => tempoFilter(speed), ({ speed }) => time => time / speed],
@@ -66,7 +90,21 @@ const mediaAudio = {
     return `aresample=48000,asetrate=${Math.round(48000 * factor)},aresample=48000,${tempoFilter(1 / factor)}`;
   }],
   'reverse-audio': ['Play samples in reverse and export the result.', [], () => 'areverse', async (values, { duration }) => { const total = await duration('audio'); return time => total - time; }],
-  'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], async ({ level }, { probe }) => `loudnorm=I=${level}:LRA=11:TP=-1.5,aformat=sample_rates=${needTrack(await probe(), 'audio').sample_rate}`],
+  'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], async ({ level }, job) => {
+    // Measured before, the loudness is reached with one gain for the whole recording, if its peaks leave room for that. If they
+    // do not, the offset brings the result closer. More of it only pushes peaks past the limit.
+    const { measured, level: before } = await measureLoudness(job, level, await job.duration('audio')), own = Number(measured.input_i);
+    const known = before > -70 && own > -70 && own <= 0 ? `:measured_I=${own}:measured_TP=${measured.input_tp}:measured_LRA=${measured.input_lra}:measured_thresh=${measured.input_thresh}:offset=${Math.min(3, Number(measured.target_offset))}` : '';
+    const aim = known ? clamp(level + own - before, -70, -5) : level;
+    return `loudnorm=I=${aim}:LRA=11:TP=-1.5${known},aformat=sample_rates=${needTrack(await job.probe(), 'audio').sample_rate}`;
+  }, undefined, async (_, { level }, { job, output }) => {
+    const lines = [];
+    await listen(job, line => lines.push(line), () => job.exec(['-i', output, '-map', '0:a:0', '-af', 'ebur128=framelog=verbose', '-f', 'null', '-']));
+    const reached = Number(loudnessIn(lines));
+    if (!(reached > -70)) return { note: 'This recording is silent or too quiet to measure.' };
+    const reason = reached < level ? ' Getting closer would cut off its peaks.' : '';
+    return { stats: { 'Integrated loudness (LUFS)': reached }, note: Math.abs(reached - level) >= .5 ? `The result has ${reached} LUFS instead of ${level}.${reason}` : '' };
+  }],
   'remove-silence': ['Remove quiet sections from an audio recording.', [dec('threshold', 'Silence threshold (dB)', -45, -100, -1), dec('seconds', 'Minimum silence (seconds)', .5, .01, 30)], silenceFilter, timesAfterSilence],
   'stereo-to-mono': ['Mix audio down to one channel, or make two channels from it.', [choice('channels', 'Output channels', ['Mono', 'Stereo'])], () => ''],
   'audio-converter': ['Convert audio to WAV, MP3, FLAC, Ogg, AAC or Opus.', [], () => ''],
@@ -74,34 +112,41 @@ const mediaAudio = {
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 // Encodes the first sound track of the first file, with its cover picture and its chapters where the format can hold them,
 // and returns { bytes, note }. The note says what is left out. `values` can have `start` and `duration`, `before` are arguments
-// for the input, `args` belong to audioArgs(), and `time` resolves to a function that gives the new times of the chapters.
-async function encodeSound(job, format, output, { values = {}, before = [], args = {}, more = [], time, seconds, empty }) {
+// for the input, `args` belong to audioArgs(), and `time` resolves to a function that gives the new times of the chapters. `hear`
+// gets the lines of the engine.
+async function encodeSound(job, format, output, { values = {}, before = [], args = {}, more = [], time, seconds, empty, hear = () => {} }) {
   const info = await job.probe(), track = needTrack(info, 'audio'), further = tracksOf(info).audio.length - 1;
   const covers = await coverArgs(job, info, format, { first: 0, start: values.start || 0 }), chapters = chaptersOf(info);
-  const moved = time && chapters.length ? await chapterArgs(job, moveChapters(chapters, await time(), seconds), 1 + covers.inputs.filter(value => value === '-i').length) : { inputs: [], args: [] };
-  await job.exec([...before, '-i', job.names[0], ...covers.inputs, ...moved.inputs, ...timeline(values), '-map', '0:a:0', ...covers.args, ...tagArgs(info, 'audio'), ...moved.args, ...more, ...audioArgs(format, { channels: track.channels, layout: track.channel_layout, ...args }), output], { seconds });
+  const opened = time ? openChapters(format, moveChapters(chapters, await time(), seconds)) : openChapters(format, chapters, values.start, values.duration || undefined);
+  const moved = chapters.length && (time || opened.note) ? await chapterArgs(job, opened.chapters, 1 + covers.inputs.filter(value => value === '-i').length) : { inputs: [], args: [] };
+  const wav = wavCodec([track]);
+  await listen(job, hear, () => job.exec([...before, '-i', job.names[0], ...covers.inputs, ...moved.inputs, ...timeline(values), '-map', '0:a:0', ...covers.args, ...tagArgs(info, 'audio'), ...moved.args, ...more, ...audioArgs(format, { channels: track.channels, layout: track.channel_layout, wav, ...args }), output], { seconds }));
   const bytes = await job.result(output, { audio: true, empty });
   const lost = [covers.lost && coverName(covers.lost), chapters.length && !(await job.probe(output)).chapters?.length && 'the chapters'].filter(Boolean);
   const note = [
     lost.length && `Left out, because ${format} cannot hold ${lost.length > 1 ? 'them' : 'it'}: ${lost.join(' and ')}. Choose M4A to keep everything.`,
     further && `Only the first of ${further + 1} sound tracks is in the new file.`,
+    !lost.includes('the chapters') && opened.note,
+    format === 'WAV' && track.codec_name.startsWith('pcm_f64') && 'The new file has 32 bits per sample instead of 64, because browsers do not play the others.',
+    await job.brokenOff(undefined, output, seconds),
   ].filter(Boolean).join(' ');
-  return { bytes, note };
+  return { bytes, note, isFloat: format === 'WAV' && wav.startsWith('pcm_f') };
 }
-for (const [id, [description, fields, filter, newTimes]] of Object.entries(mediaAudio)) {
+for (const [id, [description, fields, filter, newTimes, about]] of Object.entries(mediaAudio)) {
   tools[id] = tool(description, [id === 'extract-audio' ? video : audio, ...fields, audioFormat], async (values, context) => { await Promise.all([needMedia(), needSound()]); return engineTask(values.files, async job => {
     const output = 'audio.' + values.format.toLowerCase();
     needTrack(await job.probe(), 'audio');
     const rest = values.start ? await lengthFrom(job, values.start, 'audio') : undefined;
     // Only the channel converter has `channels`. All others keep those of the recording.
     const channels = id === 'stereo-to-mono' && (values.channels === 'Stereo' ? 2 : 1);
-    const { bytes, note } = await encodeSound(job, values.format, output, {
-      values, args: { filter: await filter(values, job), ...(channels && { channels }) }, more: channels ? ['-ac', String(channels)] : [], time: newTimes && (() => newTimes(values, job)), seconds: values.duration || rest,
+    const lines = [], { bytes, note, isFloat } = await encodeSound(job, values.format, output, {
+      hear: about && (line => lines.push(line)), values, args: { filter: await filter(values, job), ...(channels && { channels }) }, more: channels ? ['-ac', String(channels)] : [], time: newTimes && (() => newTimes(values, job)), seconds: values.duration || rest,
       empty: id === 'remove-silence' ? 'The whole recording is quieter than the threshold, so nothing would be left. Choose a lower threshold.' : undefined,
     });
     const shorter = id === 'audio-fade' && fitFades(await job.duration('audio'), values.from, values.to);
-    const notes = [shorter && shorter[0] + shorter[1] < values.from + values.to - .001 && `The recording is shorter than both fades together, so they were shortened to ${shorter.map(value => precision(value) + ' s').join(' and ')}.`, note].filter(Boolean).join(' ');
-    return { files: [download(basename(values.files[0].name) + '-' + output, bytes, audioTypes[values.format])], ...(notes ? { note: notes } : {}) };
+    const { stats, note: said } = await about?.(lines, values, { isFloat, job, output }) || {};
+    const notes = [said, shorter && shorter[0] + shorter[1] < values.from + values.to - .001 && `The recording is shorter than both fades together, so they were shortened to ${shorter.map(value => precision(value) + ' s').join(' and ')}.`, note].filter(Boolean).join(' ');
+    return { ...(stats && { stats }), files: [download(basename(values.files[0].name) + '-' + output, bytes, audioTypes[values.format])], ...(notes ? { note: notes } : {}) };
   }, context); });
 }
 tools['stereo-to-mono'].upgrade = values => ({ channels: 'Mono', ...values });
@@ -126,14 +171,17 @@ tools['audio-joiner'] = tool('Join audio files in selection order and export a s
     left.covers += cover.length;
     left.sounds += further.length;
   }
-  const inArgs = job.names.flatMap(name => ['-i', name]), seconds = parts.reduce((total, part) => total + part.seconds, 0), chapters = joinChapters(parts), marks = await chapterArgs(job, chapters, job.names.length);
+  const inArgs = job.names.flatMap(name => ['-i', name]), seconds = parts.reduce((total, part) => total + part.seconds, 0), { chapters, note: opened } = openChapters(values.format, joinChapters(parts)), marks = await chapterArgs(job, chapters, job.names.length);
   const normalization = job.names.map((_, i) => `[${i}:a:0]aresample=48000,${stereoFilter(sounds[i])},asetpts=PTS-STARTPTS[a${i}]`).join(';');
   const join = job.names.map((_, i) => `[a${i}]`).join('') + `concat=n=${job.names.length}:v=0:a=1[out]`;
   const filename = 'joined.' + values.format.toLowerCase();
-  await job.exec([...inArgs, ...marks.inputs, '-filter_complex', normalization + ';' + join, '-map', '[out]', ...tagArgs(parts[0].info, 'audio'), ...marks.args, ...audioArgs(values.format), filename], { seconds });
+  await job.exec([...inArgs, ...marks.inputs, '-filter_complex', normalization + ';' + join, '-map', '[out]', ...tagArgs(parts[0].info, 'audio'), ...marks.args, ...audioArgs(values.format, { wav: wavCodec(sounds) }), filename], { seconds });
   const bytes = await job.result(filename, { audio: true });
+  const short = [], made = (await job.probe(filename)).chapters?.length;
+  for (const name of job.names) short.push(await job.brokenOff(name));
   const note = [
-    chapters.length && !(await job.probe(filename)).chapters?.length && `The chapters were left out, because ${values.format} cannot hold them. Choose M4A to keep them.`,
+    ...short, made && opened,
+    chapters.length && !made && `The chapters were left out, because ${values.format} cannot hold them. Choose M4A to keep them.`,
     left.covers && `Left out: ${plural(left.covers, 'cover picture')}.`,
     left.sounds && 'Only the first sound track of each file is joined.',
   ].filter(Boolean).join(' ');
@@ -180,9 +228,9 @@ for (const [id, kind, about] of [
     const info = await job.probe();
     const common = { Name: files[0].name, Format: info.format.format_long_name || info.format.format_name, 'Duration (s)': precision(await job.duration().catch(() => NaN)) || '—', Bytes: files[0].size, 'Bit rate': info.format.bit_rate || '—' };
     const rows = info.streams.map(stream => [stream.index, stream.codec_type, stream.codec_name, stream.width ? sizeText(pictureSize(stream)) : '—', stream.sample_rate || '—', stream.channels || '—', frameRateText(stream) || '—']);
-    const turned = tracksOf(info).video.find(rotationOf), angle = turned && rotationOf(turned), tags = tagsOf(info);
+    const turned = tracksOf(info).video.find(rotationOf), angle = turned && rotationOf(turned), tags = tagsOf(info), note = await job.brokenOff();
     if (turned) common.Rotation = `Stored as ${sizeText(turned)}, shown turned ${Math.abs(angle)}°${angle === 180 ? '' : angle > 0 ? ' counterclockwise' : ' clockwise'}`;
-    return { stats: common, table: { headers: ['Index', 'Type', 'Codec', 'Resolution', 'Sample rate', 'Channels', 'FPS'], rows }, ...(Object.keys(tags).length ? { tree: tags } : {}) };
+    return { stats: common, table: { headers: ['Index', 'Type', 'Codec', 'Resolution', 'Sample rate', 'Channels', 'FPS'], rows }, ...(note ? { note } : {}), ...(Object.keys(tags).length ? { tree: tags } : {}) };
   }, context); });
 }
 const frameCount = integer('count', 'Frames', 12, 1, 100);
@@ -210,12 +258,13 @@ async function collectFrames(values, job) {
   const list = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
   if (!list.length) throw new Error('No frames were found in that interval.');
   const results = [];
+  results.note = list.length < values.count && await job.brokenOff();
   for (const entry of list) results.push(download(entry.name, await job.ffmpeg.readFile(entry.name), 'image/png'));
   return results;
 }
 tools['video-frames'] = tool('Save still frames at the selected time and interval.', frameFields, async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const results = await collectFrames(values, job);
-  return { stats: { Frames: results.length }, files: results.length > 3 ? [await packageFiles(results, 'frames')] : results };
+  return { stats: { Frames: results.length }, files: results.length > 3 ? [await packageFiles(results, 'frames')] : [...results], ...(results.note ? { note: results.note } : {}) };
 }, context); });
 tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video frames.', [...frameFields, integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const frames = await collectFrames(values, job);
@@ -231,14 +280,15 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
     try { drawSmooth(ctx, image, i % columns * width, Math.floor(i / columns) * height, width, height); }
     finally { image.close?.(); }
   }
-  return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))] };
+  return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))], ...(frames.note ? { note: frames.note } : {}) };
 }, context); });
 tools['video-to-gif'] = tool('Turn up to 45 seconds of a video into an animated GIF with your frame rate and width.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const { before, filter } = await picturesFrom(job, values.start);
   const animated = `${filter}fps=${values.fps},${squarePixels},scale='min(${values.width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`;
   await job.exec([...before, '-i', job.names[0], '-t', String(values.duration), '-filter_complex', animated, '-an', '-loop', '0', 'clip.gif'], { seconds: values.duration });
-  return { files: [download(basename(values.files[0].name) + '.gif', await job.result('clip.gif', { video: true }), 'image/gif')] };
+  const bytes = await job.result('clip.gif', { video: true }), note = await job.brokenOff(undefined, 'clip.gif', values.duration);
+  return { files: [download(basename(values.files[0].name) + '.gif', bytes, 'image/gif')], ...(note ? { note } : {}) };
 }, context); });
 tools['gif-frames'] = tool('Save the frames of an animated GIF, 500 at most, as PNG pictures in a ZIP file.', [files('image/gif,.gif', false, 'Choose GIF'), integer('count', 'Maximum frames', 100, 1, 500)], async ({ files, count }, { signal, progress }) => {
   await Promise.all([needMedia(), needGif()]);
@@ -578,11 +628,13 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   tracks.audio.forEach((stream, track) => args.push(...(canCopy(format, stream) ? ['-c:a:' + track, 'copy'] : audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track }))));
   tracks.audio.forEach((stream, track) => args.push(...flagArgs('a:' + track, stream)));
   subtitles.forEach((subtitle, track) => args.push(...subtitle.args(track)));
-  await job.exec([...args, ...tagArgs(info, 'video'), ...covers.args, output], { seconds: await job.duration('video') });
+  const opened = openChapters(format, chaptersOf(info)), marks = opened.note ? await chapterArgs(job, opened.chapters, 1 + inputs.length / 2) : { inputs: [], args: [] };
+  args.splice(args.indexOf('-map'), 0, ...marks.inputs);
+  await job.exec([...args, ...tagArgs(info, 'video'), ...marks.args, ...covers.args, output], { seconds: await job.duration('video') });
   const bytes = await keepOff(job, output, await job.result(output, { video: true }), [...tracks.video, ...tracks.audio, ...subtitles.map(({ stream }) => stream)]);
   const count = tracksOf(await job.probe(output)).subtitle.length;
   if (count !== before + 1) throw new Error('The subtitle track could not be stored in this file. Choose MKV as the output format.');
-  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [drawn, covers.lost && coverName(covers.lost)], [...notes, encodingHint(read), ...subtitleNotes(source, subtitle.name, added.missing)]) };
+  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [drawn, covers.lost && coverName(covers.lost)], [await job.brokenOff(undefined, output), ...notes, opened.note, encodingHint(read), ...subtitleNotes(source, subtitle.name, added.missing)]) };
 }, context); });
 tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file'), read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text;
@@ -593,16 +645,18 @@ tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes
   const { bytes, left, notes } = await filterVideo(job, (_, i) => filters[i], values.format, 'output.' + values.format.toLowerCase(), { subtitles: false });
   return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, left, [...notes, encodingHint(read), ...subtitleNotes(source, subtitle.name)]) };
 }, context); });
+// A time as Chapter Editor takes it: 00:01:02, with thousandths when it is no whole second.
+const clockTime = seconds => {
+  const total = Math.max(0, Math.round(seconds * 1000)), two = value => String(Math.floor(value)).padStart(2, '0');
+  return `${two(total / 3600000)}:${two(total / 60000 % 60)}:${two(total / 1000 % 60)}` + (total % 1000 ? '.' + String(total % 1000).padStart(3, '0') : '');
+};
 tools['chapter-editor'] = tool('Embed chapters into a media file, or list the chapters already inside.', [files('video/*,audio/*,.mkv,.mov,.m4a,.mp4', false, 'Choose media'), choice('mode', 'Mode', ['Embed chapters', 'List chapters']), text('chapters', 'Chapters as HH:MM:SS Title per line', '00:00:00 Intro\n00:02:30 Main part\n00:05:00 Outro')], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const name = job.names[0];
   if (values.mode === 'List chapters') {
-    const chapters = (await job.probe()).chapters || [];
+    const { chapters = [], format } = await job.probe();
     if (!chapters.length) return { stats: { Chapters: 0 }, text: 'This file has no chapters.' };
-    const formatTime = seconds => {
-      const total = Math.round(Number(seconds));
-      return `${String(Math.floor(total / 3600)).padStart(2, '0')}:${String(Math.floor(total % 3600 / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-    };
-    const rows = chapters.map(chapter => [formatTime(chapter.start_time), chapter.tags?.title || '(untitled)']);
+    // A file that begins at a later time counts from there, as the new times of the other mode do.
+    const rows = chapters.map(chapter => [clockTime(chapter.start_time - Math.max(0, Number(format.start_time) || 0)), chapter.tags?.title || '(untitled)']);
     return { stats: { Chapters: rows.length }, table: { headers: ['Start', 'Title'], rows }, text: rows.map(([at, title]) => `${at} ${title}`).join('\n') };
   }
   const points = (values.chapters || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
@@ -616,8 +670,9 @@ tools['chapter-editor'] = tool('Embed chapters into a media file, or list the ch
   const late = points.filter(point => point.start >= durationMs), kept = points.slice(0, points.length - late.length);
   const lengthText = `this file, which is ${precision(durationMs / 1000)} s long`;
   if (!kept.length) throw new Error(`Every chapter starts at or after the end of ${lengthText}. Change the times.`);
-  const marks = await chapterArgs(job, kept.map(({ start, title }, i) => ({ start: start / 1000, end: (kept[i + 1]?.start ?? durationMs) / 1000, tags: { title } })));
   const ext = extension(values.files[0]);
+  const opened = openChapters(/^(?:mp4|m4[abrv]|mov)$/.test(ext) ? 'MP4' : ext, kept.map(({ start, title }, i) => ({ start: start / 1000, end: (kept[i + 1]?.start ?? durationMs) / 1000, tags: { title } })));
+  const marks = await chapterArgs(job, opened.chapters);
   const output = 'chaptered.' + ext;
   const info = await job.probe(), { streams, format } = info;
   // MP4 and MOV keep chapter titles in a track of their own, which is written anew.
@@ -639,14 +694,15 @@ tools['chapter-editor'] = tool('Embed chapters into a media file, or list the ch
   }
   const bytes = await keepOff(job, output, await job.result(output), stored);
   const count = (await job.probe(output)).chapters?.length || 0;
-  if (count < kept.length) throw new Error(`${ext.toUpperCase()} files cannot hold chapters${count ? ` like these: only ${count} of ${kept.length} were stored` : ''}. Convert the file to M4A, MP3, Opus, MP4 or MKV first, then add the chapters.`);
+  if (count < opened.chapters.length) throw new Error(`${ext.toUpperCase()} files cannot hold chapters${count ? ` like these: only ${count} of ${opened.chapters.length} were stored` : ''}. Convert the file to M4A, MP3, Opus, MP4 or MKV first, then add the chapters.`);
   const lost = wanted.filter(stream => !stored.includes(stream)), data = lost.filter(stream => !covers.includes(stream)).length, pictures = lost.length - data + attached.lost;
   const left = [pictures && coverName(pictures), data && plural(data, 'data track')].filter(Boolean).join(', ');
   const note = [
+    await job.brokenOff(undefined, output), opened.note.replace('MP4', ext.toUpperCase()),
     late.length && `Left out ${plural(late.length, 'chapter')} that start${late.length === 1 ? 's' : ''} at or after the end of ${lengthText}: ${late.map(point => point.title).join(', ')}.`,
     left && `Left out, because this file format cannot be written with it: ${left}.`,
   ].filter(Boolean).join(' ');
-  return { stats: { Chapters: count }, files: [download(basename(values.files[0].name) + '-chaptered.' + ext, bytes)], ...(note ? { note } : {}) };
+  return { stats: { Chapters: count }, files: [download(basename(values.files[0].name) + '-chaptered.' + ext, bytes, mediaType(ext, tracksOf(info).video.length))], ...(note ? { note } : {}) };
 }, context); });
 // Joins the subtitles of all clips: the first tracks of the clips to one track, the second ones to another, and so on.
 // Clips without subtitles, or with a track that has no cues, leave a gap. Returns a file inside the engine for each
@@ -731,7 +787,7 @@ tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when
   const output = 'joined.' + values.format.toLowerCase();
   const { picture: first } = clips[0], sound = clips.some(clip => clip.sound);
   const subtitles = await joinSubtitles(job, clips, values.format);
-  const chapters = joinChapters(clips);
+  const { chapters, note: opened } = openChapters(values.format, joinChapters(clips));
   // The joined subtitle tracks are read as further inputs after the clips, and the chapters behind them.
   const inputs = subtitles.joined.flatMap(({ name }) => ['-i', name]);
   const subtitleArgs = first => subtitles.joined.flatMap(({ codec, stream }, track) => ['-map', `${first + track}:0`, '-c:s:' + track, codec, ...namesOf(stream.tags, track), ...flagArgs('s:' + track, stream)]);
@@ -763,8 +819,11 @@ tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when
     method = `Re-encoded at ${width} × ${height}`;
   }
   bytes = await keepOff(job, output, bytes, [first, ...(sound ? [undefined] : []), ...subtitles.joined.map(({ stream }) => stream)]);
+  const short = [];
+  for (const name of job.names) short.push(await job.brokenOff(name));
   const further = clips.some(({ info }) => { const { video, audio } = tracksOf(info); return video.length > 1 || audio.length > 1; });
   const note = [
+    ...short, opened,
     subtitles.lost && `Left out: ${subtitles.lost} subtitle track${subtitles.lost > 1 ? 's' : ''} that ${values.format === 'MKV' ? 'could not be joined' : `${values.format} cannot hold`}.`,
     further && 'Only the first video and the first sound track of each clip are joined.',
   ].filter(Boolean).join(' ');
@@ -786,8 +845,11 @@ tools['video-compare'] = tool('Place two videos side by side or stacked for comp
   // The shorter picture stands still at its end until the longer one is over. The sound does not change the length.
   const seconds = Math.max(await playedSeconds(job, job.names[0], ['video']), await playedSeconds(job, job.names[1], ['video']));
   await job.exec(['-i', job.names[0], '-i', job.names[1], '-filter_complex', [...parts, `[p0][p1]${stacked ? 'vstack' : 'hstack'}=inputs=2[v]`].join(';'), '-map', '[v]', ...sound.flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs('a:' + track, stream)]), ...videoArgs(values.format, { audio: sound }), '-t', String(seconds), output], { seconds });
+  const short = [];
+  for (const name of job.names) short.push(await job.brokenOff(name));
   const lost = [tracksOf(infos[1]).audio.length && 'the sound of the second video', infos.some(info => tracksOf(info).subtitle.length) && 'the subtitles'].filter(Boolean);
-  return { files: [download(basename(values.files[0].name) + '-compare.' + values.format.toLowerCase(), await job.result(output, { video: true }), videoTypes[values.format])], ...(lost.length ? { note: `Left out: ${lost.join(' and ')}.` } : {}) };
+  const note = [...short, lost.length && `Left out: ${lost.join(' and ')}.`].filter(Boolean).join(' ');
+  return { files: [download(basename(values.files[0].name) + '-compare.' + values.format.toLowerCase(), await job.result(output, { video: true }), videoTypes[values.format])], ...(note ? { note } : {}) };
 }, context); });
 tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and tile them into one contact sheet.', [video, integer('frames', 'Frames to sample', 12, 1, 96), integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
@@ -814,51 +876,29 @@ tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and t
       drawSmooth(ctx, image, 8 + index % columns * (width + 4), 8 + Math.floor(index / columns) * (height + 4), width, height);
     } finally { image.close?.(); }
   }
-  const blob = await imageBlob(canvas, 'PNG', 90);
-  return { canvas, stats: { Frames: frameList.length, Duration: Math.round(duration) + ' s' }, files: [download(basename(values.files[0].name) + '-filmstrip.png', blob, 'image/png')] };
+  const blob = await imageBlob(canvas, 'PNG', 90), note = frameList.length < count && await job.brokenOff();
+  return { canvas, stats: { Frames: frameList.length, Duration: Math.round(duration) + ' s' }, files: [download(basename(values.files[0].name) + '-filmstrip.png', blob, 'image/png')], ...(note ? { note } : {}) };
 }, context); });
 tools['scene-detector'] = tool('List timestamps where the picture cuts (scene changes).', [video, dec('threshold', 'Scene threshold (0-1)', 0.4, 0.01, 1)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const times = [];
-  const handler = ({ message }) => {
-    const match = String(message).match(/pts_time:([\d.]+)/);
-    if (match && String(message).includes('showinfo')) times.push(Number(match[1]));
-  };
-  job.ffmpeg.on('log', handler);
-  try {
-    await job.exec(['-i', job.names[0], '-vf', `select='gt(scene\\,${values.threshold})',showinfo`, '-f', 'null', '-']);
-  } finally { job.ffmpeg.off?.('log', handler); }
+  await listen(job, line => {
+    const match = line.match(/pts_time:([\d.]+)/);
+    if (match && line.includes('showinfo')) times.push(Number(match[1]));
+  }, () => job.exec(['-i', job.names[0], '-vf', `select='gt(scene\\,${values.threshold})',showinfo`, '-f', 'null', '-']));
   const unique = [...new Set(times.map(time => Math.round(time * 1000) / 1000))].sort((a, b) => a - b);
-  const formatAt = seconds => {
-    const total = Math.round(seconds);
-    return `${String(Math.floor(total / 3600)).padStart(2, '0')}:${String(Math.floor(total % 3600 / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-  };
-  const rows = unique.map((time, index) => [index + 1, Math.round(time * 10) / 10, formatAt(time)]);
+  const rows = unique.map((time, index) => [index + 1, time, clockTime(time)]), note = await job.brokenOff();
   const text = rows.map(row => row[2] + '  (' + row[1] + 's)').join('\n') + '\n';
-  return { stats: { 'Scene changes': unique.length }, table: rows.length ? { headers: ['#', 'Seconds', 'Time'], rows } : undefined, text: rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.', files: [download(basename(values.files[0].name) + '-scenes.txt', rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.\n', 'text/plain')] };
+  return { stats: { 'Scene changes': unique.length }, table: rows.length ? { headers: ['#', 'Seconds', 'Time'], rows } : undefined, text: rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.', files: [download(basename(values.files[0].name) + '-scenes.txt', rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.\n', 'text/plain')], ...(note ? { note } : {}) };
 }, context); });
 // Loudness is measured over 0.4 seconds at a time.
 const SHORTEST_LOUDNESS = .4;
 const tooShort = seconds => `Loudness needs at least ${SHORTEST_LOUDNESS} seconds of sound, and this recording has only ${precision(seconds)}.`;
 tools['loudness-analyzer'] = tool('Measure integrated loudness (LUFS), true peak, and loudness range without changing audio.', [audio, dec('target', 'Reference target (LUFS)', -16, -70, -5)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
-  const { channels, channel_layout: layout } = needTrack(await job.probe(), 'audio');
-  const seconds = await job.duration('audio');
-  // loudnorm knows only these layouts. It counts the bass channel of 2.1 and ignores the last channels of 7.1.
-  const other = channels > 2 && !/^(quad|5\.[01])/.test(layout);
-  const chunks = [];
-  const handler = ({ message }) => { chunks.push(String(message)); };
-  job.ffmpeg.on('log', handler);
-  try {
-    await job.exec(['-i', job.names[0], '-map', '0:a:0', '-vn', '-af', (other ? 'ebur128=framelog=verbose,' : '') + `loudnorm=I=${values.target}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'], { seconds });
-  } finally { job.ffmpeg.off?.('log', handler); }
-  const joined = chunks.join('\n');
-  const blocks = [...joined.matchAll(/\{[\s\S]*?\}/g)].map(match => { try { return JSON.parse(match[0]); } catch { return null; } }).filter(Boolean);
-  const measured = blocks.at(-1);
-  if (!measured?.input_i) throw new Error('The loudness measurement did not return data. The engine logs were: ' + joined.slice(-400));
-  const [integrated, gate, range] = other ? [/^\s*I:\s*(-?[\d.]+|-inf)/m, /Threshold:\s*(-?[\d.]+)/, /^\s*LRA:\s*(-?[\d.]+)/m].map(pattern => joined.match(pattern)?.[1]) : [measured.input_i, measured.input_thresh, measured.input_lra];
+  needTrack(await job.probe(), 'audio');
+  const seconds = await job.duration('audio'), { other, integrated, gate, range, measured, level, peak } = await measureLoudness(job, values.target, seconds);
   // The other values of loudnorm follow from its own loudness and would be wrong as well.
   const shown = other ? { input_i: integrated, input_tp: measured.input_tp, input_lra: range, input_thresh: gate } : measured;
-  const level = Number(integrated), peak = Number(measured.input_tp);
   // Sound below -70 LUFS does not count, so there is nothing to bring to the target.
   const silent = !(level > -70), gain = Math.round((values.target - level) * 100) / 100;
   const note = silent && seconds < SHORTEST_LOUDNESS ? tooShort(seconds) + ' So no gain is shown.' : silent ? 'This recording is silent or too quiet to measure, so no gain is shown.'
@@ -884,7 +924,8 @@ async function filterVideo(job, filter, format, output, { start = 0, duration = 
   const covers = await coverArgs(job, info, format, { first: pictures.length, attached: attached.length, start });
   const { inputs, subtitles, drawn, notes } = keep ? await keepSubtitles(job, info, format, { start, seconds: duration || (start && seconds) || Infinity, speed }) : { inputs: [], subtitles: [], notes: [] };
   const count = args => args.filter(value => value === '-i').length, first = count(covers.inputs), chapters = chaptersOf(info);
-  const marks = speed !== 1 && chapters.length ? await chapterArgs(job, moveChapters(chapters, time => time / speed), 1 + first + count(inputs)) : { inputs: [], args: [] };
+  const opened = openChapters(format, moveChapters(chapters, time => time / speed), start, duration || undefined);
+  const marks = chapters.length && (speed !== 1 || opened.note) ? await chapterArgs(job, opened.chapters, 1 + first + count(inputs)) : { inputs: [], args: [] };
   const args = [...pictures, ...sound].flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs(track, stream)]);
   pictures.forEach((stream, i) => args.push('-filter:v:' + i, [filter(stream, i), evenSize].filter(Boolean).join(',')));
   if (speed !== 1) args.push('-fps_mode', 'vfr', '-enc_time_base', '1:1000');
@@ -897,6 +938,7 @@ async function filterVideo(job, filter, format, output, { start = 0, duration = 
     bytes,
     left: [drawn, covers.lost && coverName(covers.lost)],
     notes: [
+      await job.brokenOff(undefined, output, duration || seconds || (speed === 1 ? undefined : (await job.duration()) / speed)), opened.note,
       others && `Left out: ${plural(others, 'further video track')}, because the crop area goes past the edge there.`,
       ...notes,
       !keep && tracks.subtitle.length && `Left out: ${plural(tracks.subtitle.length, 'subtitle track')} that this video already had, so that no text is shown twice.`,
@@ -919,7 +961,8 @@ tools['video-to-webp'] = tool('Convert a video clip to a looping animated WebP.'
   needTrack(await job.probe(), 'video');
   await job.exec(['-i', job.names[0], '-vf', `fps=${values.fps},${squarePixels},scale=${values.width}:-2`, '-c:v', 'libwebp', '-quality', String(values.quality), '-loop', '0', 'output.webp']);
   const bytes = await job.result('output.webp');
-  return { files: [download(basename(values.files[0].name) + '.webp', bytes, 'image/webp')] };
+  const note = await job.brokenOff();
+  return { files: [download(basename(values.files[0].name) + '.webp', bytes, 'image/webp')], ...(note ? { note } : {}) };
 }, context); });
 // Pictures that the media engine opens and browsers do not.
 const RARE = /^(?:TGA|JP2|J2K|J2C|JPC|JPX|PCX|P[ABGNPF]M|PGMYUV|EXR|DDS|QOI|SGI|RGB|BW|RAS|SUN|XBM|XPM|XWD|DPX|HDR)$/;
@@ -1022,13 +1065,17 @@ tools['ringtone-maker'] = tool('Cut a ringtone-length clip with fade in and out.
   });
   return { stats: { Length: Math.round(length * 10) / 10 + ' s' }, files: [download(basename(values.files[0].name) + '-ringtone.' + values.format.toLowerCase(), bytes, audioTypes[values.format])], ...(note ? { note } : {}) };
 }, context); });
-tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as a ZIP of playlists and segments.', [video, choice('ladder', 'Ladder', ['720p + 480p + 360p', '720p only', '480p + 360p'])], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles()]); return engineTask(values.files, async job => {
+tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as a ZIP of playlists and segments, without versions larger than the video.', [video, choice('ladder', 'Ladder', ['720p + 480p + 360p', '720p only', '480p + 360p'])], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles()]); return engineTask(values.files, async job => {
   const { ffmpeg, exec, probe, names, signal, progress } = job;
-  const heights = { '720p + 480p + 360p': [720, 480, 360], '720p only': [720], '480p + 360p': [480, 360] }[values.ladder];
+  const wanted = { '720p + 480p + 360p': [720, 480, 360], '720p only': [720], '480p + 360p': [480, 360] }[values.ladder];
   const items = [], variants = [];
   const info = await probe();
   const picture = needTrack(info, 'video'), sound = tracksOf(info).audio.slice(0, 1), seconds = await job.duration('video');
   const subtitle = tracksOf(info).subtitle.find(stream => !drawnSubtitle(stream));
+  // A larger version would hold no more detail. The size of the video itself stands in for those that are left out, unless
+  // the next smaller one comes close to it.
+  const own = Math.max(2, Math.floor(pictureSize(picture).height / 2) * 2), heights = wanted.filter(height => height <= own);
+  if (heights.length < wanted.length && !(heights[0] >= own * .9)) heights.unshift(own);
   let segments = 0, cues;
   if (subtitle && subtitle.codec_name !== 'webvtt') {
     const source = await trackText(job, subtitle);
@@ -1041,11 +1088,13 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
     // Every version is cut at the same times, so that a player can change between them.
     await exec(['-i', names[0], ...(cues ? ['-i', cues] : []), '-map', '0:' + picture.index, ...(sound.length ? ['-map', '0:a:0'] : []), ...(subtitle ? ['-map', cues ? '1:0' : '0:' + subtitle.index, '-c:s', cues ? 'copy' : subtitleCodec('WebM', subtitle)] : []), '-vf', `scale=-2:${height},${samePixels(picture)}`, ...videoArgs('MKV', { audio: sound }), '-force_key_frames', 'expr:gte(t,n_forced*6)', '-hls_time', '6', '-hls_list_size', '0', folder + 'index.m3u8'], { seconds });
     const sizes = new Map();
+    let codec = '';
     for (const entry of await ffmpeg.listDir(`hls${height}`, { signal })) {
       if (entry.isDir) continue;
       progress(`Packing ${height}p segment ${entry.name}…`);
       let bytes = await ffmpeg.readFile(folder + entry.name, undefined, { signal });
       sizes.set(entry.name, bytes.length);
+      if (entry.name === 'index0.ts') codec = h264Name(bytes);
       // The media engine begins the clock of picture and sound at 1.4 s (126,000 ticks) but that of the subtitles at 0.
       if (entry.name.endsWith('.vtt')) bytes = new TextDecoder().decode(bytes).replace(/^WEBVTT[^\n]*/, '$&\nX-TIMESTAMP-MAP=MPEGTS:126000,LOCAL:00:00:00.000');
       items.push({ name: `${height}/${entry.name}`, blob: new Blob([bytes]) });
@@ -1053,7 +1102,7 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
     const playlist = await ffmpeg.readFile(folder + 'index.m3u8', 'utf8', { signal });
     const cut = [...playlist.matchAll(/#EXTINF:([\d.]+)[^\n]*\n(\S+)/g)].map(([, seconds, name]) => ({ seconds: Number(seconds), bytes: sizes.get(name) }));
     segments += cut.length;
-    variants.push({ folder: height, ...pictureSize(needTrack(await probe(folder + 'index0.ts'), 'video')), ...segmentRates(cut, Number(playlist.match(/#EXT-X-TARGETDURATION:(\d+)/)[1])) });
+    variants.push({ folder: height, codecs: [codec, sound.length && 'mp4a.40.2'].filter(Boolean).join(','), ...pictureSize(needTrack(await probe(folder + 'index0.ts'), 'video')), ...segmentRates(cut, Number(playlist.match(/#EXT-X-TARGETDURATION:(\d+)/)[1])) });
   }
   const plain = value => value.replace(/["\r\n]/g, ' ');
   const lines = ['#EXTM3U', '#EXT-X-VERSION:3'];
@@ -1064,12 +1113,18 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
     const title = subtitle.tags?.title || (language && new Intl.DisplayNames('en', { type: 'language' }).of(language)) || 'Subtitles';
     lines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subtitles",NAME="${plain(title)}",${language ? `LANGUAGE="${language}",` : ''}DEFAULT=NO,AUTOSELECT=YES,URI="${heights[0]}/index_vtt.m3u8"`);
   }
-  for (const { folder, width, height, peak, average } of variants) lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${peak},AVERAGE-BANDWIDTH=${average},RESOLUTION=${width}x${height}${subtitle ? ',SUBTITLES="subtitles"' : ''}`, `${folder}/index.m3u8`);
+  for (const { folder, width, height, peak, average, codecs } of variants) lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${peak},AVERAGE-BANDWIDTH=${average},RESOLUTION=${width}x${height}${codecs ? `,CODECS="${codecs}"` : ''}${subtitle ? ',SUBTITLES="subtitles"' : ''}`, `${folder}/index.m3u8`);
   const master = lines.join('\n') + '\n';
   items.push({ name: 'master.m3u8', blob: new Blob([master], { type: 'application/vnd.apple.mpegurl' }) });
   const packed = await packageFiles(items, 'hls-ladder');
   const further = [['further sound track', tracksOf(info).audio.length - 1], [subtitle ? 'further subtitle track' : 'subtitle track', tracksOf(info).subtitle.length - (subtitle ? 1 : 0)]].filter(([, count]) => count > 0);
-  return { stats: { Variants: heights.length, Segments: segments }, text: master, files: [packed], ...(further.length ? { note: `Left out: ${further.map(([kind, count]) => plural(count, kind)).join(' and ')}.` } : {}) };
+  const larger = wanted.filter(height => height > own).map(height => height + 'p');
+  const note = [
+    await job.brokenOff(),
+    larger.length && `This video is ${sizeText(pictureSize(picture))}, so ${listed(larger)} ${larger.length > 1 ? 'were' : 'was'} left out: a larger version holds no more detail.${wanted.includes(heights[0]) ? '' : ` A version with ${heights[0]} lines, the size of the video, takes ${larger.length > 1 ? 'their' : 'its'} place.`}`,
+    further.length && `Left out: ${further.map(([kind, count]) => plural(count, kind)).join(' and ')}.`,
+  ].filter(Boolean).join(' ');
+  return { stats: { Variants: heights.length, Segments: segments }, text: master, files: [packed], ...(note ? { note } : {}) };
 }, context); });
 tools['loudness-meter'] = tool('Measure the integrated and highest momentary loudness (LUFS), peak and RMS level of an audio file.', [audio], async ({ files }, context) => {
   await needSound();
@@ -1088,10 +1143,10 @@ tools['silence-splitter'] = tool('Split audio into segments at silences and down
   await needSound();
   const source = requireFile(files, 'audio file');
   const sound = await decodeSound(source, context);
-  const { sampleRate, channels, speakers } = sound;
+  const { sampleRate, channels, speakers, bits } = sound;
   const bounds = [0, ...pauses(channels, 10 ** (threshold / 20), Math.round(minSilence * sampleRate)), channels[0].length];
   const items = [];
-  for (let s = 0; s < bounds.length - 1; s++) items.push({ name: `segment-${String(s + 1).padStart(2, '0')}.wav`, blob: wavBlob(channels.map(channel => channel.subarray(bounds[s], bounds[s + 1])), sampleRate, 1, speakers) });
+  for (let s = 0; s < bounds.length - 1; s++) items.push({ name: `segment-${String(s + 1).padStart(2, '0')}.wav`, blob: wavBlob(channels.map(channel => channel.subarray(bounds[s], bounds[s + 1])), sampleRate, 1, speakers, bits) });
   const archive = await packageFiles(items, basename(source.name) + '-segments');
   return { stats: { Segments: items.length, 'Sample rate': sampleRate }, files: [archive] };
 });

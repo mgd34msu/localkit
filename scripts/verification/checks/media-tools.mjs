@@ -26,6 +26,7 @@ const recipes = {
   'clock.mp4': [...source("color=black:s=32x32:r=10:d=6,format=gray,geq=lum='20+N*3.5',format=yuv420p"), '-c:v', 'libx264', '-qp', '0'],
   'cover.jpg': [...source('color=red:s=64x64'), '-frames:v', '1'],
   'portrait.mp4': [...source('testsrc2=s=180x320:r=10:d=8'), ...source('sine=f=440:d=8'), ...h264, '-c:a', 'aac'],
+  'tall.mp4': [...source('testsrc2=s=360x640:r=10:d=8'), ...source('sine=f=440:d=8'), ...h264, '-c:a', 'aac'],
   'moving.gif': source('testsrc2=s=64x64:r=10:d=1'),
   'img1.png': [...source('color=0x00ff00:s=64x64'), '-frames:v', '1'],
   'img2.png': [...source('color=red:s=64x64'), '-frames:v', '1'],
@@ -535,7 +536,7 @@ export const checks = [
     tool: 'hls-ladder', name: 'LK-616 the playlist states the real size and data rate', timeout,
     async run({ open }) {
       const cues = file('flag-cues.srt', '1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:07,000 --> 00:00:07,500\nSeven\n');
-      const clip = file('subtitled.mkv', ['-i', file('portrait.mp4'), '-i', cues, '-map', '0', '-map', '1', '-c', 'copy', '-c:s', 'srt', '-metadata:s:s:0', 'language=fra']);
+      const clip = file('subtitled.mkv', ['-i', file('tall.mp4'), '-i', cues, '-map', '0', '-map', '1', '-c', 'copy', '-c:s', 'srt', '-metadata:s:s:0', 'language=fra']);
       const { files, stats } = await run(open, 'hls-ladder', { files: clip, ladder: '480p + 360p' });
       const entries = new Map(unzip(files[0]).map((entry) => [entry.name, entry.bytes]));
       const master = entries.get('master.m3u8').toString();

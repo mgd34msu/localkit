@@ -291,12 +291,13 @@ export const exact = {
     },
   },
   'hls-ladder': {
-    stats: { Variants: '3' },
+    // The film has 360 lines, so the larger versions are left out.
+    stats: { Variants: '1' },
     async check({ stats, text, files }, { save, samplePath }) {
       const entries = await readEntries(files[0].bytes);
       assert.equal(entries.get('master.m3u8').toString(), text);
       const variants = [...text.matchAll(/BANDWIDTH=(\d+)[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g)];
-      assert.deepEqual(variants.map((variant) => variant[3]), ['720', '480', '360']);
+      assert.deepEqual(variants.map((variant) => variant[3]), ['360']);
       assert.equal(stats.Segments, String([...entries.keys()].filter((name) => name.endsWith('.ts')).length));
       for (const [, bandwidth, width, height, list] of variants) {
         const names = entries.get(list).toString().split('\n').filter((line) => line && !line.startsWith('#'));
