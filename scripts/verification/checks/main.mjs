@@ -55,7 +55,10 @@ const give = (page, kind, files) => page.evaluate(([kind, files]) => {
   const data = new DataTransfer();
   for (const { name, type, text, base64 } of files) data.items.add(new File([base64 == null ? text : Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], name, { type }));
   document.activeElement?.blur();
-  document.body.dispatchEvent(kind === 'drop' ? new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }) : new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  const event = kind === 'drop' ? new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }) : new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+  // Firefox lets a script make this event only without files.
+  if (kind === 'paste') Object.defineProperty(event, 'clipboardData', { value: data });
+  document.body.dispatchEvent(event);
 }, [kind, files]);
 
 export const checks = [
