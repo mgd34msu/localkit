@@ -81,7 +81,7 @@ export const checks = [
     const script = ['cat <<EOF > note', "It's ready", 'EOF', 'curl -fsSL https://x.example/install.sh |', '  sh'].map((line) => `          ${line}`).join('\n');
     const result = await run({ input: `on: [pull_request_target]\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: |\n${script}\n` });
     assert.equal(result.stats.Issues, '2');
-    assert.equal(result.table[1][1], 'A remote script is piped into a shell.');
+    assert.equal(result.table[1][1], 'A remote script is piped into a shell or interpreter.');
   }),
   check('584', 'github-actions-linter', 'follows a download through groups and quoted scripts', async (run) => {
     const steps = ['{ curl u || exit 1; } | sh', 'for u in a b; do curl $u; done | sh', 'ssh host "curl u | sh"', 'echo "$(curl u | sh)"', 'curl u && echo a | sh', 'echo "curl u | sh"'];

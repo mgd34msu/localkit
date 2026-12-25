@@ -129,6 +129,11 @@ function isEveryday(char) {
   }));
   return everyday.has(char);
 }
+// The thousand or so characters of everyday words, in the forms of China, Taiwan and Japan. Two of them next to each other
+// hardly ever come out of 8-bit text.
+const COMMON = '的一是不了人我在有他这中大来上个国到说们为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面公同三已老从动两长知民样现分将外但身些与高意进把法此实回二理美点月明其种声全工己话儿者向情部正名定女问力机给等几很业最间新什打便位因重被走电四第门相次东政海口使教西再平真听世气信北少关并内加化由却代军产入先山五太水万市眼体别处总才场师书比住员九笑性通目华报立马命张活难神数件安表原车白应路期叫死常提感金何更反合放做系计或司利受光王果亲界及今京务制解各任至清物台象记边共风战干接它许八特觉望直服毛林题建南度统色字请交爱让认算论百吃义科怎元社术结六功指思非流每青管夫连远资队跟带花快条院变联言权往展该领传近留红治决周保达办运武半候七必城父强步完革深区即求品士转量空甚众技轻程告江语英基派满式李息写呢识极令黄德收脸钱党倒未持取设始版双历越史商千片容研像找友孩站广改议形委早房音火际则首单据导影失拿网香似斯专石若兵弟谁校读志飞观争究包组造落视济喜离虽坏兴切存且吧吗哪谢昨午秒岁您答案词句符号码密页图频乐游戏软硬盘脑键标屏幕印复粘贴删除添修闭消确登录注册退搜索查载档错误警败状态默选择买卖价格店超菜饭茶咖啡牛奶鸡蛋米肉鱼酒药医母妈爸哥姐妹男狗猫鸟草树河湖桥街船票护照厨厕窗桌椅床灯衣鞋帽裤蓝绿黑紫灰春夏秋冬雨雪云晴热冷州津庆港澳湾汉韩俄玩睡醒坐跑借送寄付费额账户卡址邮箱编姓籍贯龄备称介绍链刷帮助返继续播停止暂栏列项类型测试验证签评欢忙累饿渴痛病康健危险静慢旧贵宜够零亿晚末假节礼祝福贺個來們為這國時說學對會過後麼開無現長樣動經頭還進種從與關點當實體機電話謝見書買賣錢車東門問間師愛歡樂請讓認識誰語讀寫聽號碼檔儲設錯誤貓魚鳥馬飛氣風雲陽熱燈飯麵雞產業務員區縣灣臺華將應發處數兩張幾裡邊帶網頁圖畫視頻檢測試驗記錄選擇輸標題項類別總價備註編輯刪複製貼閉啟確結束戶帳單據費額稅貨運歲週節禮醫藥麗龍萬億變際優質導圍黨軍戰議論調計訊資訂聯絡蘭紅綠藍黃銀鐵難覺聲歷歐亞義線組織給級約紙終統繼續術衛裝觀觸詞該詳誌課談譯護讚贈趙達違遠適遲鄉釋針鐘鎮陳陸隊階隨雙離雖靜順須預領願顯食養館髮鬥麥番考敗阪乳卵駅円値段税込様広売読駐禁営休図画検変追削戻録済申対応発支払収積庫単価総氏歳県町村郵歩降朝昼夜曜木土毎私彼僕俺君妻娘犬野塩砂糖薬歯気曇幹旅屋鍵窓靴傘克拉尔爾尼亚巴罗羅兰瓦塔布莱萊圣聖维維鲁魯埃塞苏蘇诺諾墨摩洛阿根廷葡萄牙挪威瑞典丹麦芬荷奥捷匈希腊臘伦倫敦黎柏纽约杭宁寧波濟連島岛';
+let common;
+const isCommon = char => (common ??= new Set(COMMON)).has(char);
 // A character with a byte that no basic text holds, as in \u0b95 or \u4e00, but not in \u4e2d, which is "-N".
 const unlikePair = code => [code >> 8, code & 255].some(byte => byte > 126 || byte < 32 && ![9, 10, 13].includes(byte));
 // A byte that no text in an old encoding or UTF-8 has: a control byte other than those of line breaks, terminals and old
@@ -148,13 +153,19 @@ function shortWide(sample) {
   // Whether the bytes are words of small or of capital letters, as in 8-bit text, without signs that Windows-1252 lacks
   // or that hardly stand in a text.
   const inWords = between => bytesToBinary(sample).split(between).every(word => /^[^A-Za-zÀ-ÿ]*(?:(?:[A-ZÀ-Þ]?[a-zß-ÿ]+|[A-ZÀ-Þ]+)[^A-Za-zÀ-ÿ]*)?$/.test(word) && !/[\x81\x83\x86-\x89\x8b\x8d\x8f\x90\x98\x9b\x9d]/.test(word));
+  // Whether nearly all bytes are letters in words of three or more, with at most one accent for each two basic letters.
+  const isWriting = () => {
+    const text = bytesToBinary(sample).replace(/[\0-\x20]/g, ''), runs = text.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
+    return runs.join('').length >= text.length - runs.length && runs.some(run => run.length > 3) && runs.every(run => /^(?:[A-ZÀ-Þ]?[a-zß-ÿ]+|[A-ZÀ-Þ]+|[a-z]+[A-Z][a-z]+)$/.test(run) && run.replace(/[^À-ÿ]/g, '').length <= run.length / 3);
+  };
   return ['utf-16le', 'utf-16be'].find(encoding => {
-    let high = 0, letters = 0, blanks = 0, signs = 0, unlike = 0, pairs = 0, everydays = 0, controls = 0, odd = 0, low = -1, varied = false, inWord = false;
+    let high = 0, letters = 0, blanks = 0, signs = 0, stops = 0, unlike = 0, pairs = 0, everydays = 0, controls = 0, odd = 0, commons = 0, besideBreak = false, low = -1, varied = false, inWord = false;
     for (const char of decodeAs(sample, encoding)) {
       const code = char.codePointAt(0);
-      if (/[\t\n\r ]/.test(char)) { blanks++; inWord = false; continue; }
+      if (/[\t\n\r \u00a0]/.test(char)) { blanks++; inWord = false; continue; }
       if (/[\p{Cc}\p{Cn}\p{Co}\p{Cs}\ufffd\u3020-\u303f]/u.test(char)) return false;
-      if (code < 256 || /[\u200b-\u201f\u2022\u2026\u3000-\u301f\uff01-\uff0f]/.test(char)) { if (code < 128) signs++; inWord = false; continue; }
+      if (code < 256 || /[\u200b-\u201f\u2022\u2026\u3000-\u301f\uff01-\uff20]/.test(char)) { if (code < 128) signs++; else if (/[、。！，：；？]/.test(char)) stops++; inWord = false; continue; }
+      if (code > 0xffff && /\p{Extended_Pictographic}/u.test(char)) { signs++; odd++; inWord = false; continue; }
       // No word begins with a small kana, but the text A0B0 is two of them.
       if (code > 0xffff || !inWord && /[ぁぃぅぇぉっゃゅょァィゥェォッャュョ]/.test(char)) return false;
       // Ethiopic has two high bytes, 12 and 13.
@@ -164,12 +175,15 @@ function shortWide(sample) {
       if (low >= 0 && (code & 255) !== low) varied = true;
       low = code & 255;
       if (chinese) everydays++;
+      if (chinese && isCommon(char)) commons++;
+      // 上, 三 and 不 are an N beside a tab or line break.
+      if (code === 0x4e0a || code === 0x4e09 || code === 0x4e0d) besideBreak = true;
       if (unlikePair(code)) unlike++; else if (chinese) pairs++;
       if (unlikePair(code) && code & 255) odd++;
       if (isControl(code >> 8) || isControl(code & 255)) controls++;
       inWord = true;
     }
-    if (letters < 2 || !blanks && !(signs && odd) && !(controls && varied)) return false;
+    if (letters < 2 || !blanks && !((signs || stops) && (odd || commons === letters)) && !(controls && varied)) return false;
     // The second byte of Gurmukhi and Malayalam is a line break, as in a list of digits.
     if (high === 10 || high === 13) return unlike > 0;
     if (high === 0xac) return !isPlainUtf8(sample);
@@ -177,8 +191,10 @@ function shortWide(sample) {
     // Kana can look like a hexadecimal number and Chinese like a word of six letters.
     if (!everydays) return unlike > 0 || !/^[\dA-F]+$/.test(basic());
     const words = inWords(controls ? /[\0-\x20-]+/ : /[\0-\x20]+/);
+    if (commons === letters && (besideBreak || !words || !/[A-Za-z]{3}/.test(bytesToBinary(sample)))) return true;
+    if (commons < letters / 2 && isWriting()) return false;
     if ((blanks || !words) && (controls && everydays === letters || unlike && unlike >= pairs / 2)) return true;
-    return everydays === letters && letters > (odd && !blanks ? 1 : 2) && !words;
+    return everydays === letters && (commons || odd) && letters > (odd && !blanks ? 1 : 2) && !words;
   });
 }
 // Whether the characters outside of the basic ones are mostly such that 8-bit text with a few zero bytes makes: rare Chinese

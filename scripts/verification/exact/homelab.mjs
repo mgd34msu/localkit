@@ -102,7 +102,7 @@ export const exact = {
     stats: { Issues: '4' },
     table: [
       ['Line 1', 'Warning', 'Base image is not pinned to a version.'],
-      ['Line 3', 'Warning', 'Piping a remote script into a shell.'],
+      ['Line 3', 'Warning', 'Piping a remote script into a shell or interpreter.'],
       ['File', 'Warning', 'No USER instruction. The container runs as root.'],
       ['File', 'Info', 'No HEALTHCHECK instruction.'],
     ],

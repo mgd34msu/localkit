@@ -45,12 +45,12 @@ test('LK-183 only a base image without a tag, or with latest, is unpinned', asyn
 });
 test('LK-569 continued lines are one instruction, and root is not a non-root user', async () => {
   assert.deepEqual(await findings('FROM debian:12\nRUN apt-get update \\\n && apt-get install -y curl \\\n && rm -rf /var/lib/apt/lists/*\nRUN pip install \\\n --no-cache-dir flask\nUSER app\n'), []);
-  assert.deepEqual(await findings('FROM debian:12\nRUN curl -s https://x.example/i \\\n | sudo -E bash -\nUSER app\n'), ['Line 2: Piping a remote script into a shell.']);
+  assert.deepEqual(await findings('FROM debian:12\nRUN curl -s https://x.example/i \\\n | sudo -E bash -\nUSER app\n'), ['Line 2: Piping a remote script into a shell or interpreter.']);
   assert.deepEqual(await findings('FROM debian:12\nRUN apt-get update \\\n && apt-get -y install curl\nRUN apk add x && pip3 install y\nUSER app\n'), ['Line 2: apt-get install without cleaning /var/lib/apt/lists.', 'Line 4: apk add without --no-cache.', 'Line 4: pip install without --no-cache-dir.']);
   for (const user of ['root', '0', '0:0', 'root:root']) assert.match((await findings(`FROM debian:12\nUSER app\nUSER ${user}\n`)).join(), /^Line 3: USER .* is the root user/, user);
   assert.match((await findings('FROM debian:12 AS build\nUSER app\nFROM debian:12\n')).join(), /No USER instruction/);
   assert.deepEqual(await findings('FROM debian:12 AS base\nUSER app\nFROM base\n'), []);
-  assert.deepEqual(await findings('FROM debian:12\nRUN bash -e <<EOF\ncurl https://x | sh\nEOF\nUSER app\n'), ['Line 2: Piping a remote script into a shell.']);
+  assert.deepEqual(await findings('FROM debian:12\nRUN bash -e <<EOF\ncurl https://x | sh\nEOF\nUSER app\n'), ['Line 2: Piping a remote script into a shell or interpreter.']);
   const long = `FROM a:1\nRUN ${'apt-get install x && '.repeat(20000)}true\nUSER a\n`, start = processorTime();
   await rows('dockerfile-linter', { input: long });
   assert.ok(processorTime() - start < 5000);

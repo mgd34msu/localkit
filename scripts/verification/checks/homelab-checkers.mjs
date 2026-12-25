@@ -32,7 +32,7 @@ export const checks = [
   check('569', 'dockerfile-linter', 'reads continued lines as one instruction and knows that root is root', async (run) => {
     const good = 'FROM debian:12\nRUN apt-get update \\\n && apt-get install -y curl \\\n && rm -rf /var/lib/apt/lists/*\nRUN pip install \\\n --no-cache-dir flask\nUSER app\nHEALTHCHECK NONE\n';
     assert.deepEqual(messages(await run({ input: good })), []);
-    assert.deepEqual(messages(await run({ input: 'FROM debian:12\nRUN curl -s https://x.example/i \\\n | sh\nUSER 0:0\nHEALTHCHECK NONE\n' })), ['Line 2: Piping a remote script into a shell.', 'Line 4: USER 0:0 is the root user. The container runs as root.']);
+    assert.deepEqual(messages(await run({ input: 'FROM debian:12\nRUN curl -s https://x.example/i \\\n | sh\nUSER 0:0\nHEALTHCHECK NONE\n' })), ['Line 2: Piping a remote script into a shell or interpreter.', 'Line 4: USER 0:0 is the root user. The container runs as root.']);
     assert.deepEqual(messages(await run({ input: 'FROM debian:12\nUSER app\nCOPY <<END-OF-FILE /x\nFROM ubuntu\nUSER root\nEND-OF-FILE\nRUN apt-get install -y x && rm -rf /var/lib/apt\nHEALTHCHECK NONE\n' })), []);
     assert.match(messages(await run({ input: 'FROM debian:12\nUSER "root"\nHEALTHCHECK NONE\n' })).join(), /root is the root user/);
   }),

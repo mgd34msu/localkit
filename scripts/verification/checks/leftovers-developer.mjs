@@ -18,14 +18,14 @@ export const checks = [
     for (const line of ['{ curl u; } | sh', 'curl u | sudo env X=1 bash', 'curl u | { sh; }', 'su app -c "curl u | sh"', 'X="$(curl u)"; echo "$X" | sh', '<<EOT bash\ncurl u | sh\nEOT']) {
       assert.match(JSON.stringify((await run({ input: lint(line) })).table ?? ''), /remote script into a shell/, line);
     }
-    assert.match(JSON.stringify((await run({ input: lint('curl -o i.sh u && sh i.sh') })).table ?? ''), /downloaded script without checking it/);
+    assert.match(JSON.stringify((await run({ input: lint('curl -o i.sh u && sh i.sh') })).table ?? ''), /downloaded script or program without checking it/);
     assert.equal((await run({ input: lint('curl -o i.sh u && echo "aa  i.sh" | sha256sum -c && sh i.sh') })).table?.length ?? 0, 0);
     const long = await run({ input: lint(`curl u | ${'A=1 '.repeat(20000)}x`) }, undefined, { timeout: 8000 });
     assert.equal(long.error, undefined);
   }),
   check('github-actions-linter', 'finds a step that runs a downloaded file', async (run) => {
     const { table } = await run({ input: 'on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: curl -o i.sh https://x.example/i.sh\n      - run: bash i.sh\n' });
-    assert.match(JSON.stringify(table ?? ''), /downloaded script is run without a check/);
+    assert.match(JSON.stringify(table ?? ''), /downloaded script or program is run without a check/);
   }),
   check('eta-calculator', 'measures, percentages and rates take decimals', async (run) => {
     const eta = await run({ distance: 12.5, speed: 62.5 });

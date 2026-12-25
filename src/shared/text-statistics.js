@@ -4,7 +4,7 @@ import { countCharacters, sentenceRanges, unwrap, words } from './words.js';
 // A long text is counted in parts, so that typing goes on meanwhile and only changed parts are counted again. Parts end
 // at a blank line if possible, then behind a sentence, a line or a word.
 // Sentences go on across the end of a part, except at a blank line. So the text between two blank lines is looked at as a
-// whole, and each part counts the sentences that end in it, with NEAR characters on both sides to judge its first and last one.
+// whole, and each part counts the sentences that end in it, with NEAR characters or more on both sides to judge its first and last one.
 // Without any of these in reach, as in a long run of letters and digits, a part goes on to the next one, up to FAR characters.
 // A longer run is cut, and the pieces of the word on both sides of the cut are counted as one.
 const LEAST = 4000, MOST = 12000, NEAR = 600, FAR = 200000;
@@ -37,9 +37,10 @@ function condense(text) {
       at = Math.max(at, cut(from, to, 1));
       continue;
     }
-    // The same few signs again and again, such as ". . . ". Quotes are left out in pairs.
+    // The same few signs again and again, such as ". . . ", also with digits when no sentence ends among them, as in "1) 1) ".
+    // Quotes are left out in pairs.
     const step = [1, 2, 3, 4, 5, 6].find(step => { for (let i = at; i < at + 40; i++) if (text[i] === undefined || text[i] !== text[i + step]) return false; return true; });
-    if (!step || /[\p{L}\p{N}]/u.test(text.slice(at, at + step))) continue;
+    if (!step || /\p{L}|\p{N}(?=[^]*[.!?…。！？।॥؟۔])|[.!?…。！？।॥؟۔](?=[^]*\p{N})/u.test(text.slice(at, at + step))) continue;
     while (from > 0 && text[from - 1] === text[from - 1 + step]) from--;
     while (text[to + step] !== undefined && text[to] === text[to + step]) to++;
     at = Math.max(at, cut(from, to + step, step * 2));
@@ -67,11 +68,18 @@ export function createTextCounter() {
     // `ends` are the ends of the parts between two blank lines.
     function* sentencesIn(start, ends) {
       const [flat, place] = condense(unwrap(text.slice(start, ends.at(-1))));
-      let from = 0, sentences = 0;
+      // Where a sentence ends can depend on where it began, as in "1. 2. 3. 4. ". So each part is read from the beginning of a
+      // sentence that the part before it has found, unless that is far away.
+      let from = 0, first = 0, sentences = 0;
       for (const end of ends) {
-        const to = place(end - start), first = Math.max(0, from - NEAR), near = flat.slice(first, to + NEAR), least = from - first, most = to - first;
-        sentences += yield* once(`${least} ${most} ${near}`, () => sentenceRanges(near, near).filter(({ end }) => end > least && end <= most).length);
+        const to = place(end - start), near = flat.slice(first, to + NEAR), least = from - first, most = to - first;
+        const [found, next] = yield* once(`${least} ${most} ${near}`, () => {
+          const ranges = sentenceRanges(near, near), begun = ranges.findLast(({ start }) => start <= most - NEAR / 2)?.start ?? 0;
+          return [ranges.filter(({ end }) => end > least && end <= most).length, most - begun <= LEAST ? begun : most - NEAR];
+        });
+        sentences += found;
         from = to;
+        first += next;
       }
       return sentences;
     }

@@ -117,7 +117,7 @@ export const checks = [
     const lint = async (script) => (await run({ input: `FROM alpine:3.20\nRUN ${script}\n` })).content;
     for (const script of ['curl u | sh -c "gpg --dearmor > k.gpg"', "curl u | sudo sh -c 'cat > a.list'"]) assert.doesNotMatch(await lint(script), /remote script|downloaded script/, script);
     assert.match(await lint('curl u | sh -c "sh"'), /Piping a remote script into a shell/);
-    for (const script of ['curl -o a.sh u && chmod +x a.sh && ./a.sh', 'curl u -o /tmp/a.sh && chmod +x /tmp/a.sh && /tmp/a.sh', 'curl -Lo /usr/local/bin/t u && chmod +x /usr/local/bin/t && t -v']) assert.match(await lint(script), /Running a downloaded script without checking it/, script);
+    for (const script of ['curl -o a.sh u && chmod +x a.sh && ./a.sh', 'curl u -o /tmp/a.sh && chmod +x /tmp/a.sh && /tmp/a.sh', 'curl -Lo /usr/local/bin/t u && chmod +x /usr/local/bin/t && t -v']) assert.match(await lint(script), /Running a downloaded script or program without checking it/, script);
     assert.match((await run({ ports: '99999:80' }, 'docker-run-builder')).error, /99999/);
     assert.match((await run({ mode: 'Parse command', command: 'docker run --detach=false nginx:1' }, 'docker-run-builder')).text, /"extra": \[\s*"--detach=false"/);
     assert.match((await run({ domain: '~^www\\D+\\.example\\.com$' }, 'nginx-generator')).text, /server_name "?~\^www\\D\+/);

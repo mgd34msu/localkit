@@ -4,7 +4,7 @@ import { marked } from 'marked';
 import { decodeText, encodeText, windows1252Char } from '../../src/shared/decode.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from '../../src/shared/text-editing.js';
 import { createTextCounter, outline } from '../../src/shared/text-statistics.js';
-import { countWords, words } from '../../src/shared/words.js';
+import { countWords, sentences, words } from '../../src/shared/words.js';
 
 let seed = 7;
 const random = most => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % most; };
@@ -179,6 +179,14 @@ test('LK-808 a long text counted in parts gives the same numbers as a short one 
   const second = full('X ' + text);
   assert.ok(second.n < 10, `${second.n} parts were counted again`);
   assert.equal(second.value.words, one.words * times + 1);
+});
+
+test('a long run of numbers in front of sentences has as many sentences as the whole text', () => {
+  // "1. 1." is one sentence, so the place of each one depends on where the run began.
+  for (const length of [14000, 14002, 26000]) for (const [start, unit, end] of [['A.B. Mr. Smith went. ', '1. ', 'A.B.  A.B. '], ['Go. ', '1. ', 'end here.'], ['Go. ', '1) ', 'end here.'], ['One two ', '1. ', 'End here. And more.']]) {
+    const text = start + unit.repeat(Math.ceil(length / unit.length)) + end;
+    assert.equal(count(text).sentences, sentences(text).length, JSON.stringify([start, unit, end, length]));
+  }
 });
 
 test('LK-410 a text with 300,000 lines can be counted', () => {

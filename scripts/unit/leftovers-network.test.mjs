@@ -63,10 +63,22 @@ test('a downloaded script is followed through copies, folders, ( ) and program n
   assert.deepEqual(lint('RUN curl u -o /usr/bin/f\nRUN f --help'), ['Line 3']);
   assert.deepEqual(lint('WORKDIR /app\nRUN cd /tmp && curl u -o f\nRUN sh f'), []);
   const workflow = (folder) => net('github-actions-linter', { input: `on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: curl u -o f\n        working-directory: ${folder}\n      - run: sh tools/f\n` });
-  assert.equal((await workflow('tools')).table?.rows[0][1], 'A downloaded script is run without a check.');
+  assert.equal((await workflow('tools')).table?.rows[0][1], 'A downloaded script or program is run without a check.');
   assert.equal((await workflow('other')).table, undefined);
   const time = await cpu(() => { for (const script of ['a=('.repeat(5000), 'false && cd x; '.repeat(2000), 'curl u -o a/f; ' + 'cp -r a b; '.repeat(3000), 'curl u -o f; ./' + '../'.repeat(20000)]) runsDownload(script); });
   assert.ok(time < 6, `${time} s`);
+});
+test('a download that is run in $( ) of a list, by find, xargs, a loop or another interpreter is found', async () => {
+  const { lintDockerfile, runsDownload } = await import('../../src/shared/dockerfile.js');
+  for (const [script, how] of [['a=($(curl u | sh))', 'piped'], ['files=($(curl -fsSL u | bash))', 'piped'], ['a=(`curl u | sh`)', 'piped'], ['a=(x $(curl u | sh))', 'piped'], ['a=($(echo; curl u | sh))', 'piped'], ['a+=($(curl u | sh))', 'piped'], ['a=( $(curl u | sh) )', 'piped'], ['a=(x\n $(curl u |\n sh)\n y)', 'piped'], ['a=(<(curl u | sh))', 'piped'], ['a=($(curl u -o f; sh f))', 'run'],
+    ['curl u -o f; find . -name f -exec sh {} \\;', 'run'], ["curl u -o f; find . -name 'f*' -type f -exec chmod +x {} + -exec {} \\;", 'run'], ["curl u -o /tmp/a.sh; find /tmp -name '*.sh' | xargs -n1 bash", 'run'], ['curl u -o a.sh; for s in a.sh; do sh $s; done', 'run'], ['curl u -o a.sh; for s in *.sh; do sh "./${s}"; done', 'run'], ['for s in a.sh b.sh; do curl -o $s u/$s; done; sh a.sh', 'run'],
+    ['curl u -o f; xargs sh < f', 'run'], ['curl u -o f; echo f | xargs sh', 'run'], ['curl u | xargs -I{} sh -c "{}"', 'piped'], ['curl u | python3', 'piped'], ['curl u | sudo python3 - --yes', 'piped'], ['curl u -o f.py; python3 f.py', 'run'], ['curl -O https://x/get-pip.py && python3.12 -u get-pip.py --no-cache-dir', 'run'], ['perl <(curl u)', 'run'], ['curl u | node', 'piped'], ['python3 -c "$(curl u)"', 'run'], ['curl u > f.pl; perl -I lib f.pl', 'run'], ['curl u | sh -c python3', 'piped']]) assert.equal(runsDownload(script), how, script);
+  for (const script of ['a=(curl u "|" sh)', 'a=($(curl u | jq .x) sh)', "curl u | python3 -c 'import json,sys;print(json.load(sys.stdin))'", 'curl u | python3 -m json.tool', "curl u | perl -pe 's/a/b/'", "curl u | perl -0777 -ne 'print'", "curl u | node -p 'x'", "curl u | php -r 'x'", 'curl u | python3 f.py', 'curl u -o d.json; python3 f.py d.json', 'curl u -o d.json; python3 f.py < d.json', 'curl u | xargs -n1 curl -O', 'curl u | xargs -I{} sh -c "echo x"',
+    'curl u -o f; find . -name g -exec sh {} \\;', 'curl u -o f; find . -name f -exec rm {} \\;', 'curl u -o /tmp/f; find /opt -name f -exec sh {} \\;', 'curl u -o f; for s in b.sh; do sh $s; done', 'curl u -o a.txt; for s in *.sh; do sh $s; done', 'curl u -o a.sh; for s in a.sh; do cat $s; done', 'curl u -o f; for s in f; do echo $s; done; s=g; sh $s', 'python3 -m pip install x']) assert.equal(runsDownload(script), '', script);
+  // A program such as kubectl is named as well as a script.
+  assert.deepEqual(lintDockerfile('FROM a:1\nRUN curl -Lo /usr/local/bin/kubectl https://x/kubectl && chmod +x /usr/local/bin/kubectl\nRUN kubectl version\nUSER a\nHEALTHCHECK CMD x'), [['Line 3', 'Warning', 'Running a downloaded script or program without checking it.']]);
+  const time = await cpu(() => { for (const script of ['a=(' + '$(curl u | sh) '.repeat(2000) + ')', 'a=('.repeat(3000) + '$('.repeat(2000), `curl u -o ${'a'.repeat(3000)}; cat ${'*a'.repeat(6)}b`, `curl u -o f; ${'find . -exec '.repeat(300)}sh {} \\;`, 'curl u -o f; ' + 'for s in a b c; do sh $s; done; '.repeat(1000)]) runsDownload(script); });
+  assert.ok(time < 4, `${time} s`);
 });
 test('Dockerfile Linter takes no longer per character for a long run of spaces', async () => {
   const { lintDockerfile, readDockerfile } = await import('../../src/shared/dockerfile.js');
@@ -107,6 +119,11 @@ test('an SPF record is read from the output of dig, and a name with a star gets 
   for (const typed of ['"v=spf1 include:x.example -all"', 'example.com. 300 IN TXT "v=spf1 include:x.exa" "mple -all"', '"v=spf1 include:x.example"\n"-all"'.replace('"\n"', ' ')]) assert.equal(await spf(typed), 'v=spf1 include:x.example -all', typed);
   assert.equal(await spf('"include:a.example"\n"include:b.example"'), 'v=spf1 include:a.example include:b.example ~all');
   const read = async (spfIncludes) => { const { table, note } = await net('mail-auth-records', { spfIncludes }); return [table.rows[0][2], note]; };
+  // Mail servers read nothing behind all, except exp=.
+  const [moved, where] = await read('v=spf1 a:mail.x.example -all include:after.example mx exp=e.example');
+  assert.equal(moved, 'v=spf1 a:mail.x.example include:after.example mx exp=e.example -all');
+  assert.match(where, /^include:after\.example, mx stood behind "all", where mail servers ignore them/);
+  for (const typed of ['-all\ninclude:a.example', 'v=spf1 mx -all include:a.example\nv=spf1 include:a.example -all', 'v=spf1 mx -all exp=e.example']) assert.doesNotMatch((await read(typed))[1] ?? '', /behind "all"/, typed);
   // Each line of dig is a record of its own.
   let [record, said] = await read('"v=spf1 include:_spf.google.com ~all"\n"google-site-verification=x"\n"MS=ms1"');
   assert.equal(record, 'v=spf1 include:_spf.google.com ~all');
@@ -283,6 +300,33 @@ test('ufw takes the rules that are written, and a rule that it would refuse is n
   if (hasUfw) assert.deepEqual(execFileSync('python3', ['-W', 'ignore', '-c', askUfw], { input: JSON.stringify(rules.map((rule) => shellSplit(rule).slice(1))), encoding: 'utf8' }).trim().split('\n'), rules.map(() => 'ok'));
   for (const [line, message] of [['80,443', /needs a protocol for several ports\. Write 80,443\/tcp or 80,443\/udp/], ['70000', /is not a port or range/], ['22-21/tcp', /is not a port or range/], ['22/foo', /"foo" is not a protocol/], ['22 tcp ssh', /Write a remark as "comment ssh"/], ['ssh,http', /Write numbers in place of/], ['10.0.0.1', /Write "from 10\.0\.0\.1"/],
     ['allow from nas.local', /not an IPv4 address/], ['allow from 10.0.0.1 to fd00::1', /an IPv4 and an IPv6 address/], ['OpenSSH/tcp', /has its protocol already/], ['app Nginx Full', /Write "to any" in front of/], ['allow', /is missing/], ['insert 0 allow 22', /A number from 1 is missing/]]) await assert.rejects(net('ufw-builder', { rules: '22/tcp\n' + line }), (error) => error.message.startsWith('Line 2: ') && message.test(error.message), line);
+});
+test('a ufw line with an address, several ports or a remark is explained with a rule that ufw takes', async () => {
+  const fault = (line) => net('ufw-builder', { rules: line }).then(({ text }) => text.split('\n')[2], (error) => error.message.replace('Line 1: ', ''));
+  const cases = [
+    ['192.168.1.10:22', /^"192\.168\.1\.10:22" is an address with a port\. Write "from 192\.168\.1\.10 to any port 22" for .* or "to 192\.168\.1\.10 port 22"/], ['[fd00::1]:22/tcp', /"from fd00::1 to any port 22 proto tcp"/], ['from 10.0.0.1:22', /Write "from 10\.0\.0\.1 to any port 22"/], ['22:80:443', /^"22:80:443" is not a port or range/], ['1:2:3', /is not a port or range/], ['1.2.3', /is not an IPv4 address/], ['10.0.0.1/33', /prefix length "33"/], ['10.0.0.0/8', /Write "from 10\.0\.0\.0\/8"/],
+    ['a.b.c', /^ufw allow a\.b\.c$/], ['22/tcp 80/tcp', /^Write each port on its own line/], ['22/tcp and 80/tcp', /^Write each port on its own line/], ['22/tcp, 80/tcp', /^Write each port on its own line/], ['22 and 80', /^Write each port on its own line/], ['22 (ssh)', /^"\(ssh\)" behind the port .* "comment ssh"\.$/], ['22/tcp (my server)', /"comment my server"\.$/], ['allow 22 comment', /^The text of the remark is missing/], ['22 Comment', /^The text of the remark is missing/],
+    ['22 ssh', /Write a remark as "comment ssh"\.$/], ['22 eth0', /"comment eth0"\.$/], ['22 - ssh', /"comment ssh"\.$/], ['22 SSH', /"comment SSH"\.$/], ['ssh 22/tcp', /"22\/tcp comment ssh"/], ['22/tcp on eth0', /"in on eth0 to any port 22 proto tcp"/], ['1. 22/tcp', /^ufw allow 22\/tcp$/], ['- 22/tcp', /^ufw allow 22\/tcp$/], ['7 Days to Die', /^ufw allow '7 Days to Die'$/],
+    ['allow proto tcp', /Write "proto tcp from any"/], ['in on eth0 proto tcp', /^ufw allow in on eth0 proto tcp$/], ['allow imap/udp', /knows the service imap only for tcp/], ['to any port syslog proto tcp', /knows the service syslog only for udp/]];
+  for (const [line, message] of cases) assert.match(await fault(line), message, line);
+  // Each rule that a message advises is taken by ufw and by the tool.
+  const advised = ['from 192.168.1.10 to any port 22', 'to 192.168.1.10 port 22', 'from fd00::1 to any port 22 proto tcp', '22 comment ssh', '22/tcp comment ssh', 'in on eth0 to any port 22 proto tcp', 'proto tcp from any', 'from 10.0.0.0/8'];
+  for (const line of advised) assert.match(await fault(line), /^ufw allow /, line);
+  if (hasUfw) assert.deepEqual(execFileSync('python3', ['-W', 'ignore', '-c', askUfw], { input: JSON.stringify(advised.map((line) => ['allow', ...line.split(' ')])), encoding: 'utf8' }).trim().split('\n'), advised.map(() => 'ok'));
+  const { notes } = await net('ufw-builder', { rules: "443 Webserver\n'443 Webserver'\nssh/udp\nntp/tcp\n7 Days to Die\nssh/tcp" });
+  assert.deepEqual(notes.map((note) => note.slice(0, 7)), ['Line 1:', 'Line 3:', 'Line 4:']);
+  assert.match(notes[0], /read as the name of an application\. For port 443 write "443 comment Webserver"/);
+  assert.match(notes[1], /ssh only for tcp.*The number of the port works everywhere/);
+  const { readUfwRule } = await import('../../src/shared/ufw.js');
+  const time = await cpu(() => { for (const line of ['22 a' + ')'.repeat(100000) + 'x', 'a.'.repeat(40000) + ':22', '1:'.repeat(40000) + '1', '22 ' + 'x '.repeat(40000), 'ssh '.repeat(40000)]) assert.throws(() => readUfwRule(line)); });
+  assert.ok(time < 3, `${time} s`);
+});
+test('a Caddy site gets an IPv6 address in brackets, and a name with several : is refused', async () => {
+  for (const id of ['caddyfile-generator', 'reverse-proxy-generator']) {
+    const first = (domain) => net(id, { server: 'Caddy', domain }).then(({ text, notes }) => [text.split('\n')[0], notes.length]);
+    for (const [typed, written, notes = 0] of [['fd00::5', '[fd00::5] {', 1], ['FD00:0::5, app.example.com', '[fd00::5], app.example.com {', 1], ['http://fd00::5/', '[fd00::5] {', 1], ['[fd00::5]:8443', '[fd00::5]:8443 {'], ['app.example.com:8443', 'app.example.com:8443 {'], [':8443', ':8443 {'], ['{$HOST:localhost}:{$PORT}', '{$HOST:localhost}:{$PORT} {'], ['{env.A}:{env.B}:1', '{env.A}:{env.B}:1 {'], ['*.example.com', '*.example.com {']]) assert.deepEqual(await first(typed), [written, notes], typed);
+    for (const typed of ['a:b:c', 'app:99999', 'app.example.com:x', 'fe80::1%eth0']) await assert.rejects(first(typed), (error) => error.message.includes(`"${typed}"`), typed);
+  }
 });
 
 // --- Requests ---

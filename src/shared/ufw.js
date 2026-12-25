@@ -9,12 +9,34 @@ const action = /^(?:allow|deny|reject|limit)$/i;
 const protocols = ['tcp', 'udp', 'ipv6', 'esp', 'ah', 'igmp', 'gre', 'vrrp', 'any'], protocol = new RegExp(`^(?:${protocols.join('|')})$`, 'i');
 // Names that /etc/services has for a port. Another name alone may be a service or an application.
 const service = /^(?:ssh|https?|domain|smtps?|submissions?|imaps?|imap2|pop3s?|ftp|ftps|tftp|telnet|ntp|snmp|syslog|ldaps?|kerberos|nfs|sunrpc|mysql|postgresql|redis|openvpn|ipp|printer|rsync|git|svn|xmpp-client|xmpp-server|sip|sips|bootps|bootpc|netbios-(?:ns|dgm|ssn)|microsoft-ds|mdns|ircd?|x11|gopher|whois|bgp)$/;
+// Those that /etc/services has only for one protocol, and those for which many systems, such as Debian, have only one.
+const onlyTcp = /^(?:imap2?|imaps|submissions|redis|xmpp-client|xmpp-server)$/, onlyUdp = /^syslog$/;
+const mostlyTcp = /^(?:ssh|https?|smtps?|submission|pop3s?|ftps?|telnet|mysql|postgresql|ipp|printer|rsync|git|svn|netbios-ssn|ircd?|x11|gopher|whois|bgp)$/, mostlyUdp = /^(?:tftp|ntp|bootp[sc]|mdns|netbios-(?:ns|dgm))$/;
 const portList = '\\d+(?:\\s*[-:]\\s*\\d+)?(?:(?:\\s*,\\s*|\\s+)\\d+(?:\\s*[-:]\\s*\\d+)?)*', portEnd = '(?:\\s*\\/\\s*|\\s+)';
 const portsFirst = new RegExp(`^(?:port\\s+)?(${portList})(?:${portEnd}(tcp|udp))?(?=\\s|$)([^]*)$`, 'i'), protocolFirst = new RegExp(`^(tcp|udp)${portEnd}(?:port\\s+)?(${portList})(?=\\s|$)([^]*)$`, 'i');
 const portPart = new RegExp(`(^|\\s)port\\s+(${portList})(?:${portEnd}(tcp|udp))?(?=\\s|$)`, 'gi');
 // 80, 443 and 6000-6007 as ufw writes them: 80,443 and 6000:6007.
 const portText = typed => typed.replace(/\s*[-:]\s*/g, ':').replace(/[\s,]+/g, ',');
 
+// Whether several words in front of from, to or comment are the name of an application, such as 7 Days to Die, and not a
+// port or service with a remark behind it, such as 22 ssh.
+const isName = ([first, second]) => !service.test(first.replace(/\/(?:tcp|udp)$/, '')) && !(/^\d+$/.test(first) && (!/^[A-Z][a-z]/.test(second) || service.test(second.toLowerCase()) || /^Comment$/.test(second)));
+// Says what to do with the words behind a complete port or service, as in "22/tcp ssh" and "22/tcp 80/tcp".
+function behindPort(port, after) {
+  const rest = after.trim(), [, face] = /^(?:in\s+)?on\s+(\S+)$/i.exec(rest) ?? [], [, act] = /^(allow|deny|reject|limit)(?:\s|$)/i.exec(rest) ?? [];
+  if (/^comment$/i.test(rest)) return 'The text of the remark is missing behind "comment".';
+  if (/^(?:tcp|udp)$/i.test(rest)) return 'Write one line for tcp and one for udp.';
+  if (service.test(port) && /^\d[\d,:-]*(?:\/(?:tcp|udp))?$/i.test(rest)) return `Write the port first: ${shown(`${rest} comment ${port}`)}.`;
+  if (/^(?:and|&+|\+|;|,)(?:\s|$)|^(?:(?:port|tcp|udp)\s+)?\d[\d:,-]*(?:[\/,;]|\s|$)|^[\w-]+\/(?:tcp|udp)(?:\W|$)/i.test(rest)) return `Write each port on its own line, not ${shown(`${port} ${rest}`)}.`;
+  if (service.test(rest) && service.test(port)) return `Write each service on its own line, not ${shown(`${port} ${rest}`)}.`;
+  if (face) return `Write the interface in front, as in "in on ${face} to any port ${port.replace(/\/(\w+)$/, ' proto $1')}".`;
+  if (act) return `Write "${act.toLowerCase()}" in front of the port, as in "${act.toLowerCase()} ${port}".`;
+  if (/^(?:in|out)$/i.test(rest)) return `Write "${rest.toLowerCase()}" in front of the port, as in "${rest.toLowerCase()} ${port}".`;
+  // The remark without its brackets, and what belongs to the rule behind it.
+  const [, words, place] = /^([^]*?)(?:\s+((?:from|to)\s+(?:any|[\da-f]*[.:])[^]*))?$/i.exec(rest), remark = words.replace(/^[\s(\[:–—-]+/, '').replace(/(?<![\s)\]])[\s)\]]+$/, '');
+  const advice = !remark ? '' : place ? ` Write a remark at the end of the line, as "comment ${remark}".` : ` Write a remark as "comment ${remark}".`;
+  return `${shown(words)} behind ${service.test(port.replace(/\/\w+$/, '')) ? 'the service' : 'the port'} is not part of a rule.${advice}`;
+}
 // Joins the names of applications that were typed in several words.
 function joinNames(rule) {
   if (rule[0] === 'app' && /^(?:info|update)$/.test(rule[1] ?? '')) {
@@ -30,7 +52,8 @@ function joinNames(rule) {
     end = i + 1;
     if (rule[i - 1] === 'app' || i === from && !keyword.test(rule[i])) while (end < rule.length && !ends(end)) end++;
     const name = rule.slice(i, end).join(' ');
-    // A name may begin with a digit, but 80,443 are ports.
+    // A name may begin with a digit, but 80,443 are ports, and so is the number in front of a remark.
+    if (rule[i - 1] !== 'app' && end > i + 1 && !isName(rule.slice(i, end))) throw new Error(behindPort(rule[i], rule.slice(i + 1).join(' ')));
     if (rule[i - 1] !== 'app' && !/^[a-z]/i.test(name) && !/^\d[\w .+-]*$(?<=[a-z][^]*)/i.test(name)) end = i + 1;
     words.push(rule.slice(i, end).join(' '));
   }
@@ -76,10 +99,11 @@ function lowerWords(rule) {
 function writePorts(rule) {
   const from = bodyStart(rule), typed = rule.slice(from);
   if (!from || !typed.length || typed.some(word => /\s/.test(word))) return rule;
-  const head = rule.slice(0, from), body = typed.join(' '), first = portsFirst.exec(body), turned = first ? null : protocolFirst.exec(body);
+  const head = rule.slice(0, from), body = typed.join(' ').replace(/^(\d+):(?= \D)/, '$1'), first = portsFirst.exec(body), turned = first ? null : protocolFirst.exec(body);
   const [ports, proto, after] = first ? [first[1], first[2], first[3]] : turned ? [turned[2], turned[1], turned[3]] : [];
   if (ports !== undefined && /^\s*(?:$|(?:from|to|proto)\s)/.test(after)) return longForm(head, ['port', portText(ports)], proto, writeParts(after));
-  if (ports !== undefined && proto) throw new Error(`"${after.trim()}" behind the port is not part of a rule. Write a remark as "comment ${after.trim()}".`);
+  if (/^[\w-]+\/(?:tcp|udp)\s*[,;&+]\s*(?:\d|[\w-]+\/)/i.test(body)) throw new Error(`Write each port on its own line, not ${shown(body)}.`);
+  if (ports !== undefined && (proto || /[\s,:-]/.test(ports.trim()) || !isName([ports, ...after.trim().split(/\s+/)]))) throw new Error(behindPort(portText(ports) + (proto ? '/' + proto.toLowerCase() : ''), after));
   // The name of an application may stand in front of from and to.
   const parts = /(?:^|\s)(?:from|to|proto)\s/.exec(body)?.index ?? -1;
   return parts < 0 || /\sapp\s/.test(body) ? rule : [...head, ...body.slice(0, parts).split(' ').filter(Boolean), ...writeParts(body.slice(parts))];
@@ -105,7 +129,7 @@ function writeName(rule) {
   const from = bodyStart(rule), [name, ...rest] = rule.slice(from);
   if (!from || !name || keyword.test(name) || /^\d[\d,:]*(?:\/|$)/.test(name) || !rest.length && !rule.slice(0, from).includes('on')) return rule;
   const [, plain, proto] = /^([^]*?)(?:\/(tcp|udp))?$/.exec(name);
-  if (!proto && !service.test(name) && /^[a-z\d-]+$/.test(name)) throw new Error(`Write "to any port ${name}" at the end if ${name} is a service, or "to any app ${name}" if it is an application.`);
+  if (!proto && !service.test(name) && /^[a-z\d][a-z\d-]*$/.test(name)) throw new Error(`Write "to any port ${name}" at the end if ${name} is a service, or "to any app ${name}" if it is an application.`);
   return longForm(rule.slice(0, from), [proto || service.test(name) ? 'port' : 'app', plain], proto, rest);
 }
 
@@ -119,6 +143,32 @@ function portFault(ports, proto) {
   if (wrong !== undefined) return `${shown(wrong)} is not a port or range. Enter numbers from 1 to 65535, such as 443 or 6000:6007.`;
   if (/[,:]/.test(ports) && !/^(?:tcp|udp)$/.test(proto)) return `ufw needs a protocol for several ports. Write ${ports}/tcp or ${ports}/udp.`;
   return (ports.match(/[,:]/g)?.length ?? 0) > 14 ? 'ufw takes at most 15 ports in one rule. A range counts as two.' : '';
+}
+// Why ufw would not take a service with this protocol, or ''.
+function serviceFault(name, proto) {
+  const other = proto === 'udp' && onlyTcp.test(name) ? 'tcp' : proto === 'tcp' && onlyUdp.test(name) ? 'udp' : '';
+  return other && `ufw knows the service ${name} only for ${other}. Leave out ${proto}, or write the number of the port.`;
+}
+// Reads an address with or without a length or mask, as ufw takes it. Its error says what is wrong.
+function readPlace(value) {
+  const [host, mask] = value.split('/');
+  return mask?.includes('.') ? readIPv4(host) && readIPv4(mask) : mask === undefined ? readAddress(host) : readCidr(value);
+}
+const isPlace = value => { try { return Boolean(readPlace(value)); } catch { return false; } };
+// An address and the port that was typed behind it, as in 192.168.1.10:22 and [fd00::1]:22/tcp, or null.
+function placeAndPort(typed) {
+  const [, place, ports, proto] = /^(\d+(?:\.\d+){3}(?:\/[\d.]+)?|\[[^\]]*\]):(\d[\d:,-]*)(?:\/(tcp|udp))?$/i.exec(typed) ?? [], host = place?.replace(/^\[|\]$/g, '');
+  return host && isPlace(host) ? { host, port: `port ${portText(ports)}`, proto: proto ? ` proto ${proto.toLowerCase()}` : '' } : null;
+}
+// Why one word that looks like an address is none, or how to write it, or '' for another word.
+function placeFault(word) {
+  const both = placeAndPort(word), bare = word.replace(/^\[([^\]]*)\]$/, '$1');
+  if (both) return `${shown(word)} is an address with a port. Write "from ${both.host} to any ${both.port}${both.proto}" for requests from this address, or "to ${both.host} ${both.port}${both.proto}" for requests to it.`;
+  if (/^\d+(?::\d+){2,}$/.test(word) && !isPlace(word)) return `${shown(word)} is not a port or range. Enter numbers from 1 to 65535, such as 443 or 6000:6007.`;
+  if (/^[\w-]+(?:\.[\w-]+)+:\d+$/.test(word) && !/^[\d.:]+$/.test(word)) return 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".';
+  if (!/^(?:\d+(?:\.\d+)+|[\da-f]*(?::[\da-f]*){2,}(?:\d*(?:\.\d+){3})?)(?:\/[\d.]+)?$/i.test(bare)) return '';
+  try { readPlace(bare); } catch (error) { return error.message; }
+  return `${shown(bare)} is an address. Write "from ${bare}" for the computers that a request comes from.`;
 }
 const nameFault = name => /^[a-z\d][\w .+-]*$/i.test(name) && name !== 'all' && name !== 'any' ? '' : `${shown(name)} is not a port, a service or the name of an application.`;
 function interfaceFault(name) {
@@ -155,16 +205,20 @@ export function ufwFault(rule) {
   if (words.length === 1 && !faces.length) {
     if (/^(?:in|out|log|log-all)$/i.test(words[0])) return `A port, a service or an application is missing behind "${words[0]}".`;
     const [, name, proto] = /^([^/]*)(?:\/([^]*))?$/.exec(words[0]);
-    if (/^[\da-f]*(?:[.:][\da-f]*){2,}(?:\/[\d.]+)?$/i.test(words[0])) return `${shown(words[0])} is an address. Write "from ${words[0]}" for the computers that a request comes from.`;
+    const place = placeFault(words[0]);
+    if (place) return place;
     if (proto !== undefined && /[A-Z ]/.test(name)) return `An application has its protocol already. Leave out "/${proto}".`;
     if (proto !== undefined && !/^(?:tcp|udp|any)$/.test(proto)) return `${shown(proto)} is not a protocol. Write /tcp or /udp behind the port.`;
     if (/^[\d,:-]+$/.test(name)) return portFault(name, proto);
+    if (serviceFault(name, proto)) return serviceFault(name, proto);
     return /[,:]/.test(name) ? `Write numbers in place of ${shown(name)}. ufw takes a list or a range only of port numbers.` : nameFault(name);
   }
   const has = {}, apps = new Set(), versions = new Set();
   let side = '';
   for (let i = 0; i < words.length; i += 2) {
     const [word, value] = words.slice(i, i + 2);
+    // The port or service in front is right, but not what stands behind it.
+    if (!i && value !== undefined && (/^\d[\d,:-]*(?:\/(?:tcp|udp))?$/i.test(word) || service.test(word.replace(/\/(?:tcp|udp)$/i, '')))) return behindPort(word, words.slice(1).join(' '));
     if (!/^(?:from|to|port|app|proto)$/.test(word)) return `${shown(word)} is not expected here. Write a rule as "from 10.0.0.0/8 to any port 22 proto tcp".`;
     if (value === undefined) return `The value behind "${word}" is missing.`;
     if (word === 'from' || word === 'to') side = word;
@@ -175,14 +229,13 @@ export function ufwFault(rule) {
     if (word === 'app') { apps.add(key); if (nameFault(value)) return nameFault(value); }
     if (word === 'proto' && !protocols.includes(value)) return `${shown(value)} is not a protocol that ufw knows. Write tcp or udp.`;
     if ((word === 'from' || word === 'to') && value !== 'any') {
-      try {
-        // ufw also takes a mask such as 10.0.0.0/255.0.0.0.
-        const [host, mask] = value.split('/');
-        versions.add((mask?.includes('.') ? readIPv4(host) && readIPv4(mask) : mask === undefined ? readAddress(host) : readCidr(value)).version);
-      } catch (error) { return error.message; }
+      const both = placeAndPort(value);
+      if (both) return `${shown(value)} is an address with a port. Write "${word} ${both.host}${word === 'from' ? ' to any' : ''} ${both.port}${both.proto}".`;
+      try { versions.add(readPlace(value).version); } catch (error) { return error.message; }
       if (value.includes('%')) return `ufw takes no interface name behind the address. Leave out ${value.slice(value.indexOf('%'))}.`;
     }
   }
+  if (has.proto !== undefined && !faces.length && !('from' in has) && !('to' in has)) return `A port or an address is missing. Write "proto ${has.proto} from any", or a port such as 22/tcp.`;
   if (versions.size > 1) return 'The addresses behind "from" and "to" are an IPv4 and an IPv6 address.';
   if (apps.size && has.proto !== undefined) return `An application has its protocol already. Leave out "proto ${has.proto}".`;
   for (const side of ['from port', 'to port']) {
@@ -190,8 +243,11 @@ export function ufwFault(rule) {
     if (ports === undefined || apps.has(side)) continue;
     if (!/^(?:tcp|udp|any)$/.test(has.proto ?? 'any')) return `The protocol ${has.proto} has no ports.`;
     const fault = /^[\d,:-]+$/.test(ports) ? portFault(ports, has.proto).replace(/Write \S+\/tcp or \S+\/udp/, 'Write "proto tcp" or "proto udp" behind them') : ports === 'any' ? '' : /^[\w-]+$/.test(ports) ? nameFault(ports) : `${shown(ports)} is not a port or a service.`;
-    if (fault) return fault;
+    if (fault || serviceFault(ports, has.proto)) return fault || serviceFault(ports, has.proto);
   }
+  // A service with one protocol sets it for the whole rule.
+  const single = ['from port', 'to port'].filter(side => !apps.has(side)).map(side => has[side]).filter(name => onlyTcp.test(name) || onlyUdp.test(name));
+  if (single.length && apps.size || single.length > 1 && onlyTcp.test(single[0]) !== onlyTcp.test(single[1])) return `ufw does not take the service ${single[0]} together with ${apps.size ? 'an application' : 'the service ' + single[1]}. Write the number of its port.`;
   if (/^(?:ipv6|igmp)$/.test(has.proto) && versions.has(6)) return `The protocol ${has.proto} works only with IPv4 addresses.`;
   return '';
 }
@@ -214,11 +270,12 @@ function lineWords(line) {
 const others = /^(?:enable|disable|reload|reset|status|show|logging|default|help|version|app|--?\w[\w-]*)$/i;
 const alone = /^(?:enable|disable|reload|status(?: (?:verbose|numbered))?|default (?:allow|deny|reject)(?: (?:incoming|outgoing|routed))?|logging (?:on|off|low|medium|high|full))$/i;
 /**
- * A typed line, such as "22 tcp", "Nginx Full" or "sudo ufw deny 23", as { words, comment } of the command behind "ufw", or
- * null for an empty line. Throws an error that says what ufw would not take.
+ * A typed line, such as "22 tcp", "Nginx Full" or "sudo ufw deny 23", as { words, comment, note } of the command behind "ufw", or
+ * null for an empty line. `note` says what may be wrong with it. Throws an error that says what ufw would not take.
  */
 export function readUfwRule(line) {
-  const [words, comment] = lineWords(line), at = /^sudo$/i.test(words[0] ?? '') ? 1 : 0, whole = /^ufw$/i.test(words[at] ?? '');
+  // A number or sign of a list is no part of the rule.
+  const [words, comment] = lineWords(line.replace(/^\s*(?:[-*•–]|\d+[.)])\s+(?=\S)/, '')), at = /^sudo$/i.test(words[0] ?? '') ? 1 : 0, whole = /^ufw$/i.test(words[at] ?? '');
   let rule = whole ? words.slice(at + 1) : words;
   // ufw writes its other commands itself in small letters, but not the word app.
   if (whole && others.test(rule[0] ?? '')) rule[0] = rule[0].toLowerCase();
@@ -229,8 +286,16 @@ export function readUfwRule(line) {
   if (!action.test(rule[0]) && !(/^(?:route|insert|prepend|delete)$/.test(rule[0]) && (whole || rule.length > 1))) rule.unshift('allow');
   // "22 log" is "log 22" for ufw.
   if (/^log(?:-all)?$/.test(rule.at(-1)) && bodyStart(rule) < rule.length) rule.splice(bodyStart(rule), 0, rule.pop());
+  if (/^(?:comment|COMMENT)$/.test(rule.at(-1)) && bodyStart(rule) < rule.length) throw new Error('The text of the remark is missing behind "comment".');
   rule = writeName(joinNames(writePorts(rule)));
   const fault = ufwFault(rule);
   if (fault) throw new Error(fault);
-  return { words: rule, comment };
+  return { words: rule, comment, note: ruleNote(rule, words) };
+}
+// What may be wrong with a rule that ufw's own parser takes. `typed` are the words of the line, where quotes hold a name together.
+function ruleNote(rule, typed) {
+  const name = rule.find(word => /^\d+ /.test(word) && !typed.includes(word));
+  if (name && name !== '7 Days to Die') return `${shown(name)} was read as the name of an application. For port ${name.match(/^\d+/)[0]} write ${shown(`${name.match(/^\d+/)[0]} comment ${name.replace(/^\d+ /, '')}`)}.`;
+  const known = rule.map((word, i) => /^([a-z][\w-]*)\/(tcp|udp)$/.exec(word)?.slice(1) ?? (rule[i - 1] === 'port' ? [word, rule[rule.indexOf('proto') + 1]] : [])).find(([service, proto]) => proto === 'udp' ? mostlyTcp.test(service) : proto === 'tcp' && mostlyUdp.test(service));
+  return known ? `Many servers know the service ${known[0]} only for ${known[1] === 'udp' ? 'tcp' : 'udp'}, and ufw refuses the rule there. The number of the port works everywhere.` : undefined;
 }

@@ -329,6 +329,19 @@ function checkBrackets(name) {
   if (!inner.includes(':')) throw new Error(`"[${inner}]" is not an IPv6 address. Leave the brackets out for a name or an IPv4 address.`);
   readIPv6(inner);
 }
+// A name for Caddy: an IPv6 address stands in brackets there, and a port may follow. {$NAME} is filled in later.
+function caddyName(name, notes) {
+  if (/\{[^{}]*\}/.test(name)) return name;
+  const [, host, port] = /^(\[[^\]]*\]|[^:]*)(?::([^:]*))?$/.exec(name.split(/[/?#]/, 1)[0]) ?? [];
+  if (host === undefined) {
+    if (!/^[\da-f:.]+$/.test(name)) throw new Error(`"${name}" in Public name is not a host name. Only one : can stand in it, in front of a port.`);
+    const written = `[${readIPv6(name).text}]`;
+    notes.push(`${name} is written as ${written}, because Caddy reads an IPv6 address only in brackets.`);
+    return written;
+  }
+  if (port && (!/^\d+(?:-\d+)?$/.test(port) || port.split('-').some(end => end > 65535))) throw new Error(`"${name}" in Public name does not end in a port. Enter a number from 1 to 65535 behind the :, such as app.example.com:8443.`);
+  return name;
+}
 // A regular expression as a name for nginx. It is put in quotes when nginx would otherwise end the name in the middle.
 function serverPattern(pattern, server, quoted) {
   if (server === 'Caddy') throw new Error(`"${pattern}" in Public name is a regular expression, which Caddy does not take as a name. Enter names such as app.example.com or *.example.com.`);
@@ -359,7 +372,7 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
     const unreadable = which !== 'Caddy' && hosts.find(name => name[0] !== '"' && /[{};]/.test(name.replace(/\$\{\w+\}/g, '')));
     if (unreadable) throw new Error(/\{(?:\$|env\.)/.test(unreadable) ? `"${unreadable}" is a Caddy placeholder, which nginx does not read. Enter a name or address.` : `"${unreadable}" is not a host name.`);
     // nginx compares only the name with the request, in the form in which browsers send it.
-    const notes = [], names = which === 'Caddy' ? hosts : [...new Set(hosts.map(typedName => {
+    const notes = [], names = which === 'Caddy' ? [...new Set(hosts.map(name => caddyName(name, notes)))] : [...new Set(hosts.map(typedName => {
       if (/^["~]/.test(typedName)) return typedName;
       // An IPv6 address may be typed without the brackets that browsers send around it, and in a longer form.
       const [, typedHost, after] = /^(\[[^\]]*\]|[\da-f.]*:[\da-f.]*:[\da-f:.]*|[^/?#:]*)([^]*)$/.exec(typedName), zone = /^\[[^%]*(%[^]*)\]$/.exec(typedHost)?.[1] ?? '';
@@ -388,7 +401,7 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
     let out;
     if (which === 'Caddy') {
       // Caddy serves a bare name over HTTPS. http:// keeps it on plain HTTP.
-      out = `${hosts.map(host => tls ? host : 'http://' + host).join(', ')} {\n  reverse_proxy ${scheme.toLowerCase() === 'http' ? '' : scheme.toLowerCase() + '://'}${upstream}\n}\n`;
+      out = `${names.map(host => tls ? host : 'http://' + host).join(', ')} {\n  reverse_proxy ${scheme.toLowerCase() === 'http' ? '' : scheme.toLowerCase() + '://'}${upstream}\n}\n`;
     } else {
       // A listen line without an address takes only requests over IPv4.
       const port = tls ? '443 ssl' : '80', certificate = names.find(name => !/^["~]/.test(name)) ?? 'server', listens = names.some(name => name[0] === '[') ? [port, '[::]:' + port] : [port];
@@ -608,13 +621,23 @@ function spfRecord(input) {
     for (const word of partsOf(own).flatMap(wordsOf)) {
       const entry = spfEntry(word);
       // Mail servers skip settings that they do not know, such as ra=postmaster.
-      if (isSpf(entry) || /^[a-z][\w.-]*=\S*$/i.test(entry)) kept.push({ entry, line }); else left.push(word);
+      if (isSpf(entry) || /^[a-z][\w.-]*=\S*$/i.test(entry)) kept.push({ entry, line, own: true }); else left.push(word);
     }
     for (const part of [...more, after]) add(part, line);
   });
   if (left.length) notes.push(`Left out, because it does not belong to an SPF record: ${left.join(', ')}`);
   if (records > 1) notes.push(`A name can have only one SPF record, so ${records} records were joined into one.`);
   const isAll = entry => /^[-~+?]?all$/i.test(entry), seen = new Set(), terms = [], redirects = [], unused = new Map(), ends = new Map(kept.filter(({ entry }) => isAll(entry)).reverse().map(({ entry, line }) => [line, entry]));
+  // Entries that stand behind "all" in a record have no effect there, but those typed behind its quotes were added. exp= counts
+  // at any place.
+  const closed = new Set(), inFront = new Set(), behind = new Map();
+  for (const { entry, line, own } of kept) {
+    if (isAll(entry)) closed.add(line);
+    else if (!own || !closed.has(line)) inFront.add(entry.toLowerCase());
+    else if (!/^[a-z][\w.-]*=/i.test(entry)) behind.set(entry.toLowerCase(), entry);
+  }
+  const moved = [...behind].filter(([entry]) => !inFront.has(entry)).map(([, entry]) => entry);
+  if (moved.length) notes.push(`${moved.join(', ')} stood behind "all", where mail servers ignore ${moved.length > 1 ? 'them. They stand in front of it now and count. Remove them' : 'it. It stands in front of it now and counts. Remove it'} if that is not meant.`);
   for (const { entry, line } of kept) {
     // Next to "all" in the same record a redirect= has no effect.
     if (/^redirect=/i.test(entry) && ends.has(line)) { unused.set(entry, ends.get(line)); continue; }
@@ -974,7 +997,7 @@ tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinn
       if (typeof uses === 'string' && !pinned(uses)) issues.push([uses, uses.startsWith('docker://') ? 'Image is not pinned to a digest. Write @sha256: and the digest at its end.' : 'Action is not pinned to a full commit SHA.']);
       const folder = step?.['working-directory'] ?? job?.defaults?.run?.['working-directory'] ?? doc.defaults?.run?.['working-directory'];
       const how = typeof step?.run === 'string' && runsDownload(step.run, files, typeof folder === 'string' ? folder : '');
-      if (how) issues.push(['Run step', how === 'piped' ? 'A remote script is piped into a shell.' : 'A downloaded script is run without a check.']);
+      if (how) issues.push(['Run step', how === 'piped' ? 'A remote script is piped into a shell or interpreter.' : 'A downloaded script or program is run without a check.']);
     }
   }
   return { stats: { Jobs: Object.keys(doc.jobs || {}).length, Issues: issues.length }, ...(issues.length ? { table: { headers: ['Where', 'Issue'], rows: issues } } : { text: 'No issues found by these checks.' }) };
@@ -1120,7 +1143,8 @@ tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and de
     let read;
     try { read = readUfwRule(line); } catch (error) { throw new Error(`Line ${index + 1}: ${error.message}`); }
     if (!read) return '';
-    const { words, comment } = read;
+    const { words, comment, note } = read;
+    if (note) notes.push(`Line ${index + 1}: ${note}`);
     if (comment?.includes("'")) notes.push(`Line ${index + 1}: ufw takes no ' in a comment, so it is written as ’.`);
     return [...words, ...comment === undefined ? [] : ['comment', comment.replaceAll("'", '’')]].map(shellQuote).join(' ');
   }).filter(Boolean);

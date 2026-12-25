@@ -28,6 +28,10 @@ export const checks = [
     const several = await run({ domain: 'example.com', spfIncludes: '"v=spf1 include:_spf.google.com ~all"\n"MS=ms1"' });
     assert.match(several.text, /^example\.com\. IN TXT "v=spf1 include:_spf\.google\.com ~all"\n/);
     assert.match(several.content, /Left out, because it does not belong to an SPF record: "MS=ms1"/);
+    const moved = await run({ domain: 'example.com', spfIncludes: 'v=spf1 a:mail.x.example -all include:after.example' });
+    assert.match(moved.content, /include:after\.example stood behind "all", where mail servers ignore it/);
+    assert.match((await run({ domain: 'fd00::5' }, 'caddyfile-generator')).text, /^\[fd00::5\] \{/);
+    assert.match((await run({ domain: 'a:b:c' }, 'caddyfile-generator')).error, /"a:b:c"/);
     const redirected = await run({ domain: 'example.com', spfIncludes: '"v=spf1 redirect=_spf.a.example"\n"v=spf1 mx -all"' });
     assert.match(redirected.text, /^example\.com\. IN TXT "v=spf1 mx include:_spf\.a\.example -all"\n/);
     assert.match(redirected.content, /redirect=_spf\.a\.example is written as include:_spf\.a\.example, because mail servers ignore redirect= next to -all\./);
@@ -58,11 +62,15 @@ export const checks = [
     const typed = await run({ rules: 'Allow 22\n22 tcp\n80, 443/tcp\nNginx Full from 10.0.0.1' }, 'ufw-builder');
     assert.deepEqual(typed.text.split('\n').slice(2, 6), ['ufw allow 22', 'ufw allow 22/tcp', 'ufw allow 80,443/tcp', "ufw allow from 10.0.0.1 to any app 'Nginx Full'"]);
     assert.match((await run({ rules: '22\n80,443' }, 'ufw-builder')).error, /Line 2: ufw needs a protocol for several ports/);
+    assert.match((await run({ rules: '22\n192.168.1.10:22' }, 'ufw-builder')).error, /Line 2: .*Write "from 192\.168\.1\.10 to any port 22"/);
+    assert.match((await run({ rules: '22/tcp 80/tcp' }, 'ufw-builder')).error, /Write each port on its own line/);
+    assert.match((await run({ rules: '22 ssh' }, 'ufw-builder')).error, /Write a remark as "comment ssh"/);
+    assert.match((await run({ rules: '443 Webserver' }, 'ufw-builder')).content, /Line 1: "443 Webserver" was read as the name of an application/);
     const cookies = (await run({ input: 'Set-Cookie: a=b\nContent-Type: text/html\n\n<p class="x">hi</p>\nc=d' }, 'cookie-inspector')).stats;
     assert.equal(cookies.Cookies, '2');
     assert.match((await run({ input: 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<p class="x">hi</p>' }, 'cookie-inspector')).error, /No cookies were found/);
-    assert.match((await run({ input: 'FROM alpine:3.20\nRUN curl u -o f && chmod +x f && ./f' }, 'dockerfile-linter')).content, /Running a downloaded script without checking it/);
-    assert.match((await run({ input: 'FROM alpine:3.20\nWORKDIR /tmp\nRUN curl u -o f\nRUN install -m 755 f /usr/local/bin/f\nRUN f --help' }, 'dockerfile-linter')).content, /Line 5\s*Warning\s*Running a downloaded script without checking it/);
+    assert.match((await run({ input: 'FROM alpine:3.20\nRUN curl u -o f && chmod +x f && ./f' }, 'dockerfile-linter')).content, /Running a downloaded script or program without checking it/);
+    assert.match((await run({ input: 'FROM alpine:3.20\nWORKDIR /tmp\nRUN curl u -o f\nRUN install -m 755 f /usr/local/bin/f\nRUN f --help' }, 'dockerfile-linter')).content, /Line 5\s*Warning\s*Running a downloaded script or program without checking it/);
   }),
   check('html-playground', 'a handler runs as it was typed, also with text such as "one = " in it', async (run, { page }) => {
     const frame = () => page.locator('#result iframe').contentFrame(), empty = { css: '', script: '' };
@@ -141,7 +149,7 @@ export const checks = [
   check('dockerfile-linter', 'answers soon for a line with many spaces, and finds a script that is run after then', async (run) => {
     const started = Date.now();
     const { content } = await run({ input: `FROM alpine:3.20\nRUN curl u |${' '.repeat(80000)}sh\nRUN if true; then bash <(curl u); fi` }, undefined, { timeout: 12000 });
-    assert.match(content, /remote script into a shell[^]*downloaded script without checking it/);
+    assert.match(content, /remote script into a shell[^]*downloaded script or program without checking it/);
     assert.ok(Date.now() - started < 12000);
   }),
 ];

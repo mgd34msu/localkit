@@ -92,7 +92,7 @@ test('commands that get a download: the finding for each of 60 lines', async () 
     ['curl -o data.json u && ./run.sh ./data.json', ''], ['chmod +x a.sh && ./a.sh && curl -o a.sh u', ''], ['curl -Lo /usr/local/bin/tool u && chmod +x /usr/local/bin/tool', ''],
   ];
   assert.ok(table.length >= 60, String(table.length));
-  const shown = { piped: 'Piping a remote script into a shell.', run: 'Running a downloaded script without checking it' };
+  const shown = { piped: 'Piping a remote script into a shell or interpreter.', run: 'Running a downloaded script or program without checking it' };
   for (const [script, expected] of table) {
     assert.equal(runsDownload(script), expected, script);
     if (script.includes('\n')) continue;

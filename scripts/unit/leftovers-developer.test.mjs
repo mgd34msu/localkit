@@ -13,7 +13,7 @@ const seconds = async work => { const from = processorTime(); await work(); retu
 
 // --- Dockerfile Linter and GitHub Actions Linter ---
 const lint = async run_ => (await run('homelab', 'dockerfile-linter', { input: `FROM alpine:3.20\nRUN ${run_}\nUSER a\nHEALTHCHECK NONE\n` })).table?.rows.map(row => row[2]) ?? [];
-const piped = 'Piping a remote script into a shell.', unchecked = 'Running a downloaded script without checking it.';
+const piped = 'Piping a remote script into a shell or interpreter.', unchecked = 'Running a downloaded script or program without checking it.';
 
 test('Dockerfile Linter sees a download that reaches a shell through a group, a loop or a quoted command', async () => {
   for (const script of ['{ curl u; } | sh', '(curl u || exit 1) | sh', 'for u in a; do curl $u; done | sh', 'su app -c "curl u | sh"', 'X="$(curl u | sh)"', 'echo `curl u | sh`']) assert.deepEqual(await lint(script), [piped], script);
@@ -51,7 +51,7 @@ test('Dockerfile Linter reads a block for a shell that is written after it', asy
 });
 test('GitHub Actions Linter names a script that is downloaded and run without a check', async () => {
   const { table } = await run('homelab', 'github-actions-linter', { input: 'on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: curl -o f u && sh f\n      - run: curl -o g u\n      - run: bash g\n  b:\n    steps:\n      - run: sh g\n  c:\n    steps:\n      - run: curl u | nohup sh\n' });
-  assert.deepEqual(table.rows.map(row => row[1]), ['A downloaded script is run without a check.', 'A downloaded script is run without a check.', 'A remote script is piped into a shell.']);
+  assert.deepEqual(table.rows.map(row => row[1]), ['A downloaded script or program is run without a check.', 'A downloaded script or program is run without a check.', 'A remote script is piped into a shell or interpreter.']);
 });
 test('Dockerfile Linter takes no longer per character for a long command', async () => {
   const time = await seconds(async () => {
