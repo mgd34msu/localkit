@@ -3,6 +3,7 @@ import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
 import { decimalUnits, extent, fromUnits, isBlank, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
+import { currentZone, upgradeZones, zoneNames } from '../shared/time-zones.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let pdfText;
@@ -12,10 +13,12 @@ const needIcs = async () => { ({ localZone, readCalendar, readLocal, toLocal, wr
 
 export const tools = {};
 const num = (key, label, value, min, max) => number(key, label, value, { min, max, step: 'any' });
-const stats = entries => ({ stats: Object.fromEntries(Object.entries(entries).map(([key, value]) => {
+const shown = value => {
   if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('These numbers have no result, or it is too large to show.');
-  return [key, tidyNumber(value)];
-})) });
+  return tidyNumber(value);
+};
+const percent = value => shown(value) + '%';
+const stats = entries => ({ stats: Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, shown(value)])) });
 function calc(id, description, keys, run) {
   tools[id] = tool(description, keys.map(key => Array.isArray(key) ? num(...key) : key), values => stats(run(values)), { live: true, auto: true, action: 'Calculate' });
 }
@@ -59,8 +62,8 @@ for (const [id, category, about] of [
   });
 }
 
-calc('percentage-calculator', 'Find a percentage of a value, or the share one value represents.', [['of', 'Whole', 250], ['part', 'Percentage or part', 15]], ({ of, part }) => ({ 'Percentage of whole': of * part / 100, 'Part as a percentage': (100 * part / nonzero(of)).toFixed(5) + '%' }));
-calc('percentage-change', 'Calculate the increase or decrease from one value to another, as an amount and in percent.', [['from', 'Original', 100], ['to', 'New', 125]], ({ from, to }) => ({ Change: to - from, 'Percent change': tidyNumber(100 * (to - from) / Math.abs(nonzero(from))) + '%' }));
+calc('percentage-calculator', 'Find a percentage of a value, or the share one value represents.', [['of', 'Whole', 250], ['part', 'Percentage or part', 15]], ({ of, part }) => ({ 'Percentage of whole': of * part / 100, 'Part as a percentage': percent(100 * part / nonzero(of)) }));
+calc('percentage-change', 'Calculate the increase or decrease from one value to another, as an amount and in percent.', [['from', 'Original', 100], ['to', 'New', 125]], ({ from, to }) => ({ Change: to - from, 'Percent change': percent(100 * (to - from) / Math.abs(nonzero(from))) }));
 const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
 calc('ratio-calculator', 'Simplify a ratio of two whole numbers to its lowest terms and show it as a decimal.', [['a', 'First part', 16], ['b', 'Second part', 9]], ({ a, b }) => {
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) throw new Error('Use whole numbers.');
@@ -106,7 +109,7 @@ calc('compound-interest', 'Estimate balance growth with compound interest and pe
   return { 'Final balance': total, 'Total deposits': deposits, Interest: total - deposits };
 });
 calc('simple-interest', 'Estimate interest without compounding.', [principal, rate, years], ({ principal, rate, years }) => ({ Interest: principal * rate / 100 * years, Balance: principal * (1 + rate / 100 * years) }));
-calc('cagr-calculator', 'Calculate the compound annual growth rate between a starting and an ending value.', [amount('first', 'Starting value', 1000), amount('last', 'Ending value', 1800), years], ({ first, last, years }) => ({ CAGR: tidyNumber(100 * ((last / nonzero(first)) ** (1 / years) - 1)) + '%' }));
+calc('cagr-calculator', 'Calculate the compound annual growth rate between a starting and an ending value.', [amount('first', 'Starting value', 1000), amount('last', 'Ending value', 1800), years], ({ first, last, years }) => ({ CAGR: percent(100 * ((last / nonzero(first)) ** (1 / years) - 1)) }));
 calc('sip-calculator', 'Estimate the future value of a monthly investment plan.', [amount('monthly', 'Monthly contribution', 100), rate, years], ({ monthly, rate, years }) => {
   const r = rate / 1200, n = years * 12;
   const total = monthly * annuity(r, n);
@@ -196,7 +199,9 @@ function root(value, degree) {
   const size = degree === 2 ? Math.sqrt(value) : degree === 3 ? Math.cbrt(value) : Math.abs(value) ** (1 / degree);
   return value < 0 && degree !== 3 ? -size : size;
 }
-calc('logarithm-calculator', 'Find the logarithm of a positive value in any positive base other than one.', [['value', 'Number', 1000, .000001], ['base', 'Base', 10, .000001]], ({ value, base }) => {
+calc('logarithm-calculator', 'Find the logarithm of a positive value in any positive base other than one.', [['value', 'Number', 1000], ['base', 'Base', 10]], ({ value, base }) => {
+  // Without a minimum on the fields, because that could only be a number that is itself allowed.
+  for (const [label, entered] of [['Number', value], ['Base', base]]) if (!(entered > 0)) throw new Error(`${label}: enter a value above 0. Other numbers have no real logarithm.`);
   if (base === 1) throw new Error('The base must not be 1.');
   return { Logarithm: Math.log(value) / Math.log(base) };
 });
@@ -254,20 +259,39 @@ for (const [id, about] of Object.entries({
 
 const dateField = (id, label, value) => field(id, label, value, 'date');
 const dayMs = 86400000;
-const dateOnly = value => {
+const dateOnly = (value, label) => {
   const date = new Date(value + 'T00:00:00Z');
-  if (Number.isNaN(+date) || date.toISOString().slice(0, 10) !== value) throw new Error('Enter a valid calendar date.');
+  if (Number.isNaN(+date) || date.toISOString().slice(0, 10) !== value) throw new Error(`${label}: enter a valid calendar date, such as 2026-01-31.`);
   return date;
 };
+// Reads dates such as 2026-12-25, several to a line if wanted and with names beside them. Returns their times in UTC.
+function readHolidays(input) {
+  const found = [], isoDate = /(?<!\d)(\d{4})-(\d\d?)-(\d\d?)(?!\d)/g;
+  input.split(/\r\n?|\n/).forEach((text, i) => {
+    if (!text.trim()) return;
+    const wrong = message => new Error(`Holiday dates, line ${i + 1}: ${message}`);
+    const beside = text.replace(isoDate, '\n').split('\n');
+    if (beside.slice(1, -1).some(between => /^\s*(?:[-–—/~]|\.{2,}|…|to|until|till|through)\s*$/i.test(between))) throw wrong('write each day of a range as a date of its own.');
+    // A date in another form is no name of a holiday, and would not be counted.
+    const other = beside.map(name => /\d+[-/.]\d+(?:[-/.]\d+)?|\d{6,}|\d{1,2}(?:\.|st|nd|rd|th)? \p{L}+\.?,? \d{4}|\p{L}+\.? \d{1,2}(?:st|nd|rd|th)?,? \d{4}/u.exec(name)?.[0]).find(Boolean);
+    if (other || beside.length < 2) throw wrong(`"${(other || text.trim()).slice(0, 60)}" is not a date such as 2026-12-25.`);
+    for (const [typed, ...parts] of text.matchAll(isoDate)) {
+      const [year, month, day] = parts, date = new Date(`${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}T00:00:00Z`);
+      if (Number.isNaN(+date) || date.getUTCDate() !== Number(day)) throw wrong(`${typed} is not in the calendar.`);
+      found.push(+date);
+    }
+  });
+  return found;
+}
 const dateRange = [dateField('start', 'Start date', '2026-01-01'), todayField('end', 'End date')];
 tools['date-difference'] = tool('Count the days and weeks between two dates.', dateRange, ({ start, end }) => {
-  const diff = (dateOnly(end) - dateOnly(start)) / dayMs;
+  const diff = (dateOnly(end, 'End date') - dateOnly(start, 'Start date')) / dayMs;
   return stats({ Days: diff, Weeks: diff / 7 });
 }, { auto: true, live: true });
-tools['working-days'] = tool('Count the business days between two dates, without weekends and optionally without holidays.', [...dateRange, text('holidays', 'Holiday dates, one per line')], ({ start, end, holidays }) => {
-  let cursor = +dateOnly(start), limit = +dateOnly(end);
+tools['working-days'] = tool('Count the business days between two dates, without weekends and optionally without holidays.', [...dateRange, text('holidays', 'Holiday dates, one per line', '', '2026-12-25 Christmas')], ({ start, end, holidays }) => {
+  let cursor = +dateOnly(start, 'Start date'), limit = +dateOnly(end, 'End date');
   if (cursor > limit || (limit - cursor) / dayMs > 100000) throw new Error('Enter an ordered date range under 100,000 days.');
-  const skip = new Set(holidays.trim().split(/\s+/).filter(Boolean).map(value => +dateOnly(value)));
+  const skip = new Set(readHolidays(holidays));
   let count = 0;
   for (; cursor <= limit; cursor += dayMs) {
     const weekday = new Date(cursor).getUTCDay();
@@ -276,18 +300,18 @@ tools['working-days'] = tool('Count the business days between two dates, without
   return stats({ Weekdays: count });
 });
 tools['add-days'] = tool('Find the date a number of days after or before a given date.', [todayField('start', 'Start date'), integer('days', 'Days', 30, -100000, 100000)], ({ start, days }) => {
-  const date = new Date(+dateOnly(start) + days * dayMs).toISOString();
+  const date = new Date(+dateOnly(start, 'Start date') + days * dayMs).toISOString();
   if (!/^\d/.test(date)) throw new Error('The result is outside the years 0 to 9999.');
   return stats({ Date: date.slice(0, 10) });
 }, { auto: true, live: true });
 tools['week-number'] = tool('Find the ISO week number and week-year for a calendar date.', [todayField('start', 'Date')], ({ start }) => {
-  const date = dateOnly(start);
+  const date = dateOnly(start, 'Date');
   date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
   const year = date.getUTCFullYear();
   return stats({ Year: year, Week: Math.ceil(((date - Date.UTC(year, 0, 1)) / dayMs + 1) / 7) });
 }, { auto: true, live: true });
 tools['age-calculator'] = tool('Calculate how old someone is in years and days from the date of birth.', [dateField('start', 'Birth date', '1990-01-01'), todayField('end', 'As of')], ({ start, end }) => {
-  const birth = dateOnly(start), when = dateOnly(end);
+  const birth = dateOnly(start, 'Birth date'), when = dateOnly(end, 'As of');
   if (when < birth) throw new Error('The ending date precedes the birth date.');
   let years = when.getUTCFullYear() - birth.getUTCFullYear();
   if (end.slice(5) < start.slice(5)) years--;
@@ -341,7 +365,7 @@ function readInstant(input) {
     date.setFullYear(...parts[0]); date.setHours(...parts[1]);
     const moved = clock < 24 && (date.getHours() !== clock || date.getMinutes() !== Number(minutes));
     const time = value => String(value).padStart(2, '0');
-    return { date: checkedDate(date), note: [slashes, `The text has no offset, so it was read in the time zone of this device, ${Intl.DateTimeFormat().resolvedOptions().timeZone}.`,
+    return { date: checkedDate(date), note: [slashes, `The text has no offset, so it was read in the time zone of this device, ${currentZone(Intl.DateTimeFormat().resolvedOptions().timeZone)}.`,
       moved ? `The clocks were put forward at that time there, so it stands for ${time(date.getHours())}:${time(date.getMinutes())}.` : ''].filter(Boolean).join(' ') };
   }
   date.setUTCFullYear(...parts[0]); date.setUTCHours(...parts[1]);
@@ -355,11 +379,10 @@ function checkedDate(date) {
   if (!Number.isFinite(+date)) throw new Error('The date is outside the years that can be shown.');
   return date;
 }
-const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
-tools['timezone-converter'] = tool('Convert a date and time with its UTC offset to the local time of another time zone.', [field('input', 'ISO date with offset', '2026-01-01T12:00:00-06:00'), choice('zone', 'Destination zone', zones, 'America/Chicago')], ({ input, zone }) => {
+tools['timezone-converter'] = tool('Convert a date and time with its UTC offset to the local time of another time zone.', [field('input', 'ISO date with offset', '2026-01-01T12:00:00-06:00'), choice('zone', 'Destination zone', zoneNames(), 'America/Chicago')], ({ input, zone }) => {
   const { date, note } = readInstant(input);
   return { ...stats({ UTC: date.toISOString(), [zone]: new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'full', timeStyle: 'long' }).format(date) }), ...note && { note } };
-});
+}, { upgrade: upgradeZones('zone') });
 function parseClock(value) {
   if (!/^\d+(?::\d{1,2}){1,2}$/.test(value.trim())) throw new Error('Enter durations like 1:25:00 or 5:30.');
   const parts = value.split(':').map(Number).reverse();
@@ -494,9 +517,12 @@ async function qrResult(value, level, width) {
 const qrOptions = [choice('level', 'Error correction', ['L', 'M', 'Q', 'H'], 'M'), integer('width', 'PNG size', 384, 96, 2048)];
 const wifiEscape = value => value.replace(/[\\;,:"]/g, '\\$&');
 tools['qr-generator'] = tool('Generate a QR code from text or a URL with PNG and SVG output.', [text('input', 'Text or URL'), ...qrOptions], ({ input, level, width }) => qrResult(input, level, width));
-tools['wifi-qr'] = tool('Generate a QR code that lets guests join a Wi-Fi network without typing the password.', [field('ssid', 'Network name'), field('pass', 'Network password', '', 'password'), choice('auth', 'Authentication', ['WPA', 'WEP', 'nopass']), toggle('hidden', 'Hidden network'), ...qrOptions], ({ ssid, pass, auth, hidden, level, width }) => {
+tools['wifi-qr'] = tool('Generate a QR code that lets guests join a Wi-Fi network without typing the password.', [field('ssid', 'Network name'), field('pass', 'Network password', '', 'password'), choice('auth', 'Authentication', ['WPA', 'WEP', ['nopass', 'No password']]), toggle('hidden', 'Hidden network'), ...qrOptions], async ({ ssid, pass, auth, hidden, level, width }) => {
   if (!ssid.trim()) throw new Error('Enter the network name.');
-  return qrResult(`WIFI:T:${auth};S:${wifiEscape(ssid)};P:${wifiEscape(pass)};H:${hidden};;`, level, width);
+  const open = auth === 'nopass';
+  if (!open && !pass) throw new Error(`Enter the network password. A ${auth} network has one, and nobody could join with this code. For an open network, set Authentication to No password.`);
+  const result = await qrResult(`WIFI:T:${auth};S:${wifiEscape(ssid)};P:${open ? '' : wifiEscape(pass)};H:${hidden};;`, level, width);
+  return open && pass ? { ...result, note: 'The password is not in the code, because Authentication is set to No password.' } : result;
 }, { secret: true });
 // vCard 3.0 has no escapes for colons and quotes, unlike the Wi-Fi code above.
 const cardEscape = value => value.replace(/\r\n?/g, '\n').replace(/[\\;,]/g, '\\$&').replaceAll('\n', '\\n');
@@ -636,13 +662,12 @@ tools['ics-parser'] = tool('Open an .ics calendar file and list its events with 
   const line = value => value.split('\n').map(part => part.trim()).filter(Boolean).join(' ');
   return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${line(row[0])}${row[3] !== '—' ? ' @ ' + line(row[3]) : ''}`).join('\n') };
 }));
-const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
-tools['meeting-window-finder'] = tool('Find when the working hours of three time zones overlap on a date in the first zone, for a call or meeting.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour, 8.5 for 8:30)', 9, { min: 0, max: 23.75, step: 0.25 }), number('endHour', 'Workday ends (local hour)', 17, { min: 0.25, max: 24, step: 0.25 })], async ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+tools['meeting-window-finder'] = tool('Find when the working hours of three time zones overlap on a date in the first zone, for a call or meeting.', [choice('zoneA', 'Zone 1', zoneNames(), 'Europe/London'), choice('zoneB', 'Zone 2', zoneNames(), 'America/New_York'), choice('zoneC', 'Zone 3', zoneNames(), 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour, 8.5 for 8:30)', 9, { min: 0, max: 23.75, step: 0.25 }), number('endHour', 'Workday ends (local hour)', 17, { min: 0.25, max: 24, step: 0.25 })], async ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
   await needIcs();
   const zones = [zoneA, zoneB, zoneC];
   const from = Number(startHour), to = Number(endHour);
   if (to <= from) throw new Error('Set the end of the workday after its start.');
-  const base = +dateOnly(date), step = 900000;
+  const base = +dateOnly(date, 'Date in zone 1'), step = 900000;
   // The date counts in zone 1. In the other zones the same moment may fall on the day before or after.
   const fits = instant => zones.every((zone, i) => {
     const local = toLocal(instant, zone) - base, hour = (local % dayMs + dayMs) % dayMs / 3600000;
@@ -661,7 +686,7 @@ tools['meeting-window-finder'] = tool('Find when the working hours of three time
   const rows = windows.map(window => [format(window, 'UTC') + ' UTC', ...zones.map(zone => format(window, zone))]);
   const text = rows.length ? rows.map(row => row.join(' · ')).join('\n') : `No overlapping window on ${date} with ${[from, to].map(hour => `${Math.floor(hour)}:${String(Math.round(hour % 1 * 60)).padStart(2, '0')}`).join('-')} in all three zones.`;
   return { stats: { Windows: rows.length }, table: rows.length ? { headers: ['Window (UTC)', zoneA, zoneB, zoneC], rows } : undefined, text };
-});
+}, { upgrade: upgradeZones('zoneA', 'zoneB', 'zoneC') });
 tools['race-splits-generator'] = tool('Generate per-kilometer or per-mile split times for a target finish.', [num('distance', 'Distance (km)', 42.195, .000001), num('minutes', 'Target time (minutes)', 210, .000001), choice('unit', 'Split unit', ['Kilometers', 'Miles'])], ({ distance, minutes, unit }) => {
   const totalSeconds = Number(minutes) * 60;
   const stepKm = unit === 'Miles' ? 1.609344 : 1;

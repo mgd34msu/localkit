@@ -76,3 +76,57 @@ check('color-tools', 'a picked color that is not used is not passed over in sile
   assert.match(content, /For #ff0000 from the picker, set Use color from to Picker/);
   assert.equal((await session.runTool('color-tools', { picker: '#ff0000', source: 'Picker' })).stats.HEX, '#ff0000');
 });
+check('percentage-calculator', 'a small share is not shown as 0, and a whole one has no zeros behind the point', async ({ open }) => {
+  const session = await open();
+  for (const [of, part, expected] of [['50000000', '1', '0.000002%'], ['250', '15', '6%']]) {
+    assert.equal((await session.runTool('percentage-calculator', { of, part })).stats['Part as a percentage'], expected);
+  }
+});
+check('logarithm-calculator', 'numbers below 0.000001 have a logarithm, 0 has none', async ({ open }) => {
+  const session = await open();
+  assert.equal((await session.runTool('logarithm-calculator', { value: '0.0000001' })).stats.Logarithm, '-7');
+  assert.match((await session.runTool('logarithm-calculator', { value: '0' })).error, /Number: enter a value above 0/);
+});
+check('working-days', 'holidays may stand on one line and have names, and a wrong line is named', async ({ open }) => {
+  const session = await open(), dates = { start: '2026-12-21', end: '2027-01-03' };
+  for (const holidays of ['2026-12-25, 2027-01-01', '2026-12-25 Christmas\n2027-01-01 New Year']) {
+    assert.equal((await session.runTool('working-days', { ...dates, holidays })).stats.Weekdays, '8');
+  }
+  assert.match((await session.runTool('working-days', { ...dates, holidays: '2026-12-25\nChristmas' })).error, /Holiday dates, line 2: "Christmas"/);
+});
+check('timezone-converter', 'lists of time zones have the present names, and links and drafts of 1.1.0 with an older name still work', async ({ open }) => {
+  const session = await open({ plainHttp: true, context: { timezoneId: 'Europe/Berlin' } }), { page } = session;
+  const chosen = (name) => page.locator(`#tool-form [name="${name}"]`).inputValue();
+  for (const [tool, field] of [['timezone-converter', 'zone'], ['meeting-window-finder', 'zoneB']]) {
+    await session.openTool(tool);
+    const names = await page.locator(`#tool-form [name="${field}"] option`).evaluateAll((options) => options.map((option) => option.value));
+    for (const name of ['Asia/Kolkata', 'Europe/Kyiv', 'Asia/Ho_Chi_Minh', 'Asia/Yangon', 'Asia/Kathmandu', 'America/Nuuk']) assert.ok(names.includes(name), name);
+    assert.equal(names.filter((name) => ['UTC', 'Asia/Calcutta', 'Europe/Kiev'].includes(name)).join(), 'UTC');
+    await page.goto(`${session.origin}/#/tool/${tool}?d=${Buffer.from(JSON.stringify({ [field]: 'Asia/Calcutta' })).toString('base64url')}`);
+    await page.waitForFunction((name) => document.querySelector(`#tool-form [name="${name}"]`)?.value.startsWith('Asia/K'), field);
+    assert.equal(await chosen(field), 'Asia/Kolkata');
+  }
+  await page.evaluate(() => localStorage.setItem('localkit:draft:meeting-window-finder', JSON.stringify({ zoneA: 'Europe/Kiev', zoneB: 'UTC', zoneC: 'America/Godthab' })));
+  await session.openTool('meeting-window-finder');
+  assert.deepEqual([await chosen('zoneA'), await chosen('zoneB'), await chosen('zoneC')], ['Europe/Kyiv', 'UTC', 'America/Nuuk']);
+});
+check('wifi-qr', 'a code for a network with a password is not made without it', async ({ open }) => {
+  const session = await open({ plainHttp: true });
+  for (const auth of ['WPA', 'WEP']) {
+    const { error, files } = await session.runTool('wifi-qr', { ssid: 'Home', auth });
+    assert.match(error || '', /Enter the network password/);
+    assert.equal(files.length, 0);
+  }
+  for (const [values, expected] of [[{ auth: 'WPA', pass: 'a;long:pass' }, 'WIFI:T:WPA;S:Home;P:a\\;long\\:pass;H:false;;'], [{ auth: 'nopass' }, 'WIFI:T:nopass;S:Home;P:;H:false;;']]) {
+    const { files } = await session.runTool('wifi-qr', { ssid: 'Home', ...values });
+    const { text } = await session.runTool('qr-scanner', { files: { name: 'code.png', mimeType: 'image/png', buffer: files[0].bytes } });
+    assert.equal(text.trim(), expected);
+  }
+});
+check('ascii-art', 'common signs are drawn, letters lose only their accent, and what has no drawing is named', async ({ open }) => {
+  const session = await open(), question = (await session.runTool('ascii-art', { input: '?' })).text;
+  for (const input of ['@', '"', 'É']) assert.notEqual((await session.runTool('ascii-art', { input })).text, question, input);
+  const { content } = await session.runTool('ascii-art', { input: 'É東' });
+  assert.match(content, /É as E/);
+  assert.match(content, /There is no drawing for 東/);
+});

@@ -31,19 +31,42 @@ const FONT = {
   '#': ['#.#', '###', '#.#', '###', '#.#'], '%': ['#.##', '..#.', '.#..', '#..#', '##.#'], '(': ['..#', '.#.', '.#.', '.#.', '..#'],
   ')': ['#..', '.#.', '.#.', '.#.', '#..'], '=': ['...', '###', '...', '###', '...'], '<': ['..#', '.#.', '#..', '.#.', '..#'],
   '>': ['#..', '.#.', '..#', '.#.', '#..'], '$': ['##.', '#.#', '.##', '..#', '##.'],
+  '"': ['#.#', '#.#', '...', '...', '...'], '@': ['.###.', '#.#.#', '#.###', '#....', '.###.'], ';': ['...', '.#.', '...', '.#.', '#..'],
+  '[': ['##.', '#..', '#..', '#..', '##.'], ']': ['.##', '..#', '..#', '..#', '.##'], '\\': ['#..', '#..', '.#.', '..#', '..#'],
+  '{': ['.##', '.#.', '##.', '.#.', '.##'], '}': ['##.', '.#.', '.##', '.#.', '##.'], '|': ['.#.', '.#.', '.#.', '.#.', '.#.'],
+  '^': ['.#.', '#.#', '...', '...', '...'], '~': ['....', '.#.#', '#.#.', '....', '....'], '`': ['#..', '.#.', '...', '...', '...'],
+  'Ä': ['#.#', '...', '.#.', '###', '#.#'], 'Ö': ['#.#', '...', '###', '#.#', '###'], 'Ü': ['#.#', '...', '#.#', '#.#', '###'],
+  '€': ['.###', '###.', '#...', '###.', '.###'], '£': ['.##', '.#.', '###', '.#.', '###'], '°': ['.#.', '#.#', '.#.', '...', '...'],
+  '¡': ['.#.', '...', '.#.', '.#.', '.#.'], '¿': ['.#.', '...', '.#.', '#..', '.##'], '·': ['...', '...', '.#.', '...', '...'],
 };
+// Letters that have no accent to take off, and signs that look like one with a drawing.
+const DRAWN_AS = { 'Æ': 'AE', 'Œ': 'OE', 'Ø': 'O', 'Đ': 'D', 'Ð': 'D', 'Ł': 'L', 'Þ': 'TH', 'Ħ': 'H', '×': 'X', '•': '·', '…': '...', '“': '"', '”': '"', '„': '"', '‘': "'", '’': "'", '‚': ',', '‐': '-', '‑': '-', '–': '-', '—': '-', '−': '-' };
 tools['ascii-art'] = tool('Draw text as block-letter banner art.', [
   text('input', 'Text', 'HELLO'), choice('mode', 'Mode', ['Blocks', 'Hashes']),
-], ({ input, mode }) => {
+], async ({ input, mode }) => {
+  const { characters } = await import('../shared/words.js');
+  const plainer = new Map(), missing = new Set();
+  const drawing = character => {
+    if (/^\s+$/.test(character)) return ' ';
+    if (/^\p{C}+$/u.test(character)) return '';
+    const upper = character.normalize('NFC').toUpperCase(), drawn = text => text && [...text].every(part => Object.hasOwn(FONT, part));
+    if (drawn(upper)) return upper;
+    const plain = [...upper.normalize('NFD').replace(/\p{M}+/gu, '')].map(part => DRAWN_AS[part] ?? part).join('');
+    if (!drawn(plain)) { missing.add(character); return '?'; }
+    if (/\p{L}/u.test(character)) plainer.set(upper, plain);
+    return plain;
+  };
   const renderLine = line => {
-    const glyphs = [...line.toUpperCase()].map(ch => FONT[ch] || FONT['?']);
+    const glyphs = [...characters(line).map(drawing).join('')].map(part => FONT[part]);
     const rows = [];
     for (let r = 0; r < 5; r++) rows.push(glyphs.map(g => g[r]).join(' '));
     const sub = mode === 'Blocks' ? '█' : '#';
     return rows.map(row => row.replaceAll('#', sub).replaceAll('.', ' ').trimEnd()).join('\n');
   };
   const out = lines(input).map(renderLine).join('\n\n');
-  return { text: out, files: [download('ascii-art.txt', out + '\n', 'text/plain')] };
+  const some = list => list.slice(0, 10).join(', ') + (list.length > 10 ? ' and others' : '');
+  const notes = [plainer.size && `Drawn in a simpler form: ${some([...plainer].map(pair => pair.join(' as ')))}.`, missing.size && `There is no drawing for ${some([...missing])}. A question mark stands for each.`].filter(Boolean);
+  return { text: out, files: [download('ascii-art.txt', out + '\n', 'text/plain')], ...notes.length ? { note: notes.join(' ') } : {} };
 });
 
 // --- Basic auth header ---

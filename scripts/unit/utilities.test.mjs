@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { readCodes } from '../../src/shared/barcodes.js';
 import { calculate } from '../../src/shared/expressions.js';
 import { IBAN_LENGTHS } from '../../src/shared/extract-phones.js';
+import { currentZone, zoneNames } from '../../src/shared/time-zones.js';
 import { tools as design } from '../../src/tools/design.js';
 import { tools as devkit } from '../../src/tools/devkit.js';
 import { tools as utilities } from '../../src/tools/utilities.js';
@@ -70,6 +71,15 @@ test('several expressions have a result each', async () => {
     assert.deepEqual(table.rows, [['1 + 1', 2], ['log(1000)', 3]]);
   }
   assert.match(calculate('5\n-3').notes[0], /begins with - continues the one above/);
+});
+test('common ways to type an expression work in every calculator', async () => {
+  for (const id of calculators) {
+    for (const [input, expected] of [['pi*2', '6.28318530718'], ['2 × 3', '6'], ['6 ÷ 3', '2'], ['3,5 + 1', '4.5'], ['50% * 200', '100'], ['0.1+0.2', '0.3'], ['cos(pi/2)', '0'], ['1e-20*3', '3e-20']]) {
+      assert.equal(String((await run(id, { input })).stats.Result), expected, `${id}: ${input}`);
+    }
+    assert.equal((await run(id, { input: '2+2;3+3' })).text, '2+2 = 4\n3+3 = 6');
+    await assert.rejects(run(id, { input: '2(3+4)' }), /Write a sign such as \* between "2" and "\("/);
+  }
 });
 test('messages about expressions name the place in plain words', () => {
   for (const [input, message] of [
@@ -205,4 +215,93 @@ test('every country of the IBAN registry has its example', async () => {
 
 test('typing or picking a color belongs to its choice in the color picker', () => {
   assert.deepEqual(Object.fromEntries(design['color-tools'].fields.map((field) => [field.id, field.when?.source])), { value: 'CSS color field', picker: 'Picker', source: undefined });
+});
+
+// ---- Percentages, logarithms, dates, Wi-Fi codes ----
+
+test('percentages have no useless zeros, and small ones are not shown as 0', async () => {
+  for (const [of, part, expected] of [[50000000, 1, '0.000002%'], [0.3, 15, '5000%'], [250, 15, '6%'], [3, 1, '33.3333333333%'], [1, 0.07, '7%'], [-5, 0, '0%']]) {
+    assert.equal((await run('percentage-calculator', { of, part })).stats['Part as a percentage'], expected);
+  }
+  await assert.rejects(run('percentage-calculator', { of: 0, part: 1 }), /nonzero/);
+  await assert.rejects(run('percentage-calculator', { of: 1e-300, part: 1e300 }), /too large to show/);
+  await assert.rejects(run('percentage-change', { from: 1e-300, to: 1e300 }), /too large to show/);
+});
+
+test('the logarithm of every number above 0 is calculated, in every base above 0', async () => {
+  for (const [value, base, expected] of [[1e-7, 10, -7], [10, 1e-7, -1 / 7], [5e-324, 2, -1074], [1000, 10, 3], [1e-300, 1e-300, 1]]) {
+    const { Logarithm: result } = (await run('logarithm-calculator', { value, base })).stats;
+    assert.ok(Math.abs(result - expected) < 1e-11, `${value} in base ${base}: ${result}`);
+  }
+  await assert.rejects(run('logarithm-calculator', { value: 0 }), /^Error: Number: enter a value above 0/);
+  await assert.rejects(run('logarithm-calculator', { base: -1 }), /^Error: Base: enter a value above 0/);
+  const { min } = utilities['logarithm-calculator'].fields[0];
+  assert.equal(min, undefined);
+});
+
+test('holidays are read with commas, spaces and names, and a line that cannot be read is named', async () => {
+  const days = async (holidays) => (await run('working-days', { start: '2026-12-21', end: '2027-01-03', holidays })).stats.Weekdays;
+  assert.equal(await days(''), 10);
+  for (const holidays of ['2026-12-25\n2027-01-01', '2026-12-25, 2027-01-01', '2026-12-25; 2027-1-1', '2026-12-25 2027-01-01', '2026-12-25 Christmas\r\n\r\nNew Year 2027: 2027-01-01', '2026-12-25 Christmas, 2027-01-01 New Year', '2026-12-25 - 1st day of Christmas\n2027-01-01']) {
+    assert.equal(await days(holidays), 8, holidays);
+  }
+  for (const [holidays, message] of [
+    ['2026-12-25\nChristmas', /line 2: "Christmas" is not a date such as/], ['2026-12-25, 2026-02-30', /line 1: 2026-02-30 is not in the calendar/], ['2026-13-01', /2026-13-01 is not in the calendar/],
+    ['2026-12-25, 01/01/2027', /line 1: "01\/01\/2027" is not a date/], ['2026-12-25, 1.1.2027', /"1\.1\.2027"/], ['2026-12-25, 1 January 2027', /"1 January 2027"/], ['2026-12-25, January 1, 2027', /"January 1, 2027"/],
+    ['20261225', /"20261225"/], ['2026-12-24 - 2026-12-31', /each day of a range/], ['2026-12-24 to 2026-12-31', /each day of a range/],
+  ]) await assert.rejects(days(holidays), (error) => message.test(error.message) && error.message.startsWith('Holiday dates, line '), holidays);
+  await assert.rejects(run('working-days', { start: '2026-02-30' }), /^Error: Start date: enter a valid calendar date/);
+  await assert.rejects(run('date-difference', { end: '' }), /^Error: End date: enter a valid calendar date/);
+});
+
+test('lists of time zones have the present names, and older names of stored values are converted', async () => {
+  const pairs = { 'Asia/Calcutta': 'Asia/Kolkata', 'Europe/Kiev': 'Europe/Kyiv', 'Asia/Saigon': 'Asia/Ho_Chi_Minh', 'Asia/Rangoon': 'Asia/Yangon', 'Asia/Katmandu': 'Asia/Kathmandu', 'America/Godthab': 'America/Nuuk', 'America/Buenos_Aires': 'America/Argentina/Buenos_Aires', 'Pacific/Truk': 'Pacific/Chuuk' };
+  for (const [id, field] of [['timezone-converter', 'zone'], ['meeting-window-finder', 'zoneA'], ['meeting-window-finder', 'zoneC']]) {
+    const { options, value } = tools[id].fields.find((entry) => entry.id === field);
+    assert.equal(options[0], 'UTC');
+    assert.deepEqual(options.slice(1), [...new Set(options.slice(1))].sort());
+    assert.ok(options.includes(value));
+    for (const [old, present] of Object.entries(pairs)) {
+      assert.ok(options.includes(present) && !options.includes(old), present);
+      assert.equal(tools[id].upgrade({ [field]: old })[field], present);
+    }
+    assert.deepEqual(tools[id].upgrade({ input: 'x' }), { input: 'x' });
+  }
+  // Every zone that version 1.1.0 could store has a name in the list, with the same clock.
+  const at = Date.UTC(2026, 6, 1);
+  for (const old of Intl.supportedValuesOf('timeZone')) {
+    const now = currentZone(old), clock = (timeZone) => new Date(at).toLocaleString('en', { timeZone });
+    assert.ok(zoneNames().includes(now), old);
+    if (now !== old) assert.equal(clock(now), clock(old), old);
+  }
+  assert.equal(currentZone('Etc/UTC'), 'UTC');
+  assert.equal(currentZone('No/Where'), 'No/Where');
+  assert.match((await run('timezone-converter', { input: '2026-01-01T12:00:00Z', zone: 'Asia/Kolkata' })).stats['Asia/Kolkata'], /17:30:00/);
+});
+
+test('a code for a network with a password needs the password', async () => {
+  for (const auth of ['WPA', 'WEP']) await assert.rejects(run('wifi-qr', { ssid: 'Home', auth }), new RegExp(`Enter the network password. A ${auth} network has one`));
+  assert.equal((await run('wifi-qr', { ssid: 'Home', auth: 'WPA', pass: 'long password' })).note, undefined);
+  assert.equal((await run('wifi-qr', { ssid: 'Home', auth: 'nopass' })).files.length, 2);
+  assert.match((await run('wifi-qr', { ssid: 'Home', auth: 'nopass', pass: 'secret' })).note, /password is not in the code/);
+});
+
+test('the banner draws common signs and letters with accents, and names what it cannot draw', async () => {
+  const banner = (input) => run('ascii-art', { input, mode: 'Hashes' });
+  const question = (await banner('?')).text;
+  for (let code = 33; code < 127; code++) {
+    const { text, note } = await banner(String.fromCharCode(code));
+    assert.ok(text.trim() && note === undefined && (text !== question || code === 63), String.fromCharCode(code));
+  }
+  const accents = await banner('É');
+  assert.equal(accents.text, (await banner('E')).text);
+  assert.match(accents.note, /É as E\./);
+  assert.equal((await banner('e\u0301')).text, accents.text);
+  assert.equal((await banner('Straße “Ü”')).text, (await banner('STRASSE "Ü"')).text);
+  assert.equal((await banner('Straße “Ü”')).note, undefined);
+  assert.notEqual((await banner('Ü')).text, (await banner('U')).text);
+  assert.equal((await banner('a\u00a0b\u00ad')).text, (await banner('A B')).text);
+  const missing = await banner('A東👩‍👩‍👧東');
+  assert.equal(missing.text, (await banner('A???')).text);
+  assert.match(missing.note, /no drawing for 東, 👩‍👩‍👧\./);
 });
