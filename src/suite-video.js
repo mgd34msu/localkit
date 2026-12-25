@@ -420,15 +420,32 @@ export function mountVideoStudio(host) {
       if (length === undefined) { thumbs.delete(file); return; }
       const v = document.createElement('video'), url = URL.createObjectURL(file);
       const event = (name, most) => new Promise(resolve => { v['on' + name] = resolve; v.onerror = resolve; setTimeout(resolve, most); });
+      // On a busy computer the picture comes only some time after `seeked`, and until then the one from before the jump can
+      // still come, or nothing is drawn. So the first picture is awaited before the jump, and after it one with another time.
+      // Browsers report no pictures while the tab is hidden. That time does not count.
+      let shown;
+      const watch = () => v.requestVideoFrameCallback?.((_, picture) => { shown = picture.mediaTime; watch(); });
+      const picture = async (before, most) => { for (let waited = 0; shown === before && !v.error && !reading.signal.aborted && waited < most; waited += document.hidden ? 0 : 20) await new Promise(done => setTimeout(done, 20)); };
+      const most = v.requestVideoFrameCallback ? 3000 : 300;
+      watch();
       v.muted = true;
+      v.preload = 'auto';
       v.src = url;
       await event('loadedmetadata', 15000);
+      if (v.videoWidth) await picture(undefined, most);
+      const before = shown;
       v.currentTime = Math.min(length * 0.25, Math.max(0, length - 0.2));
       await event('seeked', 8000);
       if (v.videoWidth) {
-        const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth);
-        drawSmooth(canvas.getContext('2d'), v, 0, 0, canvas.width, canvas.height);
-        thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
+        // A video can show one picture all the time.
+        await picture(before, Math.min(most, 2000));
+        const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth), ctx = canvas.getContext('2d');
+        const draw = () => drawSmooth(ctx, v, 0, 0, canvas.width, canvas.height);
+        // When the browser has reported no picture, black means that there is none yet. Without one the card says 'Video'.
+        const isThere = () => shown !== undefined || ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 < 3 && value > 4);
+        draw();
+        if (!isThere()) { await picture(undefined, most * 3); draw(); }
+        if (isThere()) thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
         showCards(clips);
       }
       v.removeAttribute('src');
