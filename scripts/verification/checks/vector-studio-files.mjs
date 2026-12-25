@@ -507,7 +507,8 @@ export const checks = [
         assert.ok(differing(right, png) < 60, `${differing(right, png)} pixels of the PNG differ`);
         assert.ok(differing(right, await inBrowser(page, out, [now.w, now.h])) < 60, 'the exported SVG shows the same');
         assert.doesNotMatch(out, /NaN|kept-by/);
-        assert.equal((out.match(/ id="/g) ?? []).length, (out.match(/ id="caption"/g) ?? []).length);
+        const ids = out.match(/ id="[^"]*"/g) ?? [];
+        assert.ok(ids.every(id => /^ id="caption(-\d+)?"$/.test(id)) && new Set(ids).size === ids.length, `every id is there once: ${ids}`);
         return out;
       };
       assert.match(await stored({ w: 800, h: 600 }, [[turned, 0, 0, 1], [middle, 0, 0, 1], [turned, 212, 112, 1], [middle, 300, 200, .5]]), / id="caption"/);

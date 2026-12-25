@@ -1,38 +1,44 @@
 // Reads an SVG file into the elements of Vector Studio. readDrawing(text) returns
-//   { elements, board, defs, sheet, about, removed, fixed }
+//   { elements, board, defs, sheet, about, names, removed, fixed }
 //
 // elements  rect { x, y, w, h, rx, ry }, ellipse { x, y, w, h }, line { x, y, x2, y2 }, polygon { points, open },
 //           path { points, closed, rule } as in svg-path.js, and text { str, x, y, size, font, weight, italic, anchor }.
 //           They share fill, stroke, strokeW and opacity, and where the file has them fillOpacity, strokeOpacity, cap,
-//           join, miter, dash, dashOffset, crisp, svgId and title. fill and stroke are '#rrggbb', 'none' or 'currentColor'.
+//           join, miter, dash, dashOffset, crisp, svgId, title, about (title and description as markup) and names (class,
+//           role, labels and data attributes). fill and stroke are '#rrggbb', 'none' or 'currentColor'.
 //           Everything else becomes a `raw` element that is shown and written as it was: { rawTag, rawInner, m, bbox,
 //           view, needs }. rawInner is markup, m the matrix that brings it onto the artboard, bbox its place there, view
 //           the part of the markup's own space that holds all of it, and needs the ids of definitions that it uses. It
 //           can also have `blend`, the way it mixes with what is below, and `hidden`.
 // board     { w, h, px }: px is the size of one unit in pixels where the file says so and it is not 1.
 // defs      the definitions that raw elements need, as markup by id. sheet: style rules for them.
-// about     the title and the description of the file, as markup.
+// about     the title and the description of the file, as markup. names: class, role, labels and the like of its svg element.
 // removed   what the file may not hold, as in readSVG(). fixed: why elements are raw, as plain words with counts.
-import { openSVG, readSVG } from './svg.js';
+import { openSVG, readSVG, withoutForbidden } from './svg.js';
 import { inTurns } from './turns.js';
-import { ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, readPath, rectPoints, rounded } from './svg-path.js';
+import { ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, pathBox, readPath, rectPoints, rounded, strokeBox } from './svg-path.js';
 
-const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';
+const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', HTML = 'http://www.w3.org/1999/xhtml';
 const setOf = text => new Set(text.split(' '));
 const groups = setOf('svg g a switch'), shapes = setOf('rect circle ellipse line polyline polygon path text image use');
 const animations = setOf('animate animateMotion animateTransform set');
-const painted = 'rect,circle,ellipse,line,polyline,polygon,path,text,image,use';
+const drawn = 'rect,circle,ellipse,line,polyline,polygon,path,text,image,use';
 // A browser needs milliseconds for each picture, so many raw elements are put together into this many at most.
 const MOST_RAW = 100;
-// A <use> is replaced by what it shows, unless that would make the file much longer.
-const MOST_COPIES = 2000;
+// A <use> is replaced by what it shows, unless that would make the file much longer: by more elements than this, or by
+// more characters than this and than the file has.
+const MOST_COPIES = 2000, MOST_COPIED = 100000;
 const SMALLEST = 10, LARGEST = 8000; // sides of an artboard that the Studio is made for
 const DIGITS = 6;
 const ownGeometry = /(?:^|;)\s*(?:x|y|cx|cy|r|rx|ry|width|height|d)\s*:/;
 const tidy = value => Math.round(value * 1e6) / 1e6;
+// Whether all numbers of an element are such that a program can draw it.
+const isWhole = value => typeof value === 'number' ? isUsable(value) : !value || typeof value !== 'object' || Object.values(value).every(isWhole);
 const near = (a, b, by) => Math.abs(a - b) <= by;
 const quoted = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const tidyBox = box => Object.fromEntries(Object.entries(box).map(([key, value]) => [key, tidy(value)]));
+// Browsers store numbers in four bytes. Larger ones are infinite there.
+const isUsable = value => Number.isFinite(Math.fround(value));
 // The factor of a matrix that only moves and enlarges evenly, or 0.
 const evenScale = ([a, b, c, d]) => near(b, 0, a * 1e-6) && near(c, 0, a * 1e-6) && near(a, d, a * 1e-6) ? a : 0;
 // The factor of a matrix that keeps all angles, or 0.
@@ -43,7 +49,7 @@ const factorOf = ([a, b, c, d]) => {
 
 const inverse = ([a, b, c, d, e, f]) => { const by = a * d - b * c; return [d / by, -b / by, -c / by, a / by, (c * f - d * e) / by, (b * e - a * f) / by]; };
 
-const toMarkup = node => new XMLSerializer().serializeToString(node).replace(/<[a-z][^>]*>/gi, tag => tag.replace(/ xmlns(?::xlink)?="[^"]*"/g, ''));
+const toMarkup = node => withoutForbidden(new XMLSerializer().serializeToString(node)).replace(/<[a-z][^>]*>/gi, tag => tag.replace(/ xmlns(?::xlink)?="[^"]*"/g, ''));
 const linkOf = node => node.getAttribute('href') ?? node.getAttributeNS(XLINK, 'href') ?? '';
 const idIn = value => value.match(/url\(\s*["']?#((?:\\.|[^"')\\])+)/)?.[1].replace(/\\(.)/g, '$1');
 // The ids that a piece of markup or CSS refers to.
@@ -77,7 +83,7 @@ function paintOf(value, root) {
 }
 
 // The size of the artboard, and the matrix that brings the space of the file onto it.
-function boardOf(root) {
+function boardOf(root, removed) {
   const window = root.ownerDocument.defaultView;
   // A side in pixels, or 0 when the file leaves it to the page that shows it.
   const side = name => {
@@ -88,7 +94,9 @@ function boardOf(root) {
   };
   const width = side('width'), height = side('height');
   const [left, top, w, h] = numbersIn(root.getAttribute('viewBox'));
-  if (!(w > 0 && h > 0)) {
+  // Browsers ignore a viewBox with numbers that are too large for them.
+  if (!(Math.fround(w) > 0 && Math.fround(h) > 0 && [left, top, w, h].every(isUsable))) {
+    if (Math.fround(w) > 0 && Math.fround(h) > 0) removed.push('a viewBox with numbers that are too large');
     // Without any size, the artboard holds the whole drawing.
     const box = width && height ? null : root.getBBox();
     const size = { w: width || Math.max(800, Math.ceil(box.x + box.width) || 0), h: height || Math.max(600, Math.ceil(box.y + box.height) || 0) };
@@ -117,7 +125,8 @@ function boardOf(root) {
     const by = natural ? px : 10 ** (longest > LARGEST ? -Math.ceil(Math.log10(longest / 4000)) : Math.ceil(Math.log10(100 / longest)));
     board = { w: board.w * by, h: board.h * by };
     m = multiply([by, 0, 0, by, 0, 0], m);
-    px /= by;
+    // A picture below the size of one pixel would show nothing.
+    px = longest * px < 1 ? 1 : px / by;
   }
   if (board.w !== w || board.h !== h) board = { w: Math.max(.01, rounded(board.w)), h: Math.max(.01, rounded(board.h)) };
   return { board: { w: tidy(board.w), h: tidy(board.h), ...near(px, 1, 1e-3) ? {} : { px: tidy(px) } }, m, space: { w, h } };
@@ -132,25 +141,9 @@ function turned({ board, m, space }, root) {
   return { board, space, m: [[1, 0, 0, 1, x, y], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -x, -y], m].reduce(multiply) };
 }
 
-// The elements that hover rules, media queries and other rules of a style sheet can change.
-function changeable(root) {
-  const found = new Set();
-  const look = rules => {
-    for (const rule of rules) {
-      if (rule.selectorText) {
-        const plain = rule.selectorText.replace(/:(?:hover|focus(?:-within|-visible)?|active|target|visited|link|any-link)\b/g, ':not(_)');
-        try { for (const node of root.ownerDocument.querySelectorAll(plain)) found.add(node); } catch { found.add(root); }
-      } else if (rule.cssRules && !rule.name) look(rule.cssRules);
-      else if (rule.cssRules && !/keyframes/i.test(rule.cssText)) look(rule.cssRules);
-    }
-  };
-  for (const sheet of root.ownerDocument.styleSheets) look(sheet.cssRules);
-  return found;
-}
-
 // Puts what a <use> shows in its place, so that it can be edited, and returns that group. Returns null when the <use>
-// has to stay, and false when it shows itself, which browsers leave out. `room` counts the elements that may still be
-// added, and `sources` holds what each group was made from.
+// has to stay, and false when it shows itself, which browsers leave out. `room` counts the elements and the characters
+// that may still be added, and `sources` holds what each group was made from.
 function shownUse(node, { room, sources }) {
   const page = node.ownerDocument, target = page.getElementById(linkOf(node).slice(1)), style = node.getAttribute('style') ?? '';
   const within = new Set();
@@ -160,6 +153,18 @@ function shownUse(node, { room, sources }) {
   if (['clip-path', 'mask', 'filter'].some(name => node.hasAttribute(name)) || target.querySelector([...animations].join())) return null;
   const parts = target.querySelectorAll('*').length + 1;
   if (parts > room.left) return null;
+  if (!room.planned.has(target)) {
+    // What is used once only moves. Of anything else all copies have to fit, or none is made.
+    const uses = room.uses.get(linkOf(node)) ?? 1, each = uses > 1 ? toMarkup(target).length : 0, fits = each * uses <= room.length;
+    if (fits) room.length -= each * uses;
+    room.planned.set(target, { each, fits, left: uses });
+  }
+  const plan = room.planned.get(target);
+  if (!plan.fits) return null;
+  // Copies that hold a <use> make more of them than the file has.
+  if (plan.left) plan.left--;
+  else if (plan.each > room.length) return null;
+  else room.length -= plan.each;
   room.left -= parts;
   const group = page.createElementNS(SVG, 'g');
   for (const { name, value } of node.attributes) if (!/^(?:x|y|width|height|href|xlink:href)$/.test(name)) group.setAttribute(name, value);
@@ -326,19 +331,206 @@ function textFrom(node, look, full, context) {
 const contains = (outer, inner, by) => outer.x <= inner.x + by && outer.y <= inner.y + by && outer.x + outer.w >= inner.x + inner.w - by && outer.y + outer.h >= inner.y + inner.h - by;
 const joinedBox = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
 const sharedBox = (a, b) => { const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y); return { x, y, w: Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x), h: Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y) }; };
-const screenBox = node => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, w: width, h: height }; };
 const innerBox = node => { const { x, y, width, height } = node.getBBox(); return { x, y, w: width, h: height }; };
-const passed = setOf('clipPath mask pattern marker');
-const inherited = setOf('fill fill-rule fill-opacity stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset clip-rule color font-family font-size font-weight font-style text-anchor visibility');
-const notOnGroups = setOf('width height viewBox preserveAspectRatio x y version baseProfile zoomAndPan contentScriptType contentStyleType enable-background');
+const grown = ({ x, y, w, h }, by) => ({ x: x - by, y: y - by, w: w + by * 2, h: h + by * 2 });
+// Attributes that definitions take over from the elements around them, wherever those are.
+const inheritedLooks = setOf('fill fill-rule fill-opacity stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset clip-rule color color-interpolation color-interpolation-filters color-rendering direction dominant-baseline font font-family font-feature-settings font-kerning font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight glyph-orientation-horizontal glyph-orientation-vertical image-rendering lang letter-spacing line-height marker marker-start marker-mid marker-end paint-order shape-rendering text-anchor text-indent text-orientation text-rendering text-transform visibility white-space word-spacing writing-mode xml:lang xml:space');
+// Gradients and filters draw nothing themselves, so little of that counts for them.
+const inheritedColors = setOf('color color-interpolation color-interpolation-filters');
+const inherited = { clipPath: inheritedLooks, mask: inheritedLooks, pattern: inheritedLooks, marker: inheritedLooks, linearGradient: inheritedColors, radialGradient: inheritedColors, filter: inheritedColors };
+const notOnGroups = setOf('width height viewBox preserveAspectRatio x y version baseProfile zoomAndPan contentScriptType contentStyleType enable-background overflow');
+const undrawn = 'defs,symbol,clipPath,mask,marker,pattern';
+// What names an element for style sheets, scripts and screen readers. It changes nothing in the picture.
+const isName = key => /^(?:class|role|tabindex|lang|xml:lang|(?:aria|data)-[\w:.-]+)$/.test(key) && key !== 'data-link-rule';
+const namesOf = node => Object.fromEntries([...node.attributes].filter(({ name }) => isName(name)).map(({ name, value }) => [name, value]));
+// Whether what is in a group only blends with what else is in it.
+const isolates = look => look.isolation === 'isolate' || look.opacity < 1 || look.mixBlendMode !== 'normal' || [look.clipPath, look.filter, look.mask].some(value => value && !/^none/.test(value))
+  || /\b(?:opacity|filter|isolation|clip-path|mask|mix-blend-mode)\b/.test(look.willChange);
 
-function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
+// Returns painted(node, m), which works out the box of everything that an element paints: with outlines, their ends and
+// corners, arrowheads, letters that reach beyond their line, and what filters add. m brings its space to the one that the
+// box is wanted in. The answer holds `content`, the box of what is in it, `whole`, the same after its own edge and its
+// filter, and `box`, what its clip path leaves of that. Each is null when nothing is painted, and OPEN when nobody can
+// tell how far it reaches.
+const OPEN = { x: 0, y: 0, w: Infinity, h: Infinity };
+const covered = (a, b) => !a ? b : !b ? a : a === OPEN || b === OPEN ? OPEN : joinedBox(a, b);
+const closedBox = box => box && Object.values(box).every(isUsable) ? box : box && OPEN;
+const viewportOf = node => ({ x: node.x.baseVal.value, y: node.y.baseVal.value, w: node.width.baseVal.value, h: node.height.baseVal.value });
+const clipBox = node => {
+  if (node.localName === 'rect') return node.rx.baseVal.value || node.ry.baseVal.value ? null : { x: node.x.baseVal.value, y: node.y.baseVal.value, w: node.width.baseVal.value, h: node.height.baseVal.value };
+  if (node.localName !== 'path') return null;
+  const { points } = readPath(node.getAttribute('d')), [a, b, c, d] = points;
+  if (points.length !== 4 || points.some(point => point.c1 || point.move)) return null;
+  const isBox = (a.x === b.x && b.y === c.y && c.x === d.x && d.y === a.y) || (a.y === b.y && b.x === c.x && c.y === d.y && d.x === a.x);
+  return isBox ? { x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), w: Math.abs(a.x - c.x), h: Math.abs(a.y - c.y) } : null;
+};
+// The box of a clip path that is one upright rectangle in the space of the elements that it cuts, or null.
+function simpleClip(look, page) {
+  const clip = page.getElementById(idIn(look.clipPath) ?? '');
+  if (clip?.localName !== 'clipPath') return null;
+  const [shape, ...others] = clip.children;
+  if (!shape || others.length || [clip, shape].some(part => ['transform', 'clip-path', 'style', 'display', 'visibility'].some(name => part.hasAttribute(name))) || clip.getAttribute('clipPathUnits') === 'objectBoundingBox') return null;
+  return clipBox(shape);
+}
+function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMoving }) {
+  const known = new Map(), markers = new Map(), placed = /[{;]\s*(?:x|y|cx|cy|r|rx|ry|width|height|d)\s*:/.test(rest);
+  let pen;
+  const widthOf = look => parseFloat(look.strokeWidth) * (look.strokeWidth.includes('%') ? Math.hypot(space.w, space.h) / Math.SQRT2 / 100 : 1) || 0;
+  // How far the corners and ends of a line can reach at most, in halves of its width.
+  const mostOf = look => Math.max(Math.SQRT2, /^(?:round|bevel)$/.test(look.strokeLinejoin) ? 1 : look.strokeMiterlimit);
+  // The points of a basic shape. Returns null when a style sets its place or its size.
+  const pointsOf = node => {
+    const name = node.localName, n = key => node[key].baseVal.value;
+    if (placed || ownGeometry.test(node.getAttribute('style') ?? '')) return null;
+    if (name === 'rect') return { points: n('width') > 0 && n('height') > 0 ? rectPoints(n('x'), n('y'), n('width'), n('height'), ...radii(node)) : [], closed: true };
+    if (name === 'circle' || name === 'ellipse') { const [rx, ry] = name === 'circle' ? [n('r'), n('r')] : radii(node); return { points: rx > 0 && ry > 0 ? ellipsePoints(n('cx'), n('cy'), rx, ry) : [], closed: true }; }
+    if (name === 'line') return { points: [{ x: n('x1'), y: n('y1') }, { x: n('x2'), y: n('y2') }], closed: false };
+    if (name === 'path') return readPath(node.getAttribute('d'));
+    const numbers = numbersIn(node.getAttribute('points'));
+    return { points: Array.from({ length: Math.floor(numbers.length / 2) }, (_, i) => ({ x: numbers[i * 2], y: numbers[i * 2 + 1] })), closed: name === 'polygon' };
+  };
+  // How far letters reach beyond the box that browsers report for a text.
+  const overhang = node => {
+    pen ??= page.createElementNS(HTML, 'canvas').getContext('2d');
+    let most = 0;
+    for (const part of [node, ...node.querySelectorAll('*')]) {
+      const words = [...part.childNodes].map(child => child.nodeType === 1 ? '' : child.data).join('').trim(), look = window.getComputedStyle(part);
+      if (!words) continue;
+      pen.font = `${look.fontStyle} ${look.fontWeight} 100px ${look.fontFamily}`;
+      const { width, actualBoundingBoxLeft: left, actualBoundingBoxRight: right, actualBoundingBoxAscent: up, actualBoundingBoxDescent: down, fontBoundingBoxAscent: top, fontBoundingBoxDescent: bottom } = pen.measureText(words);
+      most = Math.max(most, Math.max(left, right - width, up - top, down - bottom) / 100 * parseFloat(look.fontSize));
+    }
+    return most;
+  };
+  // How far a marker reaches from its point, for a line of the width 1.
+  const markerReach = (marker, width) => {
+    if (!markers.has(marker)) {
+      const view = marker.viewBox.baseVal, hasView = marker.hasAttribute('viewBox') && view?.width > 0 && view.height > 0;
+      const w = marker.markerWidth.baseVal.value, h = marker.markerHeight.baseVal.value, { align, meetOrSlice } = marker.preserveAspectRatio.baseVal;
+      let across = hasView ? w / view.width : 1, down = hasView ? h / view.height : 1;
+      if (align !== 1) across = down = meetOrSlice === 2 ? Math.max(across, down) : Math.min(across, down);
+      let box = null, reach = 0;
+      if (w > 0 && h > 0) {
+        markers.set(marker, 0); // Browsers draw no markers in markers.
+        for (const part of marker.children) if (groups.has(part.localName) || shapes.has(part.localName)) box = covered(box, painted(part, innerMatrix(part, IDENTITY, true), true).box);
+        if (window.getComputedStyle(marker).overflowX !== 'visible') {
+          const aside = hasView ? Math.max(0, w / across - view.width) : 0, above = hasView ? Math.max(0, h / down - view.height) : 0;
+          const shown = hasView ? { x: view.x - aside, y: view.y - above, w: view.width + aside * 2, h: view.height + above * 2 } : { x: 0, y: 0, w, h };
+          box = box === OPEN ? shown : box && sharedBox(box, shown);
+        }
+        const x = marker.refX.baseVal.value, y = marker.refY.baseVal.value;
+        reach = !box ? 0 : box === OPEN ? Infinity : Math.max(...[box.x, box.x + box.w].flatMap(right => [box.y, box.y + box.h].map(bottom => Math.hypot((right - x) * across, (bottom - y) * down))));
+      }
+      markers.set(marker, reach);
+    }
+    return markers.get(marker) * (marker.markerUnits.baseVal === 1 ? 1 : width);
+  };
+  const markersOf = look => ['markerStart', 'markerMid', 'markerEnd'].map(name => { const marker = page.getElementById(idIn(look[name] ?? '') ?? ''); return marker?.localName === 'marker' ? marker : null; });
+  // How far what a <use> shows can reach beyond its shapes. Lines can be those of the <use> or their own.
+  const useReach = (target, own, node, scale, seen) => {
+    if (seen.has(target) || seen.size > 20) return 0;
+    seen.add(target);
+    let most = 0;
+    const scales = new Map([[target.parentNode, scale]]);
+    for (const part of [target, ...target.querySelectorAll('*')]) {
+      let by = scales.get(part.parentNode);
+      if (/transform|translate|scale|rotate/.test(part.getAttribute('style') ?? '')) return Infinity;
+      const m = part.transform?.baseVal.consolidate?.()?.matrix;
+      if (m) by *= Math.hypot(m.a, m.b, m.c, m.d);
+      if (/^(?:symbol|svg)$/.test(part.localName) && part.hasAttribute('viewBox')) {
+        const view = part.viewBox.baseVal, side = (key, whole) => part === target && node.hasAttribute(key) ? node[key].baseVal.value : part.hasAttribute(key) && part[key] ? part[key].baseVal.value : whole;
+        if (view.width > 0 && view.height > 0) by *= Math.max(side('width', space.w) / view.width, side('height', space.h) / view.height);
+      }
+      scales.set(part, by);
+      if (!shapes.has(part.localName)) continue;
+      const look = window.getComputedStyle(part), looks = [look, own], width = Math.max(...looks.map(widthOf));
+      if (look.filter !== 'none') return Infinity;
+      if (looks.some(({ stroke }) => stroke !== 'none')) most = Math.max(most, width / 2 * (/^(?:rect|circle|ellipse|line)$/.test(part.localName) ? Math.SQRT2 : Math.max(...looks.map(mostOf))) * by);
+      if (/^(?:line|path|poly)/.test(part.localName)) for (const marker of looks.flatMap(markersOf)) if (marker) most = Math.max(most, markerReach(marker, width) * by);
+      if (part.localName === 'text') most = Math.max(most, overhang(part) * by);
+      const next = part.localName === 'use' && page.getElementById(linkOf(part).slice(1));
+      if (next) most = Math.max(most, useReach(next, look, part, by, seen));
+    }
+    return most;
+  };
+  const shapeBox = (node, m, look, inside) => {
+    const name = node.localName, isLined = look.stroke !== 'none' && widthOf(look) > 0, width = widthOf(look), factor = factorOf(m), isFixed = look.vectorEffect !== 'none';
+    if (name === 'image') return mappedBox(m, innerBox(node));
+    if (name === 'use') {
+      const target = page.getElementById(linkOf(node).slice(1)), reach = target ? useReach(target, look, node, 1, new Set()) : 0;
+      return !target ? null : reach < Infinity ? mappedBox(m, grown(innerBox(node), reach)) : OPEN;
+    }
+    if (name === 'text') return node.textContent.trim() ? mappedBox(m, grown(innerBox(node), overhang(node) + (isLined ? width / 2 * mostOf(look) : 0))) : null;
+    const shape = pointsOf(node), most = isLined ? width / 2 * mostOf(look) : 0;
+    let box;
+    if (!shape) box = mappedBox(m, grown(innerBox(node), most));
+    else if (!shape.points.length) return null;
+    else if (!isLined) box = pathBox(mappedPoints(m, shape.points), shape.closed);
+    else {
+      const line = { cap: look.strokeLinecap, join: look.strokeLinejoin, miter: Number(look.strokeMiterlimit), dashed: look.strokeDasharray !== 'none' };
+      box = isFixed || factor ? strokeBox(mappedPoints(m, shape.points), shape.closed, width * (isFixed ? unit : factor), line) : mappedBox(m, strokeBox(shape.points, shape.closed, width, line));
+    }
+    if (inside || !/^(?:line|path|poly)/.test(name)) return box;
+    const ends = markersOf(look), points = shape?.points;
+    if (ends.some(Boolean) && !points) return OPEN;
+    const at = [[points?.[0]], points, [points?.at(-1), points?.[0]]];
+    ends.forEach((marker, i) => {
+      if (!marker) return;
+      const reach = markerReach(marker, width);
+      box = reach < Infinity ? covered(box, mappedBox(m, grown(pathBox(at[i].map(({ x, y }, j) => ({ x, y, move: j > 0 })), false), reach))) : OPEN;
+    });
+    return box;
+  };
+  // Where a filter can paint. Those that only change colors stay where they are.
+  const filterBox = (node, m, look, box) => {
+    const name = look.filter.match(/^url\([^)]*\)$/) && idIn(look.filter);
+    if (!name) return /^(?:(?:brightness|contrast|grayscale|hue-rotate|invert|opacity|saturate|sepia)\([^)]*\)\s*)+$/.test(look.filter) ? box : OPEN;
+    const filter = page.getElementById(name);
+    if (filter?.localName !== 'filter') return box;
+    if (linkOf(filter)) return OPEN;
+    const sides = ['x', 'y', 'width', 'height'].map(key => filter[key].baseVal);
+    if (filter.filterUnits.baseVal === 1) { const [x, y, w, h] = sides.map(({ value }) => value); return mappedBox(m, { x, y, w, h }); }
+    const [x, y, w, h] = sides.map(({ unitType, value, valueInSpecifiedUnits }) => unitType === 2 ? valueInSpecifiedUnits / 100 : value), own = innerBox(node);
+    return mappedBox(m, { x: own.x + x * own.w, y: own.y + y * own.h, w: w * own.w, h: h * own.h });
+  };
+  // Parts come before their group on the list. Files with thousands of nested groups exist, so it does not call itself.
+  function painted(top, matrix, isInside = false) {
+    const open = [{ node: top, m: matrix }], boxes = isInside ? new Map() : known;
+    const all = box => ({ content: box, whole: box, box });
+    if (!matrix && !boxes.has(top)) return all(OPEN); // It is in something that moves.
+    while (open.length) {
+      const last = open.at(-1), { node, m } = last;
+      if (boxes.has(node)) { open.pop(); continue; }
+      const look = window.getComputedStyle(node), holds = groups.has(node.localName);
+      if (isMoving(node, look)) { boxes.set(node, all(OPEN)); continue; }
+      if (look.display === 'none') { boxes.set(node, all(null)); continue; }
+      if (isInside && (node.localName === 'svg' || node.hasAttribute('transform-origin') || /transform|translate|scale|rotate/.test(node.getAttribute('style') ?? ''))) { boxes.set(node, all(OPEN)); continue; }
+      if (holds && !last.parts) {
+        last.parts = [...node.children].filter(part => part.namespaceURI === SVG && (groups.has(part.localName) || shapes.has(part.localName)));
+        for (const part of last.parts) if (!boxes.has(part)) open.push({ node: part, m: innerMatrix(part, m, isInside) });
+        continue;
+      }
+      open.pop();
+      const cut = (box, area) => box === OPEN ? area : box && sharedBox(box, area);
+      const content = holds ? last.parts.map(part => boxes.get(part).box).reduce(covered, null) : look.visibility === 'visible' ? closedBox(shapeBox(node, m, look, isInside)) : null;
+      let whole = content;
+      if (node.localName === 'svg' && node.parentNode.nodeType === 1 && look.overflowX !== 'visible') whole = cut(whole, mappedBox(matrixOf(node.parentNode), viewportOf(node)));
+      if (whole && look.filter !== 'none') whole = closedBox(filterBox(node, m, look, whole));
+      const clip = simpleClip(look, page);
+      boxes.set(node, { content, whole, box: clip ? cut(whole, mappedBox(m, clip)) : whole });
+    }
+    return boxes.get(top);
+  }
+  return painted;
+}
+
+function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, space, length }) {
   const page = root.ownerDocument, window = page.defaultView;
   const back = root.getScreenCTM().inverse();
   const matrixOf = node => { const { a, b, c, d, e, f } = back.multiply(node.getScreenCTM()); return [a, b, c, d, e, f]; };
   // Browsers need longer for getScreenCTM() the deeper an element lies, so plain transforms are added up here.
-  const innerMatrix = (node, outer) => {
-    if (node.localName === 'svg' || ['style', 'transform-origin', 'transform-box'].some(name => node.hasAttribute(name))) return matrixOf(node);
+  const innerMatrix = (node, outer, isPlain) => {
+    if (!isPlain && (node.localName === 'svg' || ['style', 'transform-origin', 'transform-box'].some(name => node.hasAttribute(name)))) return matrixOf(node);
     const list = node.transform.baseVal;
     for (let i = 0; i < list.numberOfItems; i++) { const { a, b, c, d, e, f } = list.getItem(i).matrix; outer = multiply(outer, [a, b, c, d, e, f]); }
     return outer;
@@ -353,37 +545,62 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
     if (target && target !== node.parentNode && !target.contains(node)) target.append(node);
     animated.add(node.parentNode);
   }
-  const changing = rest ? changeable(root) : new Set();
-  const copies = { room: { left: rest ? 0 : MOST_COPIES }, sources: new Map() }, idle = new Set();
+  const uses = new Map();
+  for (const node of root.getElementsByTagNameNS(SVG, 'use')) uses.set(linkOf(node), (uses.get(linkOf(node)) ?? 0) + 1);
+  const copies = { room: { left: rest ? 0 : MOST_COPIES, length: Math.max(MOST_COPIED, length), uses, planned: new Map() }, sources: new Map() }, idle = new Set();
+  // Lines of a fixed width have it in pixels, and not in the units of the file.
+  const painted = painter({
+    page, window, rest, space, matrixOf, innerMatrix, unit: 1 / Math.min(1, (board.px ?? 1) * Math.hypot(base[0], base[1])),
+    isMoving: (node, look) => changing.has(node) || animated.has(node) || (look.animationName ?? 'none') !== 'none',
+  });
 
   // Whether a clip path or the edge of an inner picture cuts nothing off that the artboard would show.
-  const isIdle = (node, box, m) => {
+  const isIdle = (box, m, inside) => {
     if (Math.abs(m[1]) + Math.abs(m[2]) > 1e-9 && Math.abs(m[0]) + Math.abs(m[3]) > 1e-9) return false;
     const area = mappedBox(m, box);
-    return contains(area, seen, near0) || contains(area, screenBox(node), near0);
-  };
-  const clipBox = node => {
-    if (node.localName === 'rect') return node.rx.baseVal.value || node.ry.baseVal.value ? null : { x: node.x.baseVal.value, y: node.y.baseVal.value, w: node.width.baseVal.value, h: node.height.baseVal.value };
-    if (node.localName !== 'path') return null;
-    const { points } = readPath(node.getAttribute('d')), [a, b, c, d] = points;
-    if (points.length !== 4 || points.some(point => point.c1 || point.move)) return null;
-    const isBox = (a.x === b.x && b.y === c.y && c.x === d.x && d.y === a.y) || (a.y === b.y && b.x === c.x && c.y === d.y && d.x === a.x);
-    return isBox ? { x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), w: Math.abs(a.x - c.x), h: Math.abs(a.y - c.y) } : null;
+    if (contains(area, seen, near0)) return true;
+    const own = inside();
+    return !own || own !== OPEN && contains(area, own, near0);
   };
   const cutsNothing = (node, look, m) => {
-    const clip = page.getElementById(idIn(look.clipPath) ?? '');
     if (!look.clipPath.startsWith('url(')) return false;
-    if (!clip) return Boolean(idle.add(node)); // Browsers ignore a clip path that is not there.
-    const [shape, ...others] = clip.children;
-    if (clip.localName !== 'clipPath' || !shape || others.length || [clip, shape].some(part => ['transform', 'clip-path', 'style', 'display', 'visibility'].some(name => part.hasAttribute(name))) || clip.getAttribute('clipPathUnits') === 'objectBoundingBox') return false;
-    const box = clipBox(shape);
-    return Boolean(box && isIdle(node, box, m) && idle.add(node));
+    if (!page.getElementById(idIn(look.clipPath) ?? '')) return Boolean(idle.add(node)); // Browsers ignore a clip path that is not there.
+    const box = simpleClip(look, page);
+    return Boolean(box && isIdle(box, m, () => painted(node, m).whole) && idle.add(node));
   };
-  const overlap = node => {
-    const parts = [...node.querySelectorAll(painted)].filter(part => !part.closest('defs,symbol,clipPath,mask,marker,pattern'));
-    if (parts.length > 150) return true;
-    const boxes = parts.map(screenBox);
-    return boxes.some((a, i) => boxes.some((b, j) => { if (j <= i) return false; const { w, h } = sharedBox(a, b); return w > near0 && h > near0; }));
+  const touches = (a, b) => a === OPEN || b === OPEN || Boolean(a && b) && Object.values(sharedBox(a, b)).slice(2).every(side => side > near0);
+  const drawnIn = node => [...node.children].filter(part => part.namespaceURI === SVG && (groups.has(part.localName) || shapes.has(part.localName)));
+  // Whether parts of a group cover each other, so that the opacity of the group is not that of each part.
+  const overlap = (node, m) => {
+    const boxes = [], open = [node];
+    painted(node, m); // This finds the boxes of all that is in it as well.
+    while (open.length) {
+      for (const part of drawnIn(open.pop())) {
+        const look = window.getComputedStyle(part);
+        if (groups.has(part.localName) && look.filter === 'none') open.push(part);
+        else boxes.push(painted(part).box);
+        if (boxes.length > 150) return true;
+      }
+    }
+    return boxes.some((a, i) => boxes.some((b, j) => j > i && touches(a, b)));
+  };
+  // The parts below an element that blend with more than what is in the element. `isCopy` is for what a <use> shows.
+  const mixes = rest.includes('mix-blend-mode') || root.matches('[style*="mix-blend-mode"]') || root.querySelector('[style*="mix-blend-mode"]'), blended = new Map();
+  const blendedIn = (node, isCopy = false) => {
+    const found = [], open = mixes ? [node] : [];
+    while (open.length) {
+      const part = open.pop(), look = window.getComputedStyle(part);
+      if (look.display === 'none') continue;
+      if (part !== node || isCopy) {
+        if (look.mixBlendMode !== 'normal') found.push(part);
+        if (isolates(look)) continue;
+      }
+      const target = part.localName === 'use' && page.getElementById(linkOf(part).slice(1));
+      if (target && !blended.has(target)) { blended.set(target, false); blended.set(target, blendedIn(target, true).length > 0); }
+      if (target && blended.get(target)) found.push(part);
+      open.push(...drawnIn(part));
+    }
+    return found;
   };
   // The reason why an element with all that is in it has to stay as it is.
   const reasonFor = (node, look, m) => {
@@ -392,12 +609,22 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
     if (look.clipPath !== 'none' && !cutsNothing(node, look, m)) return 'clipping';
     if (!/^none/.test(look.mask || 'none') || node.hasAttribute('mask') && node.getAttribute('mask') !== 'none') return 'masks';
     if (look.filter !== 'none') return 'filters';
-    if (look.mixBlendMode !== 'normal') return 'blending';
+    if (look.mixBlendMode !== 'normal' && node !== root) return 'blending';
     if (node.parentNode.localName !== 'switch' && (node.hasAttribute('systemLanguage') || node.hasAttribute('requiredExtensions'))) return 'language choices';
     return '';
   };
 
-  let items = [];
+  const background = paintOf(window.getComputedStyle(root).backgroundColor, root), hasBackground = background?.[1] > 0;
+  let items = [], hasNames = false;
+  const unseen = new Set();
+  // Whether parts of an element that blend with others lie above something that is not in the element.
+  const mixesBelow = (parts, node, m) => {
+    if (!parts.length || hasBackground) return parts.length > 0;
+    const below = items.filter(({ hidden }) => !hidden);
+    if (parts.length * below.length > 20000) return true;
+    painted(node, m);
+    return parts.some(part => below.some(item => touches(painted(part).box, painted(item.node, item.m).box)));
+  };
   const open = [{ node: root, m: IDENTITY, opacity: 1 }];
   while (open.length) {
     yield;
@@ -406,7 +633,7 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
     const look = window.getComputedStyle(node), holds = groups.has(name);
     const hides = look.display === 'none' || look.visibility !== 'visible' && !(holds && node.querySelector('[visibility],[style*="visibility"]'));
     if (hides) {
-      if (node.matches(painted) || node.querySelector(painted)) items.push({ node, hidden: true, reason: 'hidden parts' });
+      if (node.matches(drawn) || node.querySelector(drawn)) { items.push({ node, hidden: true, reason: 'hidden parts' }); unseen.add(node); }
       continue;
     }
     const m = node === root ? outer : innerMatrix(node, outer);
@@ -415,34 +642,75 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
     const group = name === 'use' && !reason ? shownUse(node, copies) : null;
     if (group === false) continue;
     if (group) { open.push({ node: group, m: outer, opacity: above }); continue; }
+    // What stays as it is and holds a part that blends with what is below cannot be a picture of its own.
+    const stay = () => items.push({ node, m, reason, blend: node === root ? 'normal' : look.mixBlendMode, isThrough: node !== root && !isolates(look) && mixesBelow(blendedIn(node), node, m) });
     if (!holds) {
       const made = reason || (name === 'text' ? textFrom : shapeFrom)(node, look, multiply(base, m), { root, window, opacity, embedded });
-      if (made && typeof made === 'object') items.push({ node, element: made });
-      else if (made) items.push({ node, reason: made, blend: look.mixBlendMode });
+      if (made && typeof made === 'object' && isWhole(made)) items.push({ node, m, element: made });
+      else if (made) { reason = typeof made === 'object' ? 'numbers that are too large' : made; stay(); }
       continue;
     }
-    if (!reason && look.opacity < 1 && overlap(node)) reason = 'transparent groups';
+    // A group that keeps its parts apart from what is below has to stay together when some of them blend. Where nothing is
+    // below them, it makes no difference: Illustrator writes such a group around everything.
+    if (!reason && (node === root || isolates(look))) {
+      const mixed = blendedIn(node);
+      if (mixed.length && (look.opacity < 1 || mixesBelow(mixed, node, m))) reason = 'blending';
+    }
+    if (!reason && look.opacity < 1 && overlap(node, m)) reason = 'transparent groups';
     if (!reason && name === 'svg' && node !== root && look.overflowX !== 'visible') {
-      const box = { x: node.x.baseVal.value, y: node.y.baseVal.value, w: node.width.baseVal.value, h: node.height.baseVal.value };
+      const box = viewportOf(node);
       if (!(box.w > 0 && box.h > 0)) continue;
-      if (!isIdle(node, box, outer)) reason = 'clipping';
+      if (!isIdle(box, outer, () => painted(node, m).content)) reason = 'clipping';
     }
     let parts = [...node.children];
     if (name === 'switch') {
       if (parts.some(part => part.hasAttribute('systemLanguage'))) reason ||= 'language choices';
       parts = parts.filter(part => !part.hasAttribute('requiredExtensions') && (groups.has(part.localName) || shapes.has(part.localName))).slice(0, 1);
     }
-    if (reason) items.push({ node, reason, blend: look.mixBlendMode });
-    else for (const part of parts.reverse()) open.push({ node: part, m, opacity });
+    if (reason) { stay(); continue; }
+    // An id that is only there for a <use> names nothing.
+    if (node !== root && (node.id && !uses.has('#' + node.id) || Object.keys(namesOf(node)).length || parts.some(part => /^(?:title|desc)$/.test(part.localName)))) hasNames = true;
+    for (const part of parts.reverse()) open.push({ node: part, m, opacity });
   }
+  if (hasNames) removed.push('names and labels of groups');
+  const upTo = items.findLastIndex(({ isThrough }) => isThrough) + 1;
 
   const fixed = new Map();
-  for (const { element, reason } of items) if (!element) fixed.set(reason, (fixed.get(reason) ?? 0) + 1);
-  const total = items.length;
+  items.forEach(({ element, reason }, i) => { if (!element || i < upTo) fixed.set(reason ?? 'blending', (fixed.get(reason ?? 'blending') ?? 0) + 1); });
+  if (upTo > 1) items.splice(0, upTo, { nodes: items.slice(0, upTo).map(({ node }) => node), reason: 'blending' });
   items = bunches(items);
 
   // Definitions, with the values that they take from the elements around them.
   const defs = {}, sheet = [fonts, rest].filter(Boolean).join('\n'), sheetIds = idsIn(rest);
+  const inPercent = /="[^"]*\d%[\s",;)]/, frameOf = inner => `<svg width="${tidy(space.w)}" height="${tidy(space.h)}" overflow="visible">${inner}</svg>`;
+  const definition = node => {
+    const copy = node.cloneNode(true), looks = inherited[node.localName];
+    if (looks) for (let around = node.parentNode; around && around !== page; around = around.parentNode) {
+      const isMissing = name => (looks.has(name) || name.startsWith('--')) && !copy.hasAttribute(name) && !copy.style.getPropertyValue(name);
+      for (const name of [...around.style ?? []]) if (isMissing(name)) copy.style.setProperty(name, around.style.getPropertyValue(name));
+      for (const { name, value, namespaceURI } of around.attributes) if (isMissing(name)) copy.setAttributeNS(namespaceURI, name, value);
+    }
+    if (looks === inheritedColors && !/currentcolor/i.test(copy.outerHTML)) copy.removeAttribute('color');
+    let markup = toMarkup(copy);
+    // Rules can ask for the elements around a definition.
+    if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) if (groups.has(around.localName)) {
+      const names = Object.entries(namesOf(around)).map(([name, value]) => ` ${name}="${quoted(value)}"`).join('');
+      if (names) markup = `<g${names}>${markup}</g>`;
+    }
+    return isMeasured(node) ? frameOf(markup) : markup;
+  };
+  // Whether a definition has lengths that are parts of the picture that it was made for, in percent or by being absent.
+  const usualSides = { linearGradient: ['x2'], radialGradient: ['cx', 'cy', 'r'], mask: ['x', 'y', 'width', 'height'], filter: ['x', 'y', 'width', 'height'] };
+  const isMeasured = node => {
+    const name = node.localName, sides = usualSides[name];
+    if (!sides) return /^(?:clipPath|pattern|marker)$/.test(name) && inPercent.test(node.outerHTML);
+    if ((name === 'mask' || name === 'filter') && inPercent.test(node.innerHTML)) return true;
+    // A gradient or a filter can take these values from another one.
+    const own = {};
+    for (let part = node, i = 0; part?.localName && i < 20; part = page.getElementById(linkOf(part).slice(1)), i++) for (const { name: key, value } of part.attributes) own[key] ??= value;
+    return Object.entries(own).some(([key, value]) => key === name.replace('linearG', 'g').replace('radialG', 'g') + 'Units' && value === 'userSpaceOnUse')
+      && (sides.some(key => !own[key]) || Object.entries(own).some(([key, value]) => /^(?:x|y|x1|x2|y1|y2|cx|cy|r|fx|fy|fr|width|height)$/.test(key) && value.includes('%')));
+  };
   const needsOf = markup => {
     const needs = new Set(), look = [...idsIn(markup), ...sheetIds];
     for (let id; (id = look.pop()) !== undefined;) {
@@ -450,24 +718,24 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
       const node = page.getElementById(id);
       if (!node) continue;
       needs.add(id);
-      if (!Object.hasOwn(defs, id)) {
-        const copy = node.cloneNode(true);
-        if (passed.has(node.localName)) for (let around = node.parentNode; around && around !== page; around = around.parentNode) {
-          for (const { name, value } of around.attributes) if (inherited.has(name) && !copy.hasAttribute(name)) copy.setAttribute(name, value);
-        }
-        defs[id] = toMarkup(copy);
-      }
+      if (!Object.hasOwn(defs, id)) defs[id] = definition(node);
       look.push(...idsIn(defs[id]));
     }
     return [...needs];
   };
+  // Names stay on the groups around a part only when a rule asks for them, because each part gets a copy of these groups.
+  const isAsked = (key, value) => key === 'id' ? rest.includes('#' + CSS.escape(value)) || /\[\s*id\b/.test(rest) : key === 'class' || rest.includes(key);
   const openTag = node => {
-    const name = /^(?:a|switch)$/.test(node.localName) ? 'g' : node.localName, copy = page.createElementNS(SVG, node === root ? 'g' : name);
+    const isFrame = node === root && rest, name = isFrame ? 'svg' : node === root || node.localName === 'switch' || node.localName === 'a' && !rest ? 'g' : node.localName, copy = page.createElementNS(SVG, name);
     for (const { name: key, value } of node.attributes) {
-      if (/^xmlns|^(?:href|xlink:href)$/.test(key) || !rest && (key === 'id' || key === 'class')) continue;
+      if (/^xmlns|^(?:href|xlink:href)$/.test(key) || (key === 'id' || isName(key)) && !(rest && isAsked(key, value))) continue;
       if (key === 'clip-path' && idle.has(node)) continue;
-      if (node !== root || !notOnGroups.has(key) && !/^(?:data-|aria-|role$)/.test(key)) copy.setAttribute(key, value);
+      if (node !== root || !notOnGroups.has(key)) copy.setAttribute(key, value);
     }
+    // What is left of a group that blends or keeps things apart does neither.
+    for (const key of node === root ? ['isolation', 'mix-blend-mode'] : ['isolation']) if (copy.style.getPropertyValue(key)) copy.style.removeProperty(key);
+    if (!copy.getAttribute('style')) copy.removeAttribute('style');
+    if (isFrame) for (const [key, value] of Object.entries({ width: tidy(space.w), height: tidy(space.h), overflow: 'visible' })) copy.setAttribute(key, value);
     return toMarkup(copy).replace(/\s*\/>$/, '>');
   };
   // The markup of one element with the groups around it, up to the drawing itself.
@@ -475,7 +743,7 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
   const shellOf = node => {
     if (!around.has(node)) {
       const [start, end] = node === root ? ['', ''] : shellOf(node.parentNode), tag = openTag(node), name = tag.match(/^<([\w:]+)/)[1];
-      around.set(node, tag === '<g>' ? [start, end] : [start + tag, `</${name}>` + end]);
+      around.set(node, tag === '<g>' && !rest ? [start, end] : [start + tag, `</${name}>` + end]);
     }
     return around.get(node);
   };
@@ -489,87 +757,77 @@ function* drawingSteps({ root, removed, fonts, rest, board, m: base, space }) {
     }
     return mappedBox(m, box);
   };
-  // The box that holds everything an element paints. Browsers report shapes without their lines and arrowheads.
-  function* viewOf(node) {
-    let view = null;
-    for (const leaf of node.matches(painted) ? [node] : node.querySelectorAll(painted)) {
-      yield;
-      const box = screenBox(leaf);
-      if (!box.x && !box.y && !box.w && !box.h) continue; // It is not drawn itself.
-      const target = leaf.localName === 'use' && page.getElementById(linkOf(leaf).slice(1));
-      let reach = 0;
-      for (const part of target ? [leaf, target, ...target.querySelectorAll('*')] : [leaf]) {
-        const look = window.getComputedStyle(part), width = parseFloat(look.strokeWidth) || 0;
-        if (look.stroke !== 'none') reach = Math.max(reach, width * (look.strokeLinejoin === 'miter' ? Math.max(1, look.strokeMiterlimit) : 1));
-        for (const name of ['markerStart', 'markerMid', 'markerEnd']) {
-          const marker = page.getElementById(idIn(look[name] ?? '') ?? '');
-          if (marker?.localName === 'marker') reach = Math.max(reach, (marker.markerUnits.baseVal === 1 ? 1 : width) * Math.hypot(marker.markerWidth.baseVal.value, marker.markerHeight.baseVal.value));
-        }
-      }
-      const [a, b, c, d] = matrixOf(leaf), by = reach * Math.max(Math.hypot(a, b), Math.hypot(c, d));
-      const whole = { x: box.x - by, y: box.y - by, w: box.w + by * 2, h: box.h + by * 2 };
-      view = view ? joinedBox(view, whole) : whole;
-    }
-    return view;
-  }
   function* rawFrom({ nodes, hidden, blend }) {
     let inner = '';
+    const content = [...root.children].filter(part => !/^(?:title|desc|style|metadata)$/.test(part.localName));
     for (let i = 0; i < nodes.length;) {
-      const parent = nodes[i].parentNode, [start, end] = nodes[i] === root ? ['', ''] : shellOf(parent);
+      const parent = nodes[i].parentNode, [start, end] = shellOf(nodes[i] === root ? root : parent);
       inner += start;
-      for (; i < nodes.length && nodes[i].parentNode === parent; i++) inner += nodes[i] === root ? openTag(root) + [...root.children].filter(part => !/^(?:title|desc|style|metadata)$/.test(part.localName)).map(toMarkup).join('') + '</g>' : toMarkup(nodes[i]);
+      for (; i < nodes.length && nodes[i].parentNode === parent; i++) inner += nodes[i] === root ? content.map(toMarkup).join('') : toMarkup(nodes[i]);
       inner += end;
     }
-    // Lengths in percent and rules for the page need the picture that they were made for around them.
-    if (rest || /="[^"]*\d%[\s",;)]/.test(inner)) {
-      const names = rest ? ['id', 'class'].filter(name => root.hasAttribute(name)).map(name => ` ${name}="${quoted(root.getAttribute(name))}"`).join('') : '';
-      inner = `<svg width="${tidy(space.w)}" height="${tidy(space.h)}" overflow="visible"${names}>${inner}</svg>`;
-    }
-    const raw = { type: 'raw', rawTag: nodes.length > 1 ? 'group' : nodes[0].localName, rawInner: inner, needs: needsOf(inner), m: base.map((value, i) => i < 4 ? Number(value.toPrecision(12)) : tidy(value)) };
+    const needs = needsOf(inner);
+    // For filters, browsers measure at the element that uses them.
+    if (!rest && (inPercent.test(inner) || needs.some(id => isMeasured(page.getElementById(id))))) inner = frameOf(inner);
+    // Nothing in a drawing blends with its background or with what is outside.
+    if (nodes[0] === root && blendedIn(root).length) inner = `<g style="isolation:isolate">${inner}</g>`;
+    const raw = { type: 'raw', rawTag: nodes.length > 1 ? 'group' : nodes[0].localName, rawInner: inner, needs, m: base.map((value, i) => i < 4 ? Number(value.toPrecision(12)) : tidy(value)) };
     if (hidden) return { ...raw, hidden: true, bbox: { x: 0, y: 0, w: 0, h: 0 }, view: null };
-    let box = nodes.map(boxOf).reduce(joinedBox), view = box;
-    for (const node of nodes) { const part = yield* viewOf(node); if (part) view = joinedBox(view, part); }
+    const seenOnes = nodes.filter(node => !unseen.has(node));
+    let box = seenOnes.map(boxOf).reduce(joinedBox), whole = null;
+    if (!isWhole(box)) box = seen;
+    for (const node of seenOnes) { yield; whole = covered(whole, painted(node, node === root ? IDENTITY : matrixOf(node)).box); }
+    // The picture of it holds all that it paints. Where nobody can tell what that is, there is much room around it.
+    let view = whole && whole !== OPEN ? joinedBox(box, whole) : box;
+    if (whole === OPEN || /\bfilter\b/.test(inner)) view = joinedBox({ x: view.x - view.w, y: view.y - view.h, w: view.w * 3, h: view.h * 3 }, seen);
     const margin = Math.max(view.w, view.h) * .1 + near0 * 100;
-    if (/\bfilter\b/.test(inner)) view = joinedBox({ x: view.x - view.w, y: view.y - view.h, w: view.w * 3, h: view.h * 3 }, seen);
     view = { x: view.x - margin, y: view.y - margin, w: view.w + margin * 2, h: view.h + margin * 2 };
     box = mappedBox(base, box);
     return { ...raw, ...blend && blend !== 'normal' ? { blend } : {}, bbox: tidyBox(box), view: tidyBox(view) };
   }
   const elements = [];
-  const background = paintOf(window.getComputedStyle(root).backgroundColor, root);
-  if (background?.[1] > 0) elements.push({ type: 'rect', name: 'Background', x: 0, y: 0, w: board.w, h: board.h, fill: background[0], stroke: 'none', strokeW: 0, opacity: background[1] });
+  if (hasBackground) elements.push({ type: 'rect', name: 'Background', x: 0, y: 0, w: board.w, h: board.h, fill: background[0], stroke: 'none', strokeW: 0, opacity: background[1] });
   for (const item of items) {
     yield;
     const [node] = item.nodes, element = item.element ?? (yield* rawFrom(item));
-    const title = item.nodes.length > 1 || node === root ? '' : [...node.children].find(part => part.localName === 'title')?.textContent.trim();
+    const labels = item.nodes.length > 1 || node === root ? [] : [...node.children].filter(part => /^(?:title|desc)$/.test(part.localName));
+    const title = labels.find(part => part.localName === 'title')?.textContent.trim();
     const name = item.nodes.length > 1 || node === root ? '' : (title || node.id).slice(0, 60);
     if (name) element.name = name;
     if (title && element.type !== 'raw') element.title = title;
+    if (element.type !== 'raw') {
+      if (labels.some(part => part.localName === 'desc' || part.attributes.length)) element.about = labels.map(toMarkup).join('');
+      const names = namesOf(node);
+      if (Object.keys(names).length) element.names = names;
+    }
     if (item.nodes.length === 1 && node.id) element.svgId = node.id;
     elements.push(element);
   }
   return {
     elements, board, defs, sheet: Object.keys(defs).length || elements.some(element => element.type === 'raw') ? sheet : '',
     about: [...root.children].filter(part => /^(?:title|desc)$/.test(part.localName)).map(toMarkup).join(''),
-    removed, fixed: [...fixed].map(([reason, count]) => ({ reason, count })), total,
+    names: { ...root.id ? { id: root.id } : {}, ...namesOf(root) }, removed, fixed: [...fixed].map(([reason, count]) => ({ reason, count })),
   };
 }
 // Puts raw elements together that follow each other, when there are very many. If shapes stand between them, those go along.
 function bunches(items) {
-  const one = ({ node, ...item }) => ({ ...item, nodes: [node] });
+  const nodesOf = ({ node, nodes = [node] }) => nodes, one = ({ node, nodes = [node], ...item }) => ({ ...item, nodes });
+  const together = list => ({ nodes: list.flatMap(nodesOf) });
   const raws = items.filter(item => !item.element), blended = raws.filter(({ blend }) => blend && blend !== 'normal').length;
   if (raws.length <= MOST_RAW) return items.map(one);
-  if (blended > MOST_RAW) return [{ nodes: items.filter(({ hidden }) => !hidden).map(({ node }) => node) }];
+  if (blended > MOST_RAW) return [together(items)];
   const most = Math.ceil(raws.length / MOST_RAW), list = [];
   for (const item of items) {
     const last = list.at(-1);
-    if (!item.element && last && !last.element && !last.blend && !item.blend?.replace('normal', '') && Boolean(last.hidden) === Boolean(item.hidden) && last.nodes.length < most) last.nodes.push(item.node);
+    if (!item.element && last && !last.element && !last.blend && !item.blend?.replace('normal', '') && Boolean(last.hidden) === Boolean(item.hidden) && last.nodes.length < most) last.nodes.push(...nodesOf(item));
     else list.push({ ...one(item), blend: item.blend?.replace('normal', '') });
   }
   if (list.filter(item => !item.element).length <= MOST_RAW * 3) return list;
-  const size = Math.ceil(items.length / MOST_RAW), visible = items.filter(({ hidden }) => !hidden);
-  return Array.from({ length: Math.ceil(visible.length / size) }, (_, i) => visible.slice(i * size, (i + 1) * size))
-    .flatMap(part => part.some(item => !item.element) ? [{ nodes: part.map(({ node }) => node) }] : part.map(one));
+  // Something that blends has to stay with what is below it.
+  if (blended) return [together(items)];
+  const size = Math.ceil(items.length / MOST_RAW);
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
+    .flatMap(part => part.every(({ hidden }) => hidden) ? [{ ...together(part), hidden: true }] : part.some(item => !item.element) ? [together(part)] : part.map(one));
 }
 
 export async function readDrawing(text) {
@@ -582,7 +840,7 @@ export async function readDrawing(text) {
   const link = URL.createObjectURL(new Blob([`<svg xmlns="${SVG}"/>`], { type: 'image/svg+xml' }));
   try {
     await new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; frame.src = link; document.body.append(frame); });
-    const page = frame.contentDocument, file = await openSVG(text, page), { root, fonts, rest } = file;
+    const page = frame.contentDocument, file = await openSVG(text, page), { root, removed, fonts, rest } = file;
     if (fonts || rest) {
       const block = page.createElementNS(SVG, 'style');
       block.textContent = [fonts, rest].filter(Boolean).join('\n');
@@ -594,10 +852,10 @@ export async function readDrawing(text) {
       outside.replaceSync(`@layer{:root{color:${PAGE_COLOR}}}`);
       page.adoptedStyleSheets = [outside];
     }
-    const size = turned(boardOf(root), root), px = size.board.px ?? 1;
+    const size = turned(boardOf(root, removed), root), px = size.board.px ?? 1;
     // With the size of its own units the drawing has no scale of its own, and lengths in percent stay the same.
     for (const name of ['viewBox', 'preserveAspectRatio', 'transform', 'x', 'y']) root.removeAttribute(name);
-    for (const name of ['width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding', 'transform']) root.style.removeProperty(name);
+    for (const name of ['width', 'height', 'overflow', 'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding', 'transform']) root.style.removeProperty(name);
     if (!root.getAttribute('style')) root.removeAttribute('style');
     root.setAttribute('width', size.space.w);
     root.setAttribute('height', size.space.h);
@@ -609,7 +867,7 @@ export async function readDrawing(text) {
       root.getBBox();
       await Promise.race([page.fonts.ready, new Promise(resolve => setTimeout(resolve, 3000))]);
     }
-    return await inTurns(drawingSteps({ ...file, ...size }));
+    return await inTurns(drawingSteps({ ...file, ...size, length: text.length }));
   } finally {
     frame.remove();
     URL.revokeObjectURL(link);

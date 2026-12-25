@@ -313,6 +313,64 @@ export function pathBox(points, closed) {
   return left > right ? { x: 0, y: 0, w: 0, h: 0 } : { x: left, y: top, w: right - left, h: bottom - top };
 }
 
+// The box around the outline of a path, with its ends, and with its corners where they reach further than the line.
+export function strokeBox(points, closed, width, { cap = 'butt', join = 'miter', miter = 4, dashed = false } = {}) {
+  const half = width / 2;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const add = (x, y, by = 0) => { left = Math.min(left, x - by); right = Math.max(right, x + by); top = Math.min(top, y - by); bottom = Math.max(bottom, y + by); };
+  const corner = ({ x, y }, [ax, ay], [bx, by]) => {
+    // How far the tip of a corner is away, in halves of the line. Both sides of the lines are in the box already.
+    const tip = Math.sqrt(2 / Math.max(1e-12, 1 + ax * bx + ay * by));
+    if (join === 'round') add(x, y, half);
+    else if (join !== 'bevel' && join !== 'miter') add(x, y, half * Math.max(miter, Math.SQRT2));
+    else if (join === 'miter' && tip <= miter * (1 + 1e-9) && tip > 1 + 1e-9) {
+      const size = Math.hypot(ax - bx, ay - by);
+      add(x + (ax - bx) / size * half * tip, y + (ay - by) / size * half * tip);
+    }
+  };
+  const end = ({ x, y }, [dx, dy]) => {
+    if (cap === 'round') add(x, y, half);
+    else if (cap === 'square') for (const side of [-half, half]) add(x + dx * half - dy * side, y + dy * half + dx * side);
+  };
+  for (const part of partsOf(points, closed)) {
+    const pairs = Array.from({ length: part.to - part.from - 1 }, (_, i) => [points[part.from + i], points[part.from + i + 1]]), lines = [];
+    if (part.closed) pairs.push([points[part.to - 1], points[part.from]]);
+    for (const [from, to] of pairs) {
+      const places = to.c1 && to.c2 ? [from, to.c1, to.c2, to] : [from, to], last = places.at(-1);
+      const next = places.find(({ x, y }) => x !== from.x || y !== from.y), before = places.findLast(({ x, y }) => x !== last.x || y !== last.y);
+      if (!next) continue; // It has no length.
+      const way = (a, b) => { const size = Math.hypot(b.x - a.x, b.y - a.y); return [(b.x - a.x) / size, (b.y - a.y) / size]; };
+      const line = { from, to, start: way(from, next), end: way(before, to) };
+      const sides = ({ x, y }, [dx, dy]) => { add(x - dy * half, y + dx * half); add(x + dy * half, y - dx * half); };
+      sides(from, line.start);
+      sides(to, line.end);
+      if (places.length > 2) {
+        // The outline reaches furthest where the curve does, or at one of many places when the curve is tighter than the line.
+        const bends = ['x', 'y'].flatMap(key => {
+          const [a, b, c, d] = places.map(place => place[key]), p = d - 3 * c + 3 * b - a, q = 2 * (c - 2 * b + a), r = b - a, root = Math.sqrt(Math.max(0, q * q - 4 * p * r));
+          return Math.abs(p) < 1e-12 ? [-r / q] : [(-q + root) / (2 * p), (-q - root) / (2 * p)];
+        });
+        for (const t of [...Array.from({ length: 15 }, (_, i) => (i + 1) / 16), ...bends]) {
+          if (!(t > 0 && t < 1)) continue;
+          const { before: [, ab], after: [bc], ...at } = pointOn(from, to, t);
+          if (ab.x !== bc.x || ab.y !== bc.y) sides(at, way(ab, bc));
+        }
+      }
+      lines.push(line);
+    }
+    if (!lines.length) { if (cap !== 'butt') add(points[part.from].x, points[part.from].y, half); continue; }
+    lines.forEach((line, i) => { if (i) corner(line.from, lines[i - 1].end, line.start); });
+    if (part.closed) corner(lines[0].from, lines.at(-1).end, lines[0].start);
+    if (part.closed && !dashed) continue;
+    end(lines[0].from, lines[0].start.map(value => -value));
+    end(lines.at(-1).to, lines.at(-1).end);
+  }
+  if (left > right) return null;
+  // Every dash has ends, and one beside a corner goes straight on.
+  const more = dashed && cap !== 'butt' ? half * (cap === 'square' ? Math.SQRT2 : 1) : 0;
+  return { x: left - more, y: top - more, w: right - left + more * 2, h: bottom - top + more * 2 };
+}
+
 const ROUND = .5522847498; // how far the handles of a quarter circle reach
 // Closed paths for a circle or ellipse and for a rectangle with or without round corners. They begin where SVG begins
 // these shapes, so that dashes stay in place.

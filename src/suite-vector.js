@@ -1,9 +1,9 @@
 import { icon } from './icons.js';
-import { slug } from './shared/words.js';
+import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
-import { removedNote, svgText } from './shared/svg.js';
+import { idsOf, limitedCSS, removedNote, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
 import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
 // Vector Studio: an SVG editor with a real element model, in the house
@@ -273,8 +273,21 @@ export function mountVectorStudio(host) {
     readShapes = found;
     elements = elements.map(inPlace);
     layers = null;
-    if (!$('[data-element-list]').contains(document.activeElement)) renderElements();
+    if (!document.activeElement?.matches('[data-el-name]')) renderElements(); // A name may be half typed.
     render();
+  };
+  // Numbers that are too large for a computer were stored as null.
+  const withNumbers = (el, { w, h }) => {
+    const isFull = values => values.every(value => Number.isFinite(value));
+    if (el.type !== 'raw') {
+      const lost = ['x', 'y', 'w', 'h', 'x2', 'y2', 'size', 'strokeW', 'opacity'].filter(key => el[key] === null);
+      const points = el.points?.filter(point => isFull([point.x, point.y]));
+      return lost.length || points && points.length < el.points.length ? { ...el, ...Object.fromEntries(lost.map(key => [key, { opacity: 1, size: 48 }[key] ?? 0])), ...points && { points } } : el;
+    }
+    // The boxes of shapes from version 1.1.0 are read together with their markup.
+    if (el.old || isFull(el.m ?? []) && isFull(Object.values(el.bbox ?? {})) && isFull(Object.values(el.view ?? {}))) return el;
+    const board = { x: 0, y: 0, w, h };
+    return { ...el, m: isFull(el.m ?? []) ? el.m : IDENTITY, bbox: board, view: el.view && board };
   };
   let reading = null; // the promise of readOld() while it works
   const autosave = makeAutosaver('autosave-vector', {
@@ -283,9 +296,11 @@ export function mountVectorStudio(host) {
     title: ({ elements: list, board: size, name }) => name && name !== 'vector-artwork' ? name : `${!list?.length ? 'Empty artboard' : list.length === 1 ? '1 element' : list.length + ' elements'}, ${rounded(size?.w ?? 800)} × ${rounded(size?.h ?? 600)}`,
     restore(state) {
       if (!Array.isArray(state.elements) || !state.board) return;
-      const list = state.version ? state.elements : state.elements.map(fromOld);
+      const isSide = value => Number.isFinite(value) && value > 0, isBroken = !isSide(state.board.w) || !isSide(state.board.h);
+      if (isBroken) state = { ...state, board: { w: 800, h: 600 } };
+      const list = (state.version ? state.elements : state.elements.map(fromOld)).map(el => withNumbers(el, state.board));
       const unseen = state.version ? 0 : list.filter(el => el.type !== 'raw' && !isSeen(el.fill) && !isSeen(el.stroke)).length;
-      const said = 'Restored your autosaved artwork.' + (unseen ? ` ${count(unseen, 'element has', 'elements have')} no fill and no stroke, so ${unseen === 1 ? 'it' : 'they'} cannot be seen. Version 1.1.0 painted ${unseen === 1 ? 'it' : 'them'} black.` : '');
+      const said = 'Restored your autosaved artwork.' + (isBroken ? ` The size of its artboard was lost, so it is 800×600 now.` : '') + (unseen ? ` ${count(unseen, 'element has', 'elements have')} no fill and no stroke, so ${unseen === 1 ? 'it' : 'they'} cannot be seen. Version 1.1.0 painted ${unseen === 1 ? 'it' : 'them'} black.` : '');
       const waiting = list.filter(el => el.old).length, saidFirst = waiting ? `${said} Reading ${count(waiting, 'turned shape')}…` : said;
       readShapes = new Map();
       restoreSnap({ ...state, elements: list });
@@ -399,10 +414,23 @@ export function mountVectorStudio(host) {
       image.onload = () => end('loaded');
       image.onerror = () => end('failed');
     });
-    const { defs = {}, sheet = '' } = from;
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(sheet)}<defs>${(el.needs ?? []).map(id => defs[id] ?? '').join('')}</defs>${el.rawInner}</svg>`);
+    const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), inKept = kept ? ` class="${kept}"` : '';
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet) : sheet)}<defs${inKept}>${(el.needs ?? []).map(id => defs[id] ?? '').join('')}</defs><g${inKept}>${el.rawInner}</g></svg>`);
     known.set(el.rawInner, picture);
     return picture;
+  };
+  // Rules of the opened file are for the parts that came with them, and not for other shapes or the background. So these
+  // parts are in groups of a class that nothing else has. Without such rules there is none.
+  let limited = {}; // the rules that were used last, because every kept part needs the same ones
+  const limitedTo = (name, sheet) => {
+    if (limited.name !== name || limited.sheet !== sheet) limited = { name, sheet, css: limitedCSS(sheet, name) };
+    return limited.css;
+  };
+  const classFor = (sheet, raws) => {
+    if (!raws.length || !sheet || !limitedTo('kept', sheet).includes('.kept')) return undefined;
+    let name = 'kept';
+    while (sheet.includes(name) || raws.some(el => el.rawInner.includes(name))) name += '-part';
+    return name;
   };
   const styleBlock = sheet => sheet ? `<style>${sheet.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</style>` : '';
   // Draws on a layer of its own and lays that over the rest, for an opacity that counts for a fill and its outline together.
@@ -463,13 +491,13 @@ export function mountVectorStudio(host) {
     } else paint(ctx, opacity);
     ctx.restore();
   };
-  const drawAll = ctx => {
-    if (!elements.some(el => el.blend)) { for (const el of elements) drawEl(ctx, el); return; }
+  const drawAll = (ctx, list = elements) => {
+    if (!list.some(el => el.blend)) { for (const el of list) drawEl(ctx, el); return; }
     // Colors mix with what the drawing itself has below, and not with the grid of the editor.
     const layer = mkCanvas(ctx.canvas.width, ctx.canvas.height), to = layer.getContext('2d');
     to.setTransform(ctx.getTransform());
     if (boardBg === 'white') { to.fillStyle = '#ffffff'; to.fillRect(0, 0, board.w, board.h); }
-    for (const el of elements) drawEl(to, el);
+    for (const el of list) drawEl(to, el);
     ctx.save();
     ctx.resetTransform();
     ctx.drawImage(layer, 0, 0);
@@ -498,7 +526,7 @@ export function mountVectorStudio(host) {
     const out = $('[data-selection-readout]');
     if (!el) { out.textContent = 'Nothing selected'; return; }
     const bb = bboxOf(el);
-    out.textContent = `${el.name} · ${bb ? `${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}` : ''}`;
+    out.textContent = `${el.name} · ${el.hidden ? 'hidden' : bb ? `${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}` : ''}`;
   };
   const syncZoomReadout = viewScale => {
     const percent = Math.round((zoomFit ? viewScale : zoomScale) * 100), slider = $('[data-zoom-slider]');
@@ -585,6 +613,7 @@ export function mountVectorStudio(host) {
     }
     sctx.restore();
   };
+  const sayNone = () => say('Select an element first.');
   // The first points of a shape cannot be seen in a copy, which nobody could finish either.
   const isTooEarly = el => {
     if (el !== shapingEl() || !isUnfinished(el)) return false;
@@ -594,7 +623,8 @@ export function mountVectorStudio(host) {
   const duplicateElement = id => {
     endDrag();
     const el = byId(id ?? selectedId);
-    if (!el || isTooEarly(el)) return;
+    if (!el) { sayNone(); return; }
+    if (isTooEarly(el)) return;
     const by = Math.min(12, board.w / 10, board.h / 10), { svgId, ...copy } = moved(el, by, by);
     copy.id = ++elSeq;
     copy.name = el.name + ' copy';
@@ -606,7 +636,7 @@ export function mountVectorStudio(host) {
   const deleteElement = id => {
     endDrag();
     const target = id ?? selectedId;
-    if (!byId(target)) return;
+    if (!byId(target)) { sayNone(); return; }
     elements = elements.filter(e => e.id !== target);
     // It may be the one that is being drawn.
     if (shaping?.id === target) { ended.add(target); shaping = null; }
@@ -617,22 +647,34 @@ export function mountVectorStudio(host) {
   const reorder = (id, by) => {
     endDrag();
     const i = elements.findIndex(e => e.id === id), j = i + by;
-    if (i < 0 || j < 0 || j >= elements.length) return;
+    if (i < 0) { sayNone(); return; }
+    if (j < 0 || j >= elements.length) { say(`${elements[i].name} is at the ${by > 0 ? 'front' : 'back'} already.`); return; }
     [elements[i], elements[j]] = [elements[j], elements[i]];
     history.commit(by > 0 ? 'Bring forward' : 'Send backward');
-    renderElements();
+    renderElements(id);
     render();
   };
   let listFrom = 0;
-  const renderElements = () => {
+  // Builds a panel anew. The keyboard stays on the control that it was on, or goes to the one that has taken its place.
+  const rebuild = (box, name, build) => {
+    const now = box.contains(document.activeElement) ? document.activeElement : null, all = () => [...box.querySelectorAll('button,input')];
+    const key = now?.getAttributeNames().find(key => key.startsWith(name)), value = now?.getAttribute(key ?? ''), sameKind = () => all().filter(node => node.hasAttribute(key)), place = key ? sameKind().indexOf(now) : -1;
+    build();
+    if (!key) return;
+    const like = sameKind(), next = like.find(node => node.getAttribute(key) === value && value) ?? like[Math.min(place, like.length - 1)];
+    (next?.disabled ? null : next ?? all().find(node => !node.disabled))?.focus();
+  };
+  // `shownId` is the element that has to be on the list, instead of the selected one.
+  const renderElements = shownId => rebuild($('[data-element-list]'), 'data-el-', () => listElements(shownId));
+  const listElements = (shownId = selectedId) => {
     const box = $('[data-element-list]');
     // Thousands of rows would take the browser seconds, so the list shows a part, with the selected element in it.
-    const all = [...elements].reverse(), at = all.findIndex(el => el.id === selectedId);
+    const all = [...elements].reverse(), at = all.findIndex(el => el.id === shownId);
     if (at >= 0 && (at < listFrom || at >= listFrom + ROWS)) listFrom = Math.floor(at / ROWS) * ROWS;
     if (listFrom >= all.length) listFrom = Math.max(0, Math.floor((all.length - 1) / ROWS) * ROWS);
     const pages = all.length <= ROWS ? '' : `<div class="widget-controls"><button type="button" class="button secondary-button" data-list-step="-1" ${listFrom ? '' : 'disabled'}>Previous</button><span class="muted">${listFrom + 1} to ${Math.min(all.length, listFrom + ROWS)} of ${all.length}</span><button type="button" class="button secondary-button" data-list-step="1" ${listFrom + ROWS < all.length ? '' : 'disabled'}>Next</button></div>`;
     box.innerHTML = pages + all.slice(listFrom, listFrom + ROWS).map(el => `<div class="layer-row ${el.id === selectedId ? 'is-active' : ''}" data-el-row="${el.id}">
-      <span class="el-kind">${esc(el.type === 'raw' ? el.rawTag : el.type)}</span>
+      <button type="button" class="el-kind" data-el-select="${el.id}" aria-pressed="${el.id === selectedId}" title="Select" style="border:0;padding:0;background:none;font-family:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;cursor:pointer">${esc(el.type === 'raw' ? el.rawTag : el.type)}</button>
       <input type="text" data-el-name="${el.id}" value="${esc(el.name)}" aria-label="Element name">
       <button type="button" class="icon-button" data-el-forward="${el.id}" title="Bring forward" aria-label="Bring forward">↑</button>
       <button type="button" class="icon-button" data-el-back="${el.id}" title="Send backward" aria-label="Send backward">↓</button>
@@ -646,7 +688,7 @@ export function mountVectorStudio(host) {
       (box.querySelector(`[data-list-step="${b.dataset.listStep}"]:enabled`) ?? box.querySelector('[data-list-step]:enabled')).focus();
     }));
     box.querySelectorAll('[data-el-row]').forEach(row => row.addEventListener('click', event => {
-      if (event.target.closest('button,input')) return;
+      if (event.target.closest('button:not([data-el-select]),input')) return;
       select(Number(row.dataset.elRow));
       showAll();
     }));
@@ -667,7 +709,8 @@ export function mountVectorStudio(host) {
   const hasPaint = (el, key) => isSeen(el[key]) && (key !== 'stroke' || el.strokeW > 0);
   const paintControls = (el, key, label) => `<label>${label} <input type="color" data-pr-${key} value="${esc(hexColor(isSeen(el[key]) ? el[key] : el[key + 'Before'] ?? '#000000'))}"></label>
       <label class="switch"><input type="checkbox" data-pr-no-${key} ${hasPaint(el, key) ? '' : 'checked'}><span></span> No ${label.toLowerCase()}</label>`;
-  const renderProps = () => {
+  const renderProps = () => rebuild($('[data-props]'), 'data-', buildProps);
+  const buildProps = () => {
     const box = $('[data-props]');
     const el = selected();
     history.seal();
@@ -728,8 +771,8 @@ export function mountVectorStudio(host) {
       box.querySelector('[data-pr-no-stroke]').checked = !strokeW;
     });
     on('[data-pr-opacity]', e => { box.querySelector('[data-pr-opacity-value]').textContent = e.target.value + '%'; set({ opacity: Number(e.target.value) / 100 }); });
-    on('[data-pr-text]', e => set({ str: e.target.value }));
-    on('[data-pr-size]', e => set({ size: Number(e.target.value) > 0 ? Number(e.target.value) : 48 }));
+    on('[data-pr-text]', e => set({ str: withoutForbidden(e.target.value) }));
+    on('[data-pr-size]', e => set({ size: textSize(e.target) }));
     on('[data-pr-bold]', e => set({ weight: e.target.checked ? 700 : 400 }));
     for (const [key, axis] of [['x', 0], ['y', 1]]) on(`[data-pr-${key}]`, e => {
       const now = byId(el.id), value = Number(e.target.value) || 0;
@@ -769,9 +812,11 @@ export function mountVectorStudio(host) {
   const convertSelected = () => {
     endDrag();
     const el = selected();
-    if (!el || isTooEarly(el)) return;
+    if (!el) { sayNone(); return; }
+    if (isTooEarly(el)) return;
+    if (el.type === 'path') { say('This is already a path.'); return; }
     const conv = toPath(el);
-    if (!conv) { say('This element cannot convert to a path.'); return; }
+    if (!conv) { say(el.type === 'text' ? 'Text cannot be converted to a path here.' : 'This part stays as it was in the opened file, so it cannot be converted to a path.'); return; }
     elements[elements.indexOf(el)] = conv;
     selectedId = conv.id;
     history.commit('Convert to path');
@@ -811,7 +856,8 @@ export function mountVectorStudio(host) {
   const alignSelected = mode => {
     endDrag();
     const el = selected();
-    if (!el) { say('Select an element first.'); return; }
+    if (!el) { sayNone(); return; }
+    if (el.hidden) { say(`${el.name} is hidden, so nobody can tell where it is. It was not aligned.`); return; }
     const bb = bboxOf(el);
     if (!bb) return;
     let dx = 0, dy = 0;
@@ -834,6 +880,7 @@ export function mountVectorStudio(host) {
     const rect = stage.getBoundingClientRect();
     return { x: (event.clientX - rect.left) * board.w / rect.width, y: (event.clientY - rect.top) * board.h / rect.height };
   };
+  const textSize = ({ value }) => Number(value) > 0 ? Number(value) : 48;
   const baseStyle = () => ({
     fill: $('[data-fill]').value, stroke: $('[data-stroke]').value,
     strokeW: Math.max(0, Number($('[data-stroke-w]').value) || 0), opacity: 1,
@@ -848,7 +895,7 @@ export function mountVectorStudio(host) {
       const box = bboxOf(el);
       if (el.type === 'text') return isIn(box, 4 * unit);
       if (el.type === 'raw') {
-        if (!isIn(box, 4 * unit)) return false;
+        if (!isIn(el.view ? mappedBox(el.m, el.view) : box, 4 * unit)) return false;
         probe.setTransform(1 / unit, 0, 0, 1 / unit, 1.5 - p.x / unit, 1.5 - p.y / unit);
         drawEl(probe, { ...el, opacity: 1, blend: '' });
         const isHit = probe.getImageData(0, 0, 3, 3).data.some((value, i) => i % 4 === 3 && value);
@@ -992,11 +1039,11 @@ export function mountVectorStudio(host) {
         say('Anchor deleted.');
       } else drag = { mode: 'node', label: 'Move anchor', id: el.id, index: best, orig: el };
     } else if (tool === 'text') {
-      const str = $('[data-text-value]').value;
+      const str = withoutForbidden($('[data-text-value]').value);
       if (!str.trim()) { say('Type text in the Text field first.'); return; }
       addElement({
-        name: 'Text: ' + str.slice(0, 16), type: 'text', str,
-        x: p.x, y: p.y, size: Number($('[data-text-size]').value) || 48,
+        name: 'Text: ' + characters(str).slice(0, 16).join(''), type: 'text', str,
+        x: p.x, y: p.y, size: textSize($('[data-text-size]')),
         font: $('[data-text-font]').value, weight: 700, fill: $('[data-text-fill]').value, stroke: $('[data-stroke]').value, strokeW: 0, opacity: 1,
       });
       history.commit('Add text');
@@ -1074,7 +1121,7 @@ export function mountVectorStudio(host) {
       say('Segment split. Drag the new anchor.');
     }
   });
-  const attributes = values => Object.entries(values).map(([name, value]) => value === undefined || value === '' ? '' : ` ${name}="${esc(value)}"`).join('');
+  const attributes = values => Object.entries(values).map(([name, value]) => value === undefined || value === '' ? '' : ` ${name}="${esc(withoutForbidden(String(value)))}"`).join('');
   // Values that a file without them means anyway are left out.
   const other = (value, usual) => value === undefined || value === usual ? undefined : value;
   const styleOf = el => {
@@ -1088,10 +1135,14 @@ export function mountVectorStudio(host) {
       opacity: other(el.opacity, 1), 'shape-rendering': el.crisp && 'crispEdges',
     });
   };
-  const serializeEl = (el, usedIds = new Set()) => {
-    const id = other(usedIds.has(el.svgId) ? undefined : el.svgId);
-    const title = el.title ? `<title>${esc(el.title)}</title>` : '';
-    const tag = (name, place) => `<${name}${attributes({ id, ...place })}${styleOf(el)}${title ? `>${title}</${name}>` : '/>'}`;
+  const titleOf = el => el.title ? `<title>${esc(withoutForbidden(el.title))}</title>` : '';
+  // `unique` gives markup whose ids are not in the file yet. Kept parts are in a group of the class `kept`, if there is one.
+  const serializeEl = (el, usedIds, unique, kept) => {
+    const id = el.type === 'raw' || usedIds.has(el.svgId) ? undefined : el.svgId;
+    if (id) usedIds.add(id);
+    // The labels of a shape can name the title in it, so both get the same ids.
+    const about = `${attributes(el.names ?? {})}>${el.about ?? ''}`, [names, title] = (el.about ? unique('<g' + about).slice(2) : about).split(/>([^]*)/);
+    const tag = (name, place) => `<${name}${attributes({ id, ...place })}${styleOf(el)}${names}${title || el.title ? `>${title || titleOf(el)}</${name}>` : '/>'}`;
     if (el.type === 'rect') return tag('rect', { x: num(el.x), y: num(el.y), width: num(el.w), height: num(el.h), rx: el.rx && num(el.rx), ry: el.ry && num(el.ry) });
     if (el.type === 'ellipse') return tag('ellipse', { cx: num(el.x + el.w / 2), cy: num(el.y + el.h / 2), rx: num(Math.abs(el.w / 2)), ry: num(Math.abs(el.h / 2)) });
     if (el.type === 'line') return tag('line', { x1: num(el.x), y1: num(el.y), x2: num(el.x2), y2: num(el.y2) });
@@ -1099,13 +1150,17 @@ export function mountVectorStudio(host) {
     if (el.type === 'path') return tag('path', { d: pathText(el.points, el.closed, places()) });
     if (el.type === 'text') {
       const place = { x: num(el.x), y: num(el.y), 'font-size': num(el.size), 'font-family': el.font, 'font-weight': el.weight ?? 700, 'font-style': el.italic && 'italic', 'text-anchor': el.anchor, 'xml:space': /^\s|\s$|\s\s/.test(el.str) ? 'preserve' : undefined };
-      return `<text${attributes({ id, ...place })}${styleOf(el)}>${title}${esc(el.str)}</text>`;
+      return `<text${attributes({ id, ...place })}${styleOf(el)}${names}>${title || titleOf(el)}${esc(withoutForbidden(el.str))}</text>`;
     }
     if (el.type === 'raw') {
       const m = el.m.map((value, i) => i < 4 ? Number(value.toPrecision(8)) : num(value)), isMoved = m.slice(0, 4).join() === '1,0,0,1';
       const transform = m.join() === IDENTITY.join() ? undefined : isMoved ? `translate(${m[4]} ${m[5]})` : `matrix(${m.join(' ')})`;
-      const around = attributes({ transform, opacity: other(el.opacity, 1) });
-      return around ? `<g${around}>${el.rawInner}</g>` : el.rawInner;
+      const opacity = other(el.opacity, 1), inner = unique(el.rawInner);
+      // A group with an opacity keeps what is in it apart, so it has to blend itself. So do groups of isolated parts, which
+      // some stored artwork has.
+      const isApart = opacity !== undefined || /isolation:\s*isolate/.test(el.rawInner);
+      const around = attributes({ class: kept, transform, opacity, style: isApart && el.blend ? `mix-blend-mode:${el.blend}` : undefined });
+      return around ? `<g${around}>${inner}</g>` : inner;
     }
     return '';
   };
@@ -1120,25 +1175,44 @@ export function mountVectorStudio(host) {
     if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'vector-artwork').replace(/\.(svg|png)$/i, '').trim() || 'vector-artwork');
+  const unfinishedNote = () => wholeOnes() === elements ? '' : ' The shape that is still being drawn is not in it.';
   const doExportSvg = async () => {
     if (reading) await reading;
     const px = board.px ?? 1, bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
-    const list = wholeOnes(), raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '' } = extras;
-    const inside = new Set(raws.flatMap(el => [...el.rawInner.matchAll(/ id="([^"]*)"/g)].map(match => match[1].replace(/'/g, '&#39;'))));
-    const ids = new Set(raws.flatMap(el => el.needs ?? []).filter(id => Object.hasOwn(defs, id) && !inside.has(esc(id))));
-    const head = [about, raws.length ? styleBlock(sheet) : '', ids.size ? `<defs>${[...ids].map(id => defs[id]).join('')}</defs>` : ''].filter(Boolean).map(part => part + '\n').join('');
-    const body = list.map(el => serializeEl(el, ids)).join('\n');
+    const list = wholeOnes(), raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '', names = {} } = extras;
+    const inside = new Set(raws.flatMap(el => idsOf(el.rawInner)));
+    const ids = [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && !inside.has(id));
+    // Every id is in the file once. The first element keeps it, and copies get new ones.
+    const usedIds = new Set(), all = new Set([...inside, ...Object.keys(defs), ...idsOf(about), ...list.map(el => el.svgId)]), renamed = [];
+    const unique = markup => {
+      const twice = [...new Set(idsOf(markup))].filter(id => usedIds.has(id)), changes = Object.fromEntries(twice.map(id => {
+        let next = id, i = 2;
+        while (usedIds.has(next) || all.has(next)) next = `${id}-${i++}`;
+        usedIds.add(next);
+        return [id, next];
+      }));
+      for (const id of idsOf(markup)) usedIds.add(id);
+      if (twice.length) renamed.push(changes);
+      return twice.length ? withOtherIds(markup, changes) : markup;
+    };
+    const describes = unique(about), needed = ids.map(id => usedIds.has(id) ? '' : unique(defs[id])).join('');
+    const kept = classFor(sheet, raws);
+    const id = inside.has(names.id) || usedIds.has(names.id) ? undefined : names.id;
+    if (id) usedIds.add(id);
+    const body = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n');
+    const rules = raws.length ? styleBlock(kept ? limitedCSS(sheet, kept, renamed) : sheet) : '';
+    const head = [describes, rules, needed && `<defs${attributes({ class: kept })}>${needed}</defs>`].filter(Boolean).map(part => part + '\n').join('');
     const xlink = /\sxlink:/.test(head + body) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}">\n${head}${bg}${body}\n</svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}"${attributes({ ...names, id })}>\n${head}${bg}${body}\n</svg>`;
     showDownload(new Blob([svg], { type: 'image/svg+xml' }), exportBaseName() + '.svg');
-    say(`SVG exported with ${count(list.length, 'element')}.`);
+    say(`SVG exported with ${count(list.length, 'element')}.${unfinishedNote()}`);
   };
   const doExportPng = async () => {
     if (reading) await reading;
     const scale = clampN(Number($('[data-png-scale]').value) || 2, 1, 4);
     // At 1x, a drawing whose file asks for more than one pixel per unit gets as many as that, within reason.
     const size = scale * Math.max(1, Math.min(board.px ?? 1, 4096 / Math.max(board.w, board.h))), canvas = mkCanvas(board.w * size, board.h * size);
-    const waiting = elements.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el));
+    const list = wholeOnes(), left = unfinishedNote(), waiting = list.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el));
     await Promise.all(waiting.map(({ ready }) => ready));
     if (!canvasWorks(canvas)) {
       say(`This browser cannot create a PNG of ${canvas.width}×${canvas.height} pixels. Choose a smaller ${scale > 1 ? 'PNG scale' : 'artboard'}.`);
@@ -1147,31 +1221,35 @@ export function mountVectorStudio(host) {
     const ctx = canvas.getContext('2d');
     ctx.scale(canvas.width / board.w, canvas.height / board.h);
     if (boardBg === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, board.w, board.h); }
-    drawAll(ctx);
+    drawAll(ctx, list);
     let blob;
     try { blob = await imageBlob(canvas); }
     catch (error) { say(error.message); return; }
     showDownload(blob, exportBaseName() + '.png');
     const missing = waiting.filter(({ failed }) => failed).length;
-    say('PNG exported at ' + scale + '× (' + canvas.width + '×' + canvas.height + ').' + (missing ? ` This browser could not draw ${missing} of the kept parts.` : ''));
+    say('PNG exported at ' + scale + '× (' + canvas.width + '×' + canvas.height + ').' + left + (missing ? ` This browser could not draw ${missing} of the kept parts.` : ''));
   };
   $('[data-export-svg]').addEventListener('click', doExportSvg);
   $('[data-export-svg2]').addEventListener('click', doExportSvg);
   $('[data-export-png]').addEventListener('click', doExportPng);
   $('[data-apply-board]').addEventListener('click', () => {
-    const side = (key, now) => { const value = Number($(`[data-board-${key}]`).value) || now; return Math.max(Math.min(10, now), value); };
-    board = { ...board, w: side('w', board.w), h: side('h', board.h) };
+    let isLimited = false;
+    // An opened file can have an artboard of less than 10 pixels, which may stay.
+    const side = (key, now) => { const value = Number($(`[data-board-${key}]`).value) || now, fits = clampN(value, Math.min(10, now), 8000); isLimited ||= fits !== value; return fits; };
+    // The size that is entered is the size of the export, whatever the opened file said about the size of its units.
+    board = { w: side('w', board.w), h: side('h', board.h) };
     history.commit('Resize artboard');
+    showBoard();
     renderProps();
     render();
-    say('Artboard resized to ' + board.w + '×' + board.h + '.');
+    say('Artboard resized to ' + board.w + '×' + board.h + '.' + (isLimited ? ' Each side can have 10 to 8000 pixels.' : ''));
   });
   $('[data-board-bg]').addEventListener('change', e => { boardBg = e.target.value; history.commit('Artboard background'); render(); });
   $('[data-zoom-slider]').addEventListener('input', e => { zoomFit = false; zoomScale = Number(e.target.value) / 100; render(); });
   $('[data-zoom-fit]').addEventListener('click', () => { zoomFit = true; render(); });
   const readFile = fileOpener(async file => {
     const drawing = await readDrawing(await svgText(file)).catch(error => { throw new Error(`${file.name} cannot be opened: ${error.message}`); });
-    const { defs, sheet, about } = drawing, from = Object.keys(defs).length || sheet || about ? { defs, sheet, about } : {};
+    const { defs, sheet, about, names } = drawing, from = Object.keys(defs).length || sheet || about || Object.keys(names).length ? { defs, sheet, about, names } : {};
     const pictureList = drawing.elements.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el, from));
     await Promise.all(pictureList.map(({ ready }) => ready));
     return { ...drawing, from, failed: pictureList.filter(({ failed }) => failed).length };
@@ -1196,7 +1274,7 @@ export function mountVectorStudio(host) {
     const kept = drawing.fixed.reduce((sum, { count: number }) => sum + number, 0), raws = elements.filter(el => el.type === 'raw').length;
     const reasons = drawing.fixed.sort((a, b) => b.count - a.count).map(({ reason }) => reason);
     say([
-      `Imported ${file.name}: ${count(elements.length, 'element')} on a ${rounded(board.w)}×${rounded(board.h)} artboard.`,
+      `Imported ${file.name}: ${count(elements.length, 'element')} on a ${rounded(board.w)}×${rounded(board.h)} artboard.${board.px ? ` The file asks for ${rounded(board.w * board.px)}×${rounded(board.h * board.px)} pixels, and exports keep that until you resize the artboard.` : ''}`,
       kept && `${count(kept, 'part')} ${kept === 1 ? 'stays' : 'stay'} as in the file and can be moved, but not edited: ${reasons.slice(0, 4).join(', ')}${reasons.length > 4 ? ' and more' : ''}.`,
       raws < kept && `There are so many of them that they are put together into ${count(raws, 'element')}.`,
       removedNote(drawing.removed, file.name),

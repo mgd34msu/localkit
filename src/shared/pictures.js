@@ -92,10 +92,18 @@ async function throughElement(blob, size) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+// Reads an SVG file as text in the encoding that it names.
+export function decodedSVG(bytes) {
+  const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : '';
+  const named = String.fromCharCode(...bytes.subarray(0, 200)).match(/^\s*<\?xml[^>]*\bencoding\s*=\s*["']([\w.:-]+)["']/i)?.[1];
+  try { return new TextDecoder(mark || (/^utf-?16/i.test(named || '') ? 'utf-8' : named) || 'utf-8').decode(bytes); }
+  catch { return new TextDecoder().decode(bytes); }
+}
+export const svgText = async file => decodedSVG(new Uint8Array(await file.arrayBuffer()));
 // The browser runs no scripts and loads nothing from outside for a drawing shown as an image.
 async function drawing(file, side) {
   const parse = source => new DOMParser().parseFromString(source, 'image/svg+xml').documentElement;
-  const source = await file.text();
+  const source = await svgText(file);
   let root = parse(source);
   if (root.localName === 'svg' && !root.namespaceURI) root = parse(source.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"'));
   if (root.localName !== 'svg') throw new Error('No drawing');
