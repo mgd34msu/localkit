@@ -1266,7 +1266,8 @@ tools['lut-applier'] = tool('Apply a .cube color lookup table (3D, 1D or both) t
   await needCubeLut();
   const file = requireFile(files, 'image');
   const lutFile = requireFile(lut, 'LUT file');
-  const table = parseCube(await lutFile.text());
+  const { readFileText } = await import('../shared/decode.js');
+  const table = parseCube((await readFileText(lutFile)).text);
   const image = await imageOf(file);
   try {
     const source = imageCanvas(image);

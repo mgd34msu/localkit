@@ -1,7 +1,7 @@
 // Subtitles in the picture. The media engine has no fonts of its own, so this gives it Noto Sans for
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
 // fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
-import { decodeText, isUtf8, subtitleEncodings } from './decode.js';
+import { decodeChosen, decodeText, isUtf8, subtitleEncodings } from './decode.js';
 import { cannotLoad } from './loading.js';
 import { UNSPACED } from './words.js';
 
@@ -33,6 +33,8 @@ export { subtitleEncodings };
 // stays in the form for the next file, so a file that is UTF-8 is read as such whatever is chosen.
 export const readSubtitleText = (bytes, encoding = '') => decodeText(bytes, isUtf8(bytes) ? '' : encoding);
 export const subtitleText = (bytes, encoding) => readSubtitleText(bytes, encoding).text;
+// The same for a chosen file, for which the user may have answered the question about its encoding.
+export const readSubtitleFile = async (file, encoding) => decodeChosen(file, new Uint8Array(await file.arrayBuffer()), bytes => readSubtitleText(bytes, encoding));
 const seconds = text => { const [h, m, s] = text.trim().split(':').map(Number); return h * 3600 + m * 60 + s; };
 // Braces that belong to the text of an ASS cue are written \{ and \}. Two private characters stand for them while the
 // style blocks in braces are taken apart. A word joiner keeps a backslash in the text apart from the letter after it.
@@ -471,7 +473,7 @@ export function vttPlaces(cues) {
 // that draws it. The filter takes one picture stream and gives one, so other filters and labels can surround it.
 // When one job draws on several pictures, each needs its own `name` for the files it writes.
 export async function burnSubtitles(job, file, { width, height, name = 'cue', encoding }) {
-  const text = subtitleText(new Uint8Array(await file.arrayBuffer()), encoding);
+  const { text } = await readSubtitleFile(file, encoding);
   const { bareVtt, readSubtitles } = await import('./subtitle-files.js');
   const { format, cues: listed } = readSubtitles(text, file.name), styled = format === 'ASS';
   let source = text.replace(/^\uFEFF/, '');

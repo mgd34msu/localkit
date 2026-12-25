@@ -13,6 +13,8 @@ import { setDirection } from './shared/direction.js';
 import { CHANGED_SINCE, freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, typesOf, refreshParts, drawing, size } from './page-parts.js';
 import { recordGallery, recordLibraryFile, handedOver, detectKind, dropCandidates } from './your-files.js';
 import { messageMarkup, showResult } from './result-view.js';
+import { forgetReading } from './shared/decode.js';
+import { showEncodings } from './shared/encoding-choice.js';
 
 // What this file needs from src/main.js. createRecipesPage() receives it once, when the page starts.
 let state, catalog, byID, changePrefs;
@@ -187,6 +189,7 @@ export function recipesPage() {
       <p class="muted" id="recipe-detect" role="status"></p>
       <div class="recipe-run-row"><button type="button" class="button primary-button" data-recipe-run-draft>Run recipe</button><button type="button" class="button secondary-button" data-recipe-stop hidden>Stop</button></div>
       <ol id="recipe-log" class="recipe-log"></ol>
+      <div class="encoding-choices" data-encodings hidden></div>
       <div id="recipe-result" class="recipe-result"></div>
     </section>
   </div>`;
@@ -295,6 +298,8 @@ function drawRecipeZip(run) {
   if (!host || run !== recipeRun || run.files < (run.zip ? 1 : 2)) return;
   host.insertAdjacentHTML('afterbegin', `<p><button type="button" class="button secondary-button" data-recipe-zip>${icon('archive', 17)} ${run.files > 1 ? `Download all (${run.files} files, ZIP)` : 'Download as ZIP (1 file)'}</button></p>`);
 }
+// Asks about the encoding of the files of a run where the bytes do not decide it. Another answer runs the recipe again.
+const askEncodings = () => showEncodings(recipesRoot()?.querySelector('[data-encodings]'), recipeRun?.inputs ?? [], () => { if (recipeRun.inputs.every(file => recipeInput.files.includes(file))) void startRecipe(recipeRun.recipe); else toast('Choose the file again and run the recipe.'); });
 function drawRecipeRun() {
   const root = recipesRoot();
   if (!root) return;
@@ -303,6 +308,7 @@ function drawRecipeRun() {
   root.querySelector('#recipe-log').innerHTML = (recipeRun?.log || []).map(line => `<li>${messageMarkup(line)}</li>`).join('');
   root.querySelector('#recipe-result').innerHTML = '';
   for (const entry of recipeRun?.results || []) drawRecipeResult(recipeRun, entry);
+  askEncodings();
   if (recipeRun) drawRecipeZip(recipeRun);
 }
 // A chart or drawing as a picture and a rendered document as a page.
@@ -360,7 +366,8 @@ async function startRecipe(chosen) {
   const title = recipe.title || 'Untitled', { text, files } = recipeInput, zip = recipeInput.batch && files.length > 0, batch = zip && files.length > 1;
   const controller = new AbortController(), { signal } = controller;
   const items = recipe.steps.map(step => byID.get(step.id));
-  const run = recipeRun = { title, zip, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
+  files.forEach(forgetReading);
+  const run = recipeRun = { recipe: chosen, inputs: files, title, zip, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
   // Run in the list of recipes is far above the log and the result, so the page goes there.
   const runRow = recipesRoot()?.querySelector('.recipe-run-row'), focused = document.activeElement, section = runRow?.parentElement;
   // Without an earlier result the page would be shorter for a moment, and the browser would move it.
@@ -405,6 +412,7 @@ async function startRecipe(chosen) {
   run.files = (await filesOfRun(run).catch(() => [])).length;
   run.running = false;
   if (run === recipeRun) {
+    askEncodings();
     const stop = recipesRoot()?.querySelector('[data-recipe-stop]');
     if (stop) {
       const focused = document.activeElement === stop;

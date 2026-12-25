@@ -14,8 +14,9 @@ import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, reasonOf, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
-import { encodingNote } from './shared/decode.js';
+import { burnSubtitles, readSubtitleFile as readSubtitles } from './shared/subtitles.js';
+import { chosenEncoding, convertFile, encodingNote } from './shared/decode.js';
+import { showEncodings } from './shared/encoding-choice.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
@@ -188,6 +189,7 @@ export function mountVideoStudio(host) {
           <p class="muted" data-project-info>No project aspect set; exports letterbox to the first clip.</p>
           <label>Add clips <input type="file" accept="${VIDEOS}" multiple data-add-clips></label>
           <label>Subtitles (.srt, .vtt, .ass) <input type="file" accept=".srt,.vtt,.ass" data-sub-file></label>
+          <div class="encoding-choices" data-encodings hidden></div>
           <label class="switch"><input type="checkbox" data-burn-subs><span></span> Burn subtitles</label>
           <p class="hint">Subtitles are in the export and in saved frames, not in the preview.</p>
           <div class="widget-controls">
@@ -918,25 +920,40 @@ export function mountVideoStudio(host) {
   const setSubtitles = file => {
     subFile = file;
     showFiles($('[data-sub-file]'), file ? [file] : []);
+    askEncoding();
   };
+  // The answer makes a copy of the file in UTF-8, which is stored with the project.
+  const askEncoding = () => showEncodings($('[data-encodings]'), subFile ? [subFile] : [], async file => {
+    const copy = await convertFile(file, chosenEncoding(file)).catch(() => null);
+    if (file !== subFile) return;
+    if (!copy) { say(goneNote('The subtitle file', { again: 'Choose' })); return; }
+    setSubtitles(copy);
+    history.commit('Subtitle encoding');
+    await checkSubtitles(copy);
+  });
   $('[data-sub-file]').addEventListener('change', async event => {
     [subFile = null] = takeFiles(event.target, { keep: true });
     const chosen = subFile;
     history.commit(chosen ? 'Load subtitles' : 'Clear subtitles');
+    askEncoding();
     if (!chosen) { say('Subtitles cleared.'); return; }
+    await checkSubtitles(chosen);
+  });
+  const checkSubtitles = async chosen => {
     const loaded = `Subtitles loaded: ${chosen.name}.${$('[data-burn-subs]').checked ? '' : ' Tick Burn subtitles to render them in.'}`;
     say(loaded);
     const { read, count, notes, problem } = await readSubtitleFile(chosen).catch(async error => ({ problem: loadProblem(error) || await isGone(chosen) && goneNote('The file', { again: 'Choose' }) }));
     if (problem && chosen === subFile) say(`${loaded} Its lines were not checked. ${problem}`);
     if (!read || chosen !== subFile) return;
+    askEncoding();
     const note = encodingNote(read);
     if (!count) say(`No subtitle cues were found in ${chosen.name}. Choose an SRT, VTT or ASS file with cues and their times.`);
-    else if (note || notes.length) say([loaded, ...notes, note && `${note} If letters are wrong, open the file in Subtitle Studio, choose its text encoding there and load the result here.`].filter(Boolean).join(' '));
-  });
+    else if (note || notes.length) say([loaded, ...notes, note && `${note} If letters are wrong, choose another encoding below the file.`].filter(Boolean).join(' '));
+  };
   const readSubtitleFile = async file => {
-    const { readSubtitles, subtitleNotes } = await import('./shared/subtitle-files.js');
-    const read = readSubtitleText(new Uint8Array(await file.arrayBuffer()));
-    return { read, count: readSubtitles(read.text, file.name).cues.length, notes: subtitleNotes(read.text, file.name) };
+    const { readSubtitles: cuesOf, subtitleNotes } = await import('./shared/subtitle-files.js');
+    const read = await readSubtitles(file);
+    return { read, count: cuesOf(read.text, file.name).cues.length, notes: subtitleNotes(read.text, file.name) };
   };
   const NO_SUBTITLES = 'Burn subtitles is on, but no subtitle file is loaded.';
   // For the message after an export: what it lacks although Burn subtitles is on.

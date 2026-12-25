@@ -1,3 +1,4 @@
+import { showEncodings } from './shared/encoding-choice.js';
 import { icon } from './icons.js';
 import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from './autosave.js';
 import { canvasWorks, drawFiltered, drawSmooth, imageBlob, isOpaque, sizeInFile } from './shared/canvas.js';
@@ -200,6 +201,7 @@ export function mountImageEditor(host) {
       <span data-export-link></span>
     </div>
     <p role="status">Open an image, drop one onto the canvas, or paste one.</p>
+    <div class="encoding-choices" data-encodings hidden></div>
   </div>`;
   const $ = sel => host.querySelector(sel);
   const stage = $('[data-stage]');
@@ -2436,10 +2438,14 @@ export function mountImageEditor(host) {
     await autosave.resume();
     return own === opens ? { file, problem, other } : { file, problem, other: true };
   })();
-  onFiles($('[data-open]'), async ([file]) => {
+  // An SVG drawing is a text. Where its encoding is not clear, another answer opens it again.
+  const openChosen = async file => {
     const own = opens + 1, { problem } = await loadFile(file);
-    if (problem && own === opens) say(problem);
-  });
+    if (own !== opens) return;
+    if (problem) say(problem);
+    showEncodings($('[data-encodings]'), [file], openChosen);
+  };
+  onFiles($('[data-open]'), ([file]) => openChosen(file));
   const listOf = files => files.map(file => file.name).join(', ');
   const leftOut = (files, done) => `${listOf(files)} ${files.length === 1 ? 'was' : 'were'} not ${done}, because another picture was opened in the meantime.`;
   // Of several files each problem says which one it is about.

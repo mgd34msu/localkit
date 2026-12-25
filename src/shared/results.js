@@ -1,5 +1,5 @@
 // What a tool's result says in text and what it passes on to the next tool.
-import { byteOrderMark, decodeFile, decodeText, isUtf8 } from './decode.js';
+import { byteOrderMark, decodeChosen, decodeNamed, decodeText, isUtf8 } from './decode.js';
 import { controlShare, readTypes } from './file-routing.js';
 import { isNested, stringifyJSON } from './numbers.js';
 import { oneStop } from './studio.js';
@@ -134,7 +134,7 @@ export async function fileText(file) {
   // Something else can follow a start of plain text. Zero bytes in a damaged log are no reason to refuse it.
   if (zero >= 0 && !byteOrderMark(bytes)[0] && !isUtf8(bytes) && !/^utf-(?:16|32)/.test(decodeText(bytes).encoding)
     && controlShare(bytes.subarray(zero).filter(Boolean)) >= 0.02) return null;
-  return decodeFile(bytes);
+  return decodeChosen(file, bytes, decodeNamed).text;
 }
 
 // The files that a table lists by name in its first column, as tools that unpack or convert files do, or null when it is

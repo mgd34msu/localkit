@@ -4,6 +4,7 @@ import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, undoKeys } from './shared/studio.js';
+import { showEncodings } from './shared/encoding-choice.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
@@ -58,6 +59,7 @@ export function mountVectorStudio(host) {
       <button type="button" class="button secondary-button" data-zoom-fit>Fit</button>
     </div>
     <p role="status">Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are in the toolbar.</p>
+    <div class="encoding-choices" data-encodings hidden></div>
     <div class="vector-studio-layout">
       <div class="editor-toolbar vector-toolbar" role="toolbar" aria-label="Drawing tools">
         <button type="button" class="button button-ghost" data-vector-tool="select" aria-pressed="true" title="Select and move elements (V)">${icon('cursor', 20)}<span class="sr-only">Select</span></button>
@@ -1496,12 +1498,13 @@ export function mountVectorStudio(host) {
     return { ...drawing, from, failed: pictureList.filter(({ failed }) => failed).length };
   }, say);
   const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
-  onFiles($('[data-open]'), async ([file]) => {
+  const openSvg = async (file, again) => {
     const drawing = await readFile(file);
     if (!drawing) return;
+    showEncodings($('[data-encodings]'), [file], file => openSvg(file, true));
     endDrag();
     finishShaping();
-    autosave.startNew();
+    if (!again) autosave.startNew();
     board = drawing.board;
     extras = drawing.from;
     showBoard();
@@ -1521,7 +1524,8 @@ export function mountVectorStudio(host) {
       removedNote(drawing.removed, file.name),
       drawing.failed && `This browser could not draw ${count(drawing.failed, 'part')}. The exported SVG still has ${drawing.failed === 1 ? 'it' : 'them'}.`,
     ].filter(Boolean).join(' '));
-  });
+  };
+  onFiles($('[data-open]'), ([file]) => openSvg(file));
   const PRESETS = [['Standard 800×600', 800, 600], ['Square 1080×1080', 1080, 1080], ['Landscape 1920×1080', 1920, 1080], ['Portrait 1080×1920', 1080, 1920], ['Social 1200×630', 1200, 630], ['Poster A4 2480×3508', 2480, 3508]];
   const dialog = $('[data-create-dialog]');
   const renderPresets = () => {

@@ -2,6 +2,7 @@
 // Recipes, pipelines and 'Send output to' all use place(), so that a tool behaves the same in each of them.
 import { collectValues, fileInsteadOfText, fromStep, mainTextField, secretsToAsk, takesOnlyText } from './fields.js';
 import { splitName, uniqueNames } from './file-names.js';
+import { readingOf } from './decode.js';
 import { fileText, handover, resultNotes, resultText, TEXT_LIMIT, typeOfName } from './results.js';
 import { fitsChoice, fitText, isSvg, nameTypes, readTypes, receivingField } from './file-routing.js';
 import { Stopped, untilStopped } from './stop.js';
@@ -134,6 +135,7 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
     if (read.length && (!unread || !chosen)) {
       text = read.join('\n');
       kind = 'text';
+      for (const file of chosen ? files : []) { const reading = readingOf(file); if (reading?.note) notes.push(`has read ${file.name} as ${reading.label}. ${reading.note}`); }
       if (chosen && files.length > 1) notes.push(`the text of ${files.length} files is joined. ${EACH_FILE}`);
     } else if (chosen && !fileFields.length) throw new Error(`${name} needs text, but ${unread.name} is not a text file${unread.size > TEXT_LIMIT ? ' of up to 25 MB' : ''}.`);
   }

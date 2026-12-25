@@ -5,7 +5,7 @@ import { readTypes } from './file-routing.js';
 
 // Windows-1252 characters for the bytes 80 to 9f. The other bytes equal their character code.
 const HIGH_1252 = '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
-const LABELS = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', 'utf-32le': 'UTF-32 LE', 'utf-32be': 'UTF-32 BE', 'windows-1252': 'Windows-1252' };
+export const LABELS = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', 'utf-32le': 'UTF-32 LE', 'utf-32be': 'UTF-32 BE', 'windows-1252': 'Windows-1252' };
 // Names used in mails and old files that browsers do not know.
 const ALIASES = { cp932: 'shift_jis', cp936: 'gbk', cp949: 'euc-kr', cp950: 'big5', 'cp-1252': 'windows-1252', utf8mb4: 'utf-8', cp65001: 'utf-8', cp50220: 'iso-2022-jp', cp50221: 'iso-2022-jp', 'iso-2022-jp-ms': 'iso-2022-jp' };
 
@@ -81,6 +81,25 @@ function textScore(text) {
 }
 // How many characters no text has: unassigned ones, single halves of a pair and control characters.
 const badCharacters = text => text.match(/[\p{Cn}\p{Co}\p{Cs}\ufffd]|(?![\t\n\f\r])\p{Cc}/gu)?.length ?? 0;
+// How many of them can only come from bytes that were read in a wrong way. Texts of programs do hold control characters:
+// colors of a terminal, and signs between the fields of a list.
+const wrongCharacters = text => text.match(/[\p{Cn}\p{Co}\p{Cs}\ufffd]/gu)?.length ?? 0;
+const CONTROL = /(?![\t\n\f\r])\p{Cc}/gu;
+// Whether a text that was read with two or four bytes for each character is one. When more than a hundredth of it are control
+// characters, the rest has to be written text: at least half of it, with letters of one script and with words or numbers
+// between its signs. Lists of small numbers, as programs store them, look like random signs and control characters of many kinds.
+function isWritten(text) {
+  if (badCharacters(text) <= text.length / 100) return true;
+  if (wrongCharacters(text) > text.length / 100) return false;
+  const rest = text.replace(CONTROL, '\n').replace(/\n+/g, '\n').trim(), signs = rest.replace(/\n/g, '').length;
+  const controls = text.match(CONTROL);
+  if (signs < 2 || signs < controls.length || new Set(controls).size > 2 + signs / 6) return false;
+  const letters = rest.match(/(?!\p{Extended_Pictographic})[^\0-\xff]/gu) ?? [], pictures = rest.match(/(?=\p{Extended_Pictographic})[^\0-\xff]/gu)?.length ?? 0, scripts = new Set(letters.filter(char => /\p{L}/u.test(char)).map(scriptOf));
+  if (scripts.size > 1 || letters.length && !scripts.size && letters.length > signs / 10) return false;
+  // Bits for each character: basic ones have about 4 in written text and 7 in a row of random signs.
+  const each = scripts.has('East Asian') || scripts.has('Korean') ? 14 : 7.5;
+  return oddness(rest, true) < 12 + 5.5 * (rest.length - letters.length - pictures) + each * letters.length + 14 * pictures;
+}
 // Finds UTF-16 or UTF-32 without a mark. Returns { encoding, certain } or undefined. The right reading
 // has almost no unassigned or control characters and looks most like text. `certain` is false when
 // another byte order is possible as well.
@@ -89,11 +108,11 @@ function wideEncoding(bytes, candidates) {
   for (const encoding of candidates) {
     if (bytes.length % (encoding.startsWith('utf-32') ? 4 : 2)) continue;
     const text = decodeAs(sample, encoding);
-    if (text && badCharacters(text) <= text.length / 100) found.push({ encoding, ...textScore(text) });
+    if (text && isWritten(text)) found.push({ encoding, ...textScore(text), pictures: encoding.startsWith('utf-32') && /^(?:\p{Extended_Pictographic}|[\s\u200d\ufe0f])+$/u.test(text) });
   }
-  // The bytes 30 00 are the digit 0 and not a wide space.
-  found.sort((a, b) => sample.length === 2 && b.basic - a.basic || b.score - a.score);
-  return found.length ? { ...found[0], certain: found.length < 2 || found[1].score < found[0].score * 0.75 } : undefined;
+  // The bytes 30 00 are the digit 0 and not a wide space. Emoji alone in UTF-32 look like rare letters in UTF-16.
+  found.sort((a, b) => b.pictures - a.pictures || sample.length === 2 && b.basic - a.basic || b.score - a.score);
+  return found.length ? { ...found[0], certain: found.length < 2 || found[0].pictures || found[1].score < found[0].score * 0.75 } : undefined;
 }
 // UTF-8 with a few broken places is still UTF-8 when most of its special characters are intact.
 const mostlyIntact = text => {
@@ -263,32 +282,51 @@ function oddness(text, wide) {
 // Basic letters or digits directly beside Chinese or Japanese ones, as other bytes give them by chance
 const MIXED = /[\dA-Za-z][\u3040-\u9fff]|[\u3040-\u9fff][\dA-Za-z]/;
 const WIDE_32 = ['utf-32le', 'utf-32be'], WIDE_16 = ['utf-16le', 'utf-16be'];
-// UTF-16 or UTF-32 without a mark, as { encoding, certain }, or undefined for other text. Nearly every such text has bytes
-// that no 8-bit text needs: zero bytes in blanks, line breaks and basic letters, or control bytes. Such a text is read in
-// each way, and the likeliest reading counts. Only Japanese without a blank or sign can lack them. There every second byte
-// is 30, but that is the digit 0 too.
-function unmarkedWide(bytes) {
-  const sample = bytes.subarray(0, 65536), first = sample.findIndex(byte => !byte || isControl(byte));
+// Any two bytes can stand for one of the letters that India writes with. In real words a vowel sign follows a letter.
+const isIndianWord = text => /^[\u0900-\u0dff\u200c\u200d]+$/.test(text) && new Set([...text].filter(isIndian).map(char => char.charCodeAt(0) >> 7)).size < 2
+  && !/(?<![\p{L}\p{M}\u200c\u200d])\p{M}/u.test(text) && /\p{M}[^]*\p{M}/u.test(text);
+// Digits that stand alone in their lines are a list of numbers, although their bytes make letters of the Punjab as well.
+const isColumn = bytes => bytes.every((byte, i) => i % 2 ? byte === 10 || byte === 13 : byte > 47 && byte < 58);
+// Looks for UTF-16 or UTF-32 without a mark. Returns { wide, possible }: `wide` is { encoding, certain }, or undefined for
+// other text, and `possible` lists the encodings that would make sense as well. Nearly every such text has bytes that no 8-bit
+// text needs: zero bytes in blanks, line breaks and basic letters, or control bytes. Without them, only a word of an Indian
+// language, or what is no UTF-8 at all, counts as UTF-16, and other text is only possible in both ways.
+function guessWide(bytes) {
+  const sample = bytes.subarray(0, 65536), first = sample.findIndex(byte => !byte || isControl(byte)), none = { possible: [] };
+  if (first >= 0 && sample.includes(0)) {
+    const found = wideEncoding(bytes, WIDE_32);
+    // One or two characters of four bytes each are more likely words between zero bytes, unless they are emoji.
+    if (found && (bytes.length > 8 || found.pictures || /[\0-\xff]/.test(decodeAs(bytes, found.encoding)))) return { wide: found, possible: found.certain ? [] : WIDE_32.filter(encoding => encoding !== found.encoding) };
+  }
+  if (bytes.length % 2 || !bytes.length) return none;
+  const from = Math.max(0, first - 1024) & ~1, part = sample.subarray(from, from + 3072), utf8 = decodeAs(part, 'utf-8');
+  const inUtf8 = isUtf8(part) || mostlyIntact(utf8);
+  const plain = Math.min(...(utf8.includes('\ufffd') ? [utf8, plainText(part)] : [utf8]).map(text => oddness(text, false)));
+  const readings = WIDE_16.map(encoding => {
+    const text = decodeAs(part, encoding);
+    return { encoding, text, bits: isWritten(text) ? 2 + oddness(text, true) : Infinity };
+  }).sort((a, b) => a.bits - b.bits), [best, other] = readings;
   if (first >= 0) {
-    if (sample.includes(0)) {
-      const found = wideEncoding(bytes, WIDE_32);
-      // One or two characters of four bytes each are more likely words between zero bytes.
-      if (found && (bytes.length > 8 || /[\0-\xff]/.test(decodeAs(bytes, found.encoding)))) return found;
-    }
-    if (bytes.length % 2) return undefined;
-    const from = Math.max(0, first - 1024) & ~1, part = sample.subarray(from, from + 3072), utf8 = decodeAs(part, 'utf-8');
-    const inUtf8 = isUtf8(part) || mostlyIntact(utf8);
-    const plain = Math.min(...(utf8.includes('\ufffd') ? [utf8, plainText(part)] : [utf8]).map(text => oddness(text, false)));
-    const [best, other] = WIDE_16.map(encoding => {
-      const text = decodeAs(part, encoding);
-      return { encoding, text, bits: badCharacters(text) > text.length / 100 ? Infinity : 2 + oddness(text, true) };
-    }).sort((a, b) => a.bits - b.bits);
-    if (best.bits >= plain) return undefined;
+    if (best.bits >= plain) return { possible: readings.filter(({ text, bits }) => isIndian(text) && bits < plain + 6).map(({ encoding }) => encoding) };
     // Bytes that are no UTF-8 could be words of an old encoding too, above all when no basic character is among them. And
     // basic letters that stand together by chance make Chinese characters, but seldom only common ones.
     const enough = !inUtf8 ? /[\0-\x7f]/.test(best.text) ? 13 : 40 : MIXED.test(best.text) || (best.text.match(/[\u3400-\u9fff]/g) ?? []).some(char => !isCommon(char)) ? 13 : 6;
-    return { encoding: best.encoding, certain: Math.min(plain, other.bits) - best.bits > enough };
+    const certain = Math.min(plain, other.bits) - best.bits > enough;
+    return { wide: { encoding: best.encoding, certain }, possible: certain || other.bits - best.bits > enough ? [] : [other.encoding] };
   }
+  const kana = inUtf8 ? undefined : onlyKana(bytes, sample);
+  if (kana) return { wide: kana, possible: [] };
+  if (isColumn(part)) return none;
+  const possible = readings.filter(({ text, bits }) => bits < plain + (isIndian(text) || !inUtf8 || /[\x07\b\v\x1b]/.test(utf8) ? 6 : -6)).map(({ encoding }) => encoding);
+  if (possible[0] === best.encoding && isIndianWord(best.text) && plain - best.bits > 13) return { wide: { encoding: best.encoding, certain: false }, possible: possible.slice(1) };
+  return { possible };
+}
+const unmarkedWide = bytes => guessWide(bytes).wide;
+// Whether bytes without a mark are UTF-32, or UTF-16 of at least 16 characters, also when they hold control characters.
+export const isWide = bytes => { const { encoding = '' } = unmarkedWide(bytes) ?? {}; return encoding.startsWith('utf-32') || bytes.length > 31 && encoding.startsWith('utf-16'); };
+// Only Japanese in UTF-16 without a blank or sign lacks zero and control bytes. There every second byte is 30, but that is the
+// digit 0 too.
+function onlyKana(bytes, sample) {
   let plain = 0;
   const zeros = [0, 0], half = sample.length / 2;
   for (let i = 0; i < sample.length; i++) {
@@ -303,12 +341,9 @@ function unmarkedWide(bytes) {
 }
 export const isUtf8 = bytes => strict(bytes, 'utf-8') !== null;
 function detect(bytes) {
-  const wide = unmarkedWide(bytes);
-  if (wide) return wide;
-  const text = strict(bytes, 'utf-8');
-  if (text !== null) return { encoding: 'utf-8', certain: true, text };
-  const partly = decodeAs(bytes, 'utf-8');
-  return mostlyIntact(partly) ? { encoding: 'utf-8', certain: true, text: partly } : { encoding: 'windows-1252', certain: false };
+  const { wide, possible } = guessWide(bytes), text = strict(bytes, 'utf-8'), partly = text ?? decodeAs(bytes, 'utf-8'), isPlain = text !== null || mostlyIntact(partly);
+  if (wide) return { ...wide, others: wide.certain ? [] : [...possible, isPlain ? 'utf-8' : 'windows-1252'] };
+  return isPlain ? { encoding: 'utf-8', certain: !possible.length, text: partly, others: possible } : { encoding: 'windows-1252', certain: false, others: possible };
 }
 // The name browsers use for an encoding, or '' when it is not known.
 function encodingName(declared) {
@@ -322,12 +357,13 @@ function encodingName(declared) {
 //   encoding  name for TextDecoder ('utf-32le' and 'utf-32be' are only known here)
 //   label     name to show, such as 'UTF-16 LE'
 //   bom       length of the byte order mark in bytes
-//   certain   false when Windows-1252 or the byte order of UTF-16 was only assumed
+//   certain   false when the bytes make sense in another encoding as well, or Windows-1252 was only assumed
+//   others    then the other encodings that are likely
 //   lost      number of places that could not be read and hold U+FFFD
 export function decodeText(bytes, declared = '') {
   const [marked, bom] = byteOrderMark(bytes);
   const body = bytes.subarray(bom);
-  let encoding = marked, certain = true, text;
+  let encoding = marked, certain = true, others = [], text;
   if (!encoding) {
     const name = encodingName(declared);
     const asked = String(declared).trim().toLowerCase();
@@ -345,12 +381,13 @@ export function decodeText(bytes, declared = '') {
         }
       }
     }
-    if (!encoding) ({ encoding, certain, text } = detect(body));
+    if (!encoding) ({ encoding, certain, others, text } = detect(body));
   }
   text ??= decodeAs(body, encoding);
-  const lost = text.includes('\ufffd') && strict(body, encoding) === null ? (text.match(/\ufffd/g) || []).length : 0;
-  return { text, encoding, label: LABELS[encoding] || encoding.toUpperCase(), bom, certain, lost };
+  return { text, encoding, label: labelOf(encoding), bom, certain, others, lost: lostIn(text, body, encoding) };
 }
+const labelOf = encoding => LABELS[encoding] || encoding.toUpperCase();
+const lostIn = (text, bytes, encoding) => text.includes('\ufffd') && strict(bytes, encoding) === null ? (text.match(/\ufffd/g) || []).length : 0;
 // The same for a file. XML and HTML files name their encoding, but files that were saved as UTF-8 later often keep the old name.
 export function decodeNamed(bytes) {
   const start = bytesToBinary(bytes.subarray(0, 1024));
@@ -360,12 +397,60 @@ export function decodeNamed(bytes) {
 }
 export const decodeFile = bytes => decodeNamed(bytes).text;
 export const readText = async file => decodeFile(new Uint8Array(await file.arrayBuffer()));
+
+// ---- The encoding of a chosen file ----
+// Where the bytes do not decide, the user does. The answer belongs to the file, so every tool and Studio that reads it follows.
+const chosen = new WeakMap(), readings = new WeakMap();
+export const chooseEncoding = (file, encoding) => { chosen.set(file, encoding); };
+export const chosenEncoding = file => chosen.get(file) ?? '';
+// How a file was read last, for showEncodings() in encoding-choice.js: { encoding, label, others, note, chosen, usual, sample },
+// or undefined when there is nothing to ask.
+export const readingOf = file => readings.get(file);
+export const forgetReading = file => { if (!originals.has(file)) readings.delete(file); };
+// A part of the bytes with the first letters that are not basic ones, to show how they look in another encoding.
+function sampleOf(bytes) {
+  const at = bytes.findIndex(byte => byte > 126 || byte < 32 && byte !== 10 && byte !== 13), from = Math.max(0, at - 16) & ~3;
+  return bytes.slice(from, from + 160);
+}
+export function noteReading(file, found, bytes = found.sample) {
+  if (originals.has(file)) return found;
+  const { encoding, label, others = [], certain, lost, bom, chosen } = found;
+  if (bom || !chosen && certain && !lost) readings.delete(file);
+  else readings.set(file, { encoding, label, others, note: found.note ?? encodingNote(found), chosen, usual: found.usual ?? encoding, sample: found.sample ?? sampleOf(bytes) });
+  return found;
+}
+// A copy of a file in UTF-8, read in the encoding that the user has chosen. For a Studio that stores the file, where the choice
+// would be gone after a reload. The question stays with the copy, and another answer goes back to the file itself.
+const originals = new WeakMap();
+export async function convertFile(file, encoding) {
+  const source = originals.get(file) ?? file, bytes = new Uint8Array(await source.arrayBuffer()), copy = new File(['\ufeff' + decodeAs(bytes, encoding)], file.name, { type: file.type });
+  originals.set(copy, source);
+  readings.set(copy, { ...readings.get(file), encoding, label: labelOf(encoding), note: '', chosen: true });
+  chosen.delete(file);
+  return copy;
+}
+// How the first letters of a file look in an encoding.
+export const sampleIn = ({ sample }, encoding) => [...decodeAs(sample, encoding).replace(/^\ufffd+|\ufffd+$/g, '').replace(/[\s\p{Cc}]+/gu, ' ').trim()].slice(0, 24).join('').toWellFormed();
+// Decodes the bytes of a file as the user has chosen, or else as `read` finds it.
+export function decodeChosen(file, bytes, read = decodeText) {
+  const encoding = byteOrderMark(bytes)[0] ? '' : chosenEncoding(file);
+  if (!encoding) return noteReading(file, read(bytes), bytes);
+  const text = decodeAs(bytes, encoding), usual = read(bytes);
+  return noteReading(file, { text, encoding, label: labelOf(encoding), bom: 0, certain: true, lost: lostIn(text, bytes, encoding), others: usual.others, usual: usual.encoding, chosen: true }, bytes);
+}
+// Reads a chosen text file: the result of decodeText() with the `bytes`. Fails if it is no text.
+export async function readFileText(file, read) {
+  const bytes = await textBytes(file);
+  return { ...decodeChosen(file, bytes, read), bytes };
+}
 // A sentence for the user when characters were lost or the encoding was only assumed, else ''.
-export function encodingNote({ encoding, label, certain, lost }) {
+export function encodingNote({ encoding, label, certain, lost, others = [], text = '' }) {
   if (lost) return `${lost === 1 ? '1 character' : lost + ' characters'} could not be read as ${label} and ${lost === 1 ? 'is' : 'are'} shown as \ufffd.`;
   if (certain) return '';
-  if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one, or it is plain text with zero bytes.`;
-  return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
+  const wide = encoding !== 'utf-8' && encoding.startsWith('utf-');
+  if (others.length && encoding !== 'windows-1252' && (!wide || isIndianWord(text))) return `The file does not name its encoding. It was read as ${label}, but its bytes also make sense as ${others.map(labelOf).join(' or ')}.`;
+  if (wide) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one, or it is plain text with zero bytes.`;
+  return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.${others.length ? ` Its bytes also make sense as ${others.map(labelOf).join(' or ')}.` : ''}`;
 }
 // Whether a file that readTypes() does not know is text all the same. One is text apart from its zero bytes, as a list
 // divided by them: in a short file a single zero byte is already a large part. The other is short UTF-16 without a mark,
@@ -392,7 +477,7 @@ export async function textBytes(file) {
 export const withFileText = run => async (values, ...rest) => {
   const file = values.files?.[0];
   if (!file) return run(values, ...rest);
-  const found = decodeNamed(await textBytes(file)), note = encodingNote(found);
+  const found = await readFileText(file, decodeNamed), note = encodingNote(found);
   const result = await run({ ...values, input: found.text }, ...rest);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), notes: [note, result.notes ?? []].flat() } : result;
 };
@@ -423,10 +508,11 @@ export function encodeText(text, { encoding = 'utf-8', bom = false } = {}) {
 // order mark and every other byte. `ending` is '\n', '\r\n' or '\r'.
 //   trim          remove spaces and tabs at the end of each line
 //   finalNewline  end the file with exactly one line break
+//   encoding      the one that the user has chosen for a file without a byte order mark
 // Returns { bytes, lf, crlf, cr } with the number of line endings that were found.
-export function rewriteLines(bytes, { ending, trim = false, finalNewline = false }) {
+export function rewriteLines(bytes, { ending, trim = false, finalNewline = false, encoding: known = '' }) {
   const [marked, bom] = byteOrderMark(bytes);
-  const encoding = marked || unmarkedWide(bytes)?.encoding || '';
+  const encoding = marked || known || unmarkedWide(bytes)?.encoding || '';
   const width = encoding.startsWith('utf-32') ? 4 : encoding.startsWith('utf-16') ? 2 : 1;
   const count = Math.floor((bytes.length - bom) / width);
   const Units = { 1: Uint8Array, 2: Uint16Array, 4: Uint32Array }[width];
@@ -604,12 +690,13 @@ export function decodeMailWords(value) {
   return runs.map(run => run.charset ? decodeText(binaryToBytes(run.binary), run.charset).text : run.binary).join('');
 }
 // Reads the header lines of a mail or mail part from a binary string. Returns the complete
-// values by lower-case name, with folded lines joined but encoded words untouched.
-export function readMailHeaders(head) {
+// values by lower-case name, with folded lines joined but encoded words untouched. `unnamed` is the encoding of letters that
+// stand there without one.
+export function readMailHeaders(head, unnamed = '') {
   const headers = {};
   for (const line of head.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
     const match = line.match(/^([^:\s]+)[ \t]*:[ \t]*(?![ \t])(.*)$/);
-    if (match) headers[match[1].toLowerCase()] = /[\x80-\xff]/.test(match[2]) ? decodeText(binaryToBytes(match[2])).text.trim() : match[2].trim();
+    if (match) headers[match[1].toLowerCase()] = /[\x80-\xff]/.test(match[2]) ? decodeText(binaryToBytes(match[2]), isUtf8(binaryToBytes(match[2])) ? '' : unnamed).text.trim() : match[2].trim();
   }
   return headers;
 }

@@ -1,6 +1,6 @@
 // What TeX needs and says: which file is the main one, a safe name for it, what is missing according to a log,
 // and that log in plain words. The collections are the ones of texlyre-busytex 1.4.1. No page access.
-import { decodeText, isUtf8 } from './decode.js';
+import { chosenEncoding, decodeChosen, isUtf8, readText } from './decode.js';
 
 const HERE = 'under “Open .tex files and dependencies”';
 const LIBERTINE = 'add \\usepackage{libertine} to the preamble';
@@ -25,7 +25,7 @@ export async function mainFile(files) {
   const main = list => list.find(file => /^main\./i.test(nameIn(pathOf(file))));
   if (main(tex) || sources.length < 2) return main(tex) || sources[0];
   const content = new Map();
-  for (const file of sources) content.set(file, await file.text());
+  for (const file of sources) content.set(file, await readText(file));
   const holding = (list, command) => list.find(file => command.test(content.get(file)));
   // A .ltx file with only a preamble is one that the document reads.
   return holding(tex, DOCUMENT_CLASS) || holding(tex, DOCUMENT_BEGIN)
@@ -48,7 +48,7 @@ export async function texSources(files, engine) {
   const sources = files.filter(file => /\.(?:tex|ltx)$/i.test(file.name));
   for (const file of sources) {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (isUtf8(bytes)) contents.set(file, new TextDecoder().decode(bytes)); else other.push({ file, bytes, ...decodeText(bytes) });
+    if (isUtf8(bytes) && !chosenEncoding(file)) contents.set(file, new TextDecoder().decode(bytes)); else other.push({ file, bytes, ...decodeChosen(file, bytes) });
   }
   const states = text => (engine === 'pdfLaTeX' ? otherInput : unicodeInput)(text.replace(/(?<!\\)%.*/g, ''));
   let stated = [...contents.values(), ...other.map(({ text }) => text)].some(states);

@@ -1,7 +1,7 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
 import { goneNote, isGone } from './changed-files.js';
 import { isMissingPart } from './loading.js';
-import { decodeFile } from './decode.js';
+import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
 import { jpegEnds } from './pdf-image.js';
 
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
@@ -189,8 +189,9 @@ async function throughElement(blob, { size, cutOff } = {}) {
 
 // Reads an SVG file as text in the encoding that it names. The text says nothing about an encoding any more: a browser that
 // gets it as UTF-8 and reads the old name would show other letters.
-export const decodedSVG = bytes => decodeFile(bytes).replace(/^(\s*<\?xml[^>]*?)(?<!\s)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')/, '$1');
-export const svgText = async file => decodedSVG(new Uint8Array(await file.arrayBuffer()));
+const withoutEncoding = text => text.replace(/^(\s*<\?xml[^>]*?)(?<!\s)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')/, '$1');
+export const decodedSVG = bytes => withoutEncoding(decodeFile(bytes));
+export const svgText = async file => withoutEncoding(decodeChosen(file, new Uint8Array(await file.arrayBuffer()), decodeNamed).text);
 // Markup copied from a web page lacks what an XML file must have: the namespaces, and `&` and special characters written in
 // the way of XML.
 const asXML = source => {

@@ -6,7 +6,7 @@
 .is-measured :is(.shown-document, .table-wrap) table { width: min-content; }
 /* Last, so that it wins over the rules for the screen. */
 @media print {
-  .sidebar, .topbar, .foot, .preset-bar, .drop-banner, .result-tools, .log-drawer, .related, #run-history, .form-actions, #tool-widget, .tool-panel:not(.output-panel), .second-tool:not(.is-printed), .second-tool > .section-head button, .print-pane #main > :not(.is-printed) { display: none !important; }
+  .sidebar, .topbar, .foot, .preset-bar, .drop-banner, .encoding-choices, .result-tools, .log-drawer, .related, #run-history, .form-actions, #tool-widget, .tool-panel:not(.output-panel), .second-tool:not(.is-printed), .second-tool > .section-head button, .print-pane #main > :not(.is-printed) { display: none !important; }
   /* Paper is white whatever the theme, so every colour that a theme sets gets a dark-on-white value. */
   :root, :root[data-theme] { --bg: #fff; --rail: #fff; --panel: #fff; --lift: #fff; --border: #999; --ink: #000; --muted: #333; --subtle: #333; --accent: #000; --accent-ink: #fff; --accent-soft: #fff; --danger: #8f1d1d; --added: #14602f; --removed: #8f1d1d; color-scheme: light; }
   :root[data-theme] .shown-document { --shown-ink: .45; --shown-paper: .92; }

@@ -113,19 +113,21 @@ export function mailHtmlToText(html) {
 //   bodyText     the text to show. Plain text is preferred to HTML. A text part with a file name is
 //                shown when there is nothing else, unless it is marked as an attachment.
 //   attachments  { filename, type, bytes }. Parts without a name get one.
+//   assumed      how the first text that names no encoding was read, as decodeText() returns it, or undefined
 //   notes        sentences for the user about anything that could not be read
-export function parseMail(bytes) {
+export function parseMail(bytes, unnamed = '') {
   const { bytes: content, resaved } = withoutMark(bytes);
   const raw = bytesToBinary(content).replace(/^\s*\n/, '').replace(/^>?From .*\r?\n/, '');
   const attachments = [], notes = [];
-  let spare; // The first text that is only offered as a file, shown when the mail has no other text
+  let assumed, spare; // The first text that is only offered as a file, shown when the mail has no other text
   const textOf = (type, params, data, encoding) => {
     // In a file that was saved again, unencoded text has the encoding of the file.
     let charset = resaved && !/^(base64|quoted-printable)$/.test(encoding) ? 'utf-8'
       : params.charset?.split(/[\s(]/)[0] || (type === 'text/html' ? bytesToBinary(data.subarray(0, 2048)).match(/<meta[^>]+charset\s*=\s*["']?([\w-]+)/i)?.[1] : '');
     // HTML in UTF-16 or UTF-32 has zero bytes. Without any, the page still names what it had before the mail program converted it.
     if (type === 'text/html' && /^(utf-?(16|32)|unicode|ucs-?2)/i.test(charset) && !data.includes(0)) charset = '';
-    const decoded = decodeText(data, charset), text = decoded.text.replace(/\r\n/g, '\n');
+    const isNamed = Boolean(charset) || isUtf8(data), decoded = decodeText(data, isNamed ? charset : unnamed), text = decoded.text.replace(/\r\n/g, '\n');
+    if (!isNamed) assumed ??= { ...decoded, sample: data, chosen: Boolean(unnamed), usual: 'windows-1252' };
     return { decoded, text: type === 'text/html' ? mailHtmlToText(text) : text, plain: type !== 'text/html' };
   };
   // Returns the text of a part and whether it was plain text. Attachments are collected.
@@ -151,7 +153,8 @@ export function parseMail(bytes) {
     if (isText) {
       const { decoded, text, plain } = textOf(type, params, data, encoding);
       if (damaged) notes.push(`Part of the message text may be missing: ${damage}.`);
-      if (decoded.lost) notes.push(encodingNote(decoded));
+      const note = encodingNote(decoded);
+      if (note) notes.push(note);
       return { text, plain };
     }
     // The second HTML version that some newsletters carry for mail apps with AMP.
@@ -163,16 +166,16 @@ export function parseMail(bytes) {
     attachments.push({ filename: name, type, bytes: data });
     if (!spare && type.startsWith('text/') && disposition !== 'attachment') {
       const { decoded, text } = textOf(type, params, data, encoding);
-      if (text.trim()) spare = { text, note: decoded.lost ? encodingNote(decoded) : '' };
+      if (text.trim()) spare = { text, note: encodingNote(decoded) };
     }
     return undefined;
   };
   const [head, body] = splitHead(raw);
-  const source = readMailHeaders(head);
+  const source = readMailHeaders(head, unnamed);
   const main = read(source, body, 'text/plain', false);
   if (!main?.text.trim() && spare?.note) notes.push(spare.note);
   const headers = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, decodeMailWords(value)]));
-  return { headers, bodyText: (main?.text.trim() ? main : spare || main)?.text ?? '', attachments, notes };
+  return { headers, assumed, bodyText: (main?.text.trim() ? main : spare || main)?.text ?? '', attachments, notes };
 }
 
 // Splits a mailbox at its "From " lines. Programs write different things after "From ", but all

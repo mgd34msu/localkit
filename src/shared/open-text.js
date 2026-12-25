@@ -2,7 +2,7 @@
 // whatever the user did last, opening a file, typing, or loading a sample, is what the tool works on.
 // A preset sets the options and leaves an opened file in place.
 
-import { decodeNamed } from './decode.js';
+import { decodeChosen, decodeNamed } from './decode.js';
 import { setDirection } from './direction.js';
 
 const TEXT_TYPES = /^(?:text\/(?:plain|markdown|html|csv)|image\/svg\+xml|\.(?:txt|md|markdown|html?|csv|tsv|jsonl?|ndjson|ya?ml|toml|geojson|gpx|har|ics|svg|pem|crt|cer|der|key|p12|pfx|p7b|p7c|csr))$/i;
@@ -32,9 +32,10 @@ export function followTextFile(box, getFile, setFile) {
   const state = { get file() { return getFile(); }, earlier: '' };
   followed.set(box, state);
   const show = text => { box.value = text; setDirection(box); };
-  const changed = async () => {
+  // `again` is set after the user has chosen another encoding for the same file.
+  const changed = async ({ again = false } = {}) => {
     const file = getFile();
-    if (file === shown) return;
+    if (file === shown && !again) return;
     if (!shown) state.earlier = box.value;
     box.placeholder = hint;
     if (!file) {
@@ -43,7 +44,7 @@ export function followTextFile(box, getFile, setFile) {
       return;
     }
     shown = file;
-    const found = file.size <= MOST_CHARACTERS * 3 ? await file.arrayBuffer().then(buffer => decodeNamed(new Uint8Array(buffer)), () => null) : null;
+    const found = file.size <= MOST_CHARACTERS * 3 ? await file.arrayBuffer().then(buffer => decodeChosen(file, new Uint8Array(buffer), decodeNamed), () => null) : null;
     if (getFile() !== file || !box.isConnected) return;
     // Long files and files that are no text, such as a certificate in binary form, stay out of the box.
     const text = found?.text, fits = found && text.length <= MOST_CHARACTERS && !text.includes('\uFFFD') && !(found.encoding === 'utf-8' ? /\0/ : /[\0-\x08\x0e-\x1f\x7f]/).test(text);

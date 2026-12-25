@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
-import { decodeText, encodeText, encodingNote, textBytes } from './shared/decode.js';
+import { encodeText, encodingNote, readFileText } from './shared/decode.js';
+import { showEncodings } from './shared/encoding-choice.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { readTypes, typeOf } from './shared/file-routing.js';
 import { splitName } from './shared/file-names.js';
@@ -71,6 +72,7 @@ export function mountTextStudio(host) {
       <span class="muted">Formatting toolbar sits above the editor. Font, tabs, and scroll options live in the Editor panel.</span>
     </div>
     <p role="status">Ready.</p>
+    <div class="encoding-choices" data-encodings hidden></div>
     <div class="text-studio-layout">
       <div class="editor-toolbar text-toolbar" role="toolbar" aria-label="Text tools">
         <button type="button" class="button button-ghost" data-text-tool="select" aria-pressed="true" title="Write and select">${icon('pencil', 20)}<span class="sr-only">Write</span></button>
@@ -300,8 +302,15 @@ export function mountTextStudio(host) {
     editor.setRangeText(text, from, to);
     Object.assign(editor, { scrollTop, scrollLeft });
   };
+  // The file that was opened last, as long as its text is as it was read, for the question about its encoding.
+  let opened = null;
+  const askEncoding = () => {
+    if (opened && editor.value !== opened.text) opened = null;
+    showEncodings($('[data-encodings]'), opened ? [opened.file] : [], file => openFile(file, true));
+  };
   const afterChange = () => {
     offer.clear();
+    if (opened) askEncoding();
     unmark();
     autosave.schedule();
     schedulePreview();
@@ -981,19 +990,24 @@ export function mountTextStudio(host) {
   // .mod, .ts and .mts are texts of a program or the films and sounds of other devices, so the content decides.
   const openText = fileOpener(async file => {
     if (file.size && /^(?:audio|video)\//.test(typeOf(file, await readTypes(file)))) throw new Error(`${file.name} holds a film or sound and no text.`);
-    return decodeText(await textBytes(file));
+    return readFileText(file);
   }, say);
-  onFiles($('[data-open]'), async ([file]) => {
+  // `again` is set when the user has chosen another encoding for the file that is open.
+  async function openFile(file, again) {
     const found = await openText(file);
     if (!found) return;
     const { ending, mixed } = lineEndings(found.text);
     record();
-    autosave.startNew();
+    if (!again) autosave.startNew();
     change({ from: 0, to: editor.value.length, insert: found.text, start: 0 }, { format: { name: splitName(file.name).stem, encoding: found.encoding + (found.bom ? '+bom' : ''), lineEnding: ending } });
     Object.assign(editor, { scrollTop: 0, scrollLeft: 0 });
     const plain = found.encoding === 'utf-8' && !found.bom && ending === 'LF';
-    say([`Loaded ${file.name}.`, plain ? '' : `Encoding: ${$('[data-file-format]').textContent}.`, encodingNote(found), mixed ? `Its line endings are mixed. Saving writes ${ending} everywhere.` : ''].filter(Boolean).join(' '));
-  }, { keep: true });
+    opened = { file, text: editor.value };
+    askEncoding();
+    const isOther = found.chosen && $('[data-encoding]').value !== found.encoding;
+    say([again ? `Read ${file.name} again.` : `Loaded ${file.name}.`, isOther ? 'It is saved as UTF-8 unless you choose another encoding.' : plain ? '' : `Encoding: ${$('[data-file-format]').textContent}.`, encodingNote(found), mixed ? `Its line endings are mixed. Saving writes ${ending} everywhere.` : ''].filter(Boolean).join(' '));
+  }
+  onFiles($('[data-open]'), ([file]) => openFile(file), { keep: true });
   $('[data-template]').addEventListener('change', event => {
     const kind = event.target.value;
     event.target.value = '';

@@ -299,6 +299,6 @@ tools['quoted-printable-codec'] = tool('Quoted-printable encode and decode (RFC 
   // One encoding for the whole text: mails that are not in UTF-8 are mostly in one of Western Europe.
   const { encoding, ...found } = decodeText(Uint8Array.from((joined.match(escapes) || []).flatMap(run => [...bytesOf(run), 32])));
   const old = encoding === 'windows-1252', decoder = new TextDecoder(old ? encoding : 'utf-8');
-  const decoded = joined.replace(escapes, run => decoder.decode(bytesOf(run))), note = old || encoding === 'utf-8' ? encodingNote({ encoding, ...found }) : '';
+  const decoded = joined.replace(escapes, run => decoder.decode(bytesOf(run))), note = old || found.lost ? encodingNote({ encoding, ...found }) : '';
   return { text: decoded, stats: { Characters: [...decoded].length }, ...(note ? { note } : {}) };
 });

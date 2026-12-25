@@ -38,6 +38,8 @@ import { activeShortcuts, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUna
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
 import { say, resultInWords } from './shared/spoken.js';
+import { forgetReading } from './shared/decode.js';
+import { showEncodings } from './shared/encoding-choice.js';
 import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
@@ -764,7 +766,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
   <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}<button class="button secondary-button" id="stop-run" type="button" hidden>Stop</button></div></form></section>
-  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-pressed="${pinnedIn({ item, index: paneIndex })}" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy result as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Show result as QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates in the result as a calendar file" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all result files into a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR text from a screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
+  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-pressed="${pinnedIn({ item, index: paneIndex })}" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy result as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Show result as QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates in the result as a calendar file" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all result files into a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR text from a screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div class="encoding-choices" data-encodings hidden></div><div id="result" class="result"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
   ${cards(relatedTools(item), true)}</section>`;
@@ -1543,7 +1545,23 @@ function wireForm(pane, pending) {
   const updatePresentation = item.id === 'pdf-presentation'
     ? presentationControls(result.closest('.output-panel'), form, () => run())
     : null;
-  let debounce, draftTimer = null, tooLong = false;
+  // The file whose text was put into a text box, and how to put it there again.
+  let boxFile = null;
+  const chosenFiles = () => [...selected.values()].flatMap(files => [...files]);
+  // Asks about the encoding of files where the bytes do not decide it. Another answer reads the file again.
+  const askEncodings = () => {
+    // Text that was changed or replaced since does not come from the file any more.
+    if (boxFile && boxFile.control.value !== boxFile.text) boxFile = null;
+    // A run that still works has read the file in the encoding from before.
+    const hasRun = () => item.live || running || pane.output || result.querySelector(':scope > .error');
+    showEncodings(root.querySelector('[data-encodings]'), [...chosenFiles(), ...boxFile ? [boxFile.file] : []], async file => {
+      if (file === boxFile?.file) await boxFile.again();
+      else if (openField && selected.get(openField.id)?.[0] === file) await fileChanged({ again: true });
+      if (hasRun()) await run({ pressed: true });
+      if (!pane.closed) askEncodings();
+    });
+  };
+  let debounce, draftTimer = null, tooLong = false, running = 0; // `running` is the number of the run that still works
   // Tells the watched folder how the run of its file ended.
   let report = pending?.onEnd;
   const ended = (outcome, reason) => {
@@ -1597,9 +1615,10 @@ function wireForm(pane, pending) {
     selected.set(id, files);
     if (files.length) chooseFor(item.fields.find(field => field.id === id));
     drawFiles(id);
+    askEncodings();
     if (id !== openField?.id) return;
     if (files.length) pane.secretText = pane.secretInput; // Its text is shown in the box.
-    fileChanged();
+    fileChanged().then(() => { if (!pane.closed && !form.hasAttribute('aria-busy')) askEncodings(); });
   }
   // The user can stop a run that takes long. What the tool still returns after that is ignored.
   function stopRun(message) {
@@ -1631,8 +1650,9 @@ function wireForm(pane, pending) {
     const signal = pane.controller.signal;
     const current = () => runID === pane.runID && !pane.closed;
     pane.refocus ||= pressed && document.activeElement === button;
+    running = runID;
     while (reading.size) await Promise.allSettled(reading.values());
-    if (!current()) return;
+    if (!current()) { if (running === runID) running = 0; return; }
     let failed = '', start = null, given = [];
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
@@ -1668,6 +1688,8 @@ function wireForm(pane, pending) {
         heard = performance.now();
         say(message);
       };
+      // Files that the tool reads as text say so anew. The one whose text is in the text box has been read already.
+      if (!preview) for (const [id, files] of selected) if (id !== openField?.id) files.forEach(forgetReading);
       const runStarted = performance.now();
       if (pressed) {
         progress('Working…');
@@ -1713,10 +1735,12 @@ function wireForm(pane, pending) {
       noteEarlier(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
       if (current()) {
+        running = 0;
         button.disabled = false;
         form.removeAttribute('aria-busy');
         showStop(false);
         showOutdated(pane);
+        askEncodings();
         // Disabling the button took the keyboard focus away from it.
         if (pane.refocus && [null, document.body].includes(document.activeElement)) button.focus({ preventScroll: true });
         pane.refocus = false;
@@ -1879,6 +1903,7 @@ function wireForm(pane, pending) {
     const { target } = event;
     if (target.type === 'file') return;
     // Whoever types or picks something wants it to be used. fill() sends this event to the form itself, with the choices of the user.
+    if (boxFile) askEncodings();
     if (target !== form && target.value) chooseFor(item.fields.find(field => field.id === fieldOf(target)));
     if (pane.index === 0) dropLinkValues();
     clearTimeout(draftTimer);
@@ -2088,6 +2113,14 @@ function wireForm(pane, pending) {
           if (value === null) { refuse(`${item.name} works on text, and ${file.name} is not a text file.`); return; }
           const cut = receiveText(editor, value);
           if (cut) toast(cut);
+          const control = controlOf(form, editor.id), filled = again => { boxFile = { file, control, text: control.value, again }; };
+          filled(async function again() {
+            const text = await fileText(file).catch(() => null);
+            if (text === null || pane.closed) return;
+            receiveText(editor, text);
+            filled(again);
+          });
+          askEncodings();
           if (!pane.secretInput) remember([file], item);
           textComing = false;
           if (item.live || pending.autoRun) { run({ pressed: true }); watchedRun = pane.runID; }
@@ -2103,6 +2136,7 @@ function wireForm(pane, pending) {
     clearTimeout(debounce);
     pane.outdated = '';
     pane.runID++;
+    running = 0;
     pane.controller?.abort();
     button.disabled = false;
     form.removeAttribute('aria-busy');

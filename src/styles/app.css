@@ -244,6 +244,15 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .result { min-height: 185px; padding: 15px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; overflow-wrap: anywhere; }
 .result-empty { min-height: 130px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--subtle); gap: 10px; font-size: .87rem; }
 .result-note, .muted { color: var(--muted); font-size: .88rem; }
+.encoding-choices { padding: 12px 15px 0; display: grid; gap: 10px; }
+.encoding-choices[hidden] { display: none; }
+.encoding-choice { padding: 10px; border: 1px solid var(--border); border-radius: 8px; font-size: .88rem; }
+.encoding-choice p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.encoding-choice > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.encoding-choice button { max-width: 100%; text-align: start; }
+.encoding-choice q { overflow-wrap: anywhere; }
+.encoding-choice label { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; }
+.encoding-choice select { width: auto; max-width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
 .hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); font-size: .91rem; white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--border)); padding: 10px; border-radius: 8px; }
 .quoted-lines { display: block; overflow-x: auto; font-family: var(--mono); white-space: pre; overflow-wrap: normal; }

@@ -306,7 +306,7 @@ test('LK-604 an EPS picture, a picture that cannot be read and an empty document
 
 test('LK-604 a .ltx file is the main file only when no .tex file holds the document', async () => {
   const doc = body => `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
-  const main = async (...files) => (await mainFile(files.map(([name, content, path]) => ({ name, webkitRelativePath: path, text: async () => content })))).name;
+  const main = async (...files) => (await mainFile(files.map(([name, content, path]) => ({ name, webkitRelativePath: path, arrayBuffer: async () => new TextEncoder().encode(content).buffer })))).name;
   assert.equal(await main(['main.ltx', 'Body from ltx'], ['main.tex', doc('\\input{main.ltx}')]), 'main.tex');
   assert.equal(await main(['preamble.ltx', '\\documentclass{article}'], ['thesis.tex', '\\input{preamble.ltx}\n\\begin{document}\nx\n\\end{document}']), 'thesis.tex');
   assert.equal(await main(['paper.tex', 'Body from tex'], ['paper.ltx', doc('\\input{paper.tex}')]), 'paper.ltx');

@@ -1,7 +1,7 @@
 // Spreadsheet cells: reads .xlsx workbooks into plain values and writes tables as .xlsx, through exceljs. Also decodes
 // CSV, JSON and other text files that hold tables.
 // No page access, so Node can test it.
-import { decodeText, encodingNote } from './decode.js';
+import { decodeChosen, decodeText, encodingNote } from './decode.js';
 import { dayOrder, isInDigits, readMoment } from './dates.js';
 import { exactNumber, extent, readColumn, readNumber, withPoint } from './numbers.js';
 
@@ -235,15 +235,17 @@ const CONTROLS = /[\0-\x08\x0e-\x19\x1c-\x1f]/g;
 // sentence for the user when the encoding had to be assumed or characters were lost, else ''. Throws an error that can be
 // shown to the user when the file is a picture, a program or another file that is not text. Exported tables can hold a
 // few zero bytes, or one in each empty cell.
-export function readTableText(input) {
+// With `file`, the encoding that the user has chosen for it counts.
+export function readTableText(input, file) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input), start = text => text.slice(0, 4096);
-  // UTF-16 without a mark is only assumed for a table: with separators and without control characters.
-  const wrong = ({ bom, encoding, text }) => !bom && /^utf-(?:16|32)/.test(encoding) && (start(text).search(CONTROLS) >= 0 || !/[\n\r\t,;:]/.test(start(text)));
-  let found = decodeText(bytes);
-  if (wrong(found)) found = decodeText(bytes, 'utf-8');
+  // UTF-16 without a mark is only assumed for a table: with separators and without control characters. One cell can hold a
+  // word of an Indian language.
+  const wrong = ({ bom, encoding, text, chosen }) => !bom && !chosen && /^utf-(?:16|32)/.test(encoding) && (encoding.startsWith('utf-16') && start(text).search(CONTROLS) >= 0 || !/[\n\r\t,;:]|^[\u0900-\u0dff\u200c\u200d]+$/.test(start(text)));
+  const read = bytes => { const found = decodeText(bytes); return wrong(found) ? decodeText(bytes, 'utf-8') : found; };
+  const found = file ? decodeChosen(file, bytes, read) : read(bytes);
   const text = start(found.text), controls = (text.match(CONTROLS) || []).length, zeros = text.split('\0').length - 1, others = controls - zeros;
   const assumed = !found.certain || found.lost > 0;
-  if (wrong(found) || controls > text.length / 2 || assumed && (others > text.length / 20 || zeros && others)) throw new Error('This file does not hold text, so it cannot be opened as a table.');
+  if (wrong(found) || !found.chosen && controls > text.length / 2 || assumed && (others > text.length / 20 || zeros && others)) throw new Error('This file does not hold text, so it cannot be opened as a table.');
   return { text: found.text, note: encodingNote(found) };
 }
 

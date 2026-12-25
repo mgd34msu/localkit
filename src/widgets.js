@@ -20,7 +20,8 @@ import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shar
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
 import { simulateVision, VISION } from './shared/color-vision.js';
 import { tiltOf, voiceFor } from './shared/device.js';
-import { decodeText, textBytes } from './shared/decode.js';
+import { decodeText, encodingNote, readFileText } from './shared/decode.js';
+import { showEncodings } from './shared/encoding-choice.js';
 import { fieldFit, typesInFile } from './shared/file-routing.js';
 import { inTurns } from './shared/turns.js';
 import { withLength } from './shared/webm-length.js';
@@ -2313,6 +2314,7 @@ function mountKanban(host) {
 function mountM3uPlayer(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Playlist (.m3u) <input type="file" accept=".m3u,.m3u8"></label>
+    <div class="encoding-choices" data-encodings hidden></div>
     <label>Audio files <input type="file" accept="${SOUNDS}" multiple></label>
     <label>Or paste playlist text <textarea rows="4" placeholder="#EXTM3U"></textarea></label>
     <div class="widget-controls"><button class="button secondary-button" data-prev>Previous</button><button class="button primary-button" data-playpause>Play</button><button class="button secondary-button" data-next>Next</button></div>
@@ -2331,8 +2333,16 @@ function mountM3uPlayer(host) {
   };
   const loadText = text => { tracks = parsePlaylist(text); current = -1; renderList(); status.textContent = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}. Add the matching audio files to play them.`; };
   // Older players write .m3u files in the character set of the computer, .m3u8 is always UTF-8.
-  const open = fileOpener(async file => decodeText(await textBytes(file), /\.m3u8$/i.test(file.name) ? 'utf-8' : ''), message => { status.textContent = message; });
-  onFiles(playlistInput, async ([file]) => { const found = await open(file); if (found) loadText(found.text); }, { keep: true });
+  const open = fileOpener(file => readFileText(file, bytes => decodeText(bytes, /\.m3u8$/i.test(file.name) ? 'utf-8' : '')), message => { status.textContent = message; });
+  const openPlaylist = async file => {
+    const found = await open(file);
+    if (!found) return;
+    loadText(found.text);
+    const note = encodingNote(found);
+    if (note) status.textContent += ' ' + note;
+    showEncodings(host.querySelector('[data-encodings]'), [file], openPlaylist);
+  };
+  onFiles(playlistInput, ([file]) => openPlaylist(file), { keep: true });
   area.addEventListener('change', () => loadText(area.value));
   onFiles(audioInput, files => {
     fileOf = audioFinder(files);

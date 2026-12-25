@@ -72,7 +72,11 @@ tools['sql-playground'] = tool('Run SQL over uploaded CSV and JSON files in a lo
   const { default: wasmUrl } = await ofEngine('SQLite', import('sql.js/dist/sql-wasm.wasm?url'));
   await needFiles('SQLite', [wasmUrl]);
   const worker = new Worker(new URL('./sql-worker.js', import.meta.url), { type: 'module' });
-  const { names, results, notes, csv } = await workerJob(worker, { files: [...chosen], query, wasmUrl: new URL(wasmUrl, location.href).href }, { signal, seconds: 120, late: lateQuery, name: 'The SQL engine' });
+  // The worker gets copies of the files, which know nothing about them.
+  const { chosenEncoding, noteReading } = await import('../shared/decode.js');
+  const { names, results, notes, csv, error, readings } = await workerJob(worker, { files: [...chosen], encodings: chosen.map(chosenEncoding), query, wasmUrl: new URL(wasmUrl, location.href).href }, { signal, seconds: 120, late: lateQuery, name: 'The SQL engine', raw: true });
+  readings?.forEach((reading, i) => { if (reading) noteReading(chosen[i], reading); });
+  if (error) throw new Error(error);
   const [first] = results;
   // A long result is only shown as a table. The next tool of a chain gets all of it either way.
   const all = first?.rows.length > 2000 && results.length === 1 ? undefined : results.map(result => tableText(result.columns, result.rows)).join('\n\n') || 'Statement executed.';
@@ -107,8 +111,8 @@ const sampleOpenApi = JSON.stringify({ openapi: '3.0.3', info: { title: 'Items A
 } }, null, 2);
 tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables, docs, cURL snippets, or a Postman collection.', [text('input', 'OpenAPI JSON or YAML', sampleOpenApi), files('.json,.yaml,.yml', false, 'Open OpenAPI file'), choice('mode', 'Output', ['Endpoints table', 'Markdown docs', 'cURL snippets', 'Postman collection'])], async ({ input, mode, files: chosen }) => {
   const file = chosen?.[0];
-  const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { decodeText, textBytes }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
-  const source = file ? decodeText(await textBytes(file)).text : input;
+  const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { encodingNote, readFileText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
+  const read = file && await readFileText(file), source = read ? read.text : input;
   const { parseJSON, parseYAML, valueText } = await import('../shared/numbers.js');
   const { repeatedNote } = await import('../shared/repeated-keys.js');
   let spec, repeated = '';
@@ -116,7 +120,7 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
     try { spec = await parseYAML(source, { maxAliasCount: 100 }); } catch (error) { throw new Error('Could not parse the OpenAPI document: ' + error.message); }
   }
   if (!spec || typeof spec !== 'object' || !spec.paths || typeof spec.paths !== 'object') throw new Error('This does not look like an OpenAPI document (no paths object).');
-  const { endpoints, notes: found } = openApiEndpoints(spec), notes = [repeated, ...found].filter(Boolean), title = valueText(spec.info?.title || ''), version = valueText(spec.info?.version || '');
+  const { endpoints, notes: found } = openApiEndpoints(spec), notes = [read && encodingNote(read), repeated, ...found].filter(Boolean), title = valueText(spec.info?.title || ''), version = valueText(spec.info?.version || '');
   const rows = endpoints.map(endpoint => [endpoint.method, endpoint.path, endpoint.summary, endpoint.operationId || '—']);
   if (mode === 'Endpoints table') {
     return { stats: { Title: title || '—', Version: version || '—', Endpoints: endpoints.length }, notes, table: { headers: ['Method', 'Path', 'Summary', 'Operation ID'], rows } };

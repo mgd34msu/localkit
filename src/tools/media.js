@@ -17,8 +17,8 @@ let bareVtt, convertSubtitles, joinOverlaps, leaveOutDrawings, onlyDrawings, rea
 const needSubtitleFiles = async () => { ({ bareVtt, convertSubtitles, joinOverlaps, leaveOutDrawings, onlyDrawings, readSubtitles, subtitleNotes } = await import('../shared/subtitle-files.js')); };
 let channelWeights, decodeSound, fft, fitFades, levels, loudness, pauses, spectrum, wavBlob;
 const needSound = async () => { ({ channelWeights, decodeSound, fft, fitFades, levels, loudness, pauses, spectrum, wavBlob } = await import('../shared/sound.js')); };
-let bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, withoutJoiners;
-const needSubtitles = async () => { ({ bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, withoutJoiners } = await import('../shared/subtitles.js')); };
+let bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleFile, withoutJoiners;
+const needSubtitles = async () => { ({ bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleFile, withoutJoiners } = await import('../shared/subtitles.js')); };
 let gifColors, hasClearPixels, readGif, softShare, solidOnWhite;
 const needGif = async () => { ({ gifColors, hasClearPixels, readGif, softShare, solidOnWhite } = await import('../shared/gif.js')); };
 
@@ -565,7 +565,7 @@ const encodingHint = read => { const note = encodingNote(read); return note + (n
 tools['subtitle-studio'] = tool('Convert subtitles between SRT, VTT, and ASS, and shift all timings.', [files('.srt,.vtt,.ass', false, 'Choose a subtitle file'), choice('target', 'Convert to', ['SRT', 'VTT', 'ASS']), dec('shift', 'Shift all timings (seconds)', 0, -3600, 3600), encodingField], async ({ files, target, shift, encoding }) => {
   await Promise.all([needSubtitleFiles(), needSubtitles()]);
   const file = requireFile(files, 'subtitle file');
-  const source = readSubtitleText(await bytesOf(file), encoding), ms = Math.round(Number(shift) * 1000);
+  const source = await readSubtitleFile(file, encoding), ms = Math.round(Number(shift) * 1000);
   const { text, count, dropped, unread, lost } = convertSubtitles(source.text, { name: file.name, target, shift: ms });
   const cues = number => `${number} cue${number > 1 ? 's' : ''}`;
   const note = [
@@ -711,7 +711,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   needTrack(info, 'video');
   const tracks = tracksOf(info);
   const { inputs, subtitles, drawn, notes } = await keepSubtitles(job, info, format), before = subtitles.length;
-  const read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text, added = await storeSubtitles(job, source, format, 'subs', subtitle.name);
+  const read = await readSubtitleFile(subtitle, values.encoding), source = read.text, added = await storeSubtitles(job, source, format, 'subs', subtitle.name);
   const signs = format !== 'MKV' && leaveOutDrawings(source, subtitle.name) !== source;
   if (!added) throw new Error(`This subtitle file holds only drawings and no text, which ${format} cannot hold. Choose MKV as the output format.`);
   inputs.push('-i', added.file);
@@ -734,7 +734,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [drawn, signs && 'the drawings in the subtitle file', covers.lost && coverName(covers.lost)], [await job.brokenOff(undefined, output), ...notes, opened.note, encodingHint(read), ...subtitleNotes(source, subtitle.name, added.missing)]) };
 }, context); });
 tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
-  const subtitle = requireFile(values.subs, 'subtitle file'), read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text;
+  const subtitle = requireFile(values.subs, 'subtitle file'), read = await readSubtitleFile(subtitle, values.encoding), source = read.text;
   const info = await job.probe();
   needTrack(info, 'video');
   const filters = [];

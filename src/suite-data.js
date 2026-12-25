@@ -9,6 +9,7 @@ import { loadProblem, pageBuild } from './shared/loading.js';
 import { decimalMarks, decimalNote, extent, meanNumbers, sumNumbers, withMarks } from './shared/numbers.js';
 import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
+import { showEncodings } from './shared/encoding-choice.js';
 import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, undoKeys } from './shared/studio.js';
 import { repeatedNote } from './shared/repeated-keys.js';
@@ -55,6 +56,7 @@ export function mountDataStudio(host) {
       <label style="margin:0">Grid <input type="range" min="80" max="160" value="100" data-grid-zoom aria-label="Grid zoom"> <span data-grid-zoom-pct>100%</span></label>
     </div>
     <p role="status">Open a CSV, TSV, JSON, NDJSON, or XLSX file, or create a new sheet.</p>
+    <div class="encoding-choices" data-encodings hidden></div>
     <div class="data-ribbon" role="toolbar" aria-label="Data tools">
       <button type="button" class="button button-ghost" data-data-tool="select" aria-pressed="true" title="Select cells and view statistics">${icon('cursor', 20)}<span>Select</span></button>
       <button type="button" class="button button-ghost" data-data-tool="sort" aria-pressed="false" title="Sort rows by a column">${icon('sort', 20)}<span>Sort</span></button>
@@ -1430,6 +1432,8 @@ export function mountDataStudio(host) {
   const adoptSheets = (list, label, active = 0) => {
     sheets = list.length ? list.map(whole) : [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
     clearOptions();
+    opened = null;
+    askEncoding();
     openSheet(clampN(active, 0, sheets.length - 1));
     resetHistory();
     say(label || `Loaded ${sizeOf(rows, headers)}.`);
@@ -1501,28 +1505,51 @@ export function mountDataStudio(host) {
       (fixed ? ` ${countOf(fixed, 'formula')} became ${fixed === 1 ? 'a fixed value' : 'fixed values'}, because Data Studio cannot calculate ${fixed === 1 ? 'it' : 'them'} like the file.` : '') +
       (uncomputed ? ` Empty cells: ${countOf(uncomputed, 'formula')} ${uncomputed === 1 ? 'was' : 'were'} saved without a result. Open the file in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` : ''), isResult);
   };
-  const openData = async (file, isResult = false) => {
+  // The text file opened last, for the question about its encoding. `read` is that of `separated`.
+  let opened = null;
+  const askEncoding = () => showEncodings($('[data-encodings]'), opened ? [opened.file] : [], file => openData(file, opened.isResult, true));
+  // Shows the sheet of a text file. After another answer about its encoding it takes the place of the one that was read before,
+  // as long as nobody has changed that.
+  const showText = (sheet, message, before) => {
+    const at = before ? sheets.findIndex(other => before.read.get(other.rows) === other.headers) : -1;
+    if (at < 0) { addSheets([sheet], message, opened.isResult); return; }
+    const from = place();
+    sheets = sheets.with(at, { ...whole(sheet), name: sheets[at].name });
+    openSheet(at);
+    commit('Change encoding', from);
+    say(message);
+  };
+  const openData = async (file, isResult = false, again = false) => {
+    const before = again ? opened : null;
     const ext = file.name.split('.').at(-1).toLowerCase();
     storeTyping();
     say(`Opening ${file.name}…`);
+    opened = null;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (closed) return;
       if (ext === 'xlsx' || workbookKind(bytes)) { await loadXlsx(file, bytes, isResult); return; }
       if (String.fromCharCode(...bytes.subarray(0, 4)) === 'PAR1') throw new Error('It is a Parquet file. Parquet Viewer opens it and saves it as CSV, which Data Studio can read.');
-      const { text, note } = readTableText(bytes);
+      opened = { file, isResult, read: before?.read ?? new WeakMap() };
+      const { text, note } = readTableText(bytes, file);
       if (['json', 'ndjson', 'jsonl'].includes(ext)) {
         const sheet = sheetFromRows(baseName(file), jsonCells(text, { byLine: ext !== 'json' }));
-        addSheets([sheet], loadedText(file, sheet, [note, repeatedNote(text)]), isResult);
+        storeTyping();
+        syncSheet();
+        showText(sheet, loadedText(file, sheet, [note, repeatedNote(text)]), before);
+        opened.read.set(rows, headers);
         return;
       }
       const [sheet, notes] = separatedSheet({ file, text, note });
-      addSheets([sheet], loadedText(file, sheet, notes), isResult);
-      separated = { file, text, note, read: new WeakMap([[rows, headers]]) };
+      storeTyping();
+      syncSheet();
+      showText(sheet, loadedText(file, sheet, notes), before);
+      opened.read.set(rows, headers);
+      separated = { file, text, note, read: opened.read };
     } catch (error) {
       const gone = await isGone(file);
       if (!closed) say(gone ? goneNote(file.name) : 'Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + reasonOf(error) : ''));
-    }
+    } finally { if (!closed) askEncoding(); }
   };
   onFiles($('[data-open]'), ([file]) => openData(file, $('[data-open]').hasAttribute('data-result')), { keep: true });
   // Splits the file opened last again, as long as its sheet is as it was read.

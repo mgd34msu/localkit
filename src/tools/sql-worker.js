@@ -1,6 +1,7 @@
 import Papa from 'papaparse';
 import initSqlJs from 'sql.js';
 import { columnNames, readTable, tableName } from '../shared/table-files.js';
+import { chooseEncoding, readingOf } from '../shared/decode.js';
 import { asHex } from './schema.js';
 
 const ROWS = 1000000;
@@ -119,7 +120,9 @@ function acceptEarlierNames(db, query, tables, notes) {
   return { statements: statements(), title: name => strict === query ? name : name.replace(/`((?:[^`]|``)*)`/g, (whole, inner) => guarded.has(inner.replaceAll('``', '`').toLowerCase()) ? quoted(inner.replaceAll('``', '`')) : whole) };
 }
 
-self.onmessage = async ({ data: { files, query, wasmUrl } }) => {
+self.onmessage = async ({ data: { files, encodings = [], query, wasmUrl } }) => {
+  files.forEach((file, i) => { if (encodings[i]) chooseEncoding(file, encodings[i]); });
+  const readings = () => files.map(readingOf);
   try {
     const SQL = await initSqlJs({ locateFile: () => wasmUrl });
     const db = new SQL.Database(), notes = [], tables = [];
@@ -154,6 +157,6 @@ self.onmessage = async ({ data: { files, query, wasmUrl } }) => {
       }
     } catch (error) { throw new Error('SQL error: ' + (error.message || error)); }
     const [first] = results;
-    self.postMessage({ names, results, notes, csv: first?.rows.length ? Papa.unparse([first.columns, ...first.rows]) : '' });
-  } catch (error) { self.postMessage({ error: error.message || String(error) }); }
+    self.postMessage({ names, results, notes, readings: readings(), csv: first?.rows.length ? Papa.unparse([first.columns, ...first.rows]) : '' });
+  } catch (error) { self.postMessage({ error: error.message || String(error), readings: readings() }); }
 };

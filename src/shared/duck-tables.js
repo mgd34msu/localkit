@@ -2,7 +2,7 @@
 // extensions that it would load from the internet, so those files are read here and handed over as text with types.
 // Only withDuckDB() needs the page. (Files whose names start with "duckdb" are left out of the slim build.)
 import { bytesOf, dayExists } from '../tools/schema.js';
-import { decodeText, encodingNote, isUtf8, textBytes } from './decode.js';
+import { encodingNote, readFileText } from './decode.js';
 import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
 import { objectFrom } from './key-order.js';
@@ -167,7 +167,7 @@ async function readFile(file) {
     const { columns, count } = await readParquet(file, { describe: column => parquetType(column) });
     return { count, columns: columns.map(({ name, values, described, asText }) => ({ name, values, type: asText ? bytesAsText(described) : described })), notes: inUTC(columns) };
   }
-  const found = decodeText(await textBytes(file));
+  const found = await readFileText(file);
   const { headers, rows } = recordTable(jsonRecords(found.text, { byLine: !/\.json$/i.test(file.name) }));
   if (!headers.length) throw new Error('It has no records.');
   const columns = headers.map((name, i) => { const values = rows.map(row => row[i]); return { name, values, type: jsonType(values) }; });
@@ -256,7 +256,7 @@ async function csvTable(engine, stored, file, bytes) {
   const start = new TextDecoder().decode(bytes.subarray(0, 16)), { separator: named, text: rest } = namedSeparator(start), notes = [];
   if (named) bytes = bytes.slice(new TextEncoder().encode(start.slice(0, start.length - rest.length)).length);
   // Registering hands the bytes themselves over to the worker of the engine.
-  const textOf = async () => namedSeparator(decodeText(await bytesOf(file)).text).text;
+  const textOf = async () => namedSeparator((await readFileText(file)).text).text;
   const read = async (list, separator, known = '') => {
     await engine.drop(stored);
     await engine.register(stored, new TextEncoder().encode(writeDelimited(list, separator)));
@@ -362,12 +362,9 @@ export async function loadFiles(engine, files) {
         await engine.drop(stored[i]);
         notes.push(...found.map(note => `${file.name}: ${note}`));
       } else {
-        let bytes = await textBytes(file);
-        if (!isUtf8(bytes) || bytes[0] === 0xef && bytes[1] === 0xbb) {
-          const found = decodeText(bytes), note = encodingNote(found);
-          if (note) notes.push(`${file.name}: ${note}`);
-          bytes = new TextEncoder().encode(found.text);
-        }
+        const read = await readFileText(file), note = encodingNote(read);
+        if (note) notes.push(`${file.name}: ${note}`);
+        const bytes = read.encoding === 'utf-8' && !read.bom && !read.lost ? read.bytes : new TextEncoder().encode(read.text);
         const { source, notes: found } = await csvTable(engine, stored[i], file, bytes), { from, skipped } = source;
         notes.push(...found.map(note => `${file.name}: ${note}`));
         await engine.query(`CREATE VIEW ${identifier(names[i])} AS ${from}`);

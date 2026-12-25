@@ -1,6 +1,6 @@
 // Where a file goes: what its name and its first bytes say about its type, which tools take it, and which field of a
 // tool receives it. Nothing here touches the page, so Node can test it.
-import { byteOrderMark, decodeText } from './decode.js';
+import { byteOrderMark, decodeText, isWide } from './decode.js';
 import { isTar } from './tar.js';
 
 // 'backup.tar.gz' gives ['tar.gz', 'gz']. A name without a dot, such as Dockerfile, counts as a type itself.
@@ -31,7 +31,7 @@ function isText(bytes) {
   let isWhole = true; // `stream` allows a character that is cut off at the end.
   try { new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }); } catch { isWhole = false; }
   if (bytes.length < 32 && byteOrderMark(bytes)[0] && !/[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x84\x86-\x9f\ufffd\uffff]/.test(decodeText(bytes).text)) return true;
-  return controlShare(bytes) < (isWhole ? 0.1 : 0.02) || isWhole && (!bytes.includes(0) || hasOnlyZeros(bytes)) || (bytes.length >= 32 || bytes.includes(0) && !controlShare(bytes.filter(Boolean))) && isClean(bytes);
+  return controlShare(bytes) < (isWhole ? 0.1 : 0.02) || isWhole && (!bytes.includes(0) || hasOnlyZeros(bytes)) || (bytes.length >= 32 || bytes.includes(0) && !controlShare(bytes.filter(Boolean))) && isClean(bytes) || bytes.includes(0) && isWide(bytes);
 }
 // The two kinds of MPEG files. The stream of a camcorder has four more bytes in front of each part of 188.
 const isMpegStream = bytes => [[0, 188], [4, 192]].some(([start, step]) => bytes.length > start + step * 2 && [0, 1, 2].every(part => bytes[start + part * step] === 0x47));

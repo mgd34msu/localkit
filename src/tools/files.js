@@ -148,26 +148,30 @@ async function readArchive(file, signal) {
 const mailHead = (mail, keys) => keys.map(name => mail.headers[name.toLowerCase()] ? `${name}: ${mail.headers[name.toLowerCase()]}` : null).filter(Boolean).join('\n');
 tools['eml-viewer'] = tool('Read an email file: headers, body, and downloadable attachments.', [files('.eml', false, 'Choose an email (.eml)')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'email file');
-  const { parseMail } = await import('../shared/mail.js');
-  const mail = parseMail(await bytesOf(file));
+  const [{ parseMail }, { chosenEncoding, noteReading }] = await Promise.all([import('../shared/mail.js'), import('../shared/decode.js')]);
+  const mail = parseMail(await bytesOf(file), chosenEncoding(file));
+  if (mail.assumed) noteReading(file, mail.assumed, mail.assumed.sample.slice(0, 65536));
   const { headers, bodyText, attachments, notes } = mail;
   if (!Object.keys(headers).length) throw new Error('No mail headers were found. The file may not be an email (.eml).');
   return { stats: { From: headers.from || '—', Subject: headers.subject || '—', Date: headers.date || '—', Attachments: attachments.length }, text: `${mailHead(mail, ['From', 'To', 'Cc', 'Subject', 'Date'])}\n\n${bodyText}`, files: attachments.map(part => download(part.filename, part.bytes, part.type)), note: notes.join(' ') };
 });
 tools['mbox-viewer'] = tool('List every message in an mbox mailbox file with readable bodies.', [files('.mbox', false, 'Choose an mbox file')], async ({ files: chosen }, { progress }) => {
   const file = requireFile(chosen, 'mbox file');
-  const [{ parseMail, splitMbox }, { nextTurn }] = await Promise.all([import('../shared/mail.js'), import('../shared/turns.js')]);
+  const [{ parseMail, splitMbox }, { chosenEncoding, noteReading }, { nextTurn }] = await Promise.all([import('../shared/mail.js'), import('../shared/decode.js'), import('../shared/turns.js')]);
   const raw = splitMbox(await bytesOf(file));
   if (!raw.length) throw new Error('No messages were found. A mailbox file has a line such as "From name@example.com Mon Jan 1 10:00:00 2024" before each message.');
   const rows = [], bodies = [], notes = new Set();
+  let assumed;
   for (const [index, bytes] of raw.entries()) {
     if (index % 200 === 0) { progress?.(`Reading message ${index + 1} of ${raw.length}…`); await nextTurn(); }
-    const mail = parseMail(bytes);
+    const mail = parseMail(bytes, chosenEncoding(file));
+    assumed ??= mail.assumed;
     rows.push([mail.headers.from || '—', mail.headers.subject || '—', mail.headers.date || '—']);
     const names = mail.attachments.map(part => part.filename).join(', ');
     bodies.push([mailHead(mail, ['From', 'To', 'Subject', 'Date']), names && `Attachments: ${names}`].filter(Boolean).join('\n') + `\n\n${mail.bodyText}`);
     if (mail.notes.length) notes.add(`Message ${index + 1}: ${mail.notes.join(' ')}`);
   }
+  if (assumed) noteReading(file, assumed, assumed.sample.slice(0, 65536));
   // A page cannot show the text of a very large mailbox, so the rest goes into a file.
   let shown = 0;
   for (let length = 0; shown < bodies.length && (!shown || length + bodies[shown].length <= 1000000); shown++) length += bodies[shown].length;
@@ -634,16 +638,17 @@ tools['empty-folders'] = tool('List the folders in a tree that are empty or hold
 });
 tools['sums-verifier'] = tool('Verify files against a SHA-256 checksum manifest in sha256sum format.', [files('.sha256sum,.sha256sums,.sha256,.txt', false, 'Choose checksum file'), files('', true, 'Choose the files to check', 'data')], async ({ files: chosen, data }, { progress }) => {
   const sumsFile = requireFile(chosen, 'checksum file');
-  const { decodeText, textBytes } = await import('../shared/decode.js');
-  const { checked, note } = await verifyManifest(decodeText(await textBytes(sumsFile)).text, folderList(data), progress);
+  const { encodingNote, readFileText } = await import('../shared/decode.js');
+  const manifest = await readFileText(sumsFile), { checked, note: found } = await verifyManifest(manifest.text, folderList(data), progress);
+  const note = [found, encodingNote(manifest)].filter(Boolean).join(' ');
   const count = status => checked.filter(row => row.status === status).length;
   return { stats: { Verified: count('OK'), Failed: count('Mismatch'), Missing: count('Missing') }, table: { headers: ['File', 'Expected SHA-256', 'Actual', 'Status'], rows: checked.map(row => [row.name, row.hash, row.actual || '—', row.status]) }, note };
 });
 tools['encoding-detector'] = tool('Find out whether a text file is UTF-8, UTF-16 or an older encoding, and whether it has a BOM.', [files('', false, 'Choose a text file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'text file');
-  const { decodeText, encodingNote, isUtf8, textBytes } = await import('../shared/decode.js');
-  const bytes = await textBytes(file), found = decodeText(bytes);
-  return { stats: { Encoding: found.certain ? found.label : found.label + ' (likely)', 'Byte order mark': found.bom ? found.label : 'None', 'Valid UTF-8': isUtf8(bytes) ? 'Yes' : 'No', Bytes: bytes.length }, text: found.text.slice(0, 400).toWellFormed(), note: encodingNote(found) };
+  const { encodingNote, isUtf8, readFileText } = await import('../shared/decode.js');
+  const found = await readFileText(file), { bytes } = found;
+  return { stats: { Encoding: found.chosen ? found.label + ' (your choice)' : found.certain ? found.label : found.label + ' (likely)', 'Byte order mark': found.bom ? found.label : 'None', 'Valid UTF-8': isUtf8(bytes) ? 'Yes' : 'No', Bytes: bytes.length }, text: found.text.slice(0, 400).toWellFormed(), note: encodingNote(found) };
 });
 // Other line ends would damage a picture or an archive. Text of any encoding is text, and so is an empty file.
 async function isTextFile(file) {
@@ -653,9 +658,10 @@ async function isTextFile(file) {
 tools['eol-fixer'] = tool('Set the line endings of a text file to LF, CRLF or CR and trim trailing spaces.', [files('.txt,.md,.js,.ts,.py,.rb,.sh,.csv,.json,.yaml,.yml,.xml,.html,.css', false, 'Choose a text file'), choice('eol', 'Line endings', ['LF', 'CRLF', 'CR']), toggle('trim', 'Trim trailing whitespace', true), toggle('finalNewline', 'End with a single newline', true)], async ({ files: chosen, eol, trim, finalNewline }) => {
   const file = requireFile(chosen, 'text file');
   if (!await isTextFile(file)) throw new Error(`${file.name} is not a text file.`);
-  const { rewriteLines } = await import('../shared/decode.js');
-  const { bytes } = rewriteLines(await bytesOf(file), { ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
-  return { files: [download(file.name, bytes, 'text/plain')] };
+  const { decodeChosen, encodingNote, rewriteLines } = await import('../shared/decode.js');
+  const source = await bytesOf(file), found = decodeChosen(file, source), note = encodingNote(found);
+  const { bytes } = rewriteLines(source, { encoding: found.encoding, ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
+  return { files: [download(file.name, bytes, 'text/plain')], ...(note ? { note } : {}) };
 });
 tools['folder-size-report'] = tool('Report the largest files, the folder tree, or a treemap of a dropped folder.', [{ ...files('', true, 'Choose a folder'), directory: true }, choice('mode', 'Report', ['Largest files', 'Tree', 'Treemap'])], ({ files, mode }) => {
   requireFile(files, 'folder');
@@ -812,26 +818,28 @@ tools['binary-diff'] = tool('Show the differing byte ranges between two files.',
 });
 tools['encoding-converter'] = tool('Convert a text file from UTF-16, Windows-1252 or another old encoding to UTF-8.', [single], async ({ files }) => {
   const file = requireFile(files, 'text file');
-  const { decodeText, encodingNote, textBytes } = await import('../shared/decode.js');
-  const bytes = await textBytes(file), found = decodeText(bytes);
+  const { encodingNote, readFileText } = await import('../shared/decode.js');
+  const found = await readFileText(file), { bytes } = found;
   const label = found.label.replace(/^(UTF-\d+) /, '$1');
-  const detected = found.encoding === 'windows-1252' ? label + ' (fallback)' : found.bom ? label + ' with BOM' : label === 'UTF-8' ? label : label + ' without BOM' + (found.certain ? '' : ' (likely)');
+  const detected = found.chosen ? label + ' (your choice)' : found.encoding === 'windows-1252' ? label + ' (fallback)' : found.bom ? label + ' with BOM' : label === 'UTF-8' ? label + (found.certain ? '' : ' (likely)') : label + ' without BOM' + (found.certain ? '' : ' (likely)');
   return { stats: { Detected: detected, 'Input bytes': bytes.length, 'Characters': [...found.text].length }, text: found.text, files: [download(basename(file.name) + '.utf8.txt', found.text, 'text/plain')], note: encodingNote(found) };
 });
 tools['line-ending-converter'] = tool('Convert line endings to LF, CRLF, or CR and report the mix per file.', [multi, choice('target', 'Target ending', ['LF', 'CRLF', 'CR'])], async ({ files, target }) => {
   requireFile(files, 'file');
-  const { rewriteLines } = await import('../shared/decode.js');
+  const { decodeChosen, encodingNote, rewriteLines } = await import('../shared/decode.js');
   const ending = { LF: '\n', CRLF: '\r\n', CR: '\r' }[target];
-  const rows = [], outputs = [], others = [];
+  const rows = [], outputs = [], others = [], notes = [];
   for (const file of files) {
     if (!await isTextFile(file)) { others.push(relativePath(file)); continue; }
-    const { bytes, lf, crlf, cr } = rewriteLines(await bytesOf(file), { ending });
+    const source = await bytesOf(file), found = decodeChosen(file, source), note = encodingNote(found);
+    const { bytes, lf, crlf, cr } = rewriteLines(source, { ending, encoding: found.encoding });
+    if (note) notes.push(`${relativePath(file)}: ${note}`);
     rows.push([relativePath(file), lf, crlf, cr]);
     outputs.push(download(namesOnly(relativePath(file)) || 'file', bytes, 'text/plain'));
   }
   const notText = others.length ? `${nameList(others)} ${others.length === 1 ? 'is not a text file' : 'are not text files'}` : '';
   if (!rows.length) throw new Error(notText + '.');
-  return { stats: { Files: rows.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs, note: notText && `${notText} and ${others.length === 1 ? 'was' : 'were'} left out.` };
+  return { stats: { Files: rows.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs, note: [notText && `${notText} and ${others.length === 1 ? 'was' : 'were'} left out.`, ...notes].filter(Boolean).join(' ') };
 });
 tools['mojibake-fixer'] = tool('Repair text with broken characters such as "Ã©" instead of "é" (UTF-8 read in a wrong encoding).', [text('input', 'Mangled text', 'caf\u00c3\u00a9 \u00e2\u0080\u0094 d\u00c3\u00a9j\u00c3\u00a0vu')], async ({ input }) => {
   const { repairMojibake } = await import('../shared/decode.js');
