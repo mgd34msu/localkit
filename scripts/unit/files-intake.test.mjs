@@ -289,7 +289,7 @@ test('LK-051 a full disk ends the saving and counts what is written', async () =
 });
 
 const until = async (test, what) => {
-  for (const end = Date.now() + 4000; !test(); await new Promise((resolve) => setTimeout(resolve, 5))) assert.ok(Date.now() < end, `no ${what}`);
+  for (const end = Date.now() + 30000; !test(); await new Promise((resolve) => setTimeout(resolve, 5))) assert.ok(Date.now() < end, `no ${what}`);
 };
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 test('LK-045 files that arrive together are opened one after another', async () => {

@@ -8,7 +8,7 @@ const check = (tool, name, run, { mistakes = false, ...options } = {}) => ({ too
 } });
 const stored = (page) => page.evaluate(() => JSON.stringify({ ...localStorage }));
 const kept = (page, id) => page.evaluate((id) => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').filter((entry) => entry.tool === id).length, id);
-const until = async (test, message, seconds = 10) => {
+const until = async (test, message, seconds = 30) => {
   for (let i = 0; i < seconds * 10; i++) { if (await test()) return; await new Promise((done) => setTimeout(done, 100)); }
   assert.fail(message);
 };

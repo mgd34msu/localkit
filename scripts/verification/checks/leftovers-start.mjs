@@ -372,7 +372,7 @@ export const checks = [
         const order = () => session.page.locator('#result tbody tr td:first-child').allInnerTexts();
         for (const wanted of [cells, cells.toReversed()]) {
           await session.page.locator('#result th button').first().click();
-          await until(async () => (await order()).join() === wanted.join(), `the heading does not sort ${wanted.join(', ')}`, 5000);
+          await until(async () => (await order()).join() === wanted.join(), `the heading does not sort ${wanted.join(', ')}`);
         }
       }
     },

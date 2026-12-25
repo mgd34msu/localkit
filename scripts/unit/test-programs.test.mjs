@@ -1,4 +1,5 @@
-// The programs that test LocalKit: what the log of a page leaves out, and how the unit tests measure time.
+// The programs that test LocalKit: what the log of a page leaves out, how the unit tests measure time, and samples that
+// are the same in every run.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readdir, readFile } from 'node:fs/promises';
@@ -19,9 +20,20 @@ test('a request that the page canceled is no fault, whatever the browser calls i
   assert.deepEqual(log, faults.map((reason) => `requestfailed: http://127.0.0.1:1/words.json ${reason}`));
 });
 
+const textsIn = async (folder) => {
+  const at = new URL(folder, import.meta.url), names = (await readdir(at)).filter((name) => name.endsWith('.mjs'));
+  return Promise.all(names.map(async (name) => ({ name, text: await readFile(new URL(name, at), 'utf8') })));
+};
+
 test('unit tests measure processor time only with processorTime(), which knows how fast the computer is', async () => {
-  const folder = new URL('./', import.meta.url), direct = 'process.' + 'cpuUsage';
-  const names = (await readdir(folder)).filter((name) => name.endsWith('.test.mjs'));
-  const texts = await Promise.all(names.map((name) => readFile(new URL(name, folder), 'utf8')));
-  assert.deepEqual(names.filter((_, i) => texts[i].includes(direct)), []);
+  const direct = 'process.' + 'cpuUsage';
+  const texts = await textsIn('./');
+  assert.deepEqual(texts.filter(({ name, text }) => name.endsWith('.test.mjs') && text.includes(direct)).map(({ name }) => name), []);
+});
+
+test('random pictures are the same in every run: -seed stands in front of plasma:, behind it has no effect on it', async () => {
+  const random = 'plasma' + ':', places = [];
+  for (const { name, text } of [...await textsIn('./'), ...await textsIn('../verification/'), ...await textsIn('../verification/checks/')])
+    text.split('\n').forEach((line, i) => { if (line.includes(random) && !line.slice(0, line.indexOf(random)).includes('seed')) places.push(`${name}:${i + 1}`); });
+  assert.deepEqual(places, []);
 });

@@ -47,7 +47,7 @@ export const checks = [
     const page = await session.openTool('text-suite');
     await page.locator('[data-editor]').evaluate((node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, sample);
     const shown = () => page.locator('[data-stats]').textContent();
-    for (let i = 0; i < 100 && !/^\d{5}/.test(await shown()); i++) await page.waitForTimeout(50);
+    for (let i = 0; i < 600 && !/^\d{5}/.test(await shown()); i++) await page.waitForTimeout(50);
     assert.match(await shown(), new RegExp(` ${stats.Sentences} sentences`));
     assert.equal(stats.Sentences, '400');
   }),

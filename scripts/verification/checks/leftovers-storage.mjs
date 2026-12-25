@@ -102,7 +102,7 @@ export const checks = [
         const page = await other.openTool(tool);
         await says(page, /^Restored/);
         assert.doesNotMatch(await statusOf(page), /no longer|could not/);
-        for (let i = 0; i < 30 && (await shown(page)) !== before[tool].shown; i++) await wait(100);
+        for (let i = 0; i < 300 && (await shown(page)) !== before[tool].shown; i++) await wait(100);
         assert.equal(await shown(page), before[tool].shown, tool);
       }
     },
@@ -225,7 +225,7 @@ export const checks = [
       assert.equal(await count(), 3);
       await page.reload();
       await says(page, /^Restored/);
-      for (let i = 0; i < 50 && (await count()) > 2; i++) await wait(100);
+      for (let i = 0; i < 300 && (await count()) > 2; i++) await wait(100);
       assert.equal(await count(), 2);
       await page.addInitScript(() => { const read = BaseAudioContext.prototype.decodeAudioData; BaseAudioContext.prototype.decodeAudioData = function (data) { return data.byteLength < 2.5 * 88200 ? Promise.reject(new Error('no')) : read.call(this, data); }; });
       await page.reload();

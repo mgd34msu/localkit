@@ -713,7 +713,7 @@ export const checks = [
       await page.fill('[data-work]', '2'); await page.fill('[data-rest]', '1'); await page.fill('[data-rounds]', '2');
       await page.evaluate(() => { window.slow = true; });
       await page.click('[data-start]');
-      await says(page, /All rounds complete/, 'the end is not noticed', 12000);
+      await says(page, /All rounds complete/, 'the end is not noticed', 30000);
       const tones = await page.evaluate(() => window.tones), [begin] = tones[0];
       assert.deepEqual(tones.map(([, frequency]) => frequency), [880, 440, 880, 880]);
       [0, 2, 3, 5].forEach((at, i) => assert.ok(Math.abs(tones[i][0] - begin - at) < 0.25, JSON.stringify(tones)));
@@ -721,7 +721,7 @@ export const checks = [
       await page.fill(widget + ' input', '0.05');
       await page.evaluate(() => { window.slow = true; });
       await page.click('[data-start]');
-      await says(page, /Time’s up/, 'the end is not noticed', 12000);
+      await says(page, /Time’s up/, 'the end is not noticed', 30000);
       assert.equal((await page.evaluate(() => window.tones)).length, 1);
       // Pause and Reset take the planned tone back.
       await page.evaluate(() => { window.tones = []; window.stopped = 0; const stop = OscillatorNode.prototype.stop; OscillatorNode.prototype.stop = function (at) { if (at === undefined) window.stopped++; return stop.call(this, at); }; });

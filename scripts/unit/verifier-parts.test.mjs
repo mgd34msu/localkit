@@ -20,7 +20,7 @@ async function zipOf(files) {
 }
 
 test('LK-272 the tiles of Split Image are compared by their names', async () => {
-  const photo = run('magick', ['-size', '384x256', 'plasma:red-blue', '-seed', '3', '-depth', '8', 'png:-']);
+  const photo = run('magick', ['-seed', '3', '-size', '384x256', 'plasma:red-blue', '-depth', '8', 'png:-']);
   const tile = (row, column) => run('magick', ['-', '-crop', `128x128+${column * 128 - 128}+${row * 128 - 128}`, '+repage', 'png:-'], photo);
   const places = [1, 2].flatMap((row) => [1, 2, 3].map((column) => [row, column]));
   const check = async (files) => exact['image-split'].check({ files: [{ name: 'tiles.zip', bytes: await zipOf(files) }] }, { run, sample: async () => photo });

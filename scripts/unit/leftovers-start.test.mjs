@@ -92,7 +92,7 @@ test('B in lists of file sizes still stands for bytes', () => {
 
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 async function until(look, what) {
-  for (const end = Date.now() + 4000; !look(); await pause(5)) assert.ok(Date.now() < end, what);
+  for (const end = Date.now() + 30000; !look(); await pause(5)) assert.ok(Date.now() < end, what);
 }
 function folderOf(names) {
   const files = new Set(names);

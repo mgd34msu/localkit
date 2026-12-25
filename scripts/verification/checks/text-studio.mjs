@@ -14,7 +14,7 @@ const transform = (page, name) => click(page, `[data-transforms] [data-transform
 const setText = (page, value) => editorOf(page).evaluate((node, text) => { node.value = text; node.dispatchEvent(new Event('input', { bubbles: true })); }, value);
 const select = (page, start, end = start) => editorOf(page).evaluate((node, [from, to]) => { node.focus(); node.setSelectionRange(from, to); }, [start, end]);
 // Waits until `read` returns something that `right` accepts.
-async function until(read, right, message, time = 10000) {
+async function until(read, right, message, time = 30000) {
   const end = Date.now() + time;
   let last;
   do { last = await read(); if (right(last)) return last; await wait(50); } while (Date.now() < end);

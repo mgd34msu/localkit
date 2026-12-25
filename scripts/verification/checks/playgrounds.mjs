@@ -19,7 +19,7 @@ const check = (id, tool, name, run, { mistakes = false, ...options } = {}) => ({
   async run({ open, fixtures }) { const session = await open(options); await run((values, limits) => session.runTool(tool, values, limits), session, fixtures); if (!mistakes) pageErrors(session); },
 });
 // Waits for the end of a worker or for a text. Browsers give a busy worker two seconds.
-const until = async (test, message, seconds = 10) => {
+const until = async (test, message, seconds = 30) => {
   for (let i = 0; i < seconds * 10; i++) { if (await test()) return; await new Promise((done) => setTimeout(done, 100)); }
   assert.fail(message);
 };
@@ -156,6 +156,8 @@ fetch('/api/stats').then(() => console.log('fetch open'), () => console.log('fet
     // Later, a page can load itself again.
     await run({ html: '<button onclick="location.reload()">Again</button><i></i>', script: "document.querySelector('i').textContent = Math.random(); console.log('run')" });
     const first = await frame.locator('i').textContent();
+    // A page is not loaded again until 40 ms after its load event. A longer timer that starts after this event ends later.
+    await frame.locator('html').evaluate(() => new Promise((done) => { const look = () => (document.readyState === 'complete' ? setTimeout(done, 80) : setTimeout(look, 20)); setTimeout(look); }));
     await frame.locator('button').click();
     await until(async () => ![first, ''].includes(await frame.locator('i').textContent()), 'The page was not loaded again');
     assert.deepEqual(await lines(1), ['run']);

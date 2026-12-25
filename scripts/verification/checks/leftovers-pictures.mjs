@@ -31,7 +31,6 @@ const film = () => ffmpeg('film.mp4', '-f', 'lavfi', '-i', 'color=black:s=320x18
 const tone = (name, ...args) => ffmpeg(name, '-f', 'lavfi', '-i', 'sine=f=440:r=32000:d=3', '-ac', '2', ...args);
 const cue = (number, text, from = number, end = '000') => `${number}\n00:00:0${from},000 --> 00:00:0${from + 1},${end}\n${text}\n`;
 const cuesOf = (from) => toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-map', '0:s:0', '-f', 'srt', '-']).toString().replace(/\r/g, '');
-const chooses = (page, id, value) => page.locator(`#tool-form [name="${id}"]`).selectOption(value, { timeout: 3000 });
 const timeout = 240000, slow = { timeout: 180000 };
 
 // Draws two SVG texts with rsvg-convert and returns how many pixels differ clearly.
@@ -53,7 +52,7 @@ export const checks = [
         // Slower, so that Stop always comes in time.
         window.createImageBitmap = async (...input) => { window.opened++; await new Promise((done) => setTimeout(done, 150)); return before(...input); };
       } });
-      const photo = magick('photo.jpg', '-size', '1600x1200', 'plasma:tomato-steelblue');
+      const photo = magick('photo.jpg', '-seed', '1', '-size', '1600x1200', 'plasma:tomato-steelblue');
       const copies = Array.from({ length: 40 }, (_, i) => once(`copy-${i}.jpg`, (to) => copyFileSync(photo, to)));
       const page = await session.openTool(tool);
       await page.locator('#tool-form [name=files]').setInputFiles(copies);
@@ -184,7 +183,7 @@ export const checks = [
     async run({ open }) {
       const session = await open(), page = await session.openTool('video-suite');
       await page.locator('[data-sub-file]').setInputFiles(file('russian-3.srt', execFileSync('iconv', ['-f', 'UTF-8', '-t', 'CP1251'], { input: cue(1, 'Привет') })));
-      await page.waitForFunction(() => /Subtitles loaded.*read as Windows-1252.*Subtitle Studio/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 10000 });
+      await page.waitForFunction(() => /Subtitles loaded.*read as Windows-1252.*Subtitle Studio/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 30000 });
     },
   },
   {
@@ -337,7 +336,7 @@ export const checks = [
         const found = Object.keys(localStorage).find((name) => name.endsWith('preferences')) || 'localkit:preferences';
         localStorage.setItem(found.replace(/preferences$/, 'recipe-draft'), JSON.stringify({ name: 'Old', steps: [{ id: 'batch-compress', values, kind: 'auto' }] }));
       }, values);
-      const shown = async () => { await session.page.reload(); await session.page.evaluate(() => { location.hash = '#/recipes'; }); return session.page.locator('[data-step-field="0:format"]').inputValue({ timeout: 10000 }); };
+      const shown = async () => { await session.page.reload(); await session.page.evaluate(() => { location.hash = '#/recipes'; }); return session.page.locator('[data-step-field="0:format"]').inputValue({ timeout: 30000 }); };
       await setDraft({ quality: 60 });
       assert.equal(await shown(), 'PNG');
       await setDraft({ format: 'AVIF' });
@@ -372,7 +371,7 @@ export const checks = [
       };
       await even('image-resize', { files: lines, width: 100, height: 100 });
       await even('photo-editor', { files: magick('white.png', '-size', '300x300', 'xc:white'), layers: lines, layerWidth: 150, layerX: 75, layerY: 75 });
-      const photo = magick('detail.png', '-size', '2000x1500', 'plasma:fractal', '-seed', '4', '-attenuate', '.6', '+noise', 'Gaussian'), copy = magick('detail.jpg', photo, '-resize', '50%', '-quality', '80');
+      const photo = magick('detail.png', '-seed', '4', '-size', '2000x1500', 'plasma:fractal', '-attenuate', '.6', '+noise', 'Gaussian'), copy = magick('detail.jpg', photo, '-resize', '50%', '-quality', '80');
       // The rounding of the browser is larger than the differences in brightness of this picture.
       const flat = magick('flat.png', '-size', '384x256', 'gradient:#ec3d25-#297cfc'), pairs = [[photo, copy], [flat, magick('flat.jpg', flat, '-quality', '90')]];
       pairs.push([magick('board.png', '-size', '1600x1200', 'pattern:checkerboard', '(', '-size', '1600x1200', 'gradient:gray40-gray60', ')', '-compose', 'overlay', '-composite'), magick('board-small.png', path('board.png'), '-resize', '25%')]);

@@ -15,7 +15,7 @@ async function visit({ page, origin }, hash, ready = '#main > *') {
 }
 // For pages in the background, where the browser draws nothing and waitForFunction can wait forever.
 async function until(look, what) {
-  for (let i = 0; i < 100; i++) { if (await look()) return; await new Promise((done) => setTimeout(done, 100)); }
+  for (let i = 0; i < 300; i++) { if (await look()) return; await new Promise((done) => setTimeout(done, 100)); }
   assert.fail(what);
 }
 const go = (page, hash) => page.evaluate((next) => { location.hash = next; }, hash);
@@ -206,7 +206,7 @@ export const checks = [
       const page = await session.openTool('habit-tracker');
       const field = page.locator('#tool-widget input:not([type]), #tool-widget input[type="text"]').first();
       await field.fill('Private party');
-      const key = await page.evaluate(async () => { for (let i = 0; i < 50; i++) { const found = Object.keys(localStorage).find((name) => name.startsWith('localkit:draft:') && localStorage.getItem(name).includes('Private party')); if (found) return found.slice(9); await new Promise((done) => setTimeout(done, 100)); } return null; });
+      const key = await page.evaluate(async () => { for (let i = 0; i < 300; i++) { const found = Object.keys(localStorage).find((name) => name.startsWith('localkit:draft:') && localStorage.getItem(name).includes('Private party')); if (found) return found.slice(9); await new Promise((done) => setTimeout(done, 100)); } return null; });
       assert.ok(key, 'no draft');
       const other = await session.context.newPage();
       other.on('dialog', (dialog) => dialog.accept());

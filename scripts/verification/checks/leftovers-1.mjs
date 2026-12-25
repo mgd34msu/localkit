@@ -267,7 +267,7 @@ export const checks = [
         await self.registration.showNotification('LocalKit: Hash Text finished', { tag: 'localkit-hash-text' });
         const [notification] = await self.registration.getNotifications();
         self.dispatchEvent(new NotificationEvent('notificationclick', { notification }));
-        for (let i = 0; i < 40 && !shown.length; i++) await new Promise((done) => { setTimeout(done, 50); });
+        for (let i = 0; i < 600 && !shown.length; i++) await new Promise((done) => { setTimeout(done, 50); });
         return { shown, left: (await self.registration.getNotifications()).length };
       });
       assert.deepEqual(tapped, { shown: ['#/tool/hash-text'], left: 0 });

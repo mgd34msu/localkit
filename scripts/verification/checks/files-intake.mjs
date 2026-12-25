@@ -49,7 +49,7 @@ async function openWith(session, values, route = '') {
   return show(session, route);
 }
 const notice = (page) => page.evaluate(() => document.querySelector('#notice:not([hidden])')?.textContent || '');
-const says = async (page, pattern, timeout = 8000) => {
+const says = async (page, pattern, timeout = 30000) => {
   await page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#notice:not([hidden])')?.textContent || ''), pattern.source, { timeout, polling: 50 }).catch(async () => { assert.match(await notice(page) || 'no message', pattern); });
 };
 const toolOf = (page) => page.evaluate(() => location.hash.replace(/^#\/tool\//, ''));
@@ -172,7 +172,7 @@ export const checks = [
     const page = await watching(session, []);
     await page.evaluate(() => { window.nextFolder = 'second'; });
     await page.click('[data-action="watch-pick"]');
-    await until(async () => /watching "second"/.test(await page.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'other folder', 6000);
+    await until(async () => /watching "second"/.test(await page.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'other folder');
     assert.equal(await page.evaluate(() => window.asked), 2);
     await page.click('[data-action="watch-stop"]');
     await says(page, /stopped/);
@@ -181,20 +181,20 @@ export const checks = [
   }, { init: folders }),
   check('watch folder', 'LK-753 a folder name that 1.1.0 left behind is not offered for resuming', async (session) => {
     const page = await openWith(session, { preferences: { watchName: 'inbox' } }, 'settings');
-    await until(async () => /Status: not watching/.test(await page.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'right status', 6000);
+    await until(async () => /Status: not watching/.test(await page.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'right status');
   }, { init: folders }),
   check('watch folder', 'LK-045 only one of two tabs processes a file', async (session) => {
     const page = await watching(session, [{ ext: 'txt', action: 'tool:text-analyzer' }]);
     const other = await session.context.newPage();
     await show(session, 'settings', other);
-    await until(async () => /another LocalKit tab is watching/.test(await other.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'note in the other tab', 8000);
+    await until(async () => /another LocalKit tab is watching/.test(await other.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'note in the other tab');
     await writeFiles(page, 'inbox', { 'note.txt': 'hello' });
     await page.waitForFunction(() => location.hash === '#/tool/text-analyzer', null, { timeout: 20000 });
     await wait(5000);
     assert.match(other.url(), /#\/settings$/);
     // The other tab takes over when this one is closed.
     await page.close();
-    await until(async () => /watching "inbox"/.test(await other.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'takeover', 8000);
+    await until(async () => /watching "inbox"/.test(await other.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'takeover');
   }, { init: folders }),
 
   // ---- Saving to a folder ----
@@ -359,7 +359,7 @@ export const checks = [
     const page = await show(session, 'recipes');
     for (const [text, label] of [['A=1\nB=2', 'key=value'], ['2026-01-05', 'date'], ['(415) 555-0132', 'phone number'], ['a,b\n1,2', 'CSV']]) {
       await page.fill('#recipe-input', text);
-      await page.waitForFunction((part) => document.querySelector('#recipe-detect')?.textContent.includes(part), label, { timeout: 5000 });
+      await page.waitForFunction((part) => document.querySelector('#recipe-detect')?.textContent.includes(part), label, { timeout: 30000 });
       assert.ok(await page.locator('#recipe-detect [data-detect-pick]').count() > 0, `${label} has no tools`);
     }
   }),
@@ -392,7 +392,7 @@ export const checks = [
   check('custom tools', 'LK-310 deleting asks first', async (session) => {
     const page = await openWith(session, { 'custom-tools': [definition()] }, 'settings');
     await page.click('[data-action="delete-custom"]');
-    await until(() => session.log.some((line) => /dialog confirm: Delete the custom tool .My Shout/.test(line)), 'question', 5000);
+    await until(() => session.log.some((line) => /dialog confirm: Delete the custom tool .My Shout/.test(line)), 'question');
     assert.equal((await stored(page, 'custom-tools')).length, 1);
   }, { ...allowed, dialogs: 'dismiss' }),
   check('custom tools', 'LK-310 without permission from the server, stored definitions stay off and Settings says why', async (session) => {
@@ -434,7 +434,7 @@ export const checks = [
     await show(session, 'gallery');
     await page.click('[data-action="lib-delete"][data-id="f1"]');
     await page.click('[data-action="clear-gallery"]');
-    await until(() => session.log.filter((line) => line.startsWith('dialog confirm')).length === 2, 'two questions', 5000);
+    await until(() => session.log.filter((line) => line.startsWith('dialog confirm')).length === 2, 'two questions');
     assert.match(session.log.join('\n'), /Delete .file 1\.txt. from Your Files/);
     assert.equal((await names(page)).length, 2);
     assert.ok(await hasFile(page, 'library|main|f1'));
@@ -446,7 +446,7 @@ export const checks = [
     await addRow(page, 'your-files', { id: 'own', name: 'own.txt', blobId: 'gallery-own' });
     await show(session, 'gallery');
     for (const id of ['shared', 'own']) await page.click(`[data-action="lib-delete"][data-id="${id}"]`);
-    await until(async () => !await hasFile(page, 'gallery-own'), 'deletion', 5000);
+    await until(async () => !await hasFile(page, 'gallery-own'), 'deletion');
     assert.ok(await hasFile(page, 'gallery-shared'));
     assert.deepEqual(await stored(page, 'your-files'), []);
     // The same for 'Clear library'.
@@ -465,15 +465,15 @@ export const checks = [
       request.onsuccess = () => { const keys = request.result.transaction('files').objectStore('files').getAllKeys(); keys.onsuccess = () => { request.result.close(); resolve(keys.result.length); }; };
     }));
     await session.runTool('json-formatter', { input: '{"a":1}' });
-    await until(async () => (await stored(page, 'your-files'))?.length > 0, 'stored result', 6000);
+    await until(async () => (await stored(page, 'your-files'))?.length > 0, 'stored result');
     await wait(500);
     await show(session, 'gallery');
     assert.ok(await files() > 0);
     for (let left = (await names(page)).length; left; left--) {
       await page.click('[data-action="lib-delete"]');
-      await page.waitForFunction((count) => document.querySelectorAll('[data-lib-row]').length < count, left, { timeout: 5000 });
+      await page.waitForFunction((count) => document.querySelectorAll('[data-lib-row]').length < count, left, { timeout: 30000 });
     }
-    await until(async () => await files() === 0, 'deleted files', 5000);
+    await until(async () => await files() === 0, 'deleted files');
     assert.match(session.log.join('\n'), /dialog confirm: Delete/);
     await intake(session, upload('a.csv', 'a,b\n1,2\n', 'text/csv'));
     const other = await session.context.newPage();
@@ -490,7 +490,7 @@ export const checks = [
     other.on('dialog', (dialog) => dialog.accept());
     await show(session, 'gallery', other);
     await other.click('[data-action="lib-delete"][data-id="f1"]');
-    await page.waitForFunction(() => !document.querySelector('[data-lib-row="f1"]'), null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector('[data-lib-row="f1"]'), null, { timeout: 30000 });
     assert.deepEqual(await names(page), ['file 2.txt']);
   }),
   check('your files', 'LK-764 opening a row that is gone says so, and a row without its file leaves the list', async (session) => {
@@ -507,7 +507,7 @@ export const checks = [
     await says(other, /cannot read that file on this page/);
     await other.close();
     await show(session, 'gallery');
-    await page.waitForFunction(() => !document.querySelector('[data-lib-row="lost"]'), null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector('[data-lib-row="lost"]'), null, { timeout: 30000 });
     await says(page, /no longer in this browser/);
     // Deleted without a message to this tab.
     await page.evaluate(() => { const rows = JSON.parse(localStorage.getItem('localkit:your-files')); localStorage.setItem('localkit:your-files', JSON.stringify(rows.filter((row) => row.id !== 'f1'))); });

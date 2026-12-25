@@ -136,7 +136,7 @@ export const checks = [
         // Slower, so that Stop always comes in time.
         window.createImageBitmap = async (...input) => { window.opened++; await new Promise((done) => setTimeout(done, 150)); return before(...input); };
       } });
-      const photo = magick('photo.jpg', '-size', '800x600', 'plasma:tomato-steelblue');
+      const photo = magick('photo.jpg', '-seed', '1', '-size', '800x600', 'plasma:tomato-steelblue');
       const page = await session.openTool('perceptual-duplicate-finder');
       await page.locator('#tool-form [name=files]').setInputFiles(Array.from({ length: 40 }, (_, i) => once(`copy-${i}.jpg`, (to) => copyFileSync(photo, to))));
       await page.locator('#tool-form button[type=submit]').click();

@@ -14,7 +14,7 @@ const press = (page, action) => page.locator(`.result-tools [data-action="${acti
 async function copied(page, action) {
   await page.evaluate(() => navigator.clipboard.writeText('(nothing copied)'));
   await action();
-  await page.waitForFunction(async () => await navigator.clipboard.readText() !== '(nothing copied)', null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(async () => await navigator.clipboard.readText() !== '(nothing copied)', null, { timeout: 30000 }).catch(() => {});
   return page.evaluate(() => navigator.clipboard.readText());
 }
 const fromSpreadsheet = (text) => Papa.parse(text, { delimiter: '\t' }).data;

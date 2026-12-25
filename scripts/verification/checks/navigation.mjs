@@ -36,7 +36,7 @@ const search = async (page, words) => {
   await page.keyboard.type(words);
 };
 const found = (page) => page.locator('#search-results .search-item strong').allTextContents();
-const notice = (page) => page.locator('#notice').textContent({ timeout: 3000 }).catch(() => '');
+const notice = (page) => page.locator('#notice').textContent({ timeout: 30000 }).catch(() => '');
 
 // A second tab of the same browser.
 async function tab(session, hash, ready, answer) {

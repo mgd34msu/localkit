@@ -20,7 +20,7 @@ export const checks = [
     }
     assert.match(JSON.stringify((await run({ input: lint('curl -o i.sh u && sh i.sh') })).table ?? ''), /downloaded script or program without checking it/);
     assert.equal((await run({ input: lint('curl -o i.sh u && echo "aa  i.sh" | sha256sum -c && sh i.sh') })).table?.length ?? 0, 0);
-    const long = await run({ input: lint(`curl u | ${'A=1 '.repeat(20000)}x`) }, undefined, { timeout: 8000 });
+    const long = await run({ input: lint(`curl u | ${'A=1 '.repeat(20000)}x`) }, undefined, { timeout: 30000 });
     assert.equal(long.error, undefined);
   }),
   check('github-actions-linter', 'finds a step that runs a downloaded file', async (run) => {

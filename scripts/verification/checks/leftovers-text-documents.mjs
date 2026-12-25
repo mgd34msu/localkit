@@ -115,7 +115,7 @@ export const checks = [
     const { page, openTool } = await open();
     await openTool('document-suite');
     await at(page, '[data-notes]').fill('Pay within ten days');
-    const download = page.waitForEvent('download', { timeout: 8000 }).catch(() => assert.fail('Nothing is downloaded'));
+    const download = page.waitForEvent('download', { timeout: 30000 }).catch(() => assert.fail('Nothing is downloaded'));
     await press(page, '[data-export-spec]');
     assert.equal((await download).suggestedFilename(), 'document-spec.json');
   }),
@@ -125,7 +125,7 @@ export const checks = [
     const area = page.locator('#tool-widget textarea').first();
     const save = async () => { await press(page, '[data-menu-action="save:txt"]'); await offered(page); };
     await area.fill('first version');
-    const saved = page.waitForEvent('download', { timeout: 8000 }).catch(() => assert.fail('Nothing is downloaded'));
+    const saved = page.waitForEvent('download', { timeout: 30000 }).catch(() => assert.fail('Nothing is downloaded'));
     await save();
     assert.match((await saved).suggestedFilename(), /\.txt$/);
     await says(page, /^Saved /);

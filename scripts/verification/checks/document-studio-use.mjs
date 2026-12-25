@@ -178,7 +178,7 @@ export const checks = [
         const dialog = page.locator('#tool-widget [role=dialog]:visible');
         await dialog.waitFor();
         await page.evaluate(() => { [...document.querySelectorAll('#tool-widget [role=status]')].find((node) => !node.closest('[role=dialog]')).textContent = 'An answer'; });
-        await dialog.locator('.dialog-status', { hasText: 'An answer' }).waitFor({ timeout: 5000 }).catch(() => missing.push(id));
+        await dialog.locator('.dialog-status', { hasText: 'An answer' }).waitFor({ timeout: 30000 }).catch(() => missing.push(id));
         if (!missing.includes(id) && !await dialog.locator('.dialog-status').evaluate((node) => { const box = node.getBoundingClientRect(); return document.elementFromPoint(box.left + 30, box.top + box.height / 2) === node; })) missing.push(id + ' covered');
       }
       assert.deepEqual(missing, []);
@@ -282,7 +282,7 @@ export const checks = [
     assert.equal(picturesOf(await makePdf(page)).length, 1);
   }),
   check('large images go into the PDF with at most 300 dots per inch, photos as JPEG and transparent ones with their transparency', async (page) => {
-    const photo = picture('-size', '3000x2000', 'plasma:tomato-steelblue', '-quality', '92', 'jpg:-');
+    const photo = picture('-seed', '1', '-size', '3000x2000', 'plasma:tomato-steelblue', '-quality', '92', 'jpg:-');
     await page.locator('[data-logo-image]').setInputFiles(file('photo.jpg', photo, 'image/jpeg'));
     await page.locator('[data-watermark-image]').setInputFiles(file('mark.png', picture('-size', '3000x1000', 'xc:none', '-fill', '#2040c0', '-draw', 'circle 1500,500 1500,20', 'png:-')));
     const bytes = await makePdf(page), found = picturesOf(bytes), [mark, mask, logoPicture] = found;

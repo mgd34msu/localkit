@@ -29,7 +29,7 @@ const meanAlpha = bytes => alphas(bytes).reduce((sum, value) => sum + value, 0) 
 
 const font = fileURLToPath(new URL('../../../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf', import.meta.url));
 const word = (text = 'TOKEN77', name = 'token.png') => picture(name, '-size', '300x100', 'xc:none', '-fill', 'black', '-font', font, '-pointsize', '48', '-annotate', '+20+65', text);
-const photo = (name = 'photo.jpg', size = '640x480') => picture(name, '-size', size, 'plasma:red-blue', '-attenuate', '.2', '+noise', 'Gaussian', '-quality', '88');
+const photo = (name = 'photo.jpg', size = '640x480') => picture(name, '-seed', '1', '-size', size, 'plasma:red-blue', '-attenuate', '.2', '+noise', 'Gaussian', '-quality', '88');
 const shape = (name, draw, fill = 'black') => picture(name, '-size', '128x128', 'xc:none', '-fill', fill, '-draw', draw);
 const circle = () => shape('circle.png', 'circle 64,64 64,20');
 const bar = () => shape('bar.png', 'rectangle 10,50 118,78');

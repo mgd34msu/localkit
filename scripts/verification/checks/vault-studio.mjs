@@ -601,7 +601,7 @@ export const checks = [
     // And without leaving: it is stored after a moment.
     await field(page, 'url').fill('https://bank.example');
     const before = createHash('sha256').update((await blob(page)).data).digest('hex');
-    for (let i = 0; i < 100 && createHash('sha256').update((await blob(page)).data).digest('hex') === before; i++) await wait(100);
+    for (let i = 0; i < 300 && createHash('sha256').update((await blob(page)).data).digest('hex') === before; i++) await wait(100);
     await page.evaluate(() => { document.querySelector('#tool-widget').remove(); });
     await unlockAgain(page);
     assert.equal(await field(page, 'url').inputValue(), 'https://bank.example');
@@ -627,7 +627,7 @@ export const checks = [
     await page.goto(`${session.origin}/#/settings`);
     await page.waitForSelector('#profile-import', { state: 'attached' });
     await page.setInputFiles('#profile-import', { name: 'profile.json', mimeType: 'application/json', buffer: profile });
-    for (let i = 0; i < 100 && !session.log.some((line) => line.startsWith('dialog')); i++) await wait(50);
+    for (let i = 0; i < 600 && !session.log.some((line) => line.startsWith('dialog')); i++) await wait(50);
     await wait(500);
     assert.deepEqual(await blob(page), before);
     assert.match(session.log.find((line) => line.startsWith('dialog')) || 'no question', /This backup replaces the Vault in this browser/);

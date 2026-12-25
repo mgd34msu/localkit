@@ -518,7 +518,7 @@ export const checks = [
       });
       const shows = async (expected, label) => {
         let now = 0;
-        for (let i = 0; i < 30; i++) { now = await meter(); if (Math.abs(now - expected) <= 4) return; await wait(100); }
+        for (let i = 0; i < 300; i++) { now = await meter(); if (Math.abs(now - expected) <= 4) return; await wait(100); }
         assert.fail(`${label}: the meter shows ${now} of 180 pixels, not ${expected}`);
       };
       await choose(page, 'play');

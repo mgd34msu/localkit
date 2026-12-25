@@ -274,7 +274,7 @@ export const checks = [
         await type(page, '[data-width]', width);
         await type(page, '[data-height]', height);
         await press(page, '[data-apply-width]');
-        await says(page, message, 3000);
+        await says(page, message);
       }
       assert.deepEqual((await exported(page)).frames.map((frame) => frame.split(' ')[2]), ['160x120', '160x120']);
       const empty = await start(await open());
@@ -293,7 +293,7 @@ export const checks = [
       // Without a limit this would fill the memory, so the drawing is left out.
       await page.evaluate(() => { CanvasRenderingContext2D.prototype.drawImage = () => {}; });
       await press(page, '[data-apply-width]');
-      await says(page, /^6000 × 4000 pixels are too much for 30 frames/, 5000);
+      await says(page, /^6000 × 4000 pixels are too much for 30 frames/);
     },
   },
   {

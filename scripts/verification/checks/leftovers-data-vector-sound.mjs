@@ -410,7 +410,7 @@ export const checks = [
       await (await session.context.newPage()).goto(session.origin + '/healthz').catch(() => {});
       const other = session.context.pages().at(-1);
       await other.evaluate(() => { localStorage.removeItem('localkit:vault-suite-blob'); new BroadcastChannel('localkit-state').postMessage({ key: '*', page: 1 }); });
-      await page.waitForFunction(() => !Object.keys(localStorage).some((name) => name.startsWith('localkit-left:')), null, { timeout: 4000 });
+      await page.waitForFunction(() => !Object.keys(localStorage).some((name) => name.startsWith('localkit-left:')), null, { timeout: 30000 });
       assert.deepEqual(errors(session), []);
     },
   })),

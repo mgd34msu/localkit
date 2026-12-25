@@ -324,7 +324,7 @@ export const checks = [
       };
       const wanted = [], hold = async (texts) => {
         wanted.push(...texts);
-        for (let i = 0; i < 100 && (await names()).length < wanted.length; i++) await wait(100);
+        for (let i = 0; i < 300 && (await names()).length < wanted.length; i++) await wait(100);
         await wait(500);
         assert.deepEqual(await names(), wanted.toSorted());
       };

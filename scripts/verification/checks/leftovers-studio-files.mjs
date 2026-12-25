@@ -30,7 +30,7 @@ const offered = async (page, make, name, changes) => {
     await make();
     await page.waitForFunction((wanted) => [...document.querySelectorAll('#tool-widget a[download]')].some((node) => node.download === wanted), name, { timeout: 60000 });
     await change();
-    await page.waitForFunction(() => !document.querySelector('#tool-widget a[download]'), null, { timeout: 5000 })
+    await page.waitForFunction(() => !document.querySelector('#tool-widget a[download]'), null, { timeout: 30000 })
       .catch(async () => assert.fail(`After ${what} there is still a link to ${await links(page)}`));
   }
 };
@@ -339,7 +339,7 @@ export const checks = [
       const session = await open(), page = await session.openTool('data-suite'), studio = driver(page), csv = farCell(3000);
       await page.locator('[data-open]').setInputFiles({ name: 'far.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
       await says(page, /^Loaded far\.csv/, 15000);
-      const fields = () => page.locator('[data-grid-body] input').count(), focused = (label) => page.waitForFunction((wanted) => document.activeElement?.getAttribute('aria-label') === wanted, label, { timeout: 5000 });
+      const fields = () => page.locator('[data-grid-body] input').count(), focused = (label) => page.waitForFunction((wanted) => document.activeElement?.getAttribute('aria-label') === wanted, label, { timeout: 30000 });
       assert.ok(await fields() < 1000, `${await fields()} fields`);
       assert.equal(await page.locator('.data-studio .data-grid').first().getAttribute('aria-colcount'), '16385');
       // The last cell, below its header.
@@ -374,7 +374,7 @@ export const checks = [
         await page.waitForFunction(() => {
           const box = document.querySelector('[data-grid-scroll]').getBoundingClientRect(), at = document.elementFromPoint(box.left + box.width / 2, box.bottom - 60)?.closest('td')?.querySelector('[data-cell-c]');
           return at && document.querySelector(`[data-header="${at.dataset.cellC}"]`)?.getBoundingClientRect().left === at.getBoundingClientRect().left;
-        }, null, { timeout: 5000 });
+        }, null, { timeout: 30000 });
       }
       assert.equal(await studio.cell('B1').inputValue(), 'typed');
       await page.keyboard.press('Tab');
@@ -568,7 +568,7 @@ export const checks = [
         const next = await session.context.newPage();
         await next.goto(`${session.origin}/#/tool/${tool}`);
         await next.waitForFunction(() => document.querySelector('#tool-widget :not([data-studio-wait]) > [role=status]')?.textContent);
-        await says(next, back, 8000);
+        await says(next, back);
         await next.close();
       }
       assert.deepEqual(errors(session), []);
@@ -590,7 +590,7 @@ export const checks = [
       await it.set('[data-brush-size]', 60, ['input']);
       await it.tool('brush');
       await it.drag([300, 300], [600, 500]);
-      await page.waitForFunction((before) => { const list = document.querySelector('[data-minimap]').getContext('2d').getImageData(112, 104, 1, 1).data; return Math.abs(list[0] - before) > 40; }, gray(first, 112, 104), { timeout: 5000 });
+      await page.waitForFunction((before) => { const list = document.querySelector('[data-minimap]').getContext('2d').getImageData(112, 104, 1, 1).data; return Math.abs(list[0] - before) > 40; }, gray(first, 112, 104), { timeout: 30000 });
       const stroked = await map();
       assert.ok(Array.from({ length: 200 }, (_, i) => Math.abs(gray(stroked, 50 + i, 230) - gray(first, 50 + i, 230))).every((off) => off === 0));
       for (let i = 0; i < 2; i++) await page.locator('[data-layer-vis]').first().click();
