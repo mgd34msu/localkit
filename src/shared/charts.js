@@ -1,7 +1,7 @@
 // Bar, line and pie charts on a canvas, with numbers on the axis and names for the slices. axisSteps() and pieSlices()
 // need no page, and drawChart() needs only the 2D context of a canvas.
 import { strokeLine } from './chart-line.js';
-import { fittingText, writeNames } from './chart-names.js';
+import { columnMarks, drawKey, headingLines, layoutNames, lookAlikes, wrapText, writeText } from './chart-names.js';
 import { extent } from './numbers.js';
 
 const BACKGROUND = '#10130f', INK = '#cfd6c8', GRID = '#2b3029', ZERO = '#7d857a';
@@ -48,29 +48,68 @@ const percent = share => share > 0 && share < .001 ? '<0.1%' : (share * 100).toF
 /**
  * Draws a chart over the whole canvas. `values` are numbers, or null where a row has none: a line has a gap there.
  * `write` turns a number into text, and `size` is the height of the letters. For a pie no value may be below zero, and one must be above it. Returns its slices.
+ * The canvas grows downwards when the title or names need more lines, or when names are listed with their full text.
+ * canvas.chartMarks then says which name stands where.
  */
 export function drawChart(ctx, { type, labels, values, title = '', color, write = String, size = 11 }) {
-  const { width, height } = ctx.canvas, plain = `${size}px sans-serif`, top = title ? 18 + 2 * size : 18;
-  const names = labels.map(label => String(label).replace(/\s+/g, ' ').trim());
-  const cut = (text, room) => fittingText(ctx, text, room);
-  const words = (text, x, y, align) => { ctx.textAlign = align; ctx.fillText(text, x, y); };
+  const { canvas } = ctx, { width } = canvas, height = canvas.baseHeight ??= canvas.height;
+  const plain = `${size}px sans-serif`, bold = `bold ${size + 4}px sans-serif`;
+  const words = (text, x, y, align, name) => { ctx.textAlign = align; writeText(ctx, text, x, y, name); };
   const across = (y, from, to, style) => { ctx.fillStyle = style; ctx.fillRect(from, Math.round(y), to - from, 1); };
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = BACKGROUND;
-  ctx.fillRect(0, 0, width, height);
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = INK;
-  ctx.font = `bold ${size + 4}px sans-serif`;
-  if (title) words(cut(title, width - 40), width / 2, size + 9, 'center');
+  ctx.font = bold;
+  const heading = title ? headingLines(ctx, title, width - 40) : { lines: [], cut: false };
+  const headRoom = Math.max(0, heading.lines.length - 1) * (size + 8), top = title ? 18 + 2 * size + headRoom : 18;
   ctx.font = plain;
+  const headingKey = heading.cut ? [['', title]] : [];
+  // Sets the height of the picture, which empties it, and draws the background and the title.
+  const begin = end => {
+    canvas.height = Math.ceil(end);
+    ctx.clearRect(0, 0, width, canvas.height);
+    ctx.fillStyle = BACKGROUND;
+    ctx.fillRect(0, 0, width, canvas.height);
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = INK;
+    ctx.font = bold;
+    heading.lines.forEach((line, i) => words(line, width / 2, size + 9 + i * (size + 8), 'center', title));
+    ctx.font = plain;
+  };
+  const listNames = (entries, at) => {
+    const listed = drawKey(ctx, entries, { top: at, size, ink: INK, draw: false });
+    begin(at + listed);
+    drawKey(ctx, entries, { top: at, size, ink: INK });
+    ctx.textBaseline = 'middle';
+    ctx.font = plain;
+  };
+  const marks = found => { canvas.chartMarks = { ...found, heading: title ? { name: title, bottom: top - 9 } : null }; };
 
   if (type === 'pie') {
-    const slices = pieSlices(names, values), radius = (height - top - 18) / 2, x = radius + 40, y = top + radius, line = Math.min(size + 13, (height - top - 18) / slices.length);
+    const slices = pieSlices(labels, values), radius = (height - (top - headRoom) - 18) / 2, x = radius + 40, y = top + radius;
+    const line = Math.min(size + 13, (height - (top - headRoom) - 18) / slices.length);
     const left = x + radius + 40, right = width - 24, amounts = slices.map(({ value }) => write(value)), shares = slices.map(({ share }) => percent(share));
-    const widest = texts => Math.max(...texts.map(text => ctx.measureText(text).width)), shareRoom = widest(shares) + 14, amountRoom = Math.min(widest(amounts), 12 * size) + 14;
-    let angle = -Math.PI / 2, legend = y - line * (slices.length - 1) / 2;
-    slices.forEach(({ label, share, color }, i) => {
-      const end = angle + share * Math.PI * 2, middle = (angle + end) / 2;
+    const widest = texts => Math.max(...texts.map(text => ctx.measureText(text).width)), shareRoom = widest(shares) + 14;
+    // Amounts are never cut. Long ones get a line of their own under their name.
+    const stacked = widest(amounts) > 12 * size, nameRoom = right - shareRoom - (stacked ? 0 : widest(amounts) + 14) - left - 20;
+    const alike = lookAlikes(slices.map(({ label }) => label)), key = [...headingKey];
+    const entries = slices.map(({ label, color }, i) => {
+      const name = String(label).trim() ? String(label) : '(empty)', mark = alike(i) ? `#${i + 1} ` : '';
+      let lines = wrapText(ctx, mark + name, nameRoom, { split: true });
+      if (lines.length > 6) {
+        lines = headingLines(ctx, `#${i + 1} ${name}`, nameRoom, 4).lines;
+        key.push([`#${i + 1}`, name, color]);
+      }
+      const amountLines = stacked ? wrapText(ctx, amounts[i], right - left - 20, { split: true }) : [];
+      const count = lines.length + amountLines.length;
+      return { name, lines, amountLines, height: count === 1 ? line : Math.max(line, count * (size + 3) + 6) };
+    });
+    const total = entries.reduce((sum, entry) => sum + entry.height, 0);
+    let at = total <= height - (top - headRoom) - 18 + .5 ? y - total / 2 : top;
+    const places = entries.map(entry => { const place = { top: at, middle: at + (entry.height === line ? line : size + 3) / 2 }; at += entry.height; return place; });
+    listNames(key, Math.max(height + headRoom, at + 6));
+    let angle = -Math.PI / 2;
+    const turns = [];
+    slices.forEach(({ share, color }, i) => {
+      const end = angle + share * Math.PI * 2, middle = (angle + end) / 2, { name, lines, amountLines } = entries[i], legend = places[i].middle;
+      turns.push([angle + Math.PI / 2, end + Math.PI / 2]);
       ctx.fillStyle = color;
       if (share > 0) {
         ctx.beginPath();
@@ -84,19 +123,32 @@ export function drawChart(ctx, { type, labels, values, title = '', color, write 
       ctx.fillRect(left, legend - 6, 12, 12);
       if (share >= size * .0055) { ctx.fillStyle = BACKGROUND; ctx.font = 'bold ' + plain; words(percent(share), x + Math.cos(middle) * radius * .72, y + Math.sin(middle) * radius * .72, 'center'); ctx.font = plain; }
       ctx.fillStyle = INK;
-      words(cut(label || '(empty)', right - shareRoom - amountRoom - left - 20), left + 20, legend, 'left');
-      words(cut(amounts[i], 12 * size), right - shareRoom, legend, 'right');
+      lines.forEach((text, k) => words(text, left + 20, legend + k * (size + 3), 'left', name));
+      if (!stacked) words(amounts[i], right - shareRoom, legend, 'right');
+      else amountLines.forEach((text, k) => words(text, left + 20, legend + (lines.length + k) * (size + 3), 'left'));
       words(shares[i], right, legend, 'right');
       angle = end;
-      legend += line;
+    });
+    marks({
+      count: slices.length,
+      get: i => ({ name: entries[i].name, value: `${amounts[i]} (${shares[i]})`, x: left + 10, y: places[i].top }),
+      find(px, py) {
+        if (px >= left) return places.findIndex((place, i) => py >= place.top && py < place.top + entries[i].height);
+        if (Math.hypot(px - x, py - y) > radius) return -1;
+        const turn = (Math.atan2(py - y, px - x) + Math.PI * 2.5) % (Math.PI * 2);
+        return turns.findIndex(([from, to]) => turn >= from && turn < to);
+      },
     });
     return slices;
   }
 
-  const steps = axisFor(values, type), left = Math.ceil(Math.max(...steps.map(({ label }) => ctx.measureText(label).width))) + 22, right = width - 16, bottom = height - 2 * size - 12;
+  const steps = axisFor(values, type), left = Math.ceil(Math.max(...steps.map(({ label }) => ctx.measureText(label).width))) + 22, right = width - 16, bottom = height + headRoom - 2 * size - 12;
   const [low, high] = [steps[0].value, steps.at(-1).value], base = Math.min(Math.max(0, low), high), slot = (right - left) / values.length;
   // Halves, because the difference of the largest numbers is too large for a number.
   const placeOf = value => bottom - (value / 2 - low / 2) / (high / 2 - low / 2) * (bottom - top), middleOf = i => left + (i + .5) * slot;
+  const names = layoutNames(ctx, labels, { left, step: slot, y: bottom + size + 6, size, most: Infinity });
+  const under = height + headRoom + names.height;
+  listNames([...headingKey, ...names.key], under);
   for (const { value, label } of steps) {
     across(placeOf(value), left, right, GRID);
     ctx.fillStyle = INK;
@@ -125,5 +177,6 @@ export function drawChart(ctx, { type, labels, values, title = '', color, write 
   }
   if (low <= 0 && high >= 0) across(placeOf(0), left, right, ZERO);
   ctx.fillStyle = INK;
-  writeNames(ctx, names, { left, step: slot, y: bottom + size + 6, size, most: Infinity });
+  names.draw();
+  marks(columnMarks({ labels, values, left, slot, top, end: under, write, place: i => [middleOf(i), values[i] === null ? bottom : placeOf(values[i])] }));
 }

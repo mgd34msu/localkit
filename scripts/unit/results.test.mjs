@@ -217,7 +217,7 @@ test('files keep the date of their archive when they go to the next tool', async
 // Stands in for the 2D context of a canvas: every letter is 8 pixels wide.
 const paper = (width = 720) => ({ canvas: { width }, written: [], measureText: (text) => ({ width: text.length * 8 }), fillText(text, x, y) { this.written.push({ text, x, y }); } });
 test('names under a chart are whole or marked as cut, and different ones look different', () => {
-  const names = (list) => { const ctx = paper(); writeNames(ctx, list, { left: 60, step: 625 / list.length, y: 300 }); return ctx.written.map(({ text }) => text); };
+  const names = (list) => writeNames(paper(), list, { left: 60, step: 625 / list.length, y: 300 }).labels.map(({ lines }) => lines.join(' '));
   const days = (count) => Array.from({ length: count }, (_, i) => new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10));
   assert.deepEqual(names(days(5)), days(5));
   for (const count of [9, 12, 31, 365, 20000]) {
@@ -226,8 +226,9 @@ test('names under a chart are whole or marked as cut, and different ones look di
   }
   assert.deepEqual(names(['Q1', 'Q2', 'Q3', 'Q4']), ['Q1', 'Q2', 'Q3', 'Q4']);
   assert.deepEqual(names(['North America', 'South America', 'Europe', 'Africa', 'Asia', 'Oceania', 'Antarctica']), ['North Ame…', 'South Ame…', 'Europe', 'Africa', 'Asia', 'Oceania', 'Antarctica']);
-  // Cut names that would look the same get more room, so only every second one is there.
-  assert.deepEqual(names(['north', 'south', 'west', 'east', 'sea', 'hills'].map((name) => 'Customer number ' + name)), ['Customer number north', 'Customer number west', 'Customer number sea']);
+  // Names that would be cut to the same words are written in several lines.
+  const customers = ['north', 'south', 'west', 'east', 'sea', 'hills'].map((name) => 'Customer number ' + name);
+  assert.deepEqual(names(customers), customers);
   // Nothing leaves the picture.
   const ctx = paper();
   writeNames(ctx, Array.from({ length: 40 }, (_, i) => `2026-01-05 10:00 to ${i}`), { left: 60, step: 625 / 40, y: 300 });

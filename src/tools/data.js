@@ -2,7 +2,7 @@ import { text, field, files, number, choice, color, toggle, tool, download, pret
 import { commasInList, comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, groupsRead, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, separatorNote, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { linePoints, strokeLine } from '../shared/chart-line.js';
-import { fittingText } from '../shared/chart-names.js';
+import { areaMarks, drawKey, fittingText, fromRight, lookAlikes, shortNames, wrapText, writeText } from '../shared/chart-names.js';
 import { withFileText } from '../shared/decode.js';
 import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
@@ -1236,6 +1236,35 @@ tools['word-cloud-generator'] = tool('Make a word cloud picture from a text, or 
   const rows = entries.map(([word, count]) => [word, count]);
   return { canvas, stats: { 'Unique words': frequencies.size, Placed: placed.length, Shown: entries.length }, table: { headers: ['Word', 'Count'], rows }, files: [download('word-cloud.png', blob, 'image/png')], note: joinNotes(joined, left.length && `There was no room for ${listNames(left)}. Choose fewer words.`, skipped.length && skippedLines(skipped, 'a word, a comma and a count above 0')) };
 });
+// The lines beside each node of a Sankey diagram: its name, whole where `most` lines can hold it, and its total. Returns
+// { of: a Map from name to [{ text, of }] for each side, key: what is not written whole }.
+function nodeNames(ctx, sides, amount, most) {
+  const all = [...new Set(sides.flatMap(({ side }) => [...side.keys()]))], alike = lookAlikes(all), number = new Map(all.map((name, i) => [name, i]));
+  const key = new Map();
+  const of = sides.map(({ side, space }) => {
+    const total = name => ` (${amount(side.get(name))})`, fits = text => ctx.measureText(text).width <= space;
+    const shown = name => alike(number.get(name)) ? `#${number.get(name) + 1} ${name}` : name;
+    const names = [...side.keys()], lines = new Map(names.map(name => [name, fits(shown(name) + total(name)) ? [shown(name)] : wrapText(ctx, shown(name), space, { most, split: most > 1 })]));
+    for (const name of names) if (alike(number.get(name))) key.set(name, `#${number.get(name) + 1}`);
+    // Names that need more lines are cut where they are like others.
+    const long = names.filter(name => !lines.get(name));
+    const rooms = long.map(name => most > 1 ? space * (most - .75) : space - ctx.measureText(total(name)).width);
+    shortNames(ctx, long, rooms).forEach((cut, i) => {
+      const name = long[i], wrapped = cut === null ? null : wrapText(ctx, cut, space, { most, split: most > 1 });
+      const mark = `#${number.get(name) + 1}`;
+      lines.set(name, wrapped ?? [fittingText(ctx, `${mark} ${name}`, rooms[i])]);
+      key.set(name, wrapped ? key.get(name) ?? '' : mark);
+    });
+    return new Map(names.map(name => {
+      // The total stands behind the last line, or on a line of its own. A name from the right is set apart from it.
+      const parts = lines.get(name).map(text => ({ text, of: name })), last = parts.at(-1), apart = text => fromRight(name) ? `\u2068${text}\u2069` : text;
+      if (fits(last.text + total(name)) || most === 1) parts[parts.length - 1] = { text: apart(last.text) + total(name), of: '' };
+      else parts.push({ text: total(name).trim(), of: '' });
+      return [name, parts];
+    }));
+  });
+  return { of, key: [...key].map(([name, mark]) => [mark, name]) };
+}
 tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "source > target > value" lines.', [text('input', 'Flows', 'CSV uploads > cleaned data > 42\nPDF imports > extracted text > 17\nimage scans > resized > 9\nweb forms > cleaned data > 5'), ], async ({ input }) => {
   const links = [], sources = new Map(), targets = new Map(), skipped = [];
   const flows = lines(input).map((raw, index) => ({ number: index + 1, blank: !raw.trim(), parts: raw.split(/(?<![-=])[-=]*>|→/).map(part => part.trim()) }));
@@ -1253,40 +1282,55 @@ tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "sou
   const total = [...sources.values()].reduce((sum, value) => sum + value, 0);
   // One scale for bars and links. Nodes are 8 pixels apart and at least a line of text high, and the picture grows to hold them.
   // Browsers draw pictures of up to about 16,000 pixels, so with more than 400 names the nodes move closer together.
-  const room = Math.min(1, 15600 / (most * 38)), GAP = 8 * room, LINE = 14 * room;
+  const room = Math.min(1, 15600 / (most * 38)), GAP = 8 * room, LINE = 14 * room, FONT = '13px sans-serif';
   const scale = (Math.max(370, most * 24 * room) - GAP * (most - 1)) / total;
-  const heightOf = side => [...side.values()].reduce((sum, value) => sum + Math.max(LINE, value * scale) + GAP, -GAP);
   const canvas = document.createElement('canvas');
-  canvas.width = 760; canvas.height = Math.max(440, Math.ceil(70 + Math.max(heightOf(sources), heightOf(targets))));
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981', '#f2a65a'];
+  ctx.font = FONT;
   const amount = value => tidyNumber(value).toLocaleString('en', { maximumFractionDigits: 6, useGrouping: false });
-  const layout = (side, x) => {
+  // The columns of names get wider for long names, up to a limit, and the picture with them.
+  const columnFor = (side, least) => Math.ceil(Math.min(300, [...side].reduce((wide, [name, value]) => Math.max(wide, ctx.measureText(`${name} (${amount(value)})`).width), least)));
+  const space = [columnFor(sources, 120), columnFor(targets, 180)];
+  canvas.width = 760 + space[0] - 120 + space[1] - 180;
+  ctx.font = FONT; // a new width forgets it
+  const named = nodeNames(ctx, [sources, targets].map((side, i) => ({ side, space: space[i] })), amount, room < 1 ? 1 : 4);
+  const boxHeight = (value, lines) => Math.max(LINE * lines, value * scale);
+  const heightOf = (side, i) => [...side].reduce((sum, [name, value]) => sum + boxHeight(value, named.of[i].get(name).length) + GAP, -GAP);
+  const diagram = Math.max(440, Math.ceil(70 + Math.max(heightOf(sources, 0), heightOf(targets, 1))));
+  const listed = drawKey(ctx, named.key, { top: diagram, size: 13, draw: false, most: Math.max(200, 16000 - diagram) });
+  canvas.height = diagram + listed;
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.font = FONT;
+  drawKey(ctx, named.key, { top: diagram, size: 13, ink: 'rgba(255,255,255,.9)', most: Math.max(200, 16000 - diagram) });
+  const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981', '#f2a65a'];
+  const layout = (side, x, i) => {
     let cursor = 35;
     return new Map([...side].sort((a, b) => b[1] - a[1]).map(([name, value], index) => {
-      const height = value * scale, box = { x, y: cursor, height, cursor, color: palette[index % palette.length], label: ` (${amount(value)})` };
-      cursor += Math.max(LINE, height) + GAP;
+      const height = value * scale, box = { x, y: cursor, height, cursor, value, color: palette[index % palette.length], lines: named.of[i].get(name) };
+      cursor += boxHeight(value, box.lines.length) + GAP;
       return [name, box];
     }));
   };
-  const left = layout(sources, 170), right = layout(targets, canvas.width - 210);
-  ctx.font = '13px sans-serif';
-  const drawNodes = (side, barX, textX, space) => {
+  const barRight = canvas.width - 30 - space[1];
+  const left = layout(sources, space[0] + 50, 0), right = layout(targets, barRight, 1);
+  const areas = [];
+  const drawNodes = (side, barX, textX, width) => {
     let last = 0;
     for (const [name, box] of side) {
       ctx.fillStyle = box.color;
       ctx.fillRect(barX, box.y, 14, Math.max(3 * room, box.height));
-      const baseline = box.y + Math.min(Math.max(12, box.height), 16);
+      const baseline = box.y + Math.min(Math.max(12, box.height), 16), x = Math.min(barX, textX);
+      areas.push({ name, value: amount(box.value), area: [x, box.y, Math.max(barX + 14, textX + width) - x, boxHeight(box.value, box.lines.length)] });
       if (baseline - last < 12) continue;
-      last = baseline;
-      const shown = fittingText(ctx, name, space - ctx.measureText(box.label).width) || '…';
+      last = baseline + (box.lines.length - 1) * LINE;
       ctx.fillStyle = 'rgba(255,255,255,.9)';
-      ctx.fillText(shown + box.label, textX, baseline);
+      box.lines.forEach(({ text, of }, k) => writeText(ctx, text, textX, baseline + k * LINE, of));
     }
   };
-  drawNodes(left, 156, 30, 120);
-  drawNodes(right, canvas.width - 210, canvas.width - 190, 180);
+  ctx.textAlign = 'left';
+  drawNodes(left, space[0] + 36, 30, space[0]);
+  drawNodes(right, barRight, barRight + 20, space[1]);
+  canvas.chartMarks = areaMarks(areas);
   for (const link of links) {
     const from = left.get(link.source), to = right.get(link.target);
     const height = link.value * scale, y1 = from.cursor, y2 = to.cursor;
@@ -1314,16 +1358,30 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
     const list = Array.isArray(node.value);
     for (const key of list ? node.value.slice(0, 24).keys() : Object.keys(node.value).slice(0, 24)) {
       if (nodes.length === LIMIT) { complete = false; break; }
-      const child = { label: (list ? `[${key}]` : key).slice(0, 18), value: node.value[key], depth: node.depth + 1, parent: node, children: [] };
+      const child = { label: list ? `[${key}]` : key, value: node.value[key], depth: node.depth + 1, parent: node, children: [] };
       node.children.push(child);
       nodes.push(child);
     }
   }
   const canvas = document.createElement('canvas');
   canvas.width = 760; canvas.height = 480;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d'), FONT = '11px sans-serif';
+  // Keys of up to about 18 letters are written whole. Longer ones are cut where they are like others, and listed.
+  ctx.font = FONT;
+  const keys = nodes.map(node => node.label), shown = shortNames(ctx, keys, keys.map(() => 120)), listed = new Map();
+  shown.forEach((text, i) => {
+    const full = keys[i].replace(/\s+/g, ' ').trim();
+    if (text !== null && text === full) return;
+    if (!listed.has(keys[i])) listed.set(keys[i], text === null ? `#${i + 1}` : '');
+    shown[i] = text ?? listed.get(keys[i]);
+  });
+  const list = [...listed].map(([name, mark]) => [mark, name]);
+  canvas.height = 480 + drawKey(ctx, list, { top: 480, size: 11, draw: false });
+  ctx.font = FONT;
   ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const centerX = canvas.width / 2, centerY = canvas.height / 2;
+  drawKey(ctx, list, { top: 480, size: 11, ink: 'rgba(255,255,255,.88)' });
+  ctx.textAlign = 'left';
+  const centerX = canvas.width / 2, centerY = 240;
   const positions = new Map([[nodes[0], [centerX, centerY]]]);
   const place = (node, angleStart, angleEnd, depth) => {
     const { children } = node;
@@ -1344,14 +1402,20 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
     const [x1, y1] = positions.get(node.parent), [x2, y2] = positions.get(node);
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
   }
-  ctx.font = '11px sans-serif';
-  for (const node of nodes) {
+  ctx.font = FONT;
+  const areas = [], paths = new Map();
+  nodes.forEach((node, i) => {
     const [x, y] = positions.get(node);
+    const path = node.parent ? [paths.get(node.parent), node.label].filter(Boolean).join(' › ') : '';
+    paths.set(node, path);
     ctx.fillStyle = node.depth === 0 ? '#d3f578' : node.children.length ? '#87d8d2' : '#f2d982';
     ctx.beginPath(); ctx.arc(x, y, node.depth === 0 ? 7 : 4.5, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,.88)';
-    ctx.fillText(node.label, x + 7, y + 3);
-  }
+    writeText(ctx, shown[i], x + 7, y + 3, node.label);
+    const inside = node.value && typeof node.value === 'object' ? '' : String(node.value);
+    areas.push({ name: path || node.label, value: inside, area: [x - 7, y - 8, 14 + ctx.measureText(shown[i]).width, 16] });
+  });
+  canvas.chartMarks = areaMarks(areas);
   const name = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') + '-graph.png' : 'json-graph.png';
   return sayRepeated({ canvas, files: [await pictureFile(canvas, name)], tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) }, input);
 }));

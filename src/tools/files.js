@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex, usedWith } from './schema.js';
 import { pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
+import { areaMarks, drawKey, shortNames, wrapText, writeText } from '../shared/chart-names.js';
 import { isMissingPart } from '../shared/loading.js';
 import { checkStop } from '../shared/stop.js';
 
@@ -689,26 +690,64 @@ tools['folder-size-report'] = tool('Report the largest files, the folder tree, o
   ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981', '#f2a65a'];
   const sorted = [...named].sort((a, b) => b.size - a.size).slice(0, 60);
-  let x = 8, y = 8, rowWidth = 0, rowHeight = 0, shown = 0;
+  let x = 8, y = 8, rowWidth = 0, rowHeight = 0;
   const flushRow = () => { x = 8; y += rowHeight + 4; rowWidth = 0; rowHeight = 0; };
+  const blocks = [];
   for (const [index, file] of sorted.entries()) {
     const w = Math.max(26, file.size / (totalBytes || 1) * (canvas.width - 16));
     if (x + w > canvas.width - 8 && rowWidth > 0) flushRow();
     if (y > canvas.height - 30) break;
     const h = Math.max(22, Math.min(90, 22 + file.size / Math.max(1, sorted[0].size) * 60));
+    blocks.push({ index, file, x, y, w, h });
+    x += w; rowWidth += w;
+    rowHeight = Math.max(rowHeight, h);
+  }
+  const shown = blocks.length;
+  const FONT = 'bold 11px sans-serif';
+  ctx.font = FONT;
+  const names = blockNames(ctx, blocks);
+  const height = canvas.height, key = names.flatMap(({ mark }, i) => mark === null ? [] : [[mark, blocks[i].file.path]]);
+  canvas.height = height + drawKey(ctx, key, { top: height, size: 11, draw: false });
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.font = FONT;
+  drawKey(ctx, key, { top: height, size: 11, ink: 'rgba(255,255,255,.9)' });
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  blocks.forEach(({ index, file, x, y, w, h }, i) => {
     ctx.fillStyle = palette[index % palette.length];
     ctx.globalAlpha = 0.85;
     ctx.fillRect(x, y, w - 3, h - 3);
     ctx.globalAlpha = 1;
     ctx.fillStyle = '#101512';
-    ctx.font = 'bold 11px sans-serif';
-    const label = file.path.split('/').at(-1);
-    if (w > 70) ctx.fillText(label.slice(0, Math.floor(w / 7)), x + 5, y + 16);
-    x += w; rowWidth += w; shown++;
-    rowHeight = Math.max(rowHeight, h);
-  }
+    names[i].lines.forEach((line, k) => writeText(ctx, line, x + 5, y + 16 + k * 13, file.path));
+  });
+  canvas.chartMarks = areaMarks(blocks.map(({ file, x, y, w, h }) => ({ name: file.path, value: `${file.size} bytes`, area: [x, y, w - 3, h - 3] })));
   return { canvas, stats: { Files: named.length, 'Total bytes': totalBytes, Shown: shown }, note: 'Strip packing, largest first. File names show when a block is wide enough.' };
 });
+
+// What stands in each block of a treemap that is wide enough: the file name, with as many folders in front as tell it from
+// the others. Returns [{ lines, mark }], with a mark for those that are not written whole.
+function blockNames(ctx, blocks) {
+  const parts = blocks.map(({ file }) => file.path.split('/')), depths = parts.map(() => 1);
+  const nameOf = i => parts[i].slice(-depths[i]).join('/');
+  for (let again = true; again;) {
+    const paths = new Map();
+    blocks.forEach(({ file }, i) => paths.set(nameOf(i), (paths.get(nameOf(i)) ?? new Set()).add(file.path)));
+    again = false;
+    parts.forEach((list, i) => { if (depths[i] < list.length && paths.get(nameOf(i)).size > 1) { depths[i]++; again = true; } });
+  }
+  const out = blocks.map(({ w, h }, i) => {
+    if (w <= 70) return { lines: [], mark: null };
+    const rows = Math.max(1, Math.floor((h - 9) / 13)), lines = wrapText(ctx, nameOf(i), w - 11, { most: rows, split: rows > 1 });
+    return lines ? { lines, mark: null } : null;
+  });
+  const long = out.flatMap((found, i) => found ? [] : [i]);
+  shortNames(ctx, long.map(nameOf), long.map(i => blocks[i].w - 11)).forEach((cut, k) => {
+    const i = long[k];
+    out[i] = cut === null ? { lines: [`#${i + 1}`], mark: `#${i + 1}` } : { lines: [cut], mark: '' };
+  });
+  return out;
+}
 
 async function averageHash(file) {
   const [{ cellAverages, imageOf, pixelsToCompare }, { flattenPixels }] = await Promise.all([import('./images.js'), import('../shared/canvas.js')]);

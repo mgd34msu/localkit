@@ -3,6 +3,7 @@ import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { saveToFolder } from './shared/folders.js';
 import { drawResultChart } from './shared/result-chart.js';
+import { readableChart } from './shared/chart-reading.js';
 import { isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { diffTextLines } from './shared/diff.js';
@@ -287,6 +288,7 @@ export function showResult(pane, value) {
   if (result.tree !== undefined) showTree(node.querySelector('[data-result-tree]'), result.tree);
   pane.takeEdits = textNode ? followEdits(pane, textNode, result) : null;
   if (result.chart) drawResultChart(node.querySelector('canvas'), result.chart);
+  for (const canvas of node.querySelectorAll(':scope > .chart, :scope > .canvas-output > canvas')) if (canvas.chartMarks) readableChart(canvas);
   if (result.preview && !live) node.querySelector('iframe').srcdoc = result.preview;
   result.follow?.(text => {
     if (pane.output !== result) return;

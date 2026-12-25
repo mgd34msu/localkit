@@ -1,5 +1,7 @@
 // Window and device frames around a picture. frameSize() works out the measures, drawFrame() draws on a canvas
 // context. The picture keeps its size and all of its pixels, apart from the rounded corners.
+import { fittingText, writeText } from './chart-names.js';
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 export const isDevice = kind => kind === 'Phone' || kind === 'Laptop';
@@ -36,14 +38,8 @@ export function frameSize(kind, width, height) {
 }
 
 const say = (ctx, text, x, y, width) => {
-  let shown = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!shown || width <= 0) return;
-  if (ctx.measureText(shown).width > width) {
-    const letters = [...shown];
-    while (letters.length && ctx.measureText(letters.join('') + '…').width > width) letters.length = Math.min(letters.length - 1, Math.floor(letters.length * width / ctx.measureText(letters.join('') + '…').width));
-    shown = letters.length ? letters.join('') + '…' : '';
-  }
-  ctx.fillText(shown, x, y);
+  const whole = String(text || '');
+  if (whole.trim() && width > 0) writeText(ctx, fittingText(ctx, whole, width), x, y, whole);
 };
 const shape = (ctx, x, y, width, height, radii) => { ctx.beginPath(); ctx.roundRect(x, y, width, height, [radii].flat().map(radius => Math.max(0, radius))); };
 const dot = (ctx, x, y, radius, fill) => { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill(); };

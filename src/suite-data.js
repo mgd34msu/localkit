@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
 import { drawChart as paintChart } from './shared/charts.js';
+import { readableChart } from './shared/chart-reading.js';
 import { asKind, columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, keepUsed, moveReferences, numberIn, readFormula, removing, reordering, showValue, sortNumbers, takeFormulas } from './shared/formulas.js';
 import { isInDigits } from './shared/dates.js';
 import { readDelimited, readSeparated, withoutOuterBlanks, writeDelimited } from './shared/delimited.js';
@@ -1208,6 +1209,7 @@ export function mountDataStudio(host) {
     const slices = paintChart(canvas.getContext('2d'), { type, labels, values, title, color, write: own.write, size });
     const said = `${type} of ${headers[valC]} by ${headers[catC]}`, filled = values.flatMap((value, r) => value === null ? [] : [`${labels[r]} ${own.write(value)}`]), left = values.length - filled.length;
     canvas.setAttribute('aria-label', `Chart: ${title && title + ', '}${said}. ${filled.slice(0, 30).join(', ')}${filled.length > 30 ? ` and ${filled.length - 30} more` : ''}`);
+    readableChart(canvas);
     const others = slices?.at(-1).others;
     const note = (left ? ` ${left} row${left === 1 ? ' has' : 's have'} no number there and ${left === 1 ? 'is' : 'are'} left out.` : '') + (others ? ` The ${others} smallest values are one slice.` : '');
     chart = { type, catC, valC, title, color, headers, rows, note };
@@ -1228,6 +1230,9 @@ export function mountDataStudio(host) {
     const canvas = $('[data-chart]');
     chart = null;
     canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    canvas.height = canvas.baseHeight ?? canvas.height;
+    canvas.chartMarks = null;
+    readableChart(canvas);
     canvas.setAttribute('aria-label', 'Chart');
     $('[data-chart-panel]').hidden = $('[data-opt-data="chart"]').hidden;
   };

@@ -259,6 +259,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .diff-output .removed { color: var(--removed); background: #9b262644; text-decoration: line-through; }
 .download-list { display: grid; gap: 8px; }
 .download-list img, .download-list video, .canvas-output canvas, .chart { display: block; max-width: 100%; height: auto; }
+.chart-tip { position: fixed; z-index: 1000; max-width: min(360px, calc(100vw - 16px)); padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); box-shadow: 0 6px 20px rgb(0 0 0 / .35); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
+.chart-tip[hidden] { display: none; }
+.chart-names { margin: 6px 0 10px; min-width: 0; font-size: 13px; }
+.chart-names summary { cursor: pointer; }
+.chart-names ol { max-height: 220px; margin: 6px 0 0; padding-left: 3em; overflow: auto; }
+.chart-names bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chart-names .chart-title { margin: 6px 0 0; font-weight: 700; }
 .download-list img, .download-list video, .canvas-output canvas { max-height: 480px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); margin-bottom: 8px; }
 .download-list audio { display: block; width: 100%; margin-bottom: 8px; }
 .download-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

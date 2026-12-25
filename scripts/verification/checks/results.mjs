@@ -582,8 +582,9 @@ export const checks = [
         names.forEach(({ start, end }, i) => assert.ok(start >= 0 && end <= 720 && (!i || start > names[i - 1].end), `${mode} ${count}: ${JSON.stringify(names)}`));
       }
       const long = 'Repairs of the roof and of both chimneys of the house in the old town';
-      const [name] = await drawn([long, 'Rent'], 'Pie');
-      assert.ok(name.text.endsWith('…') && name.text.length > 35 && long.startsWith(name.text.slice(0, -1)) && name.end <= 720, JSON.stringify(name));
+      // A legend entry that has no room in one line goes on in the next.
+      const legend = await drawn([long, 'Rent'], 'Pie');
+      assert.ok(legend.map(({ text }) => text).join(' ') === `${long} Rent` && legend.length > 2 && legend.every(({ end }) => end <= 720), JSON.stringify(legend));
     },
   },
   {

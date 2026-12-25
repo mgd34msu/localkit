@@ -133,7 +133,7 @@ export async function readResult(page, { canvases = false, broken = false } = {}
     async (result, { canvases, broken }) => {
       if (broken) {
         const values =
-          '.stats dd, td, .text-output, .diff-output, .result-note, .tree, .prose-preview, .swatch, .error';
+          '.stats dd, td, .text-output, .diff-output, .result-note, .tree, .prose-preview, .swatch, .error, .chart-names bdi';
         for (const node of result.querySelectorAll(values)) node.textContent = 'BROKEN';
       }
       const base64 = async (blob) => {

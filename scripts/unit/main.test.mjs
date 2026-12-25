@@ -258,19 +258,31 @@ test('a recording that was cut anywhere is a film, packed data and texts are not
   assert.equal(wrong, 0);
 });
 
+// A cut label stands for the names that have its parts in their order. None of the cuts goes through a number.
+function namesBehind(label, all) {
+  const parts = label.split('\u2026'), pattern = new RegExp(`^${parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?')}$`);
+  const found = all.map((name) => name.replace(/\s/g, ' ')).filter((name) => pattern.test(name));
+  for (const name of found) {
+    let at = 0;
+    for (const [i, part] of parts.entries()) {
+      const from = i && i === parts.length - 1 ? name.length - part.length : name.indexOf(part, at), to = from + part.length;
+      for (const [cut, end] of [[from, i], [to, i < parts.length - 1]]) if (end && part) assert.doesNotMatch(name.slice(0, cut) + '|' + name.slice(cut), /\d[ '\u2019._]?\|[ '\u2019._]?\d/, `${label}: ${name}`);
+      at = to;
+    }
+  }
+  return found;
+}
+const joined = (plan) => plan.labels.map(({ lines }) => lines.join(' '));
+
 test('names with a number are cut under a chart when they stay clear, dates and numbers are not', () => {
-  const names = (list, width = 720) => { const written = []; writeNames({ canvas: { width }, measureText: (text) => ({ width: text.length * 7 }), fillText: (text) => written.push(text) }, list, { left: 60, step: (width - 95) / list.length, y: 300 }); return written; };
-  assert.deepEqual(names(['Laptop 13 inch silver', 'Laptop 15 inch silver', 'Laptop 17 inch black', 'Tablet 10 inch black', 'Phone 6 inch blue case']), ['Laptop 13 inch…', 'Laptop 15 inch…', 'Laptop 17 inch…', 'Tablet 10 inch…', 'Phone 6 inch bl…']);
-  assert.deepEqual(names(Array.from({ length: 7 }, (_, i) => `${i + 1} January 2026`)), Array.from({ length: 7 }, (_, i) => `${i + 1} January…`));
+  const names = (list, width = 720) => joined(writeNames({ canvas: { width }, measureText: (text) => ({ width: text.length * 7 }), fillText() {} }, list, { left: 60, step: (width - 95) / list.length, y: 300 }));
+  assert.deepEqual(names(['Laptop 13 inch silver', 'Laptop 15 inch silver', 'Laptop 17 inch black', 'Tablet 10 inch black', 'Phone 6 inch blue case']), ['Laptop 13 inch\u2026', 'Laptop 15 inch\u2026', 'Laptop 17 inch\u2026', 'Tablet 10 inch\u2026', 'Phone 6 inch bl\u2026']);
+  assert.deepEqual(names(Array.from({ length: 7 }, (_, i) => `${i + 1} January 2026`)), Array.from({ length: 7 }, (_, i) => `${i + 1} January\u2026`));
   // The number is not split, and no name that is left out looks the same.
   for (const list of [
     Array.from({ length: 31 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`), Array.from({ length: 20 }, (_, i) => `2026-01-05 ${String(i).padStart(2, '0')}:00`),
     Array.from({ length: 12 }, (_, i) => `Order number 10000${i + 10}`), Array.from({ length: 12 }, (_, i) => `Sensor 1.${i + 10} on the roof`), Array.from({ length: 9 }, (_, i) => `Room 12 on floor ${i + 1}`),
-  ]) for (const text of names(list)) {
-    const start = text.replace(/…$/, ''), whole = list.filter((name) => name.startsWith(start));
-    assert.equal(whole.length, 1, `${text}: ${whole}`);
-    if (text !== start) assert.ok(!/\d$/.test(start) || !/^[.\d]/.test(whole[0].slice(start.length)), text);
-  }
+  ]) for (const text of names(list)) assert.equal(namesBehind(text, list).length, 1, text);
 });
 
 test('no chart writes a part of a number as if it were the whole one', () => {
@@ -281,28 +293,30 @@ test('no chart writes a part of a number as if it were the whole one', () => {
     (i) => `Umsatz ${i}.250.000 Euro Ertrag`, (i) => `Tel 030 12 34 ${i + 10} Mustermann`, (i) => `Order ${i}_200 delivered`,
   ];
   for (const form of forms) for (let count = 4; count <= 26; count++) {
-    const all = list(count, form), own = paper(), studio = paper();
-    writeNames(own, all, { left: 60, step: (720 - 95) / count, y: 300 });
+    const all = list(count, form), own = writeNames(paper(), all, { left: 60, step: (720 - 95) / count, y: 300 });
+    const studio = paper();
     drawChart(studio, { type: 'bar', labels: all, values: all.map((_, i) => i + 1), color: '#fff' });
-    for (const texts of [own.written, studio.written.filter((text) => !/^[\d.,]+K?$/.test(text))]) {
-      assert.ok(texts.length > 1 && new Set(texts).size === texts.length, `${count}: ${texts}`);
-      for (const text of texts) {
-        const start = text.replace(/\u2026$/, ''), whole = all.map((name) => name.replace(/\s/g, ' ')).filter((name) => name.startsWith(start));
-        assert.equal(whole.length, 1, `${text}: ${whole}`);
-        assert.doesNotMatch(whole[0].slice(start.length), /^[ '\u2019._]?\d/, text);
+    const under = joined(own);
+    assert.ok(under.length > 1 && new Set(under).size === under.length, `${count}: ${under}`);
+    for (const text of under) assert.equal(namesBehind(text, all).length, 1, `${count}: ${text}`);
+    // In Data Studio every line under the bars is a part of one name, and no line ends or begins inside a number.
+    for (const text of studio.written) {
+      if (/^[\d.,]+K?$/.test(text)) continue;
+      for (const name of all.map((name) => name.replace(/\s/g, ' '))) {
+        const at = name.indexOf(text.replace(/\u2026/g, ''));
+        if (at >= 0 && text.length > 3) assert.doesNotMatch(name.slice(0, at + text.replace(/\u2026/g, '').length) + '|' + name.slice(at + text.replace(/\u2026/g, '').length), /\d[ '\u2019._]?\|[ '\u2019._]\d/, `${text}: ${name}`);
       }
     }
   }
-  // Names that need more than the usual room get it, so that they do not all look the same.
-  const wide = paper();
-  writeNames(wide, list(7, (i) => `Umsatz Filiale S\u00fcd ${i} 250 000 Euro netto`), { left: 60, step: 625 / 7, y: 300 });
-  assert.deepEqual(wide.written.map((text) => text.slice(0, 28)), ['Umsatz Filiale S\u00fcd 1 250 000', 'Umsatz Filiale S\u00fcd 4 250 000']);
-  // A legend or a title shows the words alone when the number has no room. An address of a computer is cut as before.
+  // All seven names are told apart, although none has room for all of its words.
+  const wide = writeNames(paper(), list(7, (i) => `Umsatz Filiale S\u00fcd ${i} 250 000 Euro netto`), { left: 60, step: 625 / 7, y: 300 });
+  assert.deepEqual(joined(wide), list(7, (i) => `\u2026${i} 250 000\u2026`));
+  // A title or a box without room for the number shows the words alone.
   assert.equal(fittingText(paper(), 'Umsatz 1 250 000 Euro', 85), 'Umsatz\u2026');
   assert.equal(fittingText(paper(), 'Umsatz 1 250 000,50 Euro', 125), 'Umsatz\u2026');
   assert.equal(fittingText(paper(), 'Umsatz 1 250 000 Euro', 120), 'Umsatz 1 250 000\u2026');
-  assert.equal(fittingText(paper(), 'Host 192.168.100.200', 85), 'Host 192.168\u2026');
-  assert.equal(fittingText(paper(), '1 250 000 inhabitants', 40), '1 250\u2026');
+  assert.equal(fittingText(paper(), 'Host 192.168.100.200', 85), 'Host\u2026');
+  assert.equal(fittingText(paper(), '1 250 000 inhabitants', 40), '\u2026');
   // Ten short names stand under a chart of Data Studio, as many as have room.
   const studio = paper();
   drawChart(studio, { type: 'bar', labels: list(20, (i) => 'Q' + i), values: list(20, (i) => i), color: '#fff' });
