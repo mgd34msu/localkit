@@ -380,6 +380,13 @@ function deepPart(channels, from, frames, gain, bits) {
   return view;
 }
 export const wavBlob = (...sound) => new Blob([...wavParts(...sound)], { type: 'audio/wav' });
+// The same file as bytes, for callers that cannot wait until a Blob is read.
+export function wavBytes(...sound) {
+  const parts = [...wavParts(...sound)], bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  let at = 0;
+  for (const { buffer, byteOffset, byteLength } of parts) { bytes.set(new Uint8Array(buffer, byteOffset, byteLength), at); at += byteLength; }
+  return bytes;
+}
 // Chromium and Firefox divide 16-bit samples below 0 by 32,768 and others by 32,767. WebKit divides all by 32,768, as the media
 // engine does. Sound that is written with the number of its reader leaves as it came. A short loud sound shows which it is here.
 let browserFull = 32767;

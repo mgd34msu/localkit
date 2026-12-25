@@ -133,7 +133,8 @@ test('homelab c2 WireGuard gets names in other scripts as DNS servers read them'
 });
 
 // --- Systemd Unit Generator ---
-const calendars = ['daily', 'Weekly', 'semi-annually', 'daily UTC', 'daily Europe/Berlin', 'Mon', 'Mon,Fri 9:00', 'Mon..Fri 09:00', '*:0/15', '0/2:00', '*-*-1/2', '*-*~3', '12-24', '2030-1-1', '30-1-1', '9:00:0.5', '@1395716396', '*-*-1..7 8:0', '*-*', '2024/2-*-*', '1..3/5:00', '*-*-01,15 *:*', '9:00 EST5EDT', 'mon  *-*-*  02:30:00 utc',
+const calendars = ['daily', 'Weekly', 'semi-annually', 'daily UTC', 'daily Europe/Berlin', 'Mon', 'Mon,Fri 9:00', 'Mon..Fri 09:00', '*:0/15', '0/2:00', '*-*-1/2', '*-*~3', '12-24', '2030-1-1', '30-1-1', '9:00:0.5', '@1395716396', '*-*-1..7 8:0', '*-*~10..30/17', '*-*~5,24', '*-*~3,25,3', '*:59..60/7', '*:5..5', '*:*:1..2', '*:*:56..56.9999999', '12..13/12-*', '*-*', '2024/2-*-*', '1..3/5:00', '*-*-01,15 *:*', '9:00 EST5EDT', 'mon  *-*-*  02:30:00 utc',
+  '*-*~27,11', '*-*~1,2,23', '*-*~11~28..28,2', '*:*:55..55', '*:*:10..10.5', '*:*:59.9999999', '*-*~10..30', '*:59..60',
   'fortnightly', 'daily +01:00', 'daily europe/berlin', 'daily Europe/berlin', '9:00 US/eastern', '9:00 Etc/Gmt+5', '9:00 America/Port_Of_Spain', '9:00 America/Port_of_Spain', '9:00 US/Eastern', '9:00 Etc/GMT+5', '9:00 Antarctica/McMurdo', '9:00 pst', 'Mon, Fri 9:00', 'Fri..Mon', '9', '*/2:00', '*:*/5', '*-13-1', '*-*-32', '24:00', '9:60', '*-*-* 9am', 'every day', '0 6 * * *', '*/5 * * * 1-5', '@daily', '*-*-7..1', '2030', '*-*-*T9:00', '9:00 PST', '9:00 Mars/Base', 'daily 9:00', 'Mon Tue', '*', '*-*-01,', '0/0:00', '0/70:00', '5/23:00', '1:2:3:4', '1-2-3-4'];
 test('u-homelab 4 OnCalendar values are read as systemd reads them', { skip: !systemd && 'systemd-analyze is not installed' }, () => {
   for (const value of calendars) {

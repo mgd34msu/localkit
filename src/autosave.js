@@ -143,19 +143,22 @@ function freeSlot(studio) {
 // Chromium hands over a value above 64 KB later than the page may live, so every part is smaller.
 const PART = 60000;
 const partName = (name, index) => `${name}-${String(index).padStart(6, '0')}`;
-// Everything of one slot.
-const leftRange = name => IDBKeyRange.bound(name, name + '\uffff');
+// Everything of one slot, and without its record
+const leftRange = name => IDBKeyRange.bound(name, name + '\uffff'), partsRange = name => IDBKeyRange.bound(name, name + '\uffff', true);
 function writeLeft(slot, { text, files, ...record }, options, profile) {
   const name = fileName('autosave', leavingId(slot), profile), transaction = database.transaction('files', 'readwrite', options), store = transaction.objectStore('files');
+  const contents = [];
   let count = 0;
   const cut = (value, length) => {
-    const first = count;
-    for (let at = 0; at < value.length; at += length) store.put({ size: length, data: value.slice(at, at + length) }, partName(name, count++));
-    return [first, count];
+    contents.push({ value, length, first: count });
+    return [count, count += Math.ceil(value.length / length)];
   };
-  store.delete(leftRange(name));
   const list = files.map(({ data, ...file }) => data instanceof Blob ? { ...file, data } : { ...file, parts: cut(data instanceof ArrayBuffer ? new Uint8Array(data) : data, PART) });
+  // The record goes first. When WebKit refuses a Blob behind another request, that transaction never ends, and everything
+  // that is written later waits for it.
   store.put({ ...record, text: cut(text, PART / 2), files: list }, name);
+  store.delete(partsRange(name));
+  for (const { value, length, first } of contents) for (let at = 0; at < value.length; at += length) store.put({ size: length, data: value.slice(at, at + length) }, partName(name, first + at / length));
   transaction.commit?.();
   const own = writing = { until: performance.now() + 400 };
   transaction.oncomplete = transaction.onabort = () => { own.until = 0; };
@@ -167,8 +170,9 @@ let writing = { until: 0 };
 const waitForWriting = () => { while (performance.now() < writing.until) { /* no event can arrive now */ } };
 // It needs a connection that is open already.
 let database = null;
-// Some browsers take no Blob there in a private window. Then a file from disk cannot be handed over while the page closes.
-let refusesBlobs = false;
+// Some browsers take no Blob there in a private window. Then a file from disk cannot be handed over while the page closes. So
+// it is until the browser has answered.
+let refusesBlobs = true;
 async function connect() {
   if (database && !refusesBlobs) return;
   try {
@@ -354,7 +358,7 @@ export async function prepareAutosave(key, say = () => {}) {
 //                 content, such as a File or what contentOf() returns; it has to be another object when the content is new.
 //                 `how` says how to store it: blob() returns a promise for a Blob, or for null when the content has
 //                 changed meanwhile. now() returns { data, type } or { width, height, data } at once, for a page that closes.
-//                 `size` is the number of bytes that now() takes from memory, `onDisk` those in a file.
+//                 `size` is the number of bytes that now() takes from memory, `onDisk` those in a File or Blob.
 // restore(state, session)   shows a project in place of the current one and may be async. `await session.file(id)` returns
 //                 a stored file or null, and session.link(source, id) says that it is the content of `source`.
 //                 After each await: when session.stopped is true, the user has opened something else.

@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
-import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
+import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { nextTurn } from './shared/turns.js';
@@ -256,7 +256,7 @@ export function mountAudioStudio(host, app) {
   const trackFile = ({ source, buffer }) => source ? {
     ...storedAs(source),
     blob: async () => { try { await source.slice(0, 1).arrayBuffer(); return source; } catch { return trackWav(buffer); } },
-  } : { size: buffer.length * buffer.numberOfChannels * 2, blob: async () => trackWav(buffer), now: () => ({ data: trackWav(buffer), type: 'audio/wav' }) };
+  } : { size: buffer.length * buffer.numberOfChannels * 2, blob: async () => trackWav(buffer), now: () => ({ data: wavBytes(channelsOf(buffer), buffer.sampleRate), type: 'audio/wav' }) };
   const autosave = makeAutosaver('autosave-audio', {
     host, say,
     capture: file => ({

@@ -295,6 +295,40 @@ export const checks = [
     },
   },
   {
+    tool: 'audio-suite',
+    name: 'a sound made in Audio Studio is stored in a browser whose database takes no Blob, and later saves do not wait for it',
+    async run({ open }) {
+      // As WebKit does it in a private window: a Blob is refused, and with another request before it the transaction never ends.
+      const session = await open({ plainHttp: true, init: () => {
+        const own = { ...Object.fromEntries(['put', 'delete', 'get'].map((name) => [name, IDBObjectStore.prototype[name]])) }, { commit } = IDBTransaction.prototype, used = new WeakSet(), held = new WeakSet();
+        IDBTransaction.prototype.commit = function () { if (!held.has(this)) commit.call(this); };
+        for (const name of ['delete', 'get']) IDBObjectStore.prototype[name] = function (...values) { used.add(this.transaction); return own[name].apply(this, values); };
+        IDBObjectStore.prototype.put = function (value, key) {
+          const { transaction } = this;
+          if (!(value instanceof Blob) && !value.files?.some((file) => file.data instanceof Blob)) { used.add(transaction); return own.put.call(this, value, key); }
+          const again = () => { own.get.call(this, 'nothing').onsuccess = again; }, request = own.put.call(this, 'refused', key);
+          held.add(transaction);
+          if (used.has(transaction)) again(); else request.addEventListener('success', () => transaction.abort());
+          return request;
+        };
+      } });
+      const page = await session.openTool('audio-suite');
+      await page.locator('[data-menu-action="create"]').evaluate((node) => node.click());
+      await page.locator('[data-create-template]').selectOption('tones');
+      await page.locator('[data-create-go]').click();
+      await says(page, /^Created project/);
+      const holds = async (words) => { for (let tries = 0; tries < 80; tries++, await wait(100)) if ((await descriptions(page, 'audio')).includes(words)) return; assert.fail(`"${words}" is not stored`); };
+      await holds('Test tones');
+      await setField(page, '[data-track-name]', 'Renamed');
+      await holds('Renamed');
+      await page.reload();
+      await page.waitForSelector('[data-track-row]');
+      assert.deepEqual(await trackNames(page), ['Renamed']);
+      // What comes back is the sound: the template lasts four seconds.
+      assert.equal(Number(await page.locator('[data-trim-end]').first().inputValue()), 4);
+    },
+  },
+  {
     tool: 'text-suite',
     name: 'the last word of a long document stays although localStorage is nearly full and the database does not finish while the tab closes',
     async run({ open }) {

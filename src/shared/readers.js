@@ -159,18 +159,24 @@ function zoneName(zone) {
 }
 const calendarWords = /^(?:minutely|hourly|daily|weekly|monthly|quarterly|(?:bi|semi)-?annually|ann?ually|yearly)$/i;
 const calendarDays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-// What is wrong with one part of a date or time, or ''. A step without an end, as in 0/15, has to reach a second value.
-// Days from the end of the month are counted down.
-function calendarPart(text, name, min, max, { number = '\\d+', down = false } = {}) {
+// What is wrong with one part of a date or time, or ''. A step without an end, as in 0/15, has to reach a second value. A range
+// with a step ends at the last value that it reaches, so 10..30/17 goes to 27. Days from the end of the month are counted down,
+// and in a list of them, sorted and each once, the second goes only to 25, the third to 22 and so on. Seconds have six decimals.
+function calendarPart(text, name, min, max, { number = '\\d+', down = false, fine = false } = {}) {
   if (text === '*') return '';
+  const places = new Map();
   for (const item of text.split(',')) {
     const [, from, to, step] = new RegExp(`^(${number})(?:\\.\\.(${number}))?(?:/(${number}))?$`).exec(item) ?? [];
     if (from === undefined) return /^\*\//.test(item) ? `systemd writes "every ${item.slice(2)}" as ${min}/${item.slice(2)}` : `the ${name} "${text}" is no number, list, range such as ${min}..${min + 5} or step such as ${min}/5`;
-    if ([from, to ?? from].some(value => Number(value) < min || Number(value) > max)) return `the ${name} goes from ${min} to ${max}`;
-    if (Number(to ?? from) < Number(from)) return `the range ${from}..${to} runs backwards`;
-    if (step !== undefined && !Number(step)) return `the step of the ${name} "${item}" must be above 0`;
-    if (step !== undefined && to === undefined && (down ? Number(from) - Number(step) < min : Number(from) + Number(step) > max)) return `the step in the ${name} "${item}" is so long that only ${Number(from)} is left. Write ${Number(from)} alone`;
+    const [first, end, by] = [from, to ?? from, step ?? 1].map(value => Number(Number(value).toFixed(6))), last = end > first && by ? end - (end - first) % by : end;
+    if (step !== undefined && !by) return `the step of the ${name} "${item}" must be above 0`;
+    if (first < min || first > max || last > max) return `the ${name} goes from ${min} to ${max}`;
+    if (end < first) return `the range ${from}..${to} runs backwards`;
+    if (fine && to !== undefined && step === undefined && end < first + 1) return `the range ${item} is shorter than one ${name}. Write ${from} alone`;
+    if (step !== undefined && to === undefined && (down ? first - by < min : first + by > max)) return `the step in the ${name} "${item}" is so long that only ${first} is left. Write ${first} alone`;
+    places.set([first, last, last > first || to === undefined && step !== undefined ? by : 0].join(), [first, last, item]);
   }
+  if (down) for (const [at, [, last, item]] of [...places.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).entries()) if (last > max - 3 * at) return `in a list of days from the end of the month, number ${at + 1} goes only to ${max - 3 * at}, and here it is ${item}`;
   return '';
 }
 /** Why systemd would not take a value of OnCalendar=, as a sentence, or ''. It follows systemd.time(7). */
@@ -210,7 +216,7 @@ export function calendarFault(input) {
   if (!parts.length) return days || date ? '' : fail('a date or time is missing');
   const [hour, minute, second, ...more] = parts[0].split(':');
   if (minute === undefined || more.length) return fail(`${shown(parts[0])} is no time such as 02:30`);
-  const fault = calendarPart(hour, 'hour', 0, 23) || calendarPart(minute, 'minute', 0, 59) || second !== undefined && calendarPart(second, 'second', 0, 59.999999, { number: '\\d+(?:\\.\\d+)?' });
+  const fault = calendarPart(hour, 'hour', 0, 23) || calendarPart(minute, 'minute', 0, 59) || second !== undefined && calendarPart(second, 'second', 0, 59.999999, { number: '\\d+(?:\\.\\d+)?', fine: true });
   return fault ? fail(fault) : '';
 }
 
