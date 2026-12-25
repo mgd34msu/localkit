@@ -254,17 +254,18 @@ export function tiffPage(UTIF, buffer, page) {
   return { width: sideways ? height : width, height: sideways ? width : height, data: new Uint8ClampedArray(shown.buffer), incomplete };
 }
 
-// The first full page of a TIFF file.
+// The first full page of a TIFF file, and as `pages` the number of its full pages.
 export function tiffPixels(UTIF, buffer) {
   const pages = tiffPages(UTIF, buffer);
   if (!pages.length) throw new Error('No picture');
-  return tiffPage(UTIF, buffer, pages.find(({ t254 }) => !(t254?.[0] & 1)) || pages[0]); // not a preview, if there is more
+  const full = pages.filter(({ t254 }) => !(t254?.[0] & 5)); // no previews and no masks of transparency
+  return { ...tiffPage(UTIF, buffer, full[0] || pages[0]), pages: full.length || 1 };
 }
 
 async function tiff(file) {
   const module = await import('utif');
-  const { data, width, height, incomplete } = tiffPixels(module.default || module, await file.arrayBuffer());
-  return Object.assign(await createImageBitmap(new ImageData(data, width, height)), { incomplete: Boolean(incomplete) });
+  const { data, width, height, incomplete, pages } = tiffPixels(module.default || module, await file.arrayBuffer());
+  return Object.assign(await createImageBitmap(new ImageData(data, width, height)), { incomplete: Boolean(incomplete), pages });
 }
 
 async function heic(file) {
@@ -272,9 +273,16 @@ async function heic(file) {
   return heicTo({ blob: file, type: 'bitmap' });
 }
 
+// What to say about a bitmap of pictureOf(), or ''.
+export const pictureNote = ({ incomplete, pages }) => [
+  incomplete && 'The file is cut off or damaged, so a part of the picture is missing.',
+  pages > 1 && `The file has ${pages} pages and only the first one is used. TIFF Converter turns every page into a PNG picture.`,
+].filter(Boolean).join(' ');
+
 // Opens a picture file as an ImageBitmap. Drawings (SVG) get their own size, or `side` pixels on the
 // longer side when that is more. The message of the error names the format. The bitmap has `incomplete: true` when a part
-// of the picture is missing in the file, as far as that is known: so far for TIFF.
+// of the picture is missing in the file, as far as that is known: so far for TIFF. `pages` is the number of pages of a
+// TIFF file, of which only the first is opened.
 export async function pictureOf(file, { side } = {}) {
   const named = pictureFormat(file);
   const content = await contentFormat(file);

@@ -111,7 +111,8 @@ function wideEncoding(bytes, candidates) {
     const bad = (text.match(/[\p{Cn}\p{Co}\p{Cs}\ufffd]|(?![\t\n\f\r])\p{Cc}/gu) || []).length;
     if (text && bad <= text.length / 100) found.push({ encoding, ...textScore(text) });
   }
-  found.sort((a, b) => b.score - a.score);
+  // The bytes 30 00 are the digit 0 and not a wide space.
+  found.sort((a, b) => sample.length === 2 && b.basic - a.basic || b.score - a.score);
   return found.length ? { ...found[0], certain: found.length < 2 || found[1].score < found[0].score * 0.75 } : undefined;
 }
 // UTF-8 with a few broken places is still UTF-8 when most of its special characters are intact.
@@ -199,23 +200,34 @@ function shortWide(sample) {
 }
 // Whether the characters outside of the basic ones are mostly such that 8-bit text with a few zero bytes makes: rare Chinese
 // ones or signs, as "aa" is \u6161, those with a zero byte, and next to other scripts a single letter of a script whose
-// second byte is a tab or line break.
+// second byte is a tab or line break. Between other letters, the Korean syllables outside of the standard for everyday use
+// and the scripts from Yi to Ethiopic extensions count as rare too.
+let korean;
+const isUsualKorean = char => (korean ??= new Set(decodeAs(Uint8Array.from({ length: 25 * 94 * 2 }, (_, i) => i % 2 ? 0xa1 + (i >> 1) % 94 : 0xb0 + Math.floor(i / 188)), 'euc-kr'))).has(char);
 function madeOfPairs(text) {
   const kinds = new Set(), highOf = char => char ? char.charCodeAt(0) >> 8 : -1;
-  let letters = 0, rare = 0, lone = 0;
+  let letters = 0, rare = 0, lone = 0, chinese = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i), high = code >> 8;
     if (code < 256 || /\s/.test(text[i])) continue;
     letters++;
     kinds.add(code > 0x2fff && code < 0xa000 ? 0x30 : high >= 0xac && high < 0xd8 ? 0xac : high);
     if (code > 0x20ff && code < 0x3000 || code > 0x301f && code < 0x3040) { if (!unlikePair(code) && !/[≠-≧]/.test(text[i])) rare++; }
+    else if (!(code & 255) && !isEveryday(text[i]) && !isUsualKorean(text[i])) rare += 3;
     else if (code > 0x30ff && code < 0xa000) { if (!isEveryday(text[i]) && (high < 0x4e || !unlikePair(code) || !(code & 255))) rare++; }
-    else if (code > 0xd7ff && !(code & 255)) rare++;
+    else if (high >= 0xac && high < 0xd8) { if (!isUsualKorean(text[i])) rare++; }
+    else if (high > 0x9f && high < 0xac) lone++;
+    if (code > 0x33ff && code < 0xa000 && !unlikePair(code)) chinese++;
     if ([9, 10, 13].includes(high) && highOf(text[i - 1]) !== high && highOf(text[i + 1]) !== high) lone++;
   }
-  if (kinds.size > 1) rare += lone;
+  // Words such as foo and bar, each with a zero byte behind it, make a Chinese character and a letter each. Of real Chinese
+  // characters only a few have the bytes of two basic letters.
+  if (chinese > 1 && chinese === letters && /^(?:(?:[^\0-\xff]+[!-~]){2,}|(?:[!-~][^\0-\xff]+){2,})$/.test(text)) return true;
+  if (kinds.size > 1 || letters === 1) rare += lone;
   return rare > 0 && rare >= letters / 2;
 }
+// Whether text in an 8-bit encoding with zero bytes between its parts can have these bytes.
+const isAlsoPlain = sample => !sample.some(byte => byte && byte < 32 && ![9, 10, 13].includes(byte));
 // UTF-16 without a mark shows by its zero bytes. A line without spaces has none, but in most
 // languages it has other bytes that no text uses, and all its characters are of one script.
 // Text made up mostly of ordinary characters is only UTF-16 if every second byte is the one of kana,
@@ -228,7 +240,13 @@ function madeOfPairs(text) {
 function unmarkedWide(bytes) {
   const sample = bytes.subarray(0, 65536), zeros = sample.includes(0), { plain, controls, kana, hindi, indic, cells } = byteSigns(sample);
   const short = (zeros || sample.some(isControl)) && shortWide(sample);
-  if (short) return { encoding: short, certain: true };
+  const plainToo = zeros && isAlsoPlain(sample);
+  if (short) {
+    const text = decodeAs(sample, short);
+    // Other letters than those of everyday Chinese words could also be 8-bit text with zero bytes.
+    if (!plainToo || /[\t\n\r ]|[ぁ-ヿ]{3}/.test(text) || (text.match(/\p{L}/gu) ?? []).every(isCommon)) return { encoding: short, certain: true };
+    if (!madeOfPairs(text)) return { encoding: short, certain: false };
+  }
   const signs = zeros || controls >= 0.02, byLetters = !signs || (plain > 0.75 && !indic), lines = sample.includes(10) || sample.includes(13);
   if (byLetters && !kana && !(hindi && signs)) return undefined;
   if (byLetters && lines && plain > 0.9) return undefined;
@@ -236,12 +254,19 @@ function unmarkedWide(bytes) {
   if (mostlyIntact(decodeAs(sample, 'utf-8'))) return undefined;
   const found = wideEncoding(bytes, zeros ? ['utf-32le', 'utf-32be', 'utf-16le', 'utf-16be'] : ['utf-16le', 'utf-16be']);
   if (found && zeros && plain >= 0.75 && !(kana && found.mostlyKana) && found.basic < ((hindi || indic) && found.indic ? 1 : 2)) return undefined;
-  if (found && zeros && madeOfPairs(decodeAs(sample.subarray(0, 8192), found.encoding))) return undefined;
+  if (found && plainToo && madeOfPairs(decodeAs(sample.subarray(0, 8192), found.encoding))) return undefined;
   // Short words of an old encoding with zero bytes between them. A line break and the digit or letter
   // behind it then look like single characters of Gurmukhi or Malayalam.
   if (found && zeros && ((cells && found.round) || found.mostlyRound || found.breaks)) return undefined;
   if (!found || (byLetters && (((lines || (hindi && sample.length > 16)) && !found.varied) || found.marks || !((kana && found.kana) || (hindi && found.hindi))))) return undefined;
-  return zeros || found.oneScript ? found : undefined;
+  if (!zeros) return found.oneScript ? found : undefined;
+  const text = decodeAs(sample, found.encoding);
+  // One or two characters of four bytes each are more likely words between zero bytes.
+  if (found.encoding.startsWith('utf-32') && [...text].length < 3 && !/[\0-\xff]/.test(text)) return undefined;
+  // Letters that zero bytes between words could have made, and texts as short as "a\0b\0", are only likely. Kana and
+  // basic words around a few other characters are not made that way.
+  const sure = !plainToo || (/[^\0-\xff]/.test(text) ? found.mostlyKana || (found.basic > text.length / 2 && /[a-z\xc0-\xff]{3}/i.test(text)) : sample.length > 5);
+  return sure ? found : { ...found, certain: false };
 }
 export const isUtf8 = bytes => strict(bytes, 'utf-8') !== null;
 function detect(bytes) {
@@ -306,7 +331,7 @@ export const readText = async file => decodeFile(new Uint8Array(await file.array
 export function encodingNote({ encoding, label, certain, lost }) {
   if (lost) return `${lost === 1 ? '1 character' : lost + ' characters'} could not be read as ${label} and ${lost === 1 ? 'is' : 'are'} shown as \ufffd.`;
   if (certain) return '';
-  if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one.`;
+  if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one, or it is plain text with zero bytes.`;
   return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
 }
 // For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever

@@ -31,7 +31,7 @@ export function scriptEditor(parse) {
   const loops = new Set(['WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement']);
   const pages = new Set(['window', 'self', 'globalThis', 'document', 'frames']);
   const isNamed = (node, name) => node?.type === 'Identifier' && node.name === name;
-  return (code, { guard, place, watch, handled, each, failed, result, module = false }) => {
+  return (code, { guard, place, watch, handled, each, failed, result, enter, module = false }) => {
     let tree;
     try { tree = parse(code, { filepath: module ? 'script.mjs' : 'script.cjs' }); } catch { return null; }
     // The same text with blank comments, for places that the syntax tree does not name.
@@ -49,7 +49,7 @@ export function scriptEditor(parse) {
     // The promise of an async function is not within reach inside of it, but what makes it fail is.
     const report = (node, variables = []) => {
       const { body, params } = node, arrow = node.type === 'ArrowFunctionExpression' ? plain.lastIndexOf('=>', body.range[0]) : -1;
-      const last = `} catch (__error) { throw ${failed}(__error); }`, block = body.type === 'BlockStatement';
+      const first = ' try {' + (enter ? ` ${enter}();` : ''), last = `} catch (__error) { throw ${failed}(__error); }`, block = body.type === 'BlockStatement';
       // Inside of a block, a function may not have the name of a var or of another function.
       if (block && body.body.some(({ type, id }) => type === 'FunctionDeclaration' && variables.filter(name => name === id.name).length > 1)) return;
       const close = () => { if (block) insert(body.range[1] - 1, last); else ends.unshift({ at: node.range[1], text: `)); ${last} }`, skip: 0 }); };
@@ -57,14 +57,14 @@ export function scriptEditor(parse) {
       // Parameters with patterns or defaults can fail too, so they are read inside. Where the function declares one of
       // them again, or is a generator, which reports this at once, they stay.
       if (params.every(({ type }) => type === 'Identifier') || node.generator || names.some(({ name }) => variables.includes(name))) {
-        if (block) begin(body, ' try {'); else insert(arrow + 2, ` { try { return ${result}((`);
+        if (block) begin(body, first); else insert(arrow + 2, ` {${first} return ${result}((`);
         close();
         return;
       }
       // As many parameters in front as the function counts in its property length.
       const optional = params.findIndex(({ type }) => /^(?:AssignmentPattern|RestElement)$/.test(type));
       const all = params.slice(0, optional < 0 ? undefined : optional).map((_, i) => `__${i}, `).join('') + '...__all';
-      insert(plain.indexOf('(', node.id?.range[1] ?? node.range[0]) + 1, `${all}) ${arrow < 0 ? '' : '=> '}{ try { let [`);
+      insert(plain.indexOf('(', node.id?.range[1] ?? node.range[0]) + 1, `${all}) ${arrow < 0 ? '' : '=> '}{${first} let [`);
       insert(plain.lastIndexOf(')', arrow < 0 ? body.range[0] : arrow), `] = [${all}];`, 1);
       if (arrow >= 0) insert(arrow, block ? '' : ` return ${result}((`, 2);
       if (block) insert(body.range[0], '', 1);
@@ -107,7 +107,7 @@ export function scriptEditor(parse) {
       if (watch) {
         if (/Function/.test(node.type) && node.async) report(node, variables.get(node));
         if (node.type === 'NewExpression') {
-          if (isNamed(node.callee, 'Promise')) wrap(node, watch + '(', ')');
+          if (isNamed(node.callee, 'Promise')) wrap(node, watch + (enter ? `((${enter}(), ` : '('), enter ? '))' : ')');
           else if (derived && !isNamed(node.callee, 'Proxy')) wrap(node, watch + '(', ', true)');
         }
         if (node.type === 'AwaitExpression') wrap(node.argument, handled + '((', '))');
@@ -145,6 +145,8 @@ export function scriptEditor(parse) {
  *   result  receives and returns every value that an async function returns
  *   handled receives and returns every value that the script awaits
  *   each    receives and returns what "for await", and "yield*" in an async generator, go through
+ *   enter   optional, called at the start of async functions and before new Promise(), so that it can end calls inside each
+ *           other that take too much of the stack
  * `module` is for scripts that may use await outside of functions. typedCode() takes the additions out again.
  */
 export async function editScript(code, options) {

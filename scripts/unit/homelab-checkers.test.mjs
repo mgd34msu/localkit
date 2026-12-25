@@ -122,7 +122,7 @@ test('LK-570 a value wrapped over lines without quotes or BEGIN leaves nothing b
     const der = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
     for (const width of [64, 76]) bodies.push(der.match(new RegExp(`.{1,${width}}`, 'g')));
   }
-  bodies.push(['A'.repeat(32) + 'b1'.repeat(16), 'Qx=='], ['A'.repeat(32) + 'b1'.repeat(16), 'ab1=']);
+  bodies.push(['A'.repeat(32) + 'b1'.repeat(16), 'Qx=='], ['A'.repeat(32) + 'b1'.repeat(16), 'aB0=']);
   for (const body of bodies) {
     const commented = body.join('\n# ');
     for (const input of [`K=${body.join('\n')}\nZ=1\n`, `export K=\n${body.join('\r\n')}\r\nZ=1\r\n`, `${body.join('\n')}\nZ=1\n`, `# K=${commented}\nZ=1\n`, `# ${commented}\nZ=1\n`]) {

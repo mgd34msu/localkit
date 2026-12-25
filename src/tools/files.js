@@ -1,6 +1,7 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex, usedWith } from './schema.js';
 import { pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
 import { isMissingPart } from '../shared/loading.js';
+import { checkStop } from '../shared/stop.js';
 
 export const tools = {};
 const single = files();
@@ -444,7 +445,11 @@ async function verifyManifest(manifest, files, progress) {
   if (!entries.length) throw new Error('No SHA-256 entries were found. Each line needs a checksum of 64 characters and a file name.');
   let hashed = 0;
   const checked = await checkManifest(entries, files, file => { progress?.(`Hashing file ${++hashed}…`); return fileHash(file); });
-  return { checked, note: skipped ? `${skipped === 1 ? '1 line is' : `${skipped} lines are`} not a SHA-256 entry and ${skipped === 1 ? 'was' : 'were'} skipped.` : '' };
+  const namesakes = checked.filter(row => row.namesake), [first] = namesakes;
+  return { checked, note: [
+    skipped ? `${skipped === 1 ? '1 line is' : `${skipped} lines are`} not a SHA-256 entry and ${skipped === 1 ? 'was' : 'were'} skipped.` : '',
+    first ? `${first.name} is not at its place. ${first.namesake} has the same name but other contents.${namesakes.length > 1 ? ` The same is true for ${plural(namesakes.length - 1, 'more file')}.` : ''}` : '',
+  ].filter(Boolean).join(' ') };
 }
 tools['checksum-manifest'] = tool('Generate a SHA256SUMS manifest, or verify files against one.', [choice('mode', 'Mode', ['Generate manifest', 'Verify manifest']), multi, text('manifest', 'Manifest to verify (one "hash  filename" per line)', '361047ceaff1adbef29551ac6f99b950615581fb4a83f36ae5cea10e82f2b220  alpha.txt')], async ({ mode, files, manifest }, { progress }) => {
   requireFile(files, 'file');
@@ -702,10 +707,11 @@ async function averageHash(file) {
     return gray.map(value => value > mean ? 1 : 0);
   } finally { image.close?.(); }
 }
-tools['perceptual-duplicate-finder'] = tool('Find pairs of images that look alike, with an adjustable limit for the difference.', [{ ...files('image/*', true, 'Choose images'), folders: true }, number('threshold', 'Max Hamming distance (0-32)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { progress }) => {
+tools['perceptual-duplicate-finder'] = tool('Find pairs of images that look alike, with an adjustable limit for the difference.', [{ ...files('image/*', true, 'Choose images'), folders: true }, number('threshold', 'Max Hamming distance (0-32)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { signal, progress } = {}) => {
   requireFile(files, 'image');
   const hashes = [], unread = [];
   for (const [index, file] of files.entries()) {
+    checkStop(signal);
     progress?.(`Fingerprinting ${index + 1} of ${files.length}…`);
     try { hashes.push({ name: relativePath(file), hash: await averageHash(file) }); }
     catch (error) {

@@ -185,9 +185,10 @@ function samePlace({ box: a }, { box: b }, least) {
   return wider.every(more => more < .02) || wider.every(more => more > -.02);
 }
 // Whether less than the share `limit` of the content of one view lies elsewhere in the other one.
-function sameShape(a, b, limit) {
+function sameShape(a, b, limit, exact) {
   const wide = Math.min(a.wide, b.wide), high = Math.min(a.high, b.high);
   if (Math.min(wide, high) < 12) {
+    if (exact) return false;
     // Content of a few pixels has no shape to compare, only a size.
     return [0, 1].every(i => {
       const [one, other] = [a, b].map(({ box }) => box[i + 2] - box[i]), pixels = i ? [one / a.high, other / b.high] : [one / a.wide, other / b.wide];
@@ -247,15 +248,16 @@ function isCrop(a, b) {
 }
 // Compares two results of contentOnPlain(): -1 when the pictures show different content, 0 when only the hash can tell,
 // and 1 when they show the same object, even if a margin cut off has changed the hash. Another size, stronger
-// compression, other brightness and contrast or a small mark such as a date do not matter.
-export function compareContent(a, b) {
+// compression, other brightness and contrast or a small mark such as a date do not matter. With `exact`, for pictures whose
+// hashes differ, text and drawings count as the same too when their content is as equal as that of such an object.
+export function compareContent(a, b, exact = false) {
   // A blank page is like other blank pages only. A picture can be so faint that its copy counts as blank.
   if (a.blank || b.blank) return Math.abs(a.ground - b.ground) <= 3 * SHADE && Math.max(a.strongest, b.strongest) <= SHADE * 1.5 ? 0 : -1;
-  const solid = a.solid && b.solid;
+  const solid = a.solid && b.solid, close = solid || exact;
   for (const first of a.views) for (const second of b.views) {
     // One picture has the mark and the other one does not, or both have marks that are small beside the rest.
-    if (first.rest && second.rest && Math.max(first.rest, second.rest) > .1 || !samePlace(first, second, solid ? .75 : .85)) continue;
-    if (sameShape(first, second, solid ? .05 : TOLERANCE)) return solid ? 1 : 0;
+    if (first.rest && second.rest && Math.max(first.rest, second.rest) > .1 || !samePlace(first, second, close ? .75 : .85)) continue;
+    if (sameShape(first, second, close ? .05 : TOLERANCE, exact && !solid)) return close ? 1 : 0;
   }
   if (solid) return 0;
   // An edge cuts such content, so its box says nothing about where the rest lies.

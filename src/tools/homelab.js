@@ -157,21 +157,23 @@ function pemLines(all, from) {
 const base64Line = /^[A-Za-z0-9+/]+={0,2}$/, longBase64 = /^[A-Za-z0-9+/]{40,}={0,2}$/;
 const mixed = text => /[A-Z]/.test(text) && /[a-z]/.test(text) && /\d/.test(text);
 // An empty setting such as DSN= or debug= looks like such a last line too. It is a name when it is letters of
-// one case, or when it ends in a letter or digit that base64 never has before a single =.
-const emptySetting = text => /^(?:[A-Z]+|[a-z]+|[A-Z][A-Z0-9]*[BCDFGHJKLNOPRSTVWXZ1235679]|[A-Za-z]*[BCDFGHJKLNOPRSTVWXZabdefhijlmnpqrtuvxyz])=$/.test(text);
+// one case, or when it ends in a letter or digit that base64 never has before a single =. Behind a single line, which is more
+// often a whole secret than the start of one, it is also a name when it is written like one: DB2NAME, s3scope or apiKeys.
+const emptySetting = (text, wrapped) => /^(?:[A-Z]+|[a-z]+|[A-Za-z][A-Za-z0-9]*[BCDFGHJKLNOPRSTVWXZabdefhijlmnpqrtuvxyz1235679])=$/.test(text) || (!wrapped && /^(?:[A-Z][A-Z0-9]*|[a-z][a-z0-9]*|[A-Za-z][a-z]+(?:[A-Z][a-z]+)+\d*)=$/.test(text));
 // Without the backslash that carries a line on to the next one, as a shell reads it.
 const unbroken = text => text.endsWith('\\') ? text.slice(0, -1).trimEnd() : text;
 // `raw` is the text after the = as written, so that sorting changes no value. A quoted value may run over several lines.
 // `lead` holds the lines before an entry that are not settings, `after` the rest of a key block that is not in quotes.
 function parseEnv(source) {
   const entries = [], problems = [], seen = new Set(), all = lines(source);
-  // `run` is the base64 text that may go on in the next line, and `broken` says that a backslash makes it do so.
-  let lead = [], run = '', broken = false;
+  // `run` is the base64 text that may go on in the next line, `wrapped` says that it has more than one line already, and
+  // `broken` that a backslash makes it go on.
+  let lead = [], run = '', wrapped = false, broken = false;
   for (let index = 0; index < all.length; index++) {
     const trimmed = all[index].trim(), at = index + 1;
     if (!trimmed || trimmed.startsWith('#')) { lead.push({ text: all[index].trimEnd(), kind: trimmed ? 'comment' : 'blank' }); run = ''; broken = false; continue; }
     const part = unbroken(trimmed);
-    const goesOn = base64Line.test(part) && (broken || !emptySetting(part) && (run ? !part.endsWith('=') || (run.length + part.length) % 4 === 0 && mixed(run) : longBase64.test(part)));
+    const goesOn = base64Line.test(part) && (broken || !emptySetting(part, run && wrapped) && (run ? !part.endsWith('=') || (run.length + part.length) % 4 === 0 && mixed(run) : longBase64.test(part)));
     if (goesOn) {
       // Such a line stays with the setting it follows.
       const rows = entries.length && !lead.length ? entries.at(-1).after : lead;
@@ -179,6 +181,7 @@ function parseEnv(source) {
       problems.push(trimmed.endsWith('=') ? `Line ${at} is the end of a value that runs over several lines. Put quotes around all of it.` : `Line ${at} is not KEY=value.`);
       broken = part !== trimmed;
       run = part.endsWith('=') && !broken ? '' : run + part;
+      wrapped = true;
       continue;
     }
     run = '';
@@ -216,7 +219,7 @@ function parseEnv(source) {
     entries.push({ key, value, raw, prefix, lead, after: after.map(text => ({ text: text.trimEnd(), kind: 'other' })), comment, literal: quote === "'", open: Boolean(quote && !quoted) });
     lead = [];
     const start = unbroken(value);
-    if (!quote && /^[A-Za-z0-9+/]{40,}$/.test(start)) { run = start; broken = start !== value; }
+    if (!quote && /^[A-Za-z0-9+/]{40,}$/.test(start)) { run = start; wrapped = false; broken = start !== value; }
   }
   return { entries, problems, tail: lead };
 }

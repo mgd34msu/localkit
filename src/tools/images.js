@@ -4,6 +4,7 @@ import { rememberNote, rememberRemoved } from '../shared/removed-notes.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
 import { checkStop, untilStopped } from '../shared/stop.js';
 import { isMissingPart } from '../shared/loading.js';
+import { nextTurn } from '../shared/turns.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let readImageMetadata, removeImageMetadata;
@@ -16,8 +17,8 @@ let readSVG, svgText, withSize;
 const needSvg = async () => { ({ readSVG, svgText, withSize } = await import('../shared/svg.js')); };
 let iconImages;
 const needIcons = async () => { ({ iconImages } = await import('../shared/icons.js')); };
-let contentFormat, pictureOf, tiffPage, tiffPages;
-const needPictures = async () => { ({ contentFormat, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
+let contentFormat, pictureNote, pictureOf, tiffPage, tiffPages;
+const needPictures = async () => { ({ contentFormat, pictureNote, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
 let compareContent, contentOnPlain;
 const needLikeness = async () => { ({ compareContent, contentOnPlain } = await import('../shared/likeness.js')); };
 let breather;
@@ -57,7 +58,8 @@ export async function imageOf(file) {
   // Only a few browsers read TIFF files.
   if (await contentFormat(payload) === 'TIFF') {
     const image = await pictureOf(payload).catch(error => { throw isMissingPart(error) ? error : new Error(`"${file.name || 'This image'}" could not be opened. ${error.message}`); });
-    if (image.incomplete) rememberNote(file, 'The file is cut off or damaged, so a part of the picture is missing.');
+    const note = pictureNote(image);
+    if (note) rememberNote(file, note);
     return image;
   }
   try { return await createImageBitmap(payload); }
@@ -129,7 +131,7 @@ function cropArea(image, { x = 0, y = 0, width, height, circle, ratio }) {
 }
 function crop(image, options) {
   const { x, y, width, height } = cropArea(image, options), { circle } = options;
-  const canvas = canvasOf(width, height);
+  const canvas = sizedCanvas(width, height, 'The cut-out part would have', 'Choose a smaller area, or make the picture smaller with Image Resizer first.');
   const ctx = canvas.getContext('2d');
   if (circle) {
     ctx.beginPath(); ctx.arc(canvas.width / 2, canvas.height / 2, canvas.width / 2, 0, Math.PI * 2); ctx.clip();
@@ -726,11 +728,10 @@ tools['phash-duplicates'] = tool('Find groups of photos that look nearly the sam
   }, signal);
   const distance = (a, b) => { let x = a ^ b, count = 0; while (x) { count += Number(x & 1n); x >>= 1n; } return count; };
   const close = (a, b) => {
-    const apart = distance(a.hash, b.hash);
-    if (apart > 12 || distance(a.left, b.left) + distance(a.right, b.right) > 6) return false;
-    const solid = a.content?.solid && b.content?.solid;
-    // A margin cut off moves the content across the cells of the hash. Content that is certainly the same may differ more.
-    if (apart > 6) return solid && compareContent(a.content, b.content) > 0;
+    const apart = distance(a.hash, b.hash), solid = a.content?.solid && b.content?.solid;
+    if (apart > (solid ? 12 : 16) || distance(a.left, b.left) + distance(a.right, b.right) > 6) return false;
+    // A margin cut off or added moves the content across the cells of the hash. Content that is certainly the same may differ more.
+    if (apart > 6) return Boolean(a.content && b.content) && compareContent(a.content, b.content, true) > 0;
     // Without a plain ground there is only the hash. A blank page is none of those pictures.
     if (!a.content || !b.content) return !a.content?.blank && !b.content?.blank;
     return solid || compareContent(a.content, b.content) === 0;
@@ -1353,7 +1354,7 @@ async function scans(canvas, input, signal) {
   const { BrowserQRCodeReader } = await import('@zxing/browser');
   let found = 'No';
   for (const scale of [1, .5, .75, .3]) {
-    await new Promise(resolve => setTimeout(resolve));
+    await nextTurn();
     checkStop(signal);
     const copy = canvasOf(Math.max(1, canvas.width * scale), Math.max(1, canvas.height * scale));
     drawSmooth(copy.getContext('2d'), canvas, 0, 0, copy.width, copy.height);
@@ -1368,7 +1369,7 @@ async function scans(canvas, input, signal) {
 // where it was drawn, which tells whether all of its text is there, also behind a logo.
 async function readsInPlace(canvas, input, signal) {
   const [{ BrowserQRCodeReader }, { DecodeHintType }] = await Promise.all([import('@zxing/browser'), import('@zxing/library')]);
-  await new Promise(resolve => setTimeout(resolve));
+  await nextTurn();
   checkStop(signal);
   try { return new BrowserQRCodeReader(new Map([[DecodeHintType.PURE_BARCODE, true]])).decodeFromCanvas(canvas).getText() === input ? 'Yes' : 'Decoded to different text'; }
   catch { return 'No'; }

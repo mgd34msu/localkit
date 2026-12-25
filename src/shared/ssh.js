@@ -137,9 +137,7 @@ export function resolveSshConfig(source, target) {
     if (!set.has('hostname')) set.set('hostname', target.toLowerCase());
     pass(true);
   }
-  // "none" among key files only switches the default files off.
-  const files = rows.filter(row => row[0] === 'identityfile');
-  return { rows: files.length > 1 ? rows.filter(row => !(row[0] === 'identityfile' && row[1] === 'none')) : rows, notes: [...notes] };
+  return { rows, notes: [...notes] };
 }
 
 // --- authorized_keys ---

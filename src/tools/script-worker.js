@@ -24,7 +24,8 @@ self.onmessage = async ({ data: { code } }) => {
     const runtime = (await getQuickJS()).newRuntime();
     runtime.setMemoryLimit(128 * 1024 * 1024);
     // Up to here the engine reports a full stack itself, and the script can catch that. Some calls, such as those of
-    // async functions, fill the browser's own stack first. A smaller limit would stop plain functions below 1,000 calls.
+    // async functions, fill the browser's own stack first. A smaller limit would stop plain functions below 1,000 calls,
+    // so enter() asks the browser.
     runtime.setMaxStackSize(200 * 1024);
     runtime.setInterruptHandler(() => { send(); return stopped ||= startedAt > 0 && used + Date.now() - startedAt > BUSY; });
     vm = runtime.newContext();
@@ -39,10 +40,16 @@ self.onmessage = async ({ data: { code } }) => {
     const own = source => vm.unwrapResult(vm.evalCode(source, 'playground.js'));
 
     vm.setProp(vm.global, '__print', vm.newFunction('print', text => { print(vm.getString(text)); }));
+    // Whether the browser's stack has room for these arguments, 8 bytes each. How much a call of the script takes depends on
+    // how far the browser has compiled the engine. One level of async functions takes up to 8 KB, and reports need some too.
+    const filling = new Array(12500).fill(0), take = () => true;
+    vm.setProp(vm.global, '__room', vm.newFunction('room', () => { try { return take(...filling) ? vm.true : vm.false; } catch { return vm.false; } }));
     const parts = own(`(() => {
       const { console, inspect } = (${createConsole})(__print);
       const timers = (${createTimers})();
+      const room = __room;
       delete globalThis.__print;
+      delete globalThis.__room;
       const hidden = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: false });
       const apply = Reflect.apply, { getPrototypeOf, defineProperty } = Object;
       // Functions show the code that was typed, and these ones show none, as those of the engine do.
@@ -87,6 +94,9 @@ self.onmessage = async ({ data: { code } }) => {
           try { apply(then, promise, [undefined, run]); } finally { if (other) delete promise.constructor; }
         } catch { /* not a promise */ }
       };
+      // For what fills the browser's stack before the engine's. Asking at every fourth call is quicker and soon enough.
+      let calls = 0;
+      const enter = () => { if (++calls % 4 === 0 && !room()) throw new InternalError('stack overflow'); };
       const watch = (value, other) => {
         if (!(value instanceof Promise) || watched.has(value) || other && getPrototypeOf(value) === Promise.prototype) return value;
         const report = {};
@@ -120,7 +130,7 @@ self.onmessage = async ({ data: { code } }) => {
       replace(Promise.prototype, 'then', (made, promise) => { handled(promise); return watch(made); });
       for (const name of ['resolve', 'reject', 'all', 'allSettled', 'any', 'race', 'try']) replace(Promise, name, (made, _, args) => name === 'resolve' && made === args[0] ? made : watch(made));
       replace(Promise, 'withResolvers', made => { watch(made.promise); return made; });
-      for (const [name, value] of Object.entries({ watch, handled, each, failed, result })) hidden('__' + name, value);
+      for (const [name, value] of Object.entries({ watch, handled, each, failed, result, enter })) hidden('__' + name, value);
       const line = error => { const [, at] = /script\\.js:(\\d+)/.exec(error?.stack) || []; return at ? \` (line \${at})\` : ''; };
       return {
         inspect: value => inspect(value, true),
@@ -141,7 +151,7 @@ self.onmessage = async ({ data: { code } }) => {
     const failure = error => {
       const { name, message } = Object(vm.dump(error));
       if (name === 'InternalError' && message === 'out of memory') return new Error('The script used more than 128 MB of memory and was stopped.');
-      return new Error('Uncaught ' + write('problem', error));
+      return new Error('Uncaught ' + write('problem', error) + (name === 'InternalError' && message === 'stack overflow' ? '. ' + deep : ''));
     };
     const check = result => { checkTime(); if (result.error) throw failure(result.error); return result.value; };
     // In parts, because the callbacks of a chain without an end follow each other also after the interruption.
@@ -152,7 +162,7 @@ self.onmessage = async ({ data: { code } }) => {
     const parses = (maker, text = code) => { const made = evaluate(`(${maker})(${JSON.stringify(text)})`); made.dispose(); return !made.error; };
     const asyncMaker = '(async () => {}).constructor';
     const awaits = /\bawait\b/.test(code) && (/\bawait\s*[(\[+\-/`]/.test(code) || !parses('Function')) && parses(asyncMaker);
-    let edited = /\basync\b|\bawait\b|Promise/.test(code) ? await editScript(code, { watch: '__watch', handled: '__handled', each: '__each', failed: '__failed', result: '__result', module: awaits }) : null;
+    let edited = /\basync\b|\bawait\b|Promise/.test(code) ? await editScript(code, { watch: '__watch', handled: '__handled', each: '__each', failed: '__failed', result: '__result', enter: '__enter', module: awaits }) : null;
     // Better without the additions than not at all.
     if (edited && !parses(awaits ? asyncMaker : 'Function', edited)) edited = null;
     let last = check(timed(() => evaluate(edited ?? code, awaits ? 1 << 7 : undefined)));

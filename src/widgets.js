@@ -1,7 +1,7 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { canvasWorks, drawFiltered, drawSmooth } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
-import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay } from './shared/gif.js';
+import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay, solidOnWhite } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
 import { changeStored, currentProfile, isStored, load, save, saveProblem, encryptText, decryptText, unstored, watchStored } from './storage.js';
@@ -12,7 +12,7 @@ import { loadProblem, showLoading, showLoadProblem, workerProblem } from './shar
 import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
-import { pictureOf, PICTURES } from './shared/pictures.js';
+import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
 import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
@@ -3612,11 +3612,22 @@ function mountGifEditor(host) {
   const frameCanvas = (bitmap, targetW, targetH) => {
     const canvas = canvasOf(targetW, targetH);
     const fctx = contextOf(canvas);
-    fctx.fillStyle = '#ffffff';
-    fctx.fillRect(0, 0, targetW, targetH);
     const scale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
-    const w = bitmap.width * scale, h = bitmap.height * scale;
-    drawSmooth(fctx, bitmap, (targetW - w) / 2, (targetH - h) / 2, w, h);
+    const w = bitmap.width * scale, h = bitmap.height * scale, left = (targetW - w) / 2, top = (targetH - h) / 2;
+    drawSmooth(fctx, bitmap, left, top, w, h);
+    // A GIF holds solid and clear pixels only, so shadows and soft edges are mixed with white. The bars beside a picture of
+    // another shape become white, and stay clear beside a picture that has clear parts itself. GIF Maker does the same.
+    const inner = [Math.ceil(left), Math.ceil(top), Math.max(1, Math.floor(w) - 1), Math.max(1, Math.floor(h) - 1)];
+    if (hasClearPixels(solidOnWhite(fctx.getImageData(...inner).data))) {
+      const pixels = fctx.getImageData(0, 0, targetW, targetH);
+      solidOnWhite(pixels.data);
+      fctx.putImageData(pixels, 0, 0);
+    } else {
+      fctx.globalCompositeOperation = 'destination-over';
+      fctx.fillStyle = '#ffffff';
+      fctx.fillRect(0, 0, targetW, targetH);
+      fctx.globalCompositeOperation = 'source-over';
+    }
     return canvas;
   };
   // Goes through many frames and lets the page react now and then. Returns false when another GIF was opened meanwhile.
@@ -3690,7 +3701,7 @@ function mountGifEditor(host) {
   const addPictures = async (files, own) => {
     if (own !== gifs) return;
     stopPlay();
-    const failed = [];
+    const failed = [], remarks = [];
     for (const file of files) {
       status.textContent = `Opening ${file.name}…`;
       let bitmap;
@@ -3701,6 +3712,7 @@ function mountGifEditor(host) {
         const canvas = frameCanvas(bitmap, width, height);
         if (!frames.length) gifName = file.name;
         frames.push({ canvas, delay: frames.at(-1)?.delay || 100 });
+        if (pictureNote(bitmap)) remarks.push(`${file.name}: ${pictureNote(bitmap)}`);
       } catch (error) {
         if (own !== gifs) return;
         failed.push({ name: file.name, reason: error.message });
@@ -3708,6 +3720,7 @@ function mountGifEditor(host) {
     }
     renderFilmstrip();
     if (frames.length) { rewind(); startPlay(); }
+    if (remarks.length) addNote(remarks.slice(0, 3).join(' '));
     const more = failed.length - 5;
     if (failed.length) addNote(`Could not add ${failed.slice(0, 5).map(({ name }) => name).join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${failed.length === 1 ? failed[0].reason : 'These files may be damaged, or their format cannot be opened here.'}`);
     autosave.flush();
