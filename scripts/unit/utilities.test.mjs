@@ -130,10 +130,15 @@ test('the name of a contact has a first and a last name', async () => {
   for (const [name, expected] of [
     ['Ada Lovelace', 'Ada|Lovelace'], ['Madonna', 'Madonna'], ['Anna Maria Schmidt', 'Anna Maria|Schmidt'], ['Ludwig van Beethoven', 'Ludwig|van Beethoven'], ['Vincent Van Gogh', 'Vincent|Van Gogh'], ['Maria de la Cruz', 'Maria|de la Cruz'], ['Van Morrison', 'Van|Morrison'], ['José Ortega y Gasset', 'José|Ortega y Gasset'], ['Ursula von der Leyen', 'Ursula|von der Leyen'],
     ['Lovelace, Ada', 'Ada|Lovelace'], ['Dr. Ada Lovelace, PhD', 'Ada|Lovelace|Dr.|PhD'], ['Dr. Smith', '|Smith|Dr.'], ['Martin Luther King Jr.', 'Martin Luther|King||Jr.'], ['Jack Ma', 'Jack|Ma'], ['  Ada   Lovelace ', 'Ada|Lovelace'], ['Smith; Jones', 'Smith\\;|Jones'],
+    // Short degrees that are first names as well
+    ['Li, Ba', 'Ba|Li'], ['Nguyen, Ma', 'Ma|Nguyen'], ['Nguyen, MA', 'MA|Nguyen'], ['Rahman, Md.', 'Md.|Rahman'], ['Nguyen Thi, Ma', 'Ma|Nguyen Thi'], ['Dr. Li, Ba', 'Ba|Li|Dr.'], ['Li, Ba, PhD', 'Ba|Li||PhD'],
+    ['Jack Ma, MA', 'Jack|Ma||MA'], ['john smith, ma', 'john|smith||ma'], ['Lovelace, Ada, MA', 'Ada|Lovelace||MA'], ['Dr. Smith, MA', '|Smith|Dr.|MA'], ['Smith, MD', 'Smith|||MD'], ['Smith, MA, PhD', 'Smith|||MA,PhD'], ['Jane Doe, B.A.', 'Jane|Doe||B.A.'],
   ]) assert.equal((await card({ name })).name, expected, name);
   const { lines, name, note } = await card({ name: 'Gabriel García Márquez', last: 'García Márquez' });
   assert.deepEqual([name, lines.FN, note], ['Gabriel|García Márquez', 'Gabriel García Márquez', 'The card is saved with the first name Gabriel and the last name García Márquez.']);
   assert.equal((await card({ name: 'Mao Zedong', last: 'Mao' })).name, 'Zedong|Mao');
+  assert.equal((await card({ name: 'Ada Lovelace, MA, PhD' })).note, 'The card is saved with the first name Ada and the last name Lovelace. Behind the name: MA, PhD.');
+  assert.match((await card({ name: 'Sammy Davis, Jr.' })).note, /Davis\. Behind the name: Jr\.$/);
   const parts = await card({ name: 'Ada', last: 'Lovelace' });
   assert.deepEqual([parts.name, parts.lines.FN], ['Ada|Lovelace', 'Ada Lovelace']);
 });
@@ -149,11 +154,19 @@ test('a contact has no empty lines, and an organization no first and last name',
 test('the field for the last name finds it in names of any script', async () => {
   for (const [name, last, N, FN = name] of [
     ['İpek Su Demir Kaya', 'Demir Kaya', 'Demir Kaya;İpek Su;;;'], ['İpek Demir', 'Demir', 'Demir;İpek;;;'], ['İPEK DEMİR', 'Demir', 'Demir;İPEK;;;'], ['Demir, İpek', 'demir', 'demir;İpek;;;', 'Demir\\, İpek'],
-    ['Jose\u0301 Pe\u0301rez Gil', 'Pérez Gil', 'Pérez Gil;Jose\u0301;;;'],
+    ['Jose\u0301 Pe\u0301rez Gil', 'Pérez Gil', 'Pérez Gil;José;;;', 'José Pérez Gil'],
     ['毛泽东', '毛', '毛;泽东;;;'], ['山田太郎', '山田', '山田;太郎;;;'], ['김철수', '김', '김;철수;;;'], ['Dr. 山田太郎', '山田', '山田;太郎;;Dr.;'], ['ジョン・スミス', 'スミス', 'スミス;ジョン;;;'], ['卡尔·马克思', '马克思', '马克思;卡尔;;;'], ['毛', '毛', '毛;;;;'],
     ['泽东', '毛', '毛;泽东;;;', '毛泽东'], ['エミ', '山田', '山田;エミ;;;', '山田エミ'], ['ジョン', 'スミス', 'スミス;ジョン;;;', 'ジョン スミス'], ['Mao', '毛', '毛;Mao;;;', 'Mao 毛'],
     ['', 'Lovelace', 'Lovelace;;;;', 'Lovelace'], ['Lovelace', 'Lovelace', 'Lovelace;;;;'], [',', 'Dr. Smith', 'Dr. Smith;;;;', 'Dr. Smith'], ['Ada,', 'Lovelace', 'Lovelace;Ada;;;', 'Ada Lovelace'],
     ['Annabel Lee', 'Anna', 'Anna;Annabel Lee;;;', 'Annabel Lee Anna'], ['Jack, Ma', 'Ma', 'Ma;Jack;;;', 'Jack\\, Ma'], ['Ada Lovelace, PhD', 'Lovelace', 'Lovelace;Ada;;;PhD', 'Ada Lovelace\\, PhD'],
+    ['Jack Ma, MA', 'Ma', 'Ma;Jack;;;MA', 'Jack Ma\\, MA'], ['Jack Ma, Ma', 'Ma', 'Ma;Jack;;;Ma', 'Jack Ma\\, Ma'], ['Ma, Jack, MA', 'Ma', 'Ma;Jack;;;MA', 'Ma\\, Jack\\, MA'], ['Ma, Ba', 'Ma', 'Ma;Ba;;;', 'Ma\\, Ba'], ['Ada, MA', 'Lovelace', 'Lovelace;Ada;;;MA', 'Ada\\, MA Lovelace'],
+    // The last name has a dot itself.
+    ['ガブリエル・ガルシア・マルケス', 'ガルシア・マルケス', 'ガルシア・マルケス;ガブリエル;;;'], ['加夫列尔·加西亚·马尔克斯', '加西亚·马尔克斯', '加西亚·马尔克斯;加夫列尔;;;'], ['加夫列尔・加西亚・马尔克斯', '加西亚·马尔克斯', '加西亚·马尔克斯;加夫列尔;;;'],
+    ['加夫列尔', '加西亚·马尔克斯', '加西亚·马尔克斯;加夫列尔;;;', '加夫列尔 加西亚·马尔克斯'], ['加夫列尔·加西亚', '马尔克斯', '马尔克斯;加夫列尔·加西亚;;;', '加夫列尔·加西亚 马尔克斯'],
+    // Letters that are stored in parts, on either side
+    ['김철수'.normalize('NFD'), '김', '김;철수;;;', '김철수'], ['김철수', '김'.normalize('NFD'), '김;철수;;;'], ['山崎がく'.normalize('NFD'), 'がく', 'がく;山崎;;;', '山崎がく'],
+    // Two code points for one character. The name keeps the one that was typed.
+    ['\ufa19谷太郎', '\u795e谷', '\u795e谷;太郎;;;'],
   ]) {
     const { lines } = await card({ name, last });
     assert.deepEqual([lines.N, lines.FN], [N, FN], `${name} / ${last}`);
@@ -178,12 +191,23 @@ test('Code 128 holds Latin letters as readers expect them and refuses other text
     const { files, note } = await run('barcode-generator', { input }), svg = await files[0].blob.text(), bars = barsOf(svg), width = Number(/viewBox="0 0 (\d+)/.exec(svg)[1]);
     assert.equal(await readPicture(width, 40, (x) => bars.some(([from, to]) => x >= from && x < to)), input);
     assert.equal(/Not every scanner/.test(note ?? ''), input !== 'HELLO-123');
-    if (input !== 'HELLO-123') assert.ok(svg.includes(`>${input}</text>`), 'The text below the bars');
+    if (input !== 'HELLO-123') assert.match(svg, new RegExp(`<text xml:space="preserve"[^>]*>${input}</text>`), 'The text below the bars');
   }
   // u and two dots are one letter.
   assert.ok((await (await run('barcode-generator', { input: 'Gru\u0308n' })).files[0].blob.text()).includes('>Grün<'));
   assert.ok(!(await (await run('barcode-generator', { input: 'Grün', caption: false })).files[0].blob.text()).includes('<text'));
   await assert.rejects(run('barcode-generator', { input: 'a東京' }), /Code 128 has no sign for 東 京\. .*QR Code Generator/);
+});
+test('the digits of EAN and UPC codes stand clear of the bars, and those of an extra code above its own bars', async () => {
+  for (const [type, input, extra] of [['ean13', '9783161484100 51234', 5], ['ean13', '9771234567003 05', 2], ['ean13', '5901234123457', 0], ['upca', '036000291452 51234', 5], ['upca', '036000291452', 0]]) {
+    const svg = await (await run('barcode-generator', { type, input })).files[0].blob.text();
+    const bars = [...svg.matchAll(/<path stroke="#000000" stroke-width="([\d.]+)" d="([^"]*)"/g)].flatMap(([, wide, lines]) => [...lines.matchAll(/M([\d.]+) ([\d.]+)L[\d.]+ ([\d.]+)/g)].map(([, x, y, end]) => [x - wide / 2, Number(x) + wide / 2, ...[y, end].map(Number).sort((a, b) => a - b)]));
+    const digits = [...svg.matchAll(/<path d="([^"]*)" fill="#000000"/g)].map(([, d]) => { const at = [...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)], [x, y] = [1, 2].map((i) => at.map((pair) => Number(pair[i]))); return [Math.min(...x), Math.max(...x), Math.min(...y), Math.max(...y)]; });
+    assert.ok(bars.length > 25, `${input}: ${bars.length} bars`);
+    assert.equal(digits.length, input.replace(' ', '').length, input);
+    for (const [left, right, top, bottom] of digits) for (const [from, to, high, low] of bars) assert.ok(right <= from || left >= to || bottom <= high || top >= low, `${input}: a digit from ${left} to ${right} lies on the bar at ${from}`);
+    assert.equal(digits.filter(([, , , bottom]) => bottom < 80).length, extra, input);
+  }
 });
 test('messages about bar codes are plain sentences', async () => {
   for (const [type, input, message] of [

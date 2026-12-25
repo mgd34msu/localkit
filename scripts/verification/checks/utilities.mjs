@@ -36,6 +36,31 @@ check('barcode-generator', 'Code 128 with letters such as ü is read as it was t
   assert.match((await session.runTool('barcode-generator', { input: '東京' })).error || '', /Code 128 has no sign for 東 京/);
   assert.match((await session.runTool('ean-barcode', { input: '5901234123450' })).error || '', /the check digit is 7, not 0/);
 });
+check('barcode-generator', 'the text below the bars keeps several spaces in a row', async ({ open }) => {
+  const session = await open({ plainHttp: true }), widths = [];
+  for (const input of ['ü   x', 'ü x']) {
+    const { files } = await session.runTool('barcode-generator', { input });
+    assert.equal(decodeCode(files[0].bytes, BarcodeFormat.CODE_128), input);
+    widths.push(await session.page.evaluate((svg) => {
+      const place = document.body.appendChild(document.createElement('div'));
+      place.append(new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement);
+      try { return place.querySelector('text').getComputedTextLength(); } finally { place.remove(); }
+    }, Buffer.from(files[0].bytes).toString()));
+  }
+  assert.ok(Math.abs(widths[0] / widths[1] - 5 / 3) < .05, `Five signs are ${widths[0]} wide, three are ${widths[1]}`);
+});
+check('ean-barcode', 'the digits have their usual places, those of an extra code too', async ({ open }) => {
+  const session = await open({ plainHttp: true });
+  for (const [tool, input, format] of [['ean-barcode', '9783161484100 51234', BarcodeFormat.EAN_13], ['upc-barcode', '036000291452 51234', BarcodeFormat.UPC_A]]) {
+    const { files } = await session.runTool(tool, { input });
+    assert.equal(decodeCode(files[0].bytes, format), input.split(' ')[0]);
+    // The first digit stands in front of the bars, so the bars begin further right than the picture has margin.
+    const svg = Buffer.from(files[0].bytes).toString(), bars = [...svg.matchAll(/<path stroke="#000000"[^>]* d="([^"]*)"/g)].flatMap(([, d]) => [...d.matchAll(/M([\d.]+) /g)].map(([, x]) => Number(x)));
+    const digits = [...svg.matchAll(/<path d="([^"]*)" fill="#000000"/g)].flatMap(([, d]) => [...d.matchAll(/M([\d.]+) ([\d.]+)/g)].map(([, x, y]) => [Number(x), Number(y)]));
+    assert.ok(Math.min(...digits.map(([x]) => x)) < Math.min(...bars), 'No digit in front of the bars');
+    assert.ok(digits.filter(([x, y]) => y < 80 && x > 300).length >= 5, 'No digits above the bars of the extra code');
+  }
+});
 check('vcard-qr', 'a contact has a first and a last name and no empty lines', async ({ open }) => {
   const session = await open({ plainHttp: true });
   for (const [values, lines] of [
@@ -53,10 +78,15 @@ check('vcard-qr', 'the last name is found in Turkish names and in names without 
   const session = await open({ plainHttp: true });
   for (const [name, last, lines] of [
     ['İpek Su Demir Kaya', 'Demir Kaya', ['N:Demir Kaya;İpek Su;;;', 'FN:İpek Su Demir Kaya']], ['毛泽东', '毛', ['N:毛;泽东;;;', 'FN:毛泽东']], ['', 'Lovelace', ['N:Lovelace;;;;', 'FN:Lovelace']],
+    ['ガブリエル・ガルシア・マルケス', 'ガルシア・マルケス', ['N:ガルシア・マルケス;ガブリエル;;;', 'FN:ガブリエル・ガルシア・マルケス']], ['김철수'.normalize('NFD'), '김', ['N:김;철수;;;', 'FN:김철수']],
   ]) {
     const { files } = await session.runTool('vcard-qr', { name, last });
     const { text } = await session.runTool('qr-scanner', { files: { name: 'code.png', mimeType: 'image/png', buffer: files[0].bytes } });
     assert.deepEqual(text.trim().split(/\r?\n/).slice(2, -1), lines);
+  }
+  for (const [name, last, saved] of [['Nguyen, Ma', '', 'the first name Ma and the last name Nguyen.'], ['Jack Ma, MA', 'Ma', 'the first name Jack and the last name Ma. Behind the name: MA.']]) {
+    const { content } = await session.runTool('vcard-qr', { name, last });
+    assert.ok(content.includes(`The card is saved with ${saved}`), content);
   }
   assert.match((await session.runTool('vcard-qr', { name: ',', last: '' })).error || '', /Enter a name for the card\./);
 });

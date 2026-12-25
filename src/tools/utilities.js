@@ -550,33 +550,45 @@ tools['wifi-qr'] = tool('Generate a QR code that lets guests join a Wi-Fi networ
 const cardEscape = value => value.replace(/\r\n?/g, '\n').replace(/[\\;,]/g, '\\$&').replaceAll('\n', '\\n');
 const TITLE = /^(?:(?:dr|prof|mr|mrs|ms|mx)\.?|(?:rev|hon|ing|mag|dipl\.-ing)\.|miss|sir|dame|herr|frau)$/i;
 const DEGREE = /^(?:jr|sr|ii|iii|iv|esq|ph\.?d|m\.?d|mba|dds|cpa|rn|pe|b\.?sc|m\.?sc|b\.?a|m\.?a|ll\.?[bm])\.?$/i, SURE_DEGREE = /^(?:[JjSs][Rr]\.?|II|III|IV|Esq\.?|Ph\.?D\.?|M\.?D\.?)$/;
+// These degrees are first names as well: Nguyen, Ma.
+const DEGREE_OR_NAME = /^(?:ba|ma|pe|md|ii|iv)\.?$/i;
 // Words that belong to the last name behind them. The first ones do so in capitals as well: Vincent Van Gogh.
 const PARTICLE = /^(?:[Vv][ao]n|[Dd](?:e|el|ella|i|a|u)|[Ll][ae]|vom|zu|zum|zur|des|der|den|dei|degli|dal|dos|das|do|ter|ten|te|lo|las|los|af|av|bin|bint|binti|ibn|al|el|y|e)$/;
 const COMPANY = /(?:^|[\s,&])(?:Inc|Ltd|LTD|L\.?L\.?C|LLP|PLC|plc|Corp|Co\.|GmbH|mbH|AG|KG|OHG|SE|UG|e\.\s?V|S\.?A|S\.?A\.?S|S\.?r\.?l|SRL|S\.?p\.?A|B\.?V|N\.?V|AB|AS|A\/S|ApS|Oy|Limited|Incorporated|Corporation|Company|Foundation)\.?$/;
 // Chinese, Japanese and Korean names are written without spaces, mostly with the last name first.
-const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+$/u;
+const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ーｰ]+$/u;
+// The dot between the parts of a foreign name in Chinese and Japanese: ガブリエル・ガルシア・マルケス.
+const DOTS = /[·・‧•･]/g;
+// Puts letters together that are stored in parts, as in file names of macOS. NFC alone would also replace the variants of
+// Chinese characters that some names are written with.
+const composed = value => value.replace(/[^\uf900-\ufaff\u{2f800}-\u{2fa1f}]+/gu, part => part.normalize('NFC'));
 const nameWords = value => value.split(/[\s,]+/).filter(Boolean);
 // Lower case, with dotted and dotless i as one letter: the capital İ becomes two characters in lower case.
-const wordKey = word => word.normalize('NFC').toLowerCase().replace(/i\u0307|ı/g, 'i');
-// A full name without the last name that the user gave, or null where it is not a part of the name.
+const wordKey = word => word.normalize('NFC').toLowerCase().replace(/i\u0307|ı/g, 'i').replace(DOTS, '·');
+// Both names are composed(). A full name without the last name that the user gave, or null where it is not a part of the name.
 function withoutLast(name, last) {
   const words = nameWords(name), keys = words.map(wordKey), family = nameWords(last).map(wordKey);
   const at = keys.findIndex((_, i) => family.every((word, j) => word === keys[i + j]));
   if (at >= 0) return [...words.slice(0, at), ...words.slice(at + family.length)].join(' ');
-  if (!UNSPACED.test(last)) return null;
-  const front = words.findIndex(word => word.startsWith(last)), place = front >= 0 ? front : words.findIndex(word => word.endsWith(last));
+  if (!UNSPACED.test(last.replace(DOTS, ''))) return null;
+  const key = wordKey(last), size = [...last].length;
+  const front = keys.findIndex(word => word.startsWith(key)), place = front >= 0 ? front : keys.findIndex(word => word.endsWith(key));
   if (place < 0) return null;
-  words[place] = (front >= 0 ? words[place].slice(last.length) : words[place].slice(0, -last.length)).replace(/^[·・‧•]|[·・‧•]$/g, '');
+  const letters = [...words[place]];
+  words[place] = (front >= 0 ? letters.slice(size) : letters.slice(0, -size)).join('').replace(/^[·・‧•･]|[·・‧•･]$/g, '');
   return words.join(' ');
 }
 // The parts of a full name for the line N of a vCard. `last` is the last name where the user gave it.
 function nameParts(name, last = '') {
   if (last && withoutLast(name, last) === '') return { family: last.replace(/\s+/g, ' '), given: '', title: '', degree: [] };
   const [first, ...behind] = name.split(',').map(part => part.trim()).filter(Boolean), title = [], degree = [];
-  const isLast = word => wordKey(word) === wordKey(last); // Ma is a degree and a last name.
-  while (behind.length && DEGREE.test(behind.at(-1)) && !isLast(behind.at(-1))) degree.unshift(behind.pop());
-  const words = first.split(/\s+/);
+  const words = first.split(/\s+/), isLast = word => wordKey(word) === wordKey(last);
   while (words.length > 1 && TITLE.test(words[0]) && !isLast(words[0])) title.push(words.shift());
+  // Behind a comma Ma can be the last name (Jack, Ma), the first name (Nguyen, Ma) or a degree (Jack Ma, MA).
+  const front = last ? withoutLast(words.join(' '), last) : '';
+  const isName = word => front === null ? isLast(word) : behind.length === 1 && (!last || !front) && DEGREE_OR_NAME.test(word)
+    && (/^[A-Z][a-z]/.test(word) || words.length === 1 && !title.length && !degree.length && !SURE_DEGREE.test(word));
+  while (behind.length && DEGREE.test(behind.at(-1)) && !isName(behind.at(-1))) degree.unshift(behind.pop());
   if (!behind.length) while (words.length > 1 && SURE_DEGREE.test(words.at(-1))) degree.unshift(words.pop());
   let given, family = last.replace(/\s+/g, ' ');
   if (family) {
@@ -597,7 +609,7 @@ function nameParts(name, last = '') {
   return { family, given, title: title.join(' '), degree };
 }
 tools['vcard-qr'] = tool('Generate a QR code that saves a name, phone, email and company as a contact.', [field('name', 'Full name'), field('last', 'Last name, if it is not the last word'), field('email', 'Email'), field('phone', 'Phone'), field('org', 'Organization'), ...qrOptions], async ({ name, last = '', email, phone, org, level, width }) => {
-  [name, last, email, phone, org] = [name, last, email, phone, org].map(value => (value ?? '').trim());
+  [name, last, email, phone, org] = [name, last, email, phone, org].map(value => composed(value ?? '').trim());
   [name, last] = [name, last].map(value => value.replace(/^[\s,]+|(?<![\s,])[\s,]+$/g, ''));
   if (!name && !last && !org) throw new Error('Enter a name for the card.');
   const company = !last && (!name || name.toLowerCase() === org.toLowerCase() || COMPANY.test(name));
@@ -609,7 +621,7 @@ tools['vcard-qr'] = tool('Generate a QR code that saves a name, phone, email and
     `FN:${cardEscape(company ? name || org : known ? name || last : joined)}`,
     ...org || company ? [`ORG:${cardEscape(org || name)}`] : [], ...company ? ['X-ABSHOWAS:COMPANY'] : [],
     ...phone ? [`TEL:${cardEscape(phone)}`] : [], ...email ? [`EMAIL:${cardEscape(email)}`] : [], 'END:VCARD', ''];
-  const saved = company ? 'The card is saved as an organization.' : `The card is saved with ${[parts.given && `the first name ${parts.given}`, parts.family && `the last name ${parts.family}`].filter(Boolean).join(' and ')}.`;
+  const saved = company ? 'The card is saved as an organization.' : `The card is saved with ${[parts.given && `the first name ${parts.given}`, parts.family && `the last name ${parts.family}`].filter(Boolean).join(' and ')}.${parts.degree.length ? ` Behind the name: ${parts.degree.join(', ').replace(/\.$/, '')}.` : ''}`;
   return { ...await qrResult(lines.join('\r\n'), level, width), note: saved };
 });
 tools['qr-scanner'] = tool('Read a QR code from a local image.', [files('image/*')], async ({ files }) => {
@@ -661,13 +673,14 @@ for (const [id, mode, about] of [
     const value = barcodeValue(input, type), special = /[^\0-\x7f]/.test(value);
     const { default: bwip } = await import('bwip-js');
     let svg;
+    // EAN and UPC have places of their own for the digits, clear of the long bars and above the bars of an extra code.
     // Readers take the upper half of Code 128 as Latin-1. Without `binarytext` the package writes two UTF-8 bytes there.
-    try { svg = bwip.toSVG({ bcid: type, text: value, binarytext: true, scale: 3, height: 15, includetext: caption, textxalign: 'center', backgroundcolor: 'ffffff', padding: 8, ...caption && special ? { alttext: ' ' } : {} }); }
+    try { svg = bwip.toSVG({ bcid: type, text: value, binarytext: true, scale: 3, height: 15, includetext: caption, ...type.startsWith('code') && { textxalign: 'center' }, backgroundcolor: 'ffffff', padding: 8, ...caption && special ? { alttext: ' ' } : {} }); }
     catch { throw new Error(`This value cannot be written as ${symbologies.find(([key]) => key === type)[1]}. Try a shorter one.`); }
     if (caption && special) {
       // The font of the package has no letters such as ü and leaves them out.
       const [, across, down] = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg), printed = value.replace(/[\0-\x1f\x7f-\x9f]/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-      svg = svg.replace('</svg>', `<text x="${across / 2}" y="${down - 20}" text-anchor="middle" font-family="monospace" font-size="26" fill="#000">${printed}</text></svg>`);
+      svg = svg.replace('</svg>', `<text xml:space="preserve" x="${across / 2}" y="${down - 20}" text-anchor="middle" font-family="monospace" font-size="26" fill="#000">${printed}</text></svg>`);
     }
     return { files: [download(type + '.svg', svg, 'image/svg+xml')], ...special ? { note: `Not every scanner reads letters such as ${/[^\0-\x7f]/.exec(value)[0]}. Try yours before you print the code.` } : {} };
   });

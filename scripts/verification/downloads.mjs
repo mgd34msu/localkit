@@ -272,17 +272,20 @@ function straightBars(svg, wanted, text) {
   const unit = Math.min(...bars.map((bar) => bar[4]));
   const widths = bars.flatMap(([x, , , , wide], i) => (i ? [x - wide / 2 - (bars[i - 1][0] + bars[i - 1][4] / 2), wide] : [wide])).map((length) => length / unit);
   assert.deepEqual(widths, wanted().flatMap((pattern) => [...pattern]));
-  const [first, last] = [bars[0], bars.at(-1)];
-  near(first[0] - first[4] / 2, width - last[0] - last[4] / 2, unit, 'White on the left and right');
   const heights = [...svg.matchAll(/ d="([^"]*)"/g)].flatMap(([, line]) => line.match(/-?[\d.]+/g).filter((_, i) => i % 2).map(Number));
   near(Math.min(...heights), height - Math.max(...heights), 3 * unit, 'White above and below');
-  const [, outlines] = svg.match(/<path d="([^"]*)"/) ?? [];
+  const outlines = [...svg.matchAll(/<path d="([^"]*)"/g)].map(([, line]) => line).join('');
   assert.ok(outlines, `The text ${text} is missing under the bars`);
   // Capital letters: places from the corner of the picture, as sameSigns reads them
   assert.match(outlines, /^[MLHVCSQTZ\d\s.,-]+$/);
-  sameSigns(outlines, text);
+  const signs = sameSigns(outlines, text), edges = bars.map(([x, from, , to, wide]) => ({ left: x - wide / 2, right: x + wide / 2, bottom: Math.max(from, to) }));
+  for (const [i, sign] of signs.entries()) assert.ok(edges.every((bar) => bar.right <= sign.left || bar.left >= sign.right || bar.bottom <= sign.top), `Sign ${i + 1} lies on a bar`);
+  // The first digit of EAN and UPC stands in front of the bars.
+  const drawn = [...edges, ...signs];
+  near(Math.min(...drawn.map(({ left }) => left)), width - Math.max(...drawn.map(({ right }) => right)), unit, 'White on the left and right');
 }
-// The text under the bars: one shape for each sign, and the same sign has the same shape at every place.
+// The text under the bars: one shape for each sign, and the same sign has the same shape at every place. UPC writes the
+// first and the last digit smaller, so shapes are compared at the same height.
 function sameSigns(outlines, text) {
   const signs = [];
   for (const part of outlines.match(/M[^M]*/g)) {
@@ -295,11 +298,15 @@ function sameSigns(outlines, text) {
   }
   signs.sort((a, b) => a.left - b.left);
   assert.equal(signs.length, text.length, 'Signs under the bars');
-  const top = Math.min(...signs.flatMap(({ at }) => at.filter((_, i) => i % 2)));
-  const same = (a, b) => a.at.length === b.at.length && a.at.every((value, i) => Math.abs(value - b.at[i] - (i % 2 ? 0 : a.left - b.left)) < 0.05);
-  assert.ok(top > 0);
+  for (const sign of signs) {
+    const ys = sign.at.filter((_, i) => i % 2);
+    Object.assign(sign, { top: Math.min(...ys), height: Math.max(...ys) - Math.min(...ys) });
+    assert.ok(sign.top > 0);
+  }
+  const same = (a, b) => a.at.length === b.at.length && a.at.every((value, i) => Math.abs((value - (i % 2 ? a.top : a.left)) * (b.height / a.height) - (b.at[i] - (i % 2 ? b.top : b.left))) < 0.05);
   for (let i = 0; i < text.length; i++)
     for (let k = 0; k < i; k++) assert.equal(same(signs[i], signs[k]), text[i] === text[k], `Signs ${k + 1} and ${i + 1} under the bars`);
+  return signs;
 }
 const csvRecords = [
   ['Name', 'City', 'Score'],
