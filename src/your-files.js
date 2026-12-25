@@ -3,7 +3,7 @@ import { icon } from './icons.js';
 import { customIcons, aliases } from './catalog.js';
 import { load, save, saveProblem, cachedFile, currentProfile, deleteFiles, fileCopy, isFileGone, fileName as storedName, LIBRARY_LIMIT, releaseLibraryFiles } from './storage.js';
 import { packageFiles } from './tools/files.js';
-import { fileRouter, nameTypes } from './shared/file-routing.js';
+import { fileRouter } from './shared/file-routing.js';
 import { textKind } from './shared/text-kind.js';
 import { once } from './shared/once.js';
 import { esc } from './shared/studio.js';
@@ -17,7 +17,6 @@ let state, catalog, byID, paneOf, navigate, drawWhenFree, drawNow, drawSoon;
 // src/main.js calls this once, before anything else here is used. The page listens for downloads from then on.
 export function createYourFiles(page) {
   ({ state, catalog, byID, paneOf, navigate, drawWhenFree, drawNow, drawSoon } = page);
-  catalogOrder = new Map(catalog.map((entry, index) => [entry.id, index]));
   document.addEventListener('click', event => recordBlobAnchor(event.target.closest?.('a[download]')), true);
   // Library download anchors keep href="#" until their blob URL is hydrated;
   // stop a click in that window from downloading the page itself under the file name.
@@ -45,8 +44,6 @@ export function detectKind(text) {
   const kind = textKind(text);
   return kind && { ...kind, ids: kind.ids.filter(id => byID.has(id)) };
 }
-// The place of each tool in the catalog, by its id.
-let catalogOrder;
 export const router = once(() => fileRouter(catalog, aliases));
 export const dropCandidates = files => router().candidates(files, { rules: state.prefs.dropRules, defaults: state.prefs.defaultTools, usage: state.usage, typesOf });
 const LIBRARY_KINDS = [
@@ -136,7 +133,7 @@ const STUDIO_ACCEPTS = {
   'vector-suite': e => /\.svg$/i.test(e.name),
   // Other JSON files are no documents. The Studio saves its own as document-spec.json, and Your Files knows who made a file.
   'document-suite': e => /\.json$/i.test(e.name) && (e.tool === 'document-suite' || /^document-spec\b/i.test(e.name)),
-  'social-suite': e => (e.mime || '').startsWith('image/'),
+  'social-suite': e => (e.mime || '').startsWith('image/') && !/photoshop|psd/.test(e.mime),
   // Only version 1.1.0 kept backups of a vault in Your Files.
   'vault-suite': e => /\.json$/i.test(e.name) && e.tool === 'vault-suite',
 };
@@ -158,22 +155,20 @@ function defaultEditorFor(entry) {
   if ((entry.mime || '').startsWith('text/') || /\.(md|markdown|txt|html?|log)$/i.test(entry.name)) return 'text-suite';
   return null;
 }
-function compatibleTools(entry) {
-  const ids = new Set();
-  for (const [toolId, test] of Object.entries(STUDIO_ACCEPTS)) if (test(entry)) ids.add(toolId);
-  for (const type of [entry.mime, ...nameTypes(entry.name)]) for (const id of type ? router().toolsFor(type) : []) ids.add(id);
-  ids.add('file-inspector');
-  const studioIds = new Set(Object.keys(STUDIO_ACCEPTS));
-  return [...ids].map(id => byID.get(id)).filter(Boolean).sort((a, b) => {
-    const studioRank = tool => studioIds.has(tool.id) && STUDIO_ACCEPTS[tool.id](entry) ? 0 : 1;
-    return (studioRank(a) - studioRank(b)) || (Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id))) || ((catalogOrder.get(a.id) ?? 0) - (catalogOrder.get(b.id) ?? 0));
-  }).slice(0, 14);
-}
-// The tools that 'Send result to another tool' offers: favorites first, then the ones that fit best.
+// The tools to choose from for a file or a result: favorites first, then the ones that fit best.
 const offered = (ids, from) => {
-  const list = [...new Set(ids)].filter(id => byID.has(id) && id !== from.id), isFavorite = id => state.favorites.includes(id);
-  return [...list.filter(isFavorite), ...list.filter(id => !isFavorite(id))].slice(0, 14).map(id => byID.get(id));
+  const list = [...new Set(ids)].filter(id => byID.has(id) && id !== from?.id), isFavorite = id => state.favorites.includes(id);
+  return [...list.filter(isFavorite), ...list.filter(id => !isFavorite(id))].map(id => byID.get(id));
 };
+// As many as 'Send result to another tool' shows of each kind, and as many as 'Open with…' shows. More than 100 tools take pictures.
+const SEND_LIMIT = 14, OPEN_LIMIT = 30;
+// The Studios that open a file. `tool` made it, if that is known.
+const studiosFor = (file, tool) => Object.keys(STUDIO_ACCEPTS).filter(id => STUDIO_ACCEPTS[id]({ name: file.name, mime: shownType(file), tool }));
+// The tools for a file of Your Files, the same as on the home page and the Studios. File Inspector takes every file.
+function toolsForEntry(entry, file) {
+  const list = offered([...studiosFor(file, entry.tool), ...dropCandidates([file])]), shown = list.slice(0, OPEN_LIMIT), inspector = byID.get('file-inspector');
+  return shown.includes(inspector) ? shown : [...shown.slice(0, OPEN_LIMIT - 1), inspector];
+}
 // What a result hands to another tool. The content of its files says which field takes them.
 export async function handedOver(output) {
   const given = await handover(output);
@@ -186,33 +181,34 @@ export async function passedOn(pane) {
 }
 export function toolsForText(text, from) {
   const worksOn = ({ fields }) => fields && mainTextField(fields)?.type === 'textarea' && worksOnText(fields);
-  return offered([...(detectKind(text)?.ids || []), ...catalog.filter(worksOn).map(tool => tool.id)], from);
+  return offered([...(detectKind(text)?.ids || []), ...catalog.filter(worksOn).map(tool => tool.id)], from).slice(0, SEND_LIMIT);
 }
+// The Studios that open several files together. The others open the first one.
+const TAKES_SEVERAL = ['video-suite', 'audio-suite'];
+// Whether several files are one result in different formats, such as data.csv and data.json. Then the first one is enough.
+const isOneResult = files => new Set(files.map(file => file.name)).size === files.length && new Set(files.map(file => file.name.replace(/\.[^.]*$/, ''))).size === 1;
 export async function toolsForFiles(files, from) {
   await learnAll(files);
-  const several = files.length === 1 ? null : ['video-suite', 'audio-suite'];
-  const studios = Object.keys(STUDIO_ACCEPTS).filter(id => canReceive(byID.get(id)) && (!several || several.includes(id)) && files.every(file => STUDIO_ACCEPTS[id]({ name: file.name, mime: shownType(file) })));
-  return offered([...studios, ...dropCandidates(files)], from);
+  const opens = files.map(file => studiosFor(file)), firstIsEnough = isOneResult(files);
+  const studios = opens[0].filter(id => canReceive(byID.get(id)) && opens.every(ids => ids.includes(id)) && (firstIsEnough || TAKES_SEVERAL.includes(id)));
+  return offered([...studios, ...dropCandidates(files)], from).slice(0, SEND_LIMIT);
 }
-async function openLibraryEntry(entry, targetId) {
-  // The row can leave the list, and its file with it, while the tool still uses the file.
-  const blob = await libraryBlob(entry, fileCopy);
+// The file of a row with its types learned, or null after saying why there is none.
+async function storedFile(entry, read) {
+  const blob = await libraryBlob(entry, read);
   if (!blob) {
     toast(!entry.blobId || await isFileGone(entry.blobId) ? 'That file is no longer stored. Re-run its tool to regenerate it.' : 'The browser cannot read that file on this page. Try again, or open LocalKit over localhost or HTTPS.');
-    return;
+    return null;
   }
   const file = new File([blob], entry.name, { type: entry.mime || blob.type });
   await learnTypes(file);
-  const target = targetId || defaultEditorFor({ ...entry, mime: shownType(file) });
-  if (!target) {
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = entry.name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 4000);
-    return;
-  }
-  navigate(target, { files: [file] });
+  return file;
+}
+// Opens a file in the given tool, else in its Studio, else in the tool that opens it when it is dropped on the home page.
+async function openLibraryEntry(entry, targetId) {
+  // The row can leave the list, and its file with it, while the tool still uses the file.
+  const file = await storedFile(entry, fileCopy);
+  if (file) navigate(targetId || defaultEditorFor({ ...entry, mime: shownType(file) }) || dropCandidates([file])[0], { files: [file] });
 }
 let libraryUrls = [];
 export function hydrateLibrary() {
@@ -284,6 +280,8 @@ export function galleryPage() {
     </form>
   </dialog>`;
 }
+// The press of 'Open with…' that is waiting for its file.
+let openWith;
 // The buttons of Your Files.
 export async function libraryAction(control) {
   switch (control.dataset.action) {
@@ -340,11 +338,12 @@ export async function libraryAction(control) {
     }
     case 'lib-open-with': {
       const entry = loadLibrary().find(e => e.id === control.dataset.id);
-      const dialog = document.querySelector('#lib-open-dialog');
-      if (!entry) sayDeleted();
-      if (!entry || !dialog) break;
+      if (!entry) { sayDeleted(); break; }
+      // Of two buttons pressed one after the other, only the last one counts.
+      const asked = openWith = {}, file = await storedFile(entry), dialog = document.querySelector('#lib-open-dialog');
+      if (!file || !dialog || asked !== openWith) break;
       dialog.querySelector('[data-lib-dialog-title]').textContent = `Open "${entry.name}" with…`;
-      dialog.querySelector('[data-lib-targets]').innerHTML = compatibleTools(entry).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${esc(entry.id)}" data-lib-target="${esc(tool.id)}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
+      dialog.querySelector('[data-lib-targets]').innerHTML = toolsForEntry(entry, file).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${esc(entry.id)}" data-lib-target="${esc(tool.id)}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
       dialog.showModal();
       break;
     }
@@ -389,9 +388,13 @@ export async function libraryAction(control) {
           toast('Not renamed. ' + saveProblem());
           name = entry.name;
         }
+        // The labels of the buttons end with the name of the file.
+        for (const control of row.querySelectorAll('.library-actions [aria-label]')) {
+          const label = control.getAttribute('aria-label');
+          control.setAttribute('aria-label', label.slice(0, label.length - headingEl.textContent.length) + name);
+        }
         headingEl.textContent = name;
         row.querySelector('[data-lib-download]').download = name;
-        row.querySelector('[data-action="lib-delete"]').setAttribute('aria-label', `Delete ${name}`);
         if (!pressed) show();
       };
       // A press on another button ends the renaming too. The buttons must not move until its click has arrived, which

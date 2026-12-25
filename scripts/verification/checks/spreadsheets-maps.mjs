@@ -181,6 +181,7 @@ check('data-suite', 'LK-377 Your Files does not send .xls files to Data Studio',
   await page.goto(session.origin + '/#/gallery');
   const targets = async (id) => {
     await page.evaluate((id) => document.querySelector(`[data-lib-row="${id}"] [data-action="lib-open-with"]`).click(), id);
+    await page.waitForSelector(`#lib-open-dialog[open] [data-lib-target][data-id="${id}"]`);
     return page.locator('[data-lib-targets] [data-lib-target]').evaluateAll((nodes) => nodes.map((node) => node.dataset.libTarget));
   };
   await page.waitForSelector('[data-lib-row="f1"]');
