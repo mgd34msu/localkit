@@ -154,7 +154,7 @@ export const checks = [
     assert.match(locked.content, /Protected with a password/);
     assert.doesNotMatch(locked.content, /^No secrets matched/);
     const mixed = await run({ mode: 'ZIP archive', files: file('mixed.zip', await zip({ 'big.sql': 'line of text\n'.repeat(400000) + secret, 'pic.png': Buffer.from([137, 80, 78, 71, 0, 0]), 'huge.sql': 'line of text\n'.repeat(2200000) })) });
-    assert.deepEqual(mixed.table.map((row) => row.slice(0, 2)), [['AWS access key ID', 'big.sql'], ['Not scanned', 'pic.png'], ['Not scanned', 'huge.sql']]);
+    assert.deepEqual(mixed.table.map((row) => row.slice(0, 2)), [['AWS access key ID', 'big.sql'], ['Partly scanned', 'pic.png'], ['Not scanned', 'huge.sql']]);
   }),
   check('LK-018 LK-927', 'metadata-scrubber', 'takes every name out of Office, OpenDocument and PDF files', async (run) => {
     const paths = [];

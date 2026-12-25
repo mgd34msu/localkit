@@ -5,12 +5,13 @@ import { UNSPACED } from './words.js';
 // ---- Mail addresses ----
 
 // Patterns that look behind them name a character first. Engines of 2024 look back from every position otherwise.
-const mail = /@(?<=([\p{L}\p{M}\p{N}_.%+'’&-]+)@)((?:[\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*)/gu;
+const mailDomain = /(?:[\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*/u;
+const mail = new RegExp(`@(?<=([\\p{L}\\p{M}\\p{N}_.%+'’&-]+)@)(${mailDomain.source})`, 'gu');
 // "写信给bob@example.com谢谢": text of a script without spaces that touches a Latin address is not part of it.
 const touchingBefore = new RegExp(`^.*[${UNSPACED}](?=[a-z\\d][\\w.%+'’&-]*$)`, 'isu');
 const touchingAfter = new RegExp(`[${UNSPACED}](?<=\\.[a-z]{2,}.).*$`, 'isu');
 // logo@2x.png and brief@final.pdf are files. None of these endings is one of a domain.
-const fileEnding = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|hei[cf]|apng|psd|css|js|mjs|json|html?|pdf|txt|csv|docx?|xlsx?|pptx?|mp[34]|wav|webm|mkv|woff2?|ttf|otf)$/i;
+export const fileEnding = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|hei[cf]|apng|psd|css|js|mjs|json|html?|pdf|txt|csv|docx?|xlsx?|pptx?|mp[34]|wav|webm|mkv|woff2?|ttf|otf)$/i;
 // A drive or a network folder: the backslash behind it stands in front of a name.
 const rootedPath = /(?:(?<![\p{L}\p{N}])[A-Za-z]:|(?<![^\s"'(<=])\\\\[\p{L}\p{N}_.$-]+)\\(?!\\)(?:[^\\\n"<>|,;:]+\\(?!\\))*$/u;
 // A domain in capitals with a folder, as in "CORP\rnd\". JSON and source code have lines such as "NOTE\nSent to\n" too.
@@ -25,7 +26,7 @@ function quoteReader(text) {
   let double = false, single = '', coded = false;
   for (const { 0: mark, index } of text.matchAll(/\\.|["'`\n]/g)) {
     if (mark.length > 1) continue;
-    const prefixed = /\p{L}/u.test(text[index - 1] ?? '') && stringPrefix.test(text.slice(Math.max(0, index - 4), index)) && !/^'s\b/.test(text.slice(index, index + 3));
+    const prefixed = /[\p{L}8]/u.test(text[index - 1] ?? '') && stringPrefix.test(text.slice(Math.max(0, index - 4), index)) && !/^'s\b/.test(text.slice(index, index + 3));
     const opens = prefixed || !/[\p{L}\p{N}]/u.test(text[index - 1] ?? '');
     if (mark === '\n') { double = false; single = ''; }
     else if (mark === '"') { if (double || opens) double = !double; }
@@ -59,6 +60,29 @@ function writtenBreak(text, at, quoted) {
   return !/[\p{L}\p{N}_$.-]$/u.test(before) || /\\(?:[nrt]|u[\da-f]{4})[^\\\s]{0,40}$/i.test(before)
     || (quoted(start) & 1) > 0 || (quoted(start) & 2) > 0 && /['`][^'`\n]*\s[^\\\s'`]*$/.test(before);
 }
+// "a@example.org-b.c@example.net": the end of the first domain is the name of the next address. user@db.example.com@gateway, as used for
+// logins through another computer, has a complete domain. "dev" and "shop" are endings too, but more often names in front of one, so
+// a domain is not cut there. No ending has a hyphen.
+const completeDomain = new RegExp('\\.(?:(?!xn--)\\p{L}{2}|xn--[a-z\\d]+|com|org|net|edu|gov|mil|int|info|biz|name|pro|mobi|app|dev|cloud|online|site|website|shop|store|blog|tech|digital|email|agency|studio|media|news|world|group|team|company|'
+  + 'solutions|services|systems|network|software|xyz|club|life|live|space|top|internal|intranet|intra|local|localdomain|localhost|lan|home|corp|private|arpa|example|test|invalid)$', 'iu');
+const domainBeforeName = new RegExp('^(?:(.+\\.(?:com|org|net|edu|gov|info|biz)(?:\\.[a-z]{2})?)|(.+\\.(?:xn--[a-z\\d]+|ac|ae|ai|ar|at|au|be|br|ca|ch|cl|cn|co|cz|de|dk|ee|es|eu|fi|fr|gr|hk|hu|ie|il|in|io|is|it|jp|kr|lt|lu|lv|me|mx|nl|no|nz|pl|pt|ro|ru|se|sg|si|sk|tr|tv|tw|ua|uk|us|za))'
+  + '|(.+\\.[^.-]{2,})(?=-[^.]*$))[._-]', 'i');
+// Two parts with a hyphen or underscore behind .org or .co.uk: jane.do is a name there, although .do is an ending. No domain has "net_", but
+// db.net-ops.de is one.
+const clearName = /^(.+\.(?:(?:com|org|edu|gov)(?:\.[a-z]{2})?|(?:co|ac)\.[a-z]{2}|(?:[a-z]{2}|net|xn--[a-z\d]+)(?=_)))[-_][^.]+\.[^.]+$/i;
+const nextName = /[\p{L}\p{N}_.%+'’&-]{0,64}@/uy, domainAt = new RegExp(mailDomain, 'uy');
+// How much of a domain is left when a second address follows, whose name may go on behind the domain, as in bob@example.org-ann+shop@example.net.
+// An IP address behind the @ is a gateway.
+function withoutNextName(text, end, domain) {
+  nextName.lastIndex = end;
+  const name = nextName.exec(text)?.[0];
+  if (!name) return domain;
+  domainAt.lastIndex = end + name.length;
+  const [next] = domainAt.exec(text) ?? [];
+  if (!next || /\.\d+$/.test(next) || fileEnding.test(next)) return domain;
+  const parts = clearName.exec(domain) ?? (completeDomain.test(domain) ? null : domainBeforeName.exec(domain));
+  return parts ? parts[1] ?? parts[2] ?? parts[3] : domain;
+}
 export function findEmails(text) {
   const found = [];
   let last = 0, quotes;
@@ -70,6 +94,7 @@ export function findEmails(text) {
     if (writtenBreak(text, match.index - local.length, quoted)) local = local.replace(/^[nrt](?=[\p{L}\p{N}])/u, '');
     local = local.replace(touchingBefore, '').replace(/^.*\.{3,}/s, '').replace(/^[^\p{L}\p{N}_+]+/u, '');
     let domain = match[2].replace(touchingAfter, '');
+    if (/[@_%+'’&]/.test(text[match.index + 1 + domain.length] ?? '')) domain = withoutNextName(text, match.index + 1 + domain.length, domain);
     while (/-$/.test(domain)) domain = domain.slice(0, -1);
     const index = match.index - local.length;
     last = match.index + 1 + domain.length;
@@ -488,7 +513,47 @@ const SHORT_DATE = `(?<!\\d|\\d[/-])(?:${SLASHED}|${DASHED})(?:-(?:${SLASHED}|${
 const UUID = '\\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b';
 const notPhones = new RegExp(`${UUID}|${FULL_DATE}|${SHORT_DATE}|${DOTTED_DATE}|${COMPACT_DATE}|${YEARS}|(?<![\\d.])${IPV4}(?!\\d|\\.\\d)|(?<!\\d)\\d{1,2}:\\d{2}(?::\\d{2}${NEAR_PHONE})?(?!\\d)`, 'gi');
 const zeros = found => '\0'.repeat(found.length);
-const blank = text => text.replace(writtenOut, zeros).replace(notPhones, zeros).replace(fixedAmount, zeros);
+// Rows of a file in hexadecimal or octal digits, as hexdump, xxd and od write them: 00000010  00 11 22 33 44 55 66 77. They have 8 or 16
+// bytes, or as many as there are characters behind them. Two French phone numbers have ten pairs. Groups of four digits may be
+// cards, so there a letter, three groups of zeros or the 16 characters have to show what it is.
+const HEX = '[\\da-f]{2}', PAIRS = `${HEX}(?: {1,2}${HEX}){7}`, OCTAL = '[0-3][0-7]{2}(?: +[0-3][0-7]{2}){7}', END = '[ \\t]*\\r?$';
+const dumpRow = new RegExp(`^(?:0[\\da-f]{4,6}[08]:?[ \\t]{1,3}(?:${PAIRS}(?: {1,2}${PAIRS})?(?![ \\t]?[^\\s\\0])|((?:${HEX} {1,2}){1,16}) *(?=\\|([^\\n]{1,16})\\|${END})|${OCTAL}(?: +${OCTAL})?(?=${END})`
+  + `|(?=[\\d ]{0,38}[a-f]|[\\d ]*?(?: 0000){3}|[\\d ]{39}  [^\\n]{16}$)(?:${HEX}){2}(?: (?:${HEX}){2}){7}(?!\\S))|[ \\t]{0,8}(?=[\\da-f][\\d ]{0,46}[a-f]|[a-f])${PAIRS}(?: {1,2}${PAIRS})?(?=${END}))`, 'gim');
+// The other layouts of od and hexdump have columns of the same width: 0000020 000003 000076 000001 …
+const columnRow = /^((?:[\da-f]{6,8}(?= ))?)( [^\n]{2,130})$/gim;
+const characterCells = /^(?: (?: {2}\S| \\[0abfnrtv]| [a-z]{2}|[a-z]{3}|[0-3][0-7]{2}| \*\*| {3})){16}$/;
+// How many bytes a column has, or 0 when this is no such row. Columns that may hold phone numbers or cards, such as four numbers of ten
+// digits, are not among them.
+function bytesInColumn(address, columns, size) {
+  const all = pattern => columns.every(column => pattern.test(column)), upTo = limit => columns.every(column => Math.abs(column) <= limit);
+  const plain = size > 3 && size < 8 && all(/^-?(?:0|[1-9]\d*)$/);
+  if (plain && size < 6 && upTo(255)) return 1;
+  if (all(/^[01][0-7]{5}$/) || plain && size > 5 && upTo(65535) && (address || new Set(columns.map(column => column.length)).size > 1)) return 2;
+  if (!address) return 0;
+  if (size === 3 && all(/^[\da-f]{2}$/i) || size === 4 && all(/^[0-3][0-7]{2}$/)) return 1;
+  if (size === 8 && (all(/^[\da-f]{4}$/i) || all(/^\d{5}$/) && upTo(65535))) return 2;
+  const isHex = columns.some(column => /[a-f]|^000/i.test(column));
+  // Eight columns of four digits may be two cards, see dumpRow.
+  if (size === 5 && columns.length < 8 && isHex && all(/^[\da-f]{4}$/i)) return 2;
+  if (size === 12 && all(/^[0-3][0-7]{10}$/) || size === 9 && isHex && all(/^[\da-f]{8}$/i)) return 4;
+  return size === 17 && isHex && all(/^[\da-f]{16}$/i) ? 8 : 0;
+}
+// How long the columns of such a row are, or 0. The characters that od -z writes behind them are text.
+function columnsLength(address, row, behind) {
+  // The last row may be shorter. Behind it stands the address at which the file ends.
+  const last = address && /^\n([\da-f]{6,8})[ \t\r]*(?:\n|$)/i.exec(behind)?.[1];
+  const endsAt = size => last && [8, 10, 16].some(base => parseInt(last, base) - parseInt(address, base) === size);
+  if (characterCells.test(row.padEnd(64)) && ((/[^\d\s]/.test(row) ? row.length > 32 : address && row.length === 64) || endsAt(row.length / 4))) return row.length;
+  const [columns] = row.match(/^(?: +[^\s>]+)*/), cells = columns.match(/ +\S+/g), size = cells?.[0].length;
+  if (!cells || cells.length > 16 || cells.some(cell => cell.length !== size) || !/^(?: *>.{1,16}<)?$/.test(row.slice(columns.length))) return 0;
+  const bytes = bytesInColumn(address, cells.map(cell => cell.trim()), size), length = bytes * cells.length;
+  return length && (length === 16 || endsAt(length) || endsAt(length - 1)) ? columns.length : 0;
+}
+export const withoutDumps = text => text.replace(columnRow, (all, address, row, at) => {
+  const length = columnsLength(address, row.trimEnd(), text.slice(at + all.length, at + all.length + 12));
+  return length ? zeros(address + row.slice(0, length)) + all.slice(address.length + length) : all;
+}).replace(dumpRow, (row, bytes, characters) => bytes && bytes.split(/ +/).length - 1 !== characters.length ? row : zeros(row));
+const blank = text => withoutDumps(text).replace(writtenOut, zeros).replace(notPhones, zeros).replace(fixedAmount, zeros);
 const digitsOf = value => value.replace(/\D/g, '');
 export function hasCheckDigit(digits) {
   let sum = 0;
@@ -580,6 +645,8 @@ const cardStart = /^(?:[3-9]|2[2-7])/;
 // one that is cut is written as in North America, or all of them are written alike. A number with a whole phone number in it is
 // less certain than one beside it: 312 555 0147 [375 615 527 677 100]
 const CLEAR_PHONE = /^\+?1?\D{0,3}[2-9]\d\d\D{1,3}[2-9]\d\d\D{1,3}\d{4}$/;
+// With a hyphen or full stop in front of the last four digits, as few other numbers have it: 312 867-5309
+const CLEAR_LOCAL = /^\(?[2-9]\d\d(?:\) ?|[ \u00a0.-])[2-9]\d\d[.-]\d{4}$/;
 // 22 245 59 67, 612 34 56 78, 532 123 45 67 and 8 916 123 45 67
 const PAIRS_BEHIND = /^(?:[78]\D{1,2})?(?:\d\d\D{1,2}\d{3}|\d{3}\D{1,2}(?:\d\d|\d{3}))\D\d\d\D\d\d$/;
 const isClear = text => digitsOf(text).length > 8 && (/^\(?(?:\+|0\d{1,4}\D)/.test(text) || CLEAR_PHONE.test(text) || PAIRS_BEHIND.test(text));
@@ -738,8 +805,8 @@ export function addMatches(text, found, more) {
   return result;
 }
 export function findCards(text) {
-  const plain = text.replace(writtenOut, zeros), found = addMatches(text, findCardCandidates(text), findCardsAsBefore(text));
-  return plain === text ? found : addMatches(text, found, findCardsAsBefore(plain));
+  const rows = withoutDumps(text), plain = rows.replace(writtenOut, zeros), found = addMatches(text, findCardCandidates(text), findCardsAsBefore(rows));
+  return plain === rows ? found : addMatches(text, found, findCardsAsBefore(plain));
 }
 
 // How sure it is that some groups of digits are one phone number, or 0 if they are none. The surest kinds may be read
@@ -873,6 +940,13 @@ function groupsApart(before, groups, gaps) {
     return (!front || /^[1-9]$/.test(groups[0])) && (!back || groups.at(-1).length === 1 || isYear(groups.at(-1))) && inner.at(-1).length > 1 && singles(inner) < 2 && isPhoneAlone(inner);
   }) ?? [0, 0];
 }
+// Whether a phone number of nine digits or more begins at the first of these groups.
+const startsWhole = groups => groups.some((_, i) => { const part = groups.slice(0, i + 1); return i < 8 && part.join('').length > 8 && isPhoneAlone(part); });
+// How many groups at the start are a number in the usual layout of France, London or a mobile phone in Germany, or 0. gaps stand behind them.
+function zeroFirst(groups, gaps) {
+  const count = /^0[1-9]/.test(groups[0]) && /^(?:2-2-2-2-2|3-4-4|4-[67])/.exec(shapeOf(groups))?.[0].split('-').length || 0;
+  return gaps.slice(0, Math.max(0, count - 1)).every(gap => gap === gaps[0]) ? count : 0;
+}
 // Where one number may end and the next one start.
 function mayPart(gap, before, after) {
   if (/[\s(–]/.test(gap)) return true;
@@ -906,17 +980,29 @@ function splitRow(masked, row, index, found) {
   };
   // Such groups are never the start of a phone number.
   const isApart = i => isLead(i) || isPostcode(i) && (total - passed[i] > 15 || /^0[1-9]/.test(numbers[i + 1]) && !COUNTRY.test(numbers[i].slice(2)));
-  // The group with the code of a country in front of each group, and how many digits have passed since the row began.
-  const codes = [], passed = [0];
+  // A short number and a hyphen between spaces in front of a whole phone number: 1042 - 312 867-5309, but not 1 - 312 867-5309
+  const isHead = / [-–] /.test(gaps[1]) && gaps[1] !== gaps[2] && (/^[1-9]\d{0,4}$/.test(numbers[0]) || /^0[1-9]\d{3}$/.test(numbers[0]) && /^3-3-4/.test(shapeOf(numbers.slice(1)))) && /^\d/.test(row) && numbers[0] !== '1' && !/^3-3-4/.test(shapeOf(numbers)) && startsWhole(numbers.slice(1));
+  const isBreak = i => / [-–] /.test(gaps[i]) && (i > 1 ? gaps[i - 1] !== gaps[i] : isHead);
+  // The group with the code of a country in front of each group, and how many digits have passed since the row began. A hyphen between
+  // spaces behind nine digits or more ends a number: 011 1234-4196 - 912 366 177
+  const codes = [], passed = [0], isClosed = i => isBreak(i) && passed[i] - passed[codes[i - 1]] > 8;
   for (const [i, digits] of numbers.entries()) {
-    codes.push(/^(?:00[1-9]\d{0,2}|00|011)$/.test(digits) && !isPostcode(i) || !i && /^\(?\+/.test(row) ? i : codes[i - 1]);
+    codes.push(/^(?:00[1-9]\d{0,2}|00|011)$/.test(digits) && !isPostcode(i) || !i && /^\(?\+/.test(row) ? i : isClosed(i) ? undefined : codes[i - 1]);
     passed.push(passed[i] + digits.length);
   }
   // Whether the digits in front of a group may be a complete number with the code of a country, so that the next one may begin.
   // +49 (30) 123456 is one number, 0043 1 234567 (312) 555-0147 are two.
   const isWhole = i => !reserved && codes[i - 1] !== undefined && i - codes[i - 1] < 10 && (gaps[i].includes('(') && passed[i] - passed[codes[i - 1]] > 5
     || mayBeWhole(numbers.slice(codes[i - 1], i).join('').replace(codes[i - 1] || !/^\(?\+/.test(row) ? /^(?:0011|011|00)/ : '', ''), numbers.slice(i, i + 9).join('')));
-  const inside = numbers.map((_, i) => !reserved && codes[i - 1] === 0 && i < 10 && !isWhole(i));
+  const inside = numbers.map((_, i) => !reserved && codes[i - 1] === 0 && !isClosed(i) && i < 10 && !isWhole(i));
+  // How many digits an international number has at most in its country, if one of its groups ends there and a space follows: the year in
+  // +34 612 345 678 2024 is no part of it.
+  const fullLength = from => {
+    const prefix = from || !/^\(?\+/.test(row) ? /^(?:0011|011|00)/.exec(numbers.slice(from, from + 2).join(''))?.[0].length ?? 0 : 0;
+    const land = readCountry(numbers.slice(from, from + 9).join('').slice(prefix)), size = land?.known && prefix + land.code.length + land.high;
+    const end = size ? passed.indexOf(passed[from] + size, from) : -1;
+    return end > 0 && end < count && /^\s+$/.test(gaps[end]) ? size : 0;
+  };
   // Two numbers written alike with a hyphen between them: 06 12 34 56 78-06 98 76 54 32
   const isTwin = i => i > 1 && i * 2 === count && passed[i] > 6 && /^[-–]$/.test(gaps[i]) && !gaps.slice(1, i).some((gap, at) => gap === gaps[i] || gap !== gaps[i + at + 1]) && shapeOf(numbers.slice(0, i)) === shapeOf(numbers.slice(i));
   // A row of more than 15 digits holds several numbers. A hyphen may stand between them behind a number written with spaces, a date
@@ -938,7 +1024,6 @@ function splitRow(masked, row, index, found) {
   // So are the mark of a list item, as in "1) 612 34 56 78", and what stands in front of a full stop with a space or of a
   // hyphen between spaces, as in "0171 1234567 - 612 345 678".
   const isMark = /^(?:\d\d?|\(\d)\)\s/.test(row);
-  const isBreak = i => / [-–] /.test(gaps[i]) && i > 1 && gaps[i - 1] !== gaps[i];
   const isStop = i => !i || i === count || i === reserved || starts[i] || isTwin(i) || behind && i === count - 1 || isBreak(i) || i === 1 && isMark || /\.\s/.test(gaps[i]) || isDecimal(i - 1) || isDecimal(i + 1);
   // Two or more spaces end a column of a table, but not in "612  345  678", where all gaps are alike.
   const mixed = new Set(gaps.slice(1)).size > 1, isWide = i => mixed && /^[ \u00a0]{2,}$/.test(gaps[i]);
@@ -951,12 +1036,13 @@ function splitRow(masked, row, index, found) {
     // Chinese mobile number, or begins with an area code and is long enough: "20 7946 0958 2024" does not end with a number, and in
     // "512 083 295 2024" none begins at the zero.
     const behind = numbers.slice(from + 1, best[from + 1].range ? best[from + 1].next : from + 1);
-    const own = /^0[1-9]\d/.test(behind[0]) && behind.join('').length > 9 && !isYear(behind.at(-1)) || /^(?:1[3-9]\d-\d{4}-\d{4}|0[1-9](?:-\d\d){4})$/.test(behind.join('-'));
+    const own = /^0[1-9]\d/.test(behind[0]) && behind.join('').length > 9 && !isYear(behind.at(-1)) || /^(?:1[3-9]\d-\d{4}-\d{4}|0[1-9](?:-\d\d){4})$/.test(behind.join('-')) || behind.length > 0 && !/^(?:0|\d{3}$|1[38]00$)/.test(numbers[from]) && CLEAR_LOCAL.test(row.slice(...best[from + 1].range));
     const torn = groups[from].digits.length < 5 && !isYear(groups[from].digits) && behind.length && !ends[from + 1] && !own;
     best[from] = { score: best[from + 1].score - (torn ? 40 : 0), next: from + 1 };
     if (from < reserved || inside[from] || inVersion[from] || isApart(from) || !parts(from) && !isAmerican(groups, from)) continue;
-    const limit = longest(numbers[from], numbers[from + 1]), code = codes[from - 1];
+    const limit = codes[from] === from && fullLength(from) || longest(numbers[from], numbers[from + 1]), code = codes[from - 1];
     let digits = 0, singles = 0, crossed = false;
+    const wholeUntil = /^(?:[1-9]\d{0,3}|0[1-9]\d{3,5})$/.test(numbers[from]) && /^(?:\s+| [-–] )$/.test(gaps[from + 1] ?? '') ? from + 1 + zeroFirst(numbers.slice(from + 1, from + 6), gaps.slice(from + 2, from + 6)) : 0;
     const plain = groups[from].digits[0] !== '0' && !/[+(]/.test(row[groups[from].start - 1] ?? '');
     for (let to = from + 1; to <= count; to++) {
       const size = groups[to - 1].digits.length;
@@ -965,9 +1051,12 @@ function splitRow(masked, row, index, found) {
       if (digits > limit) break;
       // A number with "+" or a zero in front may have a wide gap inside, but in "65 01 23 45  1800" 01 is no area code.
       crossed ||= to - 1 > from && (stops[to - 1] || ends[to - 1] && (plain || !ends[from]));
+      if (to - 1 > from && isBreak(to - 1) && (digits - size > 8 || to === 2)) break;
       if (digits < 7 || singles > 1 && (from || row[0] !== '+' && row[1] !== '+') || !parts(to) && !isAmerican(groups, to)) continue;
+      // 7431 020 7742 0890 and 2563 06 35 47 96 39 196: a short number and a whole one.
+      if (to > from + 1 && to < wholeUntil) continue;
       // 10115 0171 476-09-47: the area code belongs to what follows.
-      if (to < count && to - from === 2 && /^[1-9]\d{4}$/.test(groups[from].digits) && /^0[1-9]\d{1,3}$/.test(groups[from + 1].digits)) continue;
+      if (to < count && !isBreak(to) && to - from === 2 && /^[1-9]\d{4}$/.test(groups[from].digits) && /^0[1-9]\d{1,3}$/.test(groups[from + 1].digits)) continue;
       // So it does in 174 5885 0165 9286014. A postcode in China has six digits.
       if (to < count && /^1/.test(groups[from].digits) && /^0[1-9]\d\d$/.test(groups[to - 1].digits) && groups[to].digits.length > 6) continue;
       const range = span(row, groups, from, to);
@@ -1052,6 +1141,8 @@ function withoutAccounts(text) {
   return parts.length ? parts.join('') + text.slice(last) : text;
 }
 const withoutOthers = text => blank(withoutAccounts(text)).replace(amount, withoutAmount).replace(commaAmount, (found, last, index, all) => endsPhone(all.slice(Math.max(0, index - 24), index), last) ? found : zeros(found)).replace(inFileName, zeros).replace(slash, '-');
+// The beginning of a North American number in front of a group of four digits
+export const beforeLocal = /(?<!\d[ \u00a0.,:/]?)[2-9]\d\d([ \u00a0])[2-9]\d\d\1$/;
 export const findPhones = text => phonesIn(withoutOthers(text)).map(({ index, text: { length } }) => ({ index, text: text.substr(index, length) }));
 // "Suite 404 812 4410 1400" can be read as 404 812 4410 and as 812 4410 1400. How many characters behind a phone number or card belong to
 // a phone number that begins at its second group. A zero in front begins one, but not in "$1,050" and not always in the five digits of
@@ -1147,8 +1238,9 @@ export function redact(text, { names = [], emails = true, cards = true, phones =
     pieces.forEach(({ value }, i) => {
       const next = pieces[i + 1];
       if (value && next && !next.marker) next.text = next.text.slice(sharedLength(value, pieces[i - 1]?.text ?? '', next.text));
-      // 07 06 28 60 64 47 can also be read as 07 06 28 60 64, and 93718 06436 2024 as 93718 06436 and a year.
-      const before = pieces[i - 1], first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:19|20)\d\d$/.test(value) && /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/;
+      // 07 06 28 60 64 47 can also be read as 07 06 28 60 64, 93718 06436 2024 as 93718 06436 and a year, and 512 762 0171 4621191 as
+      // 512 762 0171 and a local number.
+      const before = pieces[i - 1], first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:19|20)\d\d$/.test(value) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
       if (first && before && !before.marker) before.text = before.text.replace(first, '');
     });
   }

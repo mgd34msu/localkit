@@ -1,6 +1,6 @@
 // Takes metadata out of Office, OpenDocument and PDF files. No page access.
 //
-//   cleanPdf(bytes)      -> { bytes, removed, left }
+//   cleanPdf(bytes, unlock)  -> { bytes, removed, left }. unlock() opens a file with restrictions, such as openFile() of pdf-open.js
 //   cleanOffice(bytes)   -> { bytes, removed, left }, or null when the ZIP holds no Office or OpenDocument file
 //
 // `removed` and `left` are lists of plain words, what is gone and what may still tell something about a person. Everything in
@@ -342,19 +342,23 @@ export async function cleanOffice(bytes) {
 
 // ---- PDF ----
 
-export async function cleanPdf(bytes) {
+export async function cleanPdf(bytes, unlock) {
   const [{ openPdf, removeMetadata }, lib] = await Promise.all([import('./pdf-pages.js'), import('pdf-lib')]);
   const { PDFName, PDFDict, PDFArray, PDFRawStream, PDFString, PDFHexString } = lib;
-  let document;
+  let document, restricted = false;
   try { document = await openPdf(bytes); document.getPages(); } catch (error) {
-    if (/is encrypted/.test(error.message)) throw new Error('The PDF is protected with a password. Remove the password first, for example with Unlock PDF.');
-    throw new Error('The PDF could not be read. It may be damaged.');
+    if (!/is encrypted/.test(error.message)) throw new Error('The PDF could not be read. It may be damaged.');
+    const locked = new Error('The PDF is protected with a password. Remove the password first, for example with Unlock PDF.');
+    if (!unlock) throw locked;
+    document = await unlock().catch(problem => { throw problem.password ? locked : problem; });
+    restricted = true;
   }
   const { context, catalog } = document, notes = report(), { removed, left, person } = notes;
   const key = name => PDFName.of(name), read = (dict, name) => context.lookup(dict?.get?.(key(name)));
   const plain = value => (value instanceof PDFString || value instanceof PDFHexString ? value.decodeText() : '');
   const dictOf = object => (object instanceof PDFDict ? object : object?.dict instanceof PDFDict ? object.dict : null);
 
+  if (restricted) removed.add('restrictions on editing and printing');
   const info = context.lookup(context.trailerInfo.Info);
   if (info instanceof PDFDict && info.entries().length) removed.add('document information');
   person(plain(read(info, 'Author')));

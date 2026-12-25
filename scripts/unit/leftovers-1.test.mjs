@@ -133,7 +133,7 @@ test('the end of an amount, a room number and a year are no part of the phone nu
     'Room 5 9 1234 5678': 'Room 5 [phone]', '2 6 12 34 56 78': '2 [phone]', 'Unit 7 (33 6 62 54 02 63)': 'Unit 7 ([phone])', 'Building 5 6 12 05 81 59': 'Building 5 [phone]', 'Unit 7 8 849 52 55': 'Unit 7 [phone]', 'Night Shift 2 11 9 4124 6422': 'Night Shift 2 [phone]', 'Port 3 (54 9 11 3774 9576)': 'Port 3 ([phone])', 'Apt 4 20 34 56 83 1': 'Apt [phone] 1', '5 9 1234 5678 2024': '5 [phone] 2024',
     '1 2 3 4 5 6 7 8': '1 2 3 4 5 6 7 8', 'Numbers: 3 7 12 23 34 45': 'Numbers: 3 7 12 23 34 45',
     // Both 404 812 4410 and 812 4410 1400 may be the number: all of it is hidden.
-    'Suite 404 812 4410 1400': 'Suite [phone]', 'Suite 300 - 11 8645 4206': 'Suite [phone]', 'US$3886 254 712 077 481': 'US$[card]', 'Suite 300 380 67 430 10 99': 'Suite [card]', '512 083 295 2024': '[phone]', '693 193 8960 2024': '[phone]', '312-555-0147 2024': '[phone] 2024',
+    'Suite 404 812 4410 1400': 'Suite [phone]', 'Suite 300 - 11 8645 4206': 'Suite 300 - [phone]', 'US$3886 254 712 077 481': 'US$[card]', 'Suite 300 380 67 430 10 99': 'Suite [card]', '512 083 295 2024': '[phone]', '693 193 8960 2024': '[phone]', '312-555-0147 2024': '[phone] 2024',
     // Eight digits in two groups, but not in two columns.
     'Tel. 612 34567': 'Tel. [phone]', 'Tel. 500 12345': 'Tel. [phone]', '21 234567': '[phone]', '325  19113': '325  19113', '52.520008 13.404954': '52.520008 13.404954',
   };

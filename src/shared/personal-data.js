@@ -8,7 +8,7 @@
 // - A tab, or three spaces, ends a cell of a table. Cells are judged one by one: what stands next to a phone number never
 //   makes it an ordinary number.
 // - Ten or eleven digits without any separator are a phone number only with a word such as "phone" next to them or above.
-import { IBAN_LENGTHS, addMatches, cardGroups, cardIssuer, findCardCandidates, findCardsAsBefore, findEmails, findIPs, findPhones, hasAccountCheck, hasCheckDigit, isIssued, readCountry, sharedLength, writtenOut } from './extract.js';
+import { IBAN_LENGTHS, addMatches, beforeLocal, cardGroups, cardIssuer, fileEnding, findCardCandidates, findCardsAsBefore, findEmails, findIPs, findPhones, hasAccountCheck, hasCheckDigit, isIssued, readCountry, sharedLength, withoutDumps, writtenOut } from './extract.js';
 
 const ibanStart = /(?<![\p{L}\p{N}])[A-Z]{2}\d{2}(?=[ \u00a0\u202f-]?[A-Z\d])/giu;
 // Where a card or social security number ends that begins in front of a position and goes on behind it, or 0. For the first four
@@ -66,9 +66,8 @@ const findSsnsInside = text => all(text, ssnInside).filter(({ index }) => !partN
 // Words that say that the number behind them is no card and no social security number.
 const otherNumber = /(?<!\p{L})(?:orders?|tickets?|invoices?|tracking|parcel|shipment|cases?|ref(?:erence)?|serial|sku|part|item|article|batch|lot|id|uid|isbn|ean|upc|gtin|barcode|imei|imsi|iccid|meid|timestamp|ts|epoch|bytes|size|offset|version|auftrag|bestellung|rechnung|sendung|artikel|commande|facture|pedido|factura)(?:[ _-]?(?:numbers?|nummer|num|no|nr|id|code|#))?["'\]]?[^\p{L}\d\n]{0,5}$/iu;
 
-// logo@2x.png is a picture for sharp screens. Chrome/120.0.0.0 and "version 1.2.3.4" are versions, 192.168.1.20 never is. The word
+// Chrome/120.0.0.0 and "version 1.2.3.4" are versions, 192.168.1.20 never is. The word
 // stands in the same cell: below the heading "Version" or behind a wide gap, 93.184.216.34 is an address. Behind "release" and "driver" it is one as well.
-const isPicture = value => /@[1-9](?:\.\d)?x\.\p{L}+$/u.test(value);
 const versionBefore = /(?:\b(?:version|ver|firmware)(?! {3})[ "':=.]{1,4}|\b(?:chrome|chromium|headlesschrome|crios|edga?|opr|opera|safari|version|firefox|vivaldi|yabrowser|samsungbrowser|electron|brave|trident|applewebkit)\/)$/i;
 
 // Numbers that are written like a phone number or card but are something else: an SSN that was never given out or a part number,
@@ -102,7 +101,7 @@ const separateZero = /^0 [2-5]\d\d \d{3} \d\d ?\d\d$/;
 // 01 44 56 00 00. "01 00 00 00 05" are bytes.
 const french = /^0[1-9]([ .-])(?!00)\d\d(?:\1\d\d){3}$/;
 // Budapest: 06 1 234 5678
-const hungarian = /^06([ -])1\1\d{3}\1\d{4}$/;
+const hungarian = /^06([ -])1\1\d{3}\1\d{4}$/, hungarianStart = /(?<!\d)06([ -])1\1(?=00\d\1\d{4}(?!\d))/y;
 // 4294967296 and 2147483647
 const isLimit = value => Number.isInteger(Math.log2(Number(value))) || Number.isInteger(Math.log2(Number(value) + 1));
 // Hours in a timetable: 0900-1230, 0530-0700 0800
@@ -230,13 +229,13 @@ function isNational(text, index, value, lines, inRow) {
   const row = inRow ? [] : [...(before.match(/(?<![\d.,:/-])[\d ]*$/)?.[0] ?? '').split(' '), ...groups, ...after.match(/^[\d ]*/)[0].split(' ')].filter(Boolean).map(Number);
   if (!inRow && row.length > Math.max(3, groups.length) && isSorted(row) && !isDoubled(groups) || quantity.test(sameCell(before)) || unitBehind.test(after)) return false;
   // 71234 71250 and 60000-65535 are ranges.
-  if (groups.length === 2 && (groups.some(group => /^6553[4-6]$/.test(group)) || groups[1] - groups[0] >= 0 && groups[1] - groups[0] < 100 || value.includes('-') && groups[0] < groups[1] && groups[0][0] === groups[1][0])) return false;
+  if (groups.length === 2 && (groups.some(group => /^6553[4-6]$/.test(group)) || groups[1] - groups[0] >= 0 && groups[1] - groups[0] < (value.includes('-') ? 100 : 30) || value.includes('-') && groups[0] < groups[1] && groups[0][0] === groups[1][0])) return false;
   return isCell(text, index, value.length) || !lines.inTable(index, 0.05, isPhoneRow);
 }
 
 function isPlainNumber(text, index, value, lines) {
   if (/^\+0/.test(value) || (value.match(/\(/g) || []).length !== (value.match(/\)/g) || []).length) return true;
-  if (/^[+(]/.test(value) || /(?<!\d)[2-9]\d\d(?:\.|-|\) ?)[2-9]\d\d[.-]\d{4}(?!\d)/.test(value)) return false;
+  if (/^[+(]/.test(value) || /(?<!\d)[2-9]\d\d(?:[ .-]|\) ?)[2-9]\d\d[.-]\d{4}(?!\d)/.test(value)) return false;
   const groups = value.split(/\D+/), before = text.slice(Math.max(0, index - 40), index);
   if (phoneLabel.test(before)) return false;
   if (isTimetable(value)) return true;
@@ -453,12 +452,16 @@ const dialled = /(?<![\p{L}\p{N}_.:]|\d-)(?:0011|011|00)(?:[ \u00a0\u202f./()-]{
 function findDialled(source) {
   const found = [], text = source.replace(writtenOut, zeros).replace(cellGap, zeros), pattern = new RegExp(dialled);
   for (let match; match = pattern.exec(text);) {
-    const { 0: row, index } = match;
+    // A hyphen between spaces ends a number of ten digits or more: 011 1234-4196 - 912 366 177
+    const { 0: whole, index } = match, row = whole.replace(/^((?:\D*\d){10,}?\d*) [-–] .*$/, '$1');
     pattern.lastIndex = index + 2;
     const written = row.replace(/\(0\)/, '').replace(/\D/g, '').slice(0, 14), prefix = /^(?:0011|011|00)/.exec(written)[0], land = readCountry(written.slice(prefix.length));
     // Not inside another number, as in +49 151 0098 9002 and 235 980 0053 361 208 5816. A date, a row number or a postcode may stand in front.
-    const front = text.slice(Math.max(0, index - 24), index).match(/[+\d][\d .()/-]*$/)?.[0] ?? '', digits = front.replace(/\D/g, '').length;
-    if (!land || isPairs(evenSpaces(row)) || digits < 9 && (front[0] === '+' || digits > 5 && !/\d{4}-\d\d-\d\d +$|\d[./]\d\d?[./]\d{2,4} +$/.test(front))) continue;
+    const front = text.slice(Math.max(0, index - 24), index).match(/[+\d][\d .()/-]*$/)?.[0] ?? '', digits = / [-–] $/.test(front) ? 0 : front.replace(/\D/g, '').length;
+    if (!land || isPairs(evenSpaces(row)) || digits < 9 && (digits && front[0] === '+' || digits > 5 && !/\d{4}-\d\d-\d\d +$|\d[./]\d\d?[./]\d{2,4} +$/.test(front))) continue;
+    // 06 1 002 6442 is a number in Budapest.
+    hungarianStart.lastIndex = Math.max(0, index - 5);
+    if (hungarianStart.test(text)) continue;
     // 4126 0082 3466 8015 is written like a card.
     if (/(?<!\d)\d{4}[ -]$/.test(front) && /^\d{4}([ -])\d{4}\1\d{4}(?!\d)/.test(row)) continue;
     const { least, high } = land;
@@ -466,6 +469,8 @@ function findDialled(source) {
     for (const { 0: digits, index: at } of row.matchAll(/\d+/g)) {
       // 0043 1 234567 0043 1 234568: the next number begins with a zero as well.
       if (count >= least && /^0\d\d/.test(digits) && text.slice(index + at, index + at + 20).match(/^[\d ./()-]*/)[0].replace(/\D/g, '').length > 7) break;
+      // A North American number behind one of a country without a fixed length: 0043 1 588926 928-465-6612
+      if (count >= least && /^[2-9]\d\d([.-])[2-9]\d\d\1\d{4}(?!\d)/.test(text.slice(index + at, index + at + 13))) break;
       // An address behind the number: 0043 1 234567 93.184.216.34
       if (count >= least && digits.length < 4 && addressBehind.test(text.slice(index + at + digits.length, index + at + digits.length + 14))) break;
       if (digits !== '0' || row[at - 1] !== '(' || row[at + 1] !== ')') count += digits.length;
@@ -501,6 +506,9 @@ function findAllPhones(text) {
       }
       const whole = hidden[i][0].index === index && hidden[i][0].text.length === length;
       const more = whole ? sharedLength(match.text, cells.slice(Math.max(0, index - 3), index), cells.slice(after, Math.min(after + 40, hidden[i + 1]?.[0]?.index ?? Infinity))) : 0;
+      // 512 762 0171 4621191 can also be read as 512 762 0171 and a local number.
+      const before = whole && /^0\d{3}(?!\d)/.test(match.text) && beforeLocal.exec(cells.slice(Math.max(0, index - 10), index));
+      if (before) found.push({ index: index - before[0].length, text: before[0] + match.text });
       found.push(...hidden[i], ...more ? [{ index, text: cells.slice(index, after + more) }] : []);
     });
     rest = blankOut(rest, found);
@@ -534,7 +542,7 @@ const findIPv4 = text => all(text, /(?<!\w|\d\.)\d{1,3}(?:\.\d{1,3}){3}(?=\.\d{1
 const isVersion = (source, index, value) => !/^(?:192\.168\.|127\.0\.0\.1$|172\.(?:1[6-9]|2\d|3[01])\.)/.test(value) && versionBefore.test(source.slice(Math.max(0, index - 24), index));
 // ada@example.org.5 and the like
 const mail = /(?<![\w.%+-])[\w.%+-]+@[A-Za-z\d.-]+\.[A-Za-z]{2,}/g;
-const findMails = text => { const found = findEmails(text); return [...found, ...all(blankOut(text, found), mail)].filter(({ text: value }) => !isPicture(value)); };
+const findMails = text => { const found = findEmails(text); return [...found, ...all(blankOut(text, found), mail).filter(({ text: value }) => !fileEnding.test(value))]; };
 
 // In this order. What one has found is blanked out for the next ones.
 const finders = [
@@ -580,7 +588,7 @@ function joinMatches(type, matches, whole, source) {
 
 // The patterns of version 1.1.0 for account numbers, cards, social security numbers and IP addresses, as they were there. Whatever the rules
 // above make of a line, what these four find is hidden as well, so that nothing becomes readable that 1.1.0 hid. Left out are only its false
-// alarms: versions (see isVersion), the number of a part such as 555-12-3456-7, and those listed at findCardsAsBefore. The pattern for phone
+// alarms: versions (see isVersion), rows of a dump, the number of a part such as 555-12-3456-7, and those listed at findCardsAsBefore. The pattern for phone
 // numbers is not here: it took dates, amounts and IDs for phone numbers.
 const oldIban = /\b[A-Z]{2}\d{2}(?: ?[A-Z\d]{4}){3,7}(?: ?[A-Z\d]{1,3})?\b/g;
 const oldSsn = /\b(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g;
@@ -589,7 +597,7 @@ function findAsBefore(source) {
   const ibans = all(source, oldIban).filter(({ text }) => hasAccountCheck(text.replaceAll(' ', '')));
   // An account number came before a card there: in "GB41 WEST 9015 8211 1552 54 07:57" the 07 belongs to neither.
   let next = 0;
-  const cards = findCardsAsBefore(source).filter(({ index, text: { length } }) => {
+  const cards = findCardsAsBefore(withoutDumps(source)).filter(({ index, text: { length } }) => {
     while (ibans[next]?.index + ibans[next]?.text.length <= index) next++;
     return !(ibans[next]?.index < index + length);
   });
@@ -608,7 +616,7 @@ export function findPersonalData(source) {
     const matches = joinMatches(type, find(text, source), whole, source);
     for (const { index, text: value } of matches) found.push({ type, index, text: value });
     text = blankOut(text, matches);
-    if (type === 'IBAN') text = text.replace(noNumber, blankNoNumber);
+    if (type === 'IBAN') text = withoutDumps(text).replace(noNumber, blankNoNumber);
   }
   // What overlaps is one. The rules above name it if they found a part of it.
   for (const matches of findAsBefore(source)) found = addMatches(source, found, matches);

@@ -468,8 +468,8 @@ test('LK-017 a private key without its last line is hidden, the text behind it s
 test('LK-229 LK-646 Secret Scanner names every file of a ZIP that it could not read', async () => {
   const key = 'key AKIAIOSFODNN7EXAMPLE\n', scan = async (file) => run('secret-scanner', { mode: 'ZIP archive', files: [file] });
   const mixed = await scan(await zipOf({ 'a.txt': key, 'big.sql': 'line of text\n'.repeat(400000) + key, 'huge.sql': 'x'.repeat(26 * 1024 ** 2), 'pic.png': new Uint8Array([137, 80, 78, 71, 0, 0, 0]), 'inner.zip': 'PK' }));
-  assert.deepEqual(mixed.stats, { 'Files scanned': 2, Findings: 2, 'Not scanned': 3 });
-  assert.deepEqual(mixed.table.rows.map((row) => row.slice(0, 2).join(' ')), ['AWS access key ID a.txt', 'AWS access key ID big.sql', 'Not scanned huge.sql', 'Not scanned pic.png', 'Not scanned inner.zip']);
+  assert.deepEqual(mixed.stats, { 'Files scanned': 2, Findings: 2, 'Partly scanned': 1, 'Not scanned': 2 });
+  assert.deepEqual(mixed.table.rows.map((row) => row.slice(0, 2).join(' ')), ['AWS access key ID a.txt', 'AWS access key ID big.sql', 'Not scanned huge.sql', 'Partly scanned pic.png', 'Not scanned inner.zip']);
   const locked = await scan(await zipOf({ 'a.txt': key }, { password: 'pw' }));
   assert.deepEqual(locked.stats, { 'Files scanned': 0, Findings: 0, 'Not scanned': 1 });
   assert.match(locked.table.rows[0][2], /password/);

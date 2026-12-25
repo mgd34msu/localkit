@@ -1,4 +1,4 @@
-import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith } from './schema.js';
+import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith, freshField } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, toPem as pem } from '../shared/certificates.js';
@@ -215,26 +215,35 @@ for (const id of ['key-pair-generator', 'rsa-key-generator']) {
   }, { secret: true });
 }
 
+// Made with OpenSSL for these samples, valid until the end of 2049. Nobody has its key.
 const sampleCert = `-----BEGIN CERTIFICATE-----
-MIIC/jCCAeagAwIBAgIBATANBgkqhkiG9w0BAQsFADArMRYwFAYDVQQDEw1leGFt
-cGxlLmxvY2FsMREwDwYDVQQKEwhMb2NhbEtpdDAeFw0yNjAxMDEwMDAwMDBaFw0y
-NzAxMDEwMDAwMDBaMCsxFjAUBgNVBAMTDWV4YW1wbGUubG9jYWwxETAPBgNVBAoT
-CExvY2FsS2l0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlhpcYd3S
-ruR8gEjIXzKlhvqp1keWc/DnIbloYaUKLLr16EVTvhnJs8ZNw2mS2Cbc9GPAYyyf
-Sc+P1I2q2ZA1ssAPc5TSEJg5UZrbAiArHGTHNjNXrIG+fOTf18MThOHv9YEg3Ul5
-CAQjSi0rfZ6jZxxYnla0udBVDRV61xBeY1X0OK9M8bc58HCvpSSQWPTDG1UZhULS
-VanV0Ew+DYw4MZ9Uq9nJRkaP6HAWXjvxokyKaKdQCYBNH4fQIk7Ok/XRaPIyeb+u
-PhjAL0rR07kdN/bLDEcbq0XtOLOZONXtWLwZ2Qeqywpg0/gqHan2q/CDzb8VFNvV
-BE4a4LSi1jJFcwIDAQABoy0wKzAeBgNVHREEFzAVgg1leGFtcGxlLmxvY2FshwTA
-qAEUMAkGA1UdEwQCMAAwDQYJKoZIhvcNAQELBQADggEBAH9P+6c7EEbv1VFJ/1wc
-87QErVnbSOsxU0jrdLyIpxNfvZZa3t/5ARawvbIIF0LSr+13OwPpVPSp7SLP6rPV
-uJ7lbflBRPi2Fmi+VopAryOp5xY25wnEjNalEU04MKfarBIdAOJO+5lZQFko0lv1
-AUJvp6OMpV/xEa4FR1FClepdy6PMrkxZed3uHTyKxPNEGNhj2wEoAnErWicKDD7t
-GiBi/l6nTKHbLc/W6uC3MTd4P7JxZqNSeIBVeTwx1xLlz19tFW6VkWsHGLSQkcUg
-i+y/2mJL82JHo/MzJolE4LS/RXUVunyDzscVV8dyiU+AcY/lkQmAWUXQa1wxaHHF
-ldc=
+MIIC/jCCAeagAwIBAgIBATANBgkqhkiG9w0BAQsFADArMRYwFAYDVQQDDA1leGFt
+cGxlLmxvY2FsMREwDwYDVQQKDAhMb2NhbEtpdDAeFw0yNjAxMDEwMDAwMDBaFw00
+OTEyMzEyMzU5NTlaMCsxFjAUBgNVBAMMDWV4YW1wbGUubG9jYWwxETAPBgNVBAoM
+CExvY2FsS2l0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqq9t6xok
+VfppRTOshNQikQBBw5Q3a0cDUhHe2b+HoG/Yoax3A9zVGMf0KeT+hosShXhaQW4I
+9nWWQLIhMgbCOJbHPgw1OdnRBeJ6S8+QwCNgAkrIeViAWW+wKQZFFx/97VJgYw20
+pQfmeLtElK0Nb+U0TsH7WIvyfXAOpOuWXgRHgI5BosriD+uIT10xEqgLWKXHLPby
+b+p0Hfu6Nh1J7ygTq6EpAbrLVww5eDs4Lja8bV6H4gxwYsHHpfVUL5wNibeC/fhc
+YoE/uFOf95teiKD+fKta8pxO7y7Pa4z9FP1Z4pL+a8000S7QRqYtZETTgzj0WZsC
+wMV/ztL8jcofyQIDAQABoy0wKzAeBgNVHREEFzAVgg1leGFtcGxlLmxvY2FshwTA
+qAEUMAkGA1UdEwQCMAAwDQYJKoZIhvcNAQELBQADggEBACHZpqOOQkcGqpW8APTv
+RZ2BzfPo4CByEnsIhB2pFtcTiW8IfOhAN2Q6ssD+xE9c/aZ374cbPgGfoMcgvJmq
+uCBDI+hpcNNoSnF5zmG4zstUfoaxwDkQu2QfNY1xPg98+HW+a1mc3vgIZl1Kcf0Z
+qKLvJsaeAIMFhvo/lXr5jidHSx/WkSbGKkwsS4cQgZfAVB1OzX6E0xcm5zxej/dI
+qzR6HxlPjk6QcNMbEo5f+hJErYxt0i6a0FOkpoPPQcvOb9NZa1WVe5c17WccWVfD
+/SwikDk++kz0RFk9DynDQgrVFhp2dOISOfHnPUTNZfnqU1GLzzkxwAc9GgyTGUYn
+2e0=
 -----END CERTIFICATE-----
 `;
+// The report shows one that has ended and one that ends soon, seen from today: the sample with a name of the same length and other
+// dates. Its signature does not fit any more, which the report does not look at.
+function sampleBundle() {
+  const day = new Date().setUTCHours(0, 0, 0, 0), stamp = days => new Date(day + days * 86400000).toISOString().replace(/\.\d+|[-:T]/g, '').slice(2);
+  const [block] = pemBlocks(sampleCert), bytes = String.fromCharCode(...pemBytes(block));
+  const dated = (name, from, to) => pem('CERTIFICATE', Uint8Array.from(bytes.replaceAll('example.local', name).replace('260101000000Z', stamp(from)).replace('491231235959Z', stamp(to)), char => char.charCodeAt(0)));
+  return `Samples. The first two have changed dates, so their signatures are not valid.\n${dated('expired.local', -385, -20)}${dated('renewal.local', -350, 15)}${sampleCert}`;
+}
 const forgeModule = () => import('node-forge').then(module => module.default || module);
 const certFields = [text('input', 'PEM certificate or bundle', sampleCert), files('.pem,.crt,.cer,.der', false, 'Open certificate file')];
 // The PEM blocks of the chosen file, or of the text box when no file is chosen. A DER file counts as one block.
@@ -335,7 +344,7 @@ tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block,
   });
   return { stats: { Blocks: blocks.length }, table: { headers: ['Label', 'File'], rows: blocks.map((block, index) => [block.label, items[index].name]) }, files: [await packageFiles(items, 'pem-blocks')] };
 }, { secret: true });
-tools['cert-expiry-report'] = tool('Report expiry dates for every certificate in a bundle, soonest first.', certFields, async values => {
+tools['cert-expiry-report'] = tool('Report expiry dates for every certificate in a bundle, soonest first.', [freshField('input', certFields[0].label, sampleBundle, 'textarea'), certFields[1]], async values => {
   const { certs, note } = await loadCerts(values);
   const status = cert => cert.notAfter < Date.now() ? 'Expired' : cert.notBefore > Date.now() ? 'Not yet valid' : daysLeft(cert) <= 30 ? 'Expiring soon' : 'Valid';
   const rows = certs.sort((a, b) => a.notAfter - b.notAfter).map(cert => [cert.subject || '—', isoDay(cert.notAfter), daysLeft(cert), status(cert)]);
@@ -501,7 +510,7 @@ tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase
 
 const MAX_SCAN = 25 * 1024 ** 2;
 tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, tokens and passwords.', [choice('mode', 'Source', ['Text', 'ZIP archive']), asSecret(text('input', 'Text to scan', 'DATABASE_URL=postgres://app:s3cret@db.local/app\naws_key = AKIAIOSFODNN7EXAMPLE\nregular line\n')), usedWith({ mode: 'ZIP archive' }, files('application/zip,.zip', false, 'ZIP archive to scan'))], async ({ mode, input, files: chosen }, { progress } = {}) => {
-  const { findSecrets } = await import('../shared/secrets.js');
+  const { findSecrets, findSecretsInBinary } = await import('../shared/secrets.js');
   const headers = ['Type', 'Location', 'Preview', 'Severity'], clean = 'No secrets matched the built-in patterns. This is not a guarantee of cleanliness.';
   const rowsOf = (found, location) => found.map(({ type, preview, severity }) => [type, location, preview, severity]);
   if (mode === 'ZIP archive') {
@@ -521,16 +530,21 @@ tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, toke
         let bytes;
         try { bytes = await entry.getData(new Uint8ArrayWriter()); } catch { skip(entry, 'Damaged or packed in a way that cannot be read'); continue; }
         const content = decodeText(bytes).text;
-        if (content.slice(0, 65536).includes('\0')) { skip(entry, 'Not a text file'); continue; }
+        if (content.slice(0, 65536).includes('\0')) {
+          findings.push(...rowsOf(findSecretsInBinary(bytes), entry.filename));
+          skipped.push(['Partly scanned', entry.filename, 'Not a text file. Only the readable parts were searched', '—']);
+          continue;
+        }
         scanned++;
         findings.push(...rowsOf(findSecrets(content), entry.filename));
       }
-      const left = skipped.length === 1 ? '1 file was not scanned' : `${skipped.length} files were not scanned`;
+      const partly = skipped.filter(([state]) => state === 'Partly scanned').length, unread = skipped.length - partly;
+      const left = `${skipped.length === 1 ? '1 file was' : `${skipped.length} files were`} not scanned${partly ? ' completely' : ''}`;
       return {
-        stats: { 'Files scanned': scanned, Findings: findings.length, ...(skipped.length ? { 'Not scanned': skipped.length } : {}) },
+        stats: { 'Files scanned': scanned, Findings: findings.length, ...(partly ? { 'Partly scanned': partly } : {}), ...(unread ? { 'Not scanned': unread } : {}) },
         ...(skipped.length ? { note: `${left} and may contain secrets. The table lists ${skipped.length === 1 ? 'it' : 'them'} with the reason.` } : {}),
         table: findings.length || skipped.length ? { headers, rows: [...findings, ...skipped] } : undefined,
-        text: findings.length ? undefined : skipped.length ? `${scanned ? 'No secrets matched the built-in patterns in the files that were scanned.' : 'No file could be scanned.'} ${left}, so this result does not cover the whole archive.` : clean,
+        text: findings.length ? undefined : skipped.length ? `${scanned || partly ? 'No secrets matched the built-in patterns in what was scanned.' : 'No file could be scanned.'} ${left}, so this result does not cover the whole archive.` : clean,
       };
     } finally { await zip.close(); }
   }
@@ -556,7 +570,7 @@ tools['breach-corpus-checker'] = tool('Check passwords or hashes against a SHA-2
   return { stats: { Checked: rows.length, Found: rows.filter(row => row[2].startsWith('Found')).length }, table: { headers: ['Entry', 'SHA-256', 'Result'], rows }, note: 'No corpus ships with LocalKit. Breach means the exact string appears in the list you supplied.' };
 }, { secret: true });
 
-tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office files in one pass.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }, { progress } = {}) => {
+tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office files in one pass.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }, { progress, signal } = {}) => {
   if (!chosen?.length) throw new Error('Choose a file to continue.');
   const items = chosen;
   const outputs = [], rows = [];
@@ -577,7 +591,8 @@ tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office 
       let clean = null;
       if (isPdf || isZip) {
         const { cleanOffice, cleanPdf } = await import('../shared/document-metadata.js');
-        clean = await (isPdf ? cleanPdf : cleanOffice)(await bytesOf(file));
+        const unlock = async () => (await import('../shared/pdf-open.js')).openFile(file, '', signal);
+        clean = await (isPdf ? cleanPdf(await bytesOf(file), unlock) : cleanOffice(await bytesOf(file)));
       } else if (start.startsWith('\xd0\xcf\x11\xe0') && /\.(?:doc|xls|ppt)[xm]$/i.test(path)) throw new Error('The file is protected with a password. Remove the password first.');
       if (clean) {
         outputs.push(download(path, clean.bytes, file.type || (isPdf ? 'application/pdf' : 'application/zip')));
@@ -1095,6 +1110,11 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
   const body = payload.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
   let cipher;
   try { cipher = fromBase64(body); } catch { throw new Error('The ciphertext is not valid base64.'); }
-  const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher);
-  return { text: decoder.decode(plain), stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'Plaintext bytes': plain.length } };
+  const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher), output = decoder.decode(plain);
+  // Only GCM notices a wrong key every time. With CBC, one wrong key in 256 gives something that looks complete.
+  const unreadable = /[\ufffd\0-\x08\x0e-\x1f]/.test(output);
+  return {
+    ...(gcm ? {} : { note: `${unreadable ? 'This is not readable text, so the key or IV is probably wrong. ' : ''}${algorithmName} cannot tell whether the key and IV are right. AES-GCM can.` }),
+    text: output, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'Plaintext bytes': plain.length },
+  };
 }, { secret: true });

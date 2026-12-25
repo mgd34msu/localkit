@@ -380,7 +380,7 @@ test('LK-658 phone numbers next to list numbers, decimals and amounts, and numbe
     '1) 8 (916) 123-45-67': '1) [phone]', '1) 8 916 123 45 67': '1) [phone]', 'Ivan 8 (916) 123-45-67 2': 'Ivan [phone] 2', '8-916-123-45-68 24/7': '[phone] 24/7',
     'Bob 612 34 56 78 1.5': 'Bob [phone] 1.5', '91 123 45 67 1.5': '[phone] 1.5', '1.5 612 34 56 78': '1.5 [phone]', '612 34 56 78 1.5 km': '[phone] 1.5 km', '12.50 612 345 678 99.90': '12.50 [phone] 99.90',
     'Li 138 0013 8000 12': 'Li [phone] 12', '1.5 138 0013 8000': '1.5 [phone]', '1,234.50 0171 1234567': '1,234.50 [phone]',
-    '011 44 20 7946 0958': '[phone]', 'Dial 011 44 7700 900123': 'Dial [phone]', '011 86 138 0013 8000': '[phone]', '011442079460958': '[phone]', '011 44 20 7946 0958 2': '[phone]', '0118 496 0000 12345': '[phone] 12345',
+    '011 44 20 7946 0958': '[phone]', 'Dial 011 44 7700 900123': 'Dial [phone]', '011 86 138 0013 8000': '[phone]', '011442079460958': '[phone]', '011 44 20 7946 0958 2': '[phone] 2', '0118 496 0000 12345': '[phone] 12345',
   };
   for (const [text, wanted] of Object.entries(cases)) assert.equal(run('text-redactor', text), wanted);
 });

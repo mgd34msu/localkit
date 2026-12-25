@@ -1,6 +1,7 @@
 // Finds private keys, tokens, passwords and logins in configuration files, source code, logs and notes. No page access.
 //
-//   findSecrets(text)   [{ type, start, end, severity, preview }] in order, without overlaps
+//   findSecrets(text)            [{ type, start, end, severity, preview }] in order, without overlaps
+//   findSecretsInBinary(bytes)   the same for the readable parts of a database, program or picture. start and end count in these parts
 //
 // A value in quotation marks behind a name such as "password" is a secret, unless it is empty, the name itself, a variable such as
 // ${DB_PASSWORD}, or a placeholder. Without quotation marks, code and the words of a sentence are left out as well.
@@ -58,9 +59,28 @@ const tokens = [
   ['API token', ['sk-(?=[\\w-]{0,200}\\d)[A-Za-z0-9_-]{20,}', 'npm_[A-Za-z0-9]{32,}', 'pypi-[A-Za-z0-9_-]{40,}', 'dckr_[po]at_[A-Za-z0-9_-]{20,}', 'hf_[A-Za-z0-9]{30,}', 'SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{30,}',
     'do[op]_v1_[a-f0-9]{40,}', 'shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}', '\\d{8,10}:AA[A-Za-z0-9_-]{32,}', 'tskey-[A-Za-z0-9-]{20,}', 'hv[sb]\\.[A-Za-z0-9_-]{24,}', 'lin_(?:api|oauth)_[A-Za-z0-9]{32,}',
     'ATATT3[A-Za-z0-9_=-]{40,}', 'PMAK-[a-f0-9-]{50,}', 'NRAK-[A-Z0-9]{27}', 'dapi[a-f0-9]{32}', 'glsa_[A-Za-z0-9]{32}_[a-f0-9]{8}', 'key-[a-f0-9]{32}', 'SK[a-f0-9]{32}', 'AGE-SECRET-KEY-1[A-Z0-9]{58}'].join('|'), 'High'],
-  ['JWT', 'eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}', 'High'],
+  // Only the beginning, see jwtReader()
+  ['JWT', 'eyJ[A-Za-z0-9_-]{8}', 'High'],
 ];
-const anyToken = new RegExp(`(?<![A-Za-z0-9])(?:${tokens.map(([, pattern]) => `(${pattern})`).join('|')})`, 'g');
+// Rows of several million letters would exceed the memory of the search, so a token has a limit there and findSecrets() adds the rest.
+const upTo = (pattern, limit) => pattern.replace(/\{(\d+),\}/g, (_, least) => `{${least},${Math.max(least, limit)}}`), TOKEN_LIMIT = 50000;
+const anyToken = new RegExp(`(?<![A-Za-z0-9])(?:${tokens.map(([, pattern]) => `(${upTo(pattern, TOKEN_LIMIT)})`).join('|')})`, 'g');
+// Tells where the row of letters, digits, _ and - ends that goes on at a position. Each row is read once, however often it is asked for.
+function rowReader(text) {
+  const other = /[^\w-]/g;
+  let from = 0, to = -1;
+  return at => {
+    if (at < from || at > to) { other.lastIndex = from = at; to = other.exec(text)?.index ?? text.length; }
+    return to;
+  };
+}
+// Tells where the JWT ends that begins at a position, or gives 0 when there is none: three rows of any length with full stops between them.
+function jwtReader(text, endOfRow = rowReader(text)) {
+  return at => {
+    const first = endOfRow(at), second = text[first] === '.' ? endOfRow(first + 1) : 0, end = text[second] === '.' ? endOfRow(second + 1) : 0;
+    return first - at > 10 && second - first > 8 && end - second > 8 ? end : 0;
+  };
+}
 // Keys with sk- in front have a long part of mixed characters or a UUID. sk-ssh-ed25519-cert-v01 is the name of an SSH algorithm for
 // security keys, sk-circle12-extra-long-name a class on a page.
 const isKey = value => !value.startsWith('sk-') || !/^sk-(?:ssh|ecdsa)-/.test(value) && (/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i.test(value) || value.split('-').some(part => part.length > 15 && /\d/.test(part)));
@@ -354,10 +374,16 @@ function findAssignments(text) {
 const order = ['Private key', ...tokens.map(([type]) => type), 'Connection string password', 'Authorization header', 'Password assignment'];
 export function findSecrets(text) {
   const all = findKeys(text).map(range => ({ ...range, type: 'Private key', severity: 'Critical', preview: text.slice(range.start, range.start + 32).split(/\r?\n|\\n/, 1)[0] + '…' }));
-  for (const match of text.matchAll(anyToken)) {
+  const endOfRow = rowReader(text), endOfJwt = jwtReader(text);
+  anyToken.lastIndex = 0;
+  for (let match; match = anyToken.exec(text);) {
     if (!isKey(match[0])) continue;
-    const [type, , severity] = tokens[match.slice(1).findIndex(Boolean)];
-    all.push({ start: match.index, end: match.index + match[0].length, type, severity, preview: shorten(match[0]) });
+    const [type, , severity] = tokens[match.slice(1).findIndex(Boolean)], start = match.index;
+    let end = start + match[0].length;
+    if (type === 'JWT') end = endOfJwt(start);
+    else if (match[0].length >= TOKEN_LIMIT) end = endOfRow(end);
+    anyToken.lastIndex = end || start + 3;
+    if (end) all.push({ start, end, type, severity, preview: shorten(text.slice(start, end)) });
   }
   for (const login of logins) for (const { 0: whole, 1: address, 2: secret, index } of text.matchAll(login)) {
     if (!isPort(text, index, secret) && !isVariable(secret.slice(0, -1)) && !isMask(secret.slice(0, -1))) all.push({ start: index, end: index + whole.length, type: 'Connection string password', severity: 'High', preview: address + '…@' });
@@ -393,4 +419,49 @@ export function findSecrets(text) {
     found[found.length - 1] = { ...better, start: last.start, end: Math.max(last.end, item.end) };
   }
   return found;
+}
+
+// Databases store one text directly behind another: "githubghp_…". What stands in front of a token is looked at only where one begins, so
+// files with long rows take no longer than other text. The limit for the lengths has the same reason.
+const joinedToken = new RegExp(`(?=${tokens.map(([type, pattern]) => type === 'JWT' ? `(${pattern})` : `(?:${upTo(pattern, 100)})`).join('|')})(?<=[A-Za-z0-9])`, 'g');
+// Pictures and other data in Base64 or Base32 hold the short beginnings by chance, once in several hundred thousand letters. Behind more than
+// 60 such letters, one of these counts only with a sign in it that the letters in front do not have, or when the row ends with a whole token.
+const shortStart = /gh[pousr]_|AIza|sk-(?!(?:proj|ant|or-v1|svcacct|admin)-)|hf_/y, capitalStart = /A[KS]IA/y;
+const wholeToken = /(?:A[KS]IA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|AIza[\w-]{35}|sk-[A-Za-z0-9]{48}|hf_[A-Za-z0-9]{34})(?![\w-])/y;
+function isJoined(text, at) {
+  const [row] = text.slice(Math.max(0, at - 400), at).match(/[\w-]*$/), near = row.slice(-60);
+  if (row.length < 62 || !/\d/.test(near)) return true;
+  const isSmall = /[a-z]/.test(near), start = isSmall ? shortStart : capitalStart;
+  if (!(isSmall ? /[A-Z]/ : /[G-Z]/).test(near) || !/[_-]/.test(row) && /[_-]/.test(text.slice(at, at + 4))) return true;
+  start.lastIndex = wholeToken.lastIndex = at;
+  return !start.test(text) || wholeToken.test(text);
+}
+function splitJoined(text) {
+  const endOfJwt = jwtReader(text), pieces = [];
+  let last = 0, start = 0;
+  for (const { 1: jwt, index } of text.matchAll(joinedToken)) {
+    // The first part of a JWT can hold "eyJ" again.
+    if (jwt ? index < last || !(last = endOfJwt(index)) : !isJoined(text, index)) continue;
+    pieces.push(text.slice(start, index));
+    start = index;
+  }
+  return [...pieces, text.slice(start)].join('\n');
+}
+const isProgram = bytes => /^(?:\0asm|\x7fELF|MZ|[\xce\xcf]\xfa\xed\xfe|\xca\xfe\xba\xbe)/.test(String.fromCharCode(...bytes.subarray(0, 4)));
+// Rows of at least eight letters and signs, one per line. step 2: with a zero byte behind each one, as Windows programs store them.
+function readableRows(bytes, step) {
+  const out = new Uint8Array(bytes.length * 9 / 8 + 1);
+  let length = 0;
+  for (let start = 0, at; start < bytes.length; start = Math.max(at, start + 1)) {
+    for (at = start; at < bytes.length && (bytes[at] > 31 && bytes[at] < 127 || bytes[at] === 9 || bytes[at] === 10 || bytes[at] === 13) && (step === 1 || bytes[at + 1] === 0); at += step);
+    if (at - start < 8 * step) continue;
+    for (let i = start; i < at; i += step) out[length++] = bytes[i];
+    out[length++] = 10;
+  }
+  return new TextDecoder().decode(out.subarray(0, length));
+}
+export function findSecretsInBinary(bytes) {
+  // The names of settings in a program are not followed by their values.
+  const program = isProgram(bytes);
+  return findSecrets(splitJoined(readableRows(bytes, 1) + readableRows(bytes, 2))).filter(({ type }) => !program || type !== 'Password assignment');
 }
