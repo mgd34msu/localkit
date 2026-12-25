@@ -465,13 +465,13 @@ test('a phone number that can be read in two ways beside a postcode or another n
 test('numbers that stay readable in the PII Scanner although they could be phone numbers or cards are named', async () => {
   const doubtful = (text) => findDoubtful(text, findPersonalData(text));
   for (const [text, named] of [
-    ['Building 26 - 171 2431424 10115 Berlin', ['171 2431424']], ['Room 3 12 25 33 41 49', ['3 12 25 33 41 49']], ['٢٠ ٧٩٤٦ ٠٩٥٨', ['٢٠ ٧٩٤٦ ٠٩٥٨']],
-    ['Building 26 - 171 2431424\nBuilding 27 - 171 2431424\nAda, +49 171 2345678', ['171 2431424']], // what is hidden is not named, and a number that occurs twice is named once
+    ['Building 26 - 171 2431424 10115 Berlin', []], ['Order 171 2431424', ['171 2431424']], ['Room 3 12 25 33 41 49', ['3 12 25 33 41 49']], ['٢٠ ٧٩٤٦ ٠٩٥٨', ['٢٠ ٧٩٤٦ ٠٩٥٨']],
+    ['Order 171 2431424\nCase 171 2431424\nAda, +49 171 2345678', ['171 2431424']], // what is hidden is not named, and a number that occurs twice is named once
     ['Ada, +49 171 2345678, 4111 1111 1111 1111, 2024-01-05 10:30, order 4711', []],
     ['CVE-2026-54369, 10.0.19041.1234, 114.61 0 256, 2026 -0400, 0000 0001, 4294967295 and 2147483648', []],
   ]) assert.deepEqual(doubtful(text), named, text);
   const { tools } = await import('../../src/tools/security.js'), notes = async (input) => (await tools['pii-scanner'].run({ input, redact: true }, { progress() {} })).notes;
-  assert.deepEqual((await notes('Building 26 - 171 2431424 10115 Berlin'))[0], 'Not counted as personal data, but possibly a phone number or card: “171 2431424”.');
-  assert.match((await notes(Array.from({ length: 11 }, (_, i) => `171 24314${i + 10}`).join('\n')))[0], /^Not counted as personal data, but possibly phone numbers or cards: “171 2431410”, .*“171 2431417” and 3 more\.$/);
+  assert.deepEqual((await notes('Order 171 2431424'))[0], 'Not counted as personal data, but possibly a phone number or card: “171 2431424”.');
+  assert.match((await notes(Array.from({ length: 11 }, (_, i) => `711 4383${i + 10}`).join('\n')))[0], /^Not counted as personal data, but possibly phone numbers or cards: “711 438310”, .*“711 438317” and 3 more\.$/);
   assert.equal((await notes('Ada, +49 171 2345678')).length, 1);
 });

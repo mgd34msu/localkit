@@ -65,17 +65,24 @@ function namePattern(names) {
   });
   return new RegExp(parts.join('|'), 'giu');
 }
+// German postcodes from 60 to 99 by their first two digits, and the first digits of the area codes there. In "69115 06221 54321" the first group is
+// the postcode of Heidelberg, in "99198 03404 10115" it is no postcode, because the area codes around 99198 begin with 036: 99198 03404 is a number in India.
+const TOWN_CODES = Object.fromEntries(('60:69,61 61:60,61 63:60,61,66,93 64:60,61,62 65:61,64 66:63,68 67:62,63 68:62 69:62 70:71 71:70,71 72:70,71,74,75 73:71,73 74:62,71,79 75:70,72 76:63,72 77:74,78 78:74,75,77 79:76,77 '
+  + '80:89 81:89 82:81,88 83:80,86 84:86,87 85:80,81,84 86:82,83,84,90 87:82,83 88:73,75,83 89:73,90 90:91 91:90,91,98 92:92,94,96 93:94,99 94:85,94,99 95:92,95 96:92,95 97:79,93,95,97 98:36 99:36').split(' ').map(entry => entry.split(':')).map(([town, codes]) => [town, codes.split(',')]));
+const isTownCode = (postcode, phone) => Boolean(TOWN_CODES[postcode.slice(0, 2)]?.includes(phone.slice(1, 3)));
 // How many characters in front of a phone number may belong to it as well. 07 06 28 60 64 47 can also be read as 07 06 28 60 64, 93718 06436 2024
-// as 93718 06436 and a year or, with six digits, an Indian postcode, 659 007 500 2100 as 659 007 500 and a postcode, and 512 762 0171 4621191 as
+// as 93718 06436 and a year or postcode, 7700 090123 10115 as 7700 090123 and a postcode, 659 007 500 2100 as 659 007 500 and a postcode, and 512 762 0171 4621191 as
 // 512 762 0171 and a local number.
 export function lengthInFront(...texts) {
   const [value, before] = texts.map(plainDigits);
-  const first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:(?:19|20)\d\d|[1-8]\d{5})$/.test(value) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d\d([ \u00a0])\d{3}\1\d{1,5}$/.test(value) ? /(?<![\d.,:/-])[4-9]\d\d[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
+  const first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}(?:[ \u00a0]\d{4,6}){0,2}$/.test(value) && !(/^0\d{4}\D(?!(?:19|20)\d\d$)\d{4,5}$/.test(value) && isTownCode(before.slice(-6, -1), value)) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d{5}(?:[ \u00a0]\d{4,6})?$/.test(value) ? /(?<![\d.,:/-])7[1-9]\d\d[ \u00a0]$/ : /^0\d\d([ \u00a0])\d{3}\1\d{1,5}$/.test(value) ? /(?<![\d.,:/-])[4-9]\d\d[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
   return first && before.slice(-20).match(first)?.[0].length || 0;
 }
 // Replaces addresses, bank accounts, cards and phone numbers first and names last, so that a name never splits an address or a marker.
-export function redact(text, { names = [], emails = true, cards = true, phones = true } = {}) {
-  let pieces = [{ text }];
+export const redact = (text, options) => hidePersonal(text, options).text;
+// The same with the count of the numbers that only `findPossible` has found (see possible-numbers.js). Without it they stay.
+export function hidePersonal(text, { names = [], emails = true, cards = true, phones = true, findPossible } = {}) {
+  let pieces = [{ text }], possible = 0;
   // A finder reads the whole text, because a label counts for the lines of a list below it. What has been found already is \0 there.
   const mark = (find, marker) => {
     const found = find(pieces.map(({ text, value }) => value === undefined ? text : '\0'.repeat(value.length)).join(''));
@@ -105,9 +112,21 @@ export function redact(text, { names = [], emails = true, cards = true, phones =
       if (value && before && before.value === undefined) before.text = before.text.slice(0, before.text.length - lengthInFront(value, before.text));
     });
   }
+  if (findPossible) {
+    // The digits beside a mail address have nothing to do with it, and those in one that the person keeps stay.
+    const addresses = new Set(pieces.filter(({ value, text }) => value !== undefined && text === '[email]').map(({ value }) => value));
+    mark(plain => {
+      let at = 0, own = '';
+      for (const { text, value } of pieces) { const { length } = value ?? text; own += value !== undefined && addresses.has(value) ? '\x01'.repeat(length) : plain.slice(at, at + length); at += length; }
+      if (!emails) for (const { index, text: address } of findEmails(own)) own = own.slice(0, index) + '\x01'.repeat(address.length) + own.slice(index + address.length);
+      const found = findPossible(own);
+      possible = found.length;
+      return found;
+    }, '[number]');
+  }
   if (names.length) {
     const pattern = namePattern(names);
     mark(value => Array.from(value.matchAll(pattern), match => ({ index: match.index, text: match[0] })), '[redacted]');
   }
-  return pieces.map(piece => piece.text).join('');
+  return { text: pieces.map(piece => piece.text).join(''), possible };
 }

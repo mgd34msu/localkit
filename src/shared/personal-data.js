@@ -279,6 +279,32 @@ function underPhoneHeading(lines, index, value) {
   return phoneHeading.test(heading.replace(noPhoneName, '-')) && !measured.test(withoutNotes(heading))
     && value.replace(/\D/g, '').length > 6 && !/^(?:[1-9]|1\d\d)(?:\D\d{3})+$|^\d{2,3}(?:\D\d{3})*\D000$/.test(value);
 }
+// Two groups without a zero in front, 171 2431424, are written like two numbers. They are one of a phone if they are a mobile number in Germany or
+// Britain, in no table of other rows, and nothing but a postcode or the end of a sentence or cell follows, or if the words around them say so:
+// a room or building with its number in front, "Building 26 - 30 12345678", or a postcode and the name of its place behind.
+const PLACES = 'rooms?|buildings?|bldg|offices?|suites?|apartments?|apt|flat|desk|gate|hall|floor|house|door|counter|shop|store|booth|ward|cabin|branch|zimmer|raum|büro|gebäude|haus|wohnung|tisch|etage|halle|tor|filiale|salle|chambre|bureau|bâtiment|appartement|étage|porte|sala|habitación|oficina|edificio|piso|apartamento|puerta|stanza|ufficio|appartamento';
+const PLACE_NUMBER = '\\.?(?: ?(?:no\\.?|nr\\.?|#))? ?\\d{1,4}\\p{L}?(?: ?[-–—:,] | ?\\()$';
+const behindPlace = new RegExp(`(?<!\\p{L})(?:${PLACES})${PLACE_NUMBER}`, 'iu');
+const townBehind = /^,? (?:\p{Lu}{1,2}-)?\d{4,6},? \p{Lu}\p{Ll}/u, contactEnd = /^(?: \d{4,6})?(?:[^\S\n]*(?:$|[\n\0\t,;|)"'<]|[.!?](?!\d)|[(/] ?\p{L})| (?:or|and|und|oder|ou|et|o|y|e)(?!\p{L}))/u;
+const twoGroups = /^[1-9]\d{0,3}[ -]\d{6,8}$/, mobileAlone = /^(?:1(?:5[1-9]|6[0-3]|7\d)[ -]\d{7,8}|7[1-9]\d\d[ -]\d{6})$/, localNumber = /^[2-9]\d\d-\d{4}$/;
+function isContact(text, index, value, lines) {
+  const written = evenSpaces(value), isLocal = localNumber.test(written), isItalian = /^3[2-9]\d[ -]\d{7}$/.test(written), isTwo = twoGroups.test(written), isNative = !isTwo && vagueLayout.test(written) && !/^8\d\d \d{4} |\d00 000$/.test(written);
+  if (!isLocal && !isTwo && !isNative) return false;
+  const groups = written.split(/[ -]/), before = digitsBefore(text, index), after = digitsAfter(text, index + value.length), cell = sameCell(before);
+  // 120 5000000, 512 1048576, 2024 123456 and 12 20240131 are counts, sizes, years and dates.
+  if (/0000$/.test(groups.at(-1)) || isEven(groups) || isTwo && isLimit(groups[1]) || groups.some(isYear) || /^(?:19\d\d|20[0-4]\d)(?:0[1-9]|1[0-2])(?:[0-3]\d)?$/.test(groups[1])) return false;
+  if (otherNumber.test(cell) || partNumber.test(cell) || /\d[ .,:/+-]?$/.test(before) || !contactEnd.test(after) && !townBehind.test(after)) return false;
+  if (behindPlace.test(before)) return true;
+  return isTwo && !quantity.test(cell) && !/[(+]$/.test(before) && (townBehind.test(after) || (isItalian || mobileAlone.test(written)) && !lines.inTable(index, 0.05, row => mobileAlone.test(row) || isPhoneRow(row))) && groups.join('').length > 7;
+}
+// 171 2431424 10115 and Room 12: 91368 42411 10115. Which of them the last group belongs to is open, so all of it is hidden, unless the name of a
+// place stands behind it.
+function contactIn(text, { index, text: value }, lines) {
+  if (isContact(text, index, value, lines)) return [{ index, text: value }];
+  const [, phone] = /^(\d+(?:[ \u00a0-]\d+){1,3})[ \u00a0]\d{4,6}$/.exec(value) ?? [], end = index + value.length;
+  if (!phone || /^[ \u00a0.,:/-]?\d/.test(text.slice(end, end + 2)) || !isContact(text, index, phone, lines)) return [];
+  return [{ index, text: townBehind.test(digitsAfter(text, index + phone.length)) ? phone : value }];
+}
 function looksPlain(text, index, value, lines) {
   if (/^\+0/.test(value) || (value.match(/\(/g) || []).length !== (value.match(/\)/g) || []).length) return true;
   if (/^[+(]/.test(value) || /(?<!\d)[2-9]\d\d(?:[ .-]|\) ?)[2-9]\d\d[.-]\d{4}(?!\d)/.test(value)) return false;
@@ -314,6 +340,7 @@ function looksPlain(text, index, value, lines) {
   if (/^0 +\d/.test(spaced) || groups.length > 2 && !northAmerican.test(value) && (/^0/.test(value) ? isRegular(groups, 1000, 1024) && new Set(groups.map(group => group.length)).size === 1 : isEven(groups))) return true;
   if (groups.length === 2 && isLimit(groups[1])) return true;
   if (/^0/.test(value) && groups.length > 1 || phoneWord.test(before) || called.test(before)) return false;
+  if (isContact(text, index, value, lines)) return false;
   // 333 1234567 is a mobile number in Italy.
   return groups.length < 3 && !northAmerican.test(value) && !/^0[1-9]|^3[2-9]\d[ -]\d{7}$/.test(value);
 }
@@ -493,6 +520,10 @@ function phoneInside(text, match, lines) {
     if (phones.length) return phones;
   }
   if (isPhone(text, match, lines)) return [match];
+  // Room 12 - 555-0147, Building 75 - 6123 4083 10115
+  const room = match.text.match(/^\d{1,4} [-–] /)?.[0].length ?? 0;
+  const [part] = contactIn(text, { index: match.index + room, text: match.text.slice(room) }, lines);
+  if (part) return [part];
   // "7. 495 332 58 15" in a numbered list
   const marker = match.text.match(/^\d{1,3}[.)] +(?=[\d(])/)?.[0].length;
   if (marker) return phoneInside(text, { index: match.index + marker, text: match.text.slice(marker) }, lines);
@@ -997,7 +1028,7 @@ const finders = [
 // is 01 at the beginning of a line, which counts the lines, nor the day in "le 05 06 28 60 64 47". 06 and 07 begin the mobile numbers of France.
 const frontOf = /(?<![\d.,:/+(-])(?:0[1-9](?:[ \u00a0]\d\d){1,3}|\d{1,5})[ \u00a0]$/, behindOf = /^[ \u00a0]\d{1,5}(?!\d|[.,:/-]\d)/;
 const noFront = /^(?:19\d\d|20[0-4]\d|0[1-589])\D$/, lineNumber = /(?:^|\n)[ \t]*0\d[ \u00a0]$/;
-const wholeRow = new RegExp(`^(?:${[...clearLayouts, ...vagueLayouts].join('|')}|20 [378]\\d{3} \\d{4}|0[1-9](?: \\d\\d){4}|0[1-9]\\d{1,3} \\d{6,8})$`);
+const wholeRow = new RegExp(`^(?:${[...clearLayouts, ...vagueLayouts].join('|')}|20 [378]\\d{3} \\d{4}|7[1-9]\\d\\d \\d{6}|0[1-9](?: \\d\\d){4}|0[1-9]\\d{1,3} \\d{6,8})$`);
 function withNeighbors(text, found) {
   let last = 0;
   return found.map((match, i) => {
