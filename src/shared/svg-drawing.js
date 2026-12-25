@@ -33,6 +33,8 @@ const SMALLEST = 10, LARGEST = 8000; // sides of an artboard that the Studio is 
 const LONGEST = 2 ** 24; // No browser lays out a longer side.
 const DIGITS = 6;
 const ownGeometry = /(?:^|;)\s*(?:x|y|cx|cy|r|rx|ry|width|height|d)\s*:/;
+// Whether style rules set places or sizes of shapes.
+const placedIn = rules => /[{;]\s*(?:x|y|cx|cy|r|rx|ry|width|height|d)\s*:/.test(rules);
 const tidy = value => Math.round(value * 1e6) / 1e6;
 // Whether all numbers of an element are such that a program can draw it.
 const isWhole = value => typeof value === 'number' ? isUsable(value) : !value || typeof value !== 'object' || Object.values(value).every(isWhole);
@@ -208,11 +210,12 @@ function framed(size, root, isCounted) {
 
 // Puts what a <use> shows in its place, so that it can be edited, and returns that group. Returns null when the <use>
 // has to stay, and false when it shows itself, which browsers leave out. `room` counts the elements and the characters
-// that may still be added, and `sources` holds what each group was made from.
-function shownUse(node, { room, sources }) {
+// that may still be added, `sources` holds what each group was made from, and `originals` the elements that parts of them are
+// copies of, where a <use> refers to these.
+function shownUse(node, { room, sources, originals }) {
   const page = node.ownerDocument, target = page.getElementById(linkOf(node).slice(1)), style = node.getAttribute('style') ?? '';
   const within = new Set();
-  for (let around = node; around; around = around.parentNode) within.add(around).add(sources.get(around));
+  for (let around = node; around; around = around.parentNode) within.add(around).add(sources.get(around)).add(originals.get(around));
   if (target && (within.has(target) || sources.has(target) && within.has(sources.get(target)))) return false;
   if (!target || ownGeometry.test(style) || /transform|translate|scale|rotate|offset/.test(style)) return null;
   if (['clip-path', 'mask', 'filter'].some(name => node.hasAttribute(name)) || target.querySelector([...animations].join())) return null;
@@ -237,14 +240,12 @@ function shownUse(node, { room, sources }) {
   if (x || y) group.setAttribute('transform', `${node.getAttribute('transform') ?? ''} translate(${x} ${y})`.trim());
   let copy = target.cloneNode(true);
   // Uses in the target that already became groups count as well, and their copies too.
-  const made = [...sources].filter(([group]) => target.contains(group));
-  if (made.length) {
-    const before = [target, ...target.querySelectorAll('*')], after = [copy, ...copy.querySelectorAll('*')];
-    for (const [group, from] of made) {
-      const same = after[before.indexOf(group)];
-      if (within.has(from)) same.remove();
-      else sources.set(same, from);
-    }
+  const made = [...sources].filter(([group]) => target.contains(group)), before = [target, ...target.querySelectorAll('*')], after = [copy, ...copy.querySelectorAll('*')];
+  before.forEach((part, i) => { if (originals.has(part) || part.id && room.uses.has('#' + part.id)) originals.set(after[i], originals.get(part) ?? part); });
+  for (const [group, from] of made) {
+    const same = after[before.indexOf(group)];
+    if (within.has(from)) same.remove();
+    else sources.set(same, from);
   }
   if (/^(?:symbol|svg)$/.test(target.localName)) {
     const picture = page.createElementNS(SVG, 'svg');
@@ -429,13 +430,8 @@ const clipBox = node => {
   const isBox = (a.x === b.x && b.y === c.y && c.x === d.x && d.y === a.y) || (a.y === b.y && b.x === c.x && c.y === d.y && d.x === a.x);
   return isBox ? { x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), w: Math.abs(a.x - c.x), h: Math.abs(a.y - c.y) } : null;
 };
-// Where a box lies that a clip path or a filter of an element names. The x and the y of a <use> move it as well. Safari
-// leaves out those that a style sets, so then the answer holds both places.
-const edgeBox = (node, m, look, box) => {
-  if (node.localName !== 'use') return mappedBox(m, box);
-  const own = ['x', 'y'].map(side => node[side].baseVal.value), styled = ['x', 'y'].map((side, i) => /px$/.test(look[side]) ? parseFloat(look[side]) : own[i]);
-  return [own, styled].map(place => mappedBox(multiply(m, [1, 0, 0, 1, ...place]), box)).reduce(joinedBox);
-};
+// Elements that are put into the drawing to ask the browser something get this style, so that no rule of the file counts for them.
+const UNSTYLED = 'all:initial!important';
 // The box of a clip path that is one upright rectangle in the space of the elements that it cuts, or null.
 function simpleClip(look, page) {
   const clip = page.getElementById(idIn(look.clipPath) ?? '');
@@ -444,8 +440,8 @@ function simpleClip(look, page) {
   if (!shape || others.length || [clip, shape].some(part => ['transform', 'clip-path', 'style', 'display', 'visibility'].some(name => part.hasAttribute(name))) || clip.getAttribute('clipPathUnits') === 'objectBoundingBox') return null;
   return clipBox(shape);
 }
-function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMoving }) {
-  const known = new Map(), markers = new Map(), placed = /[{;]\s*(?:x|y|cx|cy|r|rx|ry|width|height|d)\s*:/.test(rest);
+function painter({ page, window, rest, space, matrixOf, innerMatrix, edgeBox, unit, isMoving }) {
+  const known = new Map(), markers = new Map(), placed = placedIn(rest);
   let pen;
   const widthOf = look => parseFloat(look.strokeWidth) * (look.strokeWidth.includes('%') ? Math.hypot(space.w, space.h) / Math.SQRT2 / 100 : 1) || 0;
   // How far the corners and ends of a line can reach at most, in halves of its width.
@@ -600,25 +596,49 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
 function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, board, m: base, space, length }) {
   const page = root.ownerDocument, window = page.defaultView, isOuter = node => node === root || node === paper;
   const back = root.getScreenCTM().inverse();
+  const trial = (name, attributes = {}, style = '') => {
+    const part = page.createElementNS(SVG, name);
+    for (const [key, value] of Object.entries({ ...attributes, style: [UNSTYLED, style].join(';') })) part.setAttribute(key, value);
+    return part;
+  };
   // The matrix for what is in an inner svg element. Firefox leaves its x, y and viewBox out and has to be asked about a part.
   const innerCTM = picture => {
-    const part = picture.appendChild(page.createElementNS(SVG, 'g'));
+    const part = picture.appendChild(trial('g'));
     try { return part.getScreenCTM(); } finally { part.remove(); }
   };
   let isOutside;
-  const matrixOf = node => {
-    let own = node.getScreenCTM();
-    if (node.localName === 'svg' && node !== root) {
-      if (isOutside === undefined) {
-        const trial = root.appendChild(page.createElementNS(SVG, 'svg'));
-        for (const [name, value] of Object.entries({ x: 1, width: 1, height: 1 })) trial.setAttribute(name, value);
-        isOutside = Math.abs(trial.getScreenCTM()?.e - innerCTM(trial)?.e) > 1e-9;
-        trial.remove();
-      }
-      if (isOutside) own = innerCTM(node);
+  const asksOutside = () => {
+    if (isOutside === undefined) {
+      const picture = root.appendChild(trial('svg', { x: 1, width: 1, height: 1 }, 'x:1px!important;width:1px!important;height:1px!important'));
+      isOutside = Math.abs(picture.getScreenCTM()?.e - innerCTM(picture)?.e) > 1e-9;
+      picture.remove();
     }
-    const { a, b, c, d, e, f } = back.multiply(own);
-    return [a, b, c, d, e, f];
+    return isOutside;
+  };
+  const inDrawing = matrix => { const { a, b, c, d, e, f } = back.multiply(matrix); return [a, b, c, d, e, f]; };
+  const isInner = node => node.localName === 'svg' && node !== root;
+  const matrixOf = node => inDrawing(isInner(node) && asksOutside() ? innerCTM(node) : node.getScreenCTM());
+  // Where a box lies that a clip path or a filter of an element names, when m brings the space of the element to the one
+  // that is wanted.
+  const edgeBox = (node, m, look, box) => {
+    // Firefox does not enlarge it by the viewBox of an inner svg element.
+    if (isInner(node) && asksOutside()) {
+      const own = matrixOf(node);
+      if (own[0] * own[3] - own[1] * own[2]) return mappedBox([m, inverse(own), inDrawing(node.getScreenCTM()), [1, 0, 0, 1, node.x.baseVal.value, node.y.baseVal.value]].reduce(multiply), box);
+    }
+    if (node.localName !== 'use') return mappedBox(m, box);
+    // The x and the y of a <use> move it as well. Safari leaves out those that a style sets, so then the answer holds both places.
+    const own = ['x', 'y'].map(side => node[side].baseVal.value), places = [own], styled = [look.x, look.y];
+    if (styled.every(value => /^-?[\d.]+(?:e[-+]?\d+)?px$/.test(value))) places.push(styled.map(parseFloat));
+    // The browser works out percentages and sums, which takes it a while for a drawing with many parts.
+    else if (placedIn(rest) || ownGeometry.test(node.getAttribute('style') ?? '')) {
+      const part = trial('rect', {}, `x:${look.x}!important;y:${look.y}!important;width:1px!important;height:1px!important`);
+      node.after(part);
+      const { x, y } = part.getBBox();
+      part.remove();
+      places.push([x, y]);
+    }
+    return places.map(place => mappedBox(multiply(m, [1, 0, 0, 1, ...place]), box)).reduce(joinedBox);
   };
   // Browsers need longer for getScreenCTM() the deeper an element lies, so plain transforms are added up here.
   const innerMatrix = (node, outer, isPlain) => {
@@ -639,10 +659,10 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
   }
   const uses = new Map();
   for (const node of root.getElementsByTagNameNS(SVG, 'use')) uses.set(linkOf(node), (uses.get(linkOf(node)) ?? 0) + 1);
-  const copies = { room: { left: rest ? 0 : MOST_COPIES, length: Math.max(MOST_COPIED, length), uses, planned: new Map() }, sources: new Map() }, idle = new Set();
+  const copies = { room: { left: rest ? 0 : MOST_COPIES, length: Math.max(MOST_COPIED, length), uses, planned: new Map() }, sources: new Map(), originals: new WeakMap() }, idle = new Set();
   // Lines of a fixed width have it in pixels, and not in the units of the file.
   const painted = painter({
-    page, window, rest, space, matrixOf, innerMatrix, unit: 1 / Math.min(1, (board.px ?? 1) * Math.hypot(base[0], base[1])),
+    page, window, rest, space, matrixOf, innerMatrix, edgeBox, unit: 1 / Math.min(1, (board.px ?? 1) * Math.hypot(base[0], base[1])),
     isMoving: (node, look) => changing.has(node) || animated.has(node) || (look.animationName ?? 'none') !== 'none',
   });
 
@@ -678,7 +698,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
           const isKept = !own || Boolean(reasonFor(part, look, own)), isFiltered = look.filter !== 'none'; // `look` is empty once the part is gone.
           if (!isKept && part.localName === 'use' && groups.has(page.getElementById(linkOf(part).slice(1))?.localName.replace(/^(?:symbol|use)$/, 'g'))) {
             if (spare <= 0) return true;
-            trial ??= { room: { ...copies.room, planned: new Map([...copies.room.planned].map(([target, plan]) => [target, { ...plan }])) }, sources: new Map(copies.sources) };
+            trial ??= { room: { ...copies.room, planned: new Map([...copies.room.planned].map(([target, plan]) => [target, { ...plan }])) }, sources: new Map(copies.sources), originals: copies.originals };
             const group = shownUse(part, trial);
             if (group === false) continue;
             if (group) {
@@ -1011,6 +1031,11 @@ export async function readDrawing(text) {
     for (const name of ['viewBox', 'preserveAspectRatio', 'transform', 'x', 'y']) root.removeAttribute(name);
     if (moved) paper.removeAttribute('transform');
     for (const name of ['width', 'height', 'overflow', 'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding', 'border', 'transform']) paper.style.removeProperty(name);
+    // What a rule that stays does to the whole drawing is in the matrix already.
+    for (const node of new Set([paper, root])) {
+      const look = page.defaultView.getComputedStyle(node);
+      if (look.transform !== 'none' && look.animationName === 'none') node.style.setProperty('transform', 'none', 'important');
+    }
     if (!paper.getAttribute('style')) paper.removeAttribute('style');
     root.setAttribute('width', size.space.w);
     root.setAttribute('height', size.space.h);

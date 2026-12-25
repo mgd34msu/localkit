@@ -356,14 +356,16 @@ function drawingLoad(root) {
   }
   return { size: sizes.get(root), levels: levels.get(root) };
 }
-// Takes out groups that change nothing, and merges a group that only moves another group with it.
+// Takes out groups that change nothing, and merges a group that only moves another group with it. A group that is shown
+// again elsewhere or animated from there keeps the transform that it has.
 function mergeGroups(root) {
+  const named = new Set([...root.querySelectorAll('[*|href]')].map(node => linkIn(node).slice(1)));
   const animated = node => [...node.children].some(child => animations.has(child.localName));
   for (const group of root.querySelectorAll('g')) {
     if (!/^(svg|g)$/.test(group.parentNode.localName) || animated(group)) continue;
     if (group.attributes.length) {
       const child = group.firstElementChild;
-      if (group.getAttributeNames().join() !== 'transform' || group.childElementCount !== 1 || child.localName !== 'g' || animated(child)
+      if (group.getAttributeNames().join() !== 'transform' || group.childElementCount !== 1 || child.localName !== 'g' || animated(child) || named.has(child.id)
         || ['style', 'transform-origin', 'transform-box'].some(name => child.hasAttribute(name))) continue;
       const both = [group, child].map(node => `matrix(${matrixOf(node.getAttribute('transform'))})`);
       child.setAttribute('transform', `matrix(${matrixOf(both.join(' '))})`);
@@ -547,24 +549,79 @@ function reusedCopies(document, blocks) {
   return copies;
 }
 // Puts those copies into the document that other rules reach than their originals. An original that is only there to be
-// reused is replaced. Any other stays, and the copy gets an id of its own.
+// reused is replaced. Any other stays, and the copy gets an id of its own. Browsers draw nothing for a <use> that stands in
+// what it refers to, also when other <use> elements lie between them. The copies must not change that, so elements that
+// reuse each other in a circle get one copy for every way in which the circle can end.
 function placeCopies(document, copies, matched) {
-  const rulesOf = node => (matched.get(node) ?? []).map(({ order }) => order).join();
-  const changed = copies.filter(({ nodes, twins }) => nodes.some((node, i) => rulesOf(node) !== rulesOf(twins[i])));
-  for (const { target, twins } of changed) {
-    const [twin] = twins, isAlone = target.parentNode.closest('defs,symbol') && !copies.some(other => other.target !== target && (other.target.contains(target) || target.contains(other.target)));
-    if (isAlone) { target.replaceWith(twin); continue; }
-    let number = 2;
-    while (document.getElementById(`${target.id}-${number}`)) number++;
-    for (const node of twins) node.removeAttribute('id');
-    twin.id = `${target.id}-${number}`;
-    const uses = [...document.querySelectorAll('use')].filter(node => linkIn(node).slice(1) === target.id), place = document.createElementNS(SVG, 'defs');
-    place.append(twin);
-    document.documentElement.append(place);
-    for (const node of [...uses, ...changed.flatMap(copy => copy.twins).filter(node => node.localName === 'use' && linkIn(node).slice(1) === target.id)]) {
-      if (node.hasAttribute('href')) node.setAttribute('href', '#' + twin.id); else node.setAttributeNS(XLINK, 'xlink:href', '#' + twin.id);
-    }
+  const rulesOf = node => (matched.get(node) ?? []).map(({ order }) => order).join(), byTarget = new Map(copies.map(copy => [copy.target, copy]));
+  const changed = new Set(copies.filter(({ nodes, twins }) => nodes.some((node, i) => rulesOf(node) !== rulesOf(twins[i]))));
+  if (!changed.size) return;
+  const uses = [...document.querySelectorAll('use')], shown = new Map(uses.map(node => [node, byTarget.get(document.getElementById(linkIn(node).slice(1)))]));
+  // What each one shows, and those of them that lead into a circle.
+  const shows = new Map(copies.map(copy => [copy, new Set(copy.nodes.map(node => shown.get(node)).filter(Boolean))])), circling = new Set(copies);
+  for (let before; before !== circling.size;) {
+    before = circling.size;
+    for (const copy of [...circling].reverse()) if (![...shows.get(copy)].some(inner => circling.has(inner))) circling.delete(copy);
   }
+  const reached = new Map();
+  const reachOf = copy => {
+    if (!reached.has(copy)) {
+      const found = new Set();
+      for (const open = circling.has(copy) ? [copy] : []; open.length;) for (const inner of shows.get(open.pop())) if (circling.has(inner) && !found.has(inner)) { found.add(inner); open.push(inner); }
+      reached.set(copy, found);
+    }
+    return reached.get(copy);
+  };
+  const around = (node, top) => [...circling].filter(({ target }) => target.contains(node) && (!top || top.contains(target)));
+  const ids = new Map(), numbers = new Map(), placed = new Set(), open = [];
+  let room = 10000;
+  // The id to show for a <use> of a target that stands in the elements `outer`.
+  const idFor = (copy, outer) => {
+    const { target, nodes, twins } = copy, reach = reachOf(copy), ends = outer.filter(other => reach.has(other));
+    if (!changed.has(copy) && (![...reach].some(inner => changed.has(inner)) || !ends.length && !around(target.parentNode).some(other => reach.has(other)))) return target.id;
+    const key = [target, ...ends.map(end => end.target)].map(node => node.id).join(' ');
+    if (ids.has(key)) return ids.get(key);
+    let parts = twins;
+    if (placed.has(copy)) {
+      if ((room -= nodes.length) < 0) return target.id;
+      const twin = twins[0].cloneNode(true);
+      parts = [twin, ...twin.querySelectorAll('*')];
+      parts.forEach((part, i) => { if (matched.has(twins[i])) matched.set(part, matched.get(twins[i]).map(rule => { rule.nodes?.push(part); return { ...rule }; })); });
+    }
+    placed.add(copy);
+    let number = numbers.get(target) ?? 2;
+    while (document.getElementById(`${target.id}-${number}`)) number++;
+    numbers.set(target, number + 1);
+    for (const part of parts) part.removeAttribute('id');
+    parts[0].id = `${target.id}-${number}`;
+    ids.set(key, parts[0].id);
+    const place = document.createElementNS(SVG, 'defs');
+    place.append(parts[0]);
+    document.documentElement.append(place);
+    open.push({ copy, parts, ends });
+    return parts[0].id;
+  };
+  const link = (node, id) => {
+    if (id === null) for (const name of ['href', 'xlink:href']) node.removeAttribute(name);
+    else if (node.hasAttribute('href')) node.setAttribute('href', '#' + id); else node.setAttributeNS(XLINK, 'xlink:href', '#' + id);
+  };
+  for (const copy of changed) {
+    const { target, twins: [twin] } = copy;
+    if (circling.has(copy) || !target.parentNode.closest('defs,symbol') || copies.some(other => other !== copy && (other.target.contains(target) || target.contains(other.target)))) continue;
+    target.replaceWith(twin);
+    changed.delete(copy);
+    open.push({ copy, parts: copy.twins, ends: [] });
+  }
+  for (const node of uses) if (shown.get(node) && document.contains(node)) {
+    const outer = around(node);
+    if (!outer.includes(shown.get(node))) link(node, idFor(shown.get(node), outer));
+  }
+  for (let next; (next = open.pop());) next.parts.forEach((part, i) => {
+    const inner = shown.get(next.copy.nodes[i]);
+    if (!inner) return;
+    const outer = [...new Set([...next.ends, ...around(next.copy.nodes[i], next.copy.target)])];
+    link(part, outer.includes(inner) ? null : idFor(inner, outer));
+  });
 }
 // Turns style blocks and style attributes of a document into plain attributes. Returns the font rules to put back, and
 // whether everything could be turned. Hover rules, media queries, animations and variables cannot, and nothing changes
@@ -743,14 +800,19 @@ function deepest(document) {
 // the parent, and an opacity or a mask that applies twice.
 const dependent = new Set(listed('font-size font-weight letter-spacing word-spacing stroke-width stroke-dasharray stroke-dashoffset'));
 const depends = ([name, value]) => /^(?:inherit|unset|revert|revert-layer)$/i.test(value) || dependent.has(name) && /[\d.](?:em|ex|ch|cap|ic|lh|%)|^(?:larger|smaller|bolder|lighter)$/i.test(value);
-const mergeable = node => ![node, ...node.children].some(part => Object.entries(part.attributes ?? {}).some(depends))
+// svgo does not know that a transform can have an origin of its own.
+const hasOrigin = node => node.attributes?.['transform-origin'] != null;
+const mergeable = node => ![node, ...node.children].some(hasOrigin) && ![node, ...node.children].some(part => Object.entries(part.attributes ?? {}).some(depends))
   && !(node.children.length === 1 && ['opacity', 'mask'].some(name => node.attributes[name] != null && node.children[0].attributes?.[name] != null));
 const carefully = {
   collapseGroups: ({ exit }) => ({ exit: (node, parent) => { if (!Object.keys(node.attributes).length || mergeable(node)) exit(node, parent); } }),
+  removeNonInheritableGroupAttrs: ({ enter }) => ({ enter: (node, parent) => { if (!hasOrigin(node)) enter(node, parent); } }),
+  moveGroupAttrsToElems: ({ enter }) => ({ enter: (node, parent) => { if (![node, ...node.children].some(hasOrigin)) enter(node, parent); } }),
   // An element with an id may be shown elsewhere as well, where it does not get what this group would have for it.
   moveElemsAttrsToGroup: ({ exit }) => ({ exit: (node, parent) => { if (mergeable(node) && node.children.every(child => child.attributes?.id == null)) exit(node, parent); } }),
-  // Takes out attributes that repeat a value of the parent, so it must not see these. It also knows no href on links. In
-  // an element with an id only the values that this element or one below it sets are the same wherever it is shown.
+  // Takes out attributes that repeat a value of the parent, so it must not see these. It also knows no href on links, and
+  // takes transform-origin for inherited. In an element with an id only the values that this element or one below it sets
+  // are the same wherever it is shown.
   removeUnknownsAndDefaults: ({ enter, exit }) => {
     const around = [];
     const isElsewhere = name => {
@@ -759,7 +821,7 @@ const carefully = {
     };
     return {
       enter(node, parent) {
-        const kept = Object.entries(node.attributes).filter(entry => depends(entry) || node.name === 'a' && entry[0] === 'href' || isElsewhere(entry[0]));
+        const kept = Object.entries(node.attributes).filter(entry => depends(entry) || node.name === 'a' && entry[0] === 'href' || entry[0] === 'transform-origin' || isElsewhere(entry[0]));
         for (const [name] of kept) delete node.attributes[name];
         const answer = enter(node, parent);
         Object.assign(node.attributes, Object.fromEntries(kept));
@@ -789,7 +851,20 @@ function exactTransforms(node, enter, parent) {
   return answer;
 }
 carefully.convertTransform = ({ enter }) => ({ enter: (node, parent) => exactTransforms(node, enter, parent) });
-const carefulPlugins = preset => preset.plugins.map(plugin => !carefully[plugin.name] ? plugin : { name: plugin.name, fn: (...input) => {
+// svgo works transforms into the numbers of paths as soon as this plugin begins. Those with an origin are hidden from it.
+function convertPathData(plugin, root, ...input) {
+  const kept = [];
+  for (const open = [root]; open.length;) for (const node of open.pop().children) {
+    if (node.children) open.push(node);
+    if (!hasOrigin(node) || node.attributes.transform == null) continue;
+    kept.push([node, node.attributes.transform]);
+    delete node.attributes.transform;
+  }
+  const visitor = plugin.fn(root, ...input);
+  for (const [node, transform] of kept) node.attributes.transform = transform;
+  return visitor;
+}
+const carefulPlugins = preset => preset.plugins.map(plugin => plugin.name === 'convertPathData' ? { name: plugin.name, fn: (...input) => convertPathData(plugin, ...input) } : !carefully[plugin.name] ? plugin : { name: plugin.name, fn: (...input) => {
   const visitor = plugin.fn(...input);
   return { ...visitor, element: { ...visitor.element, ...carefully[plugin.name](visitor.element) } };
 } });

@@ -102,6 +102,17 @@ async function allAlike(s, files, again = false) { // With `again`, the exported
   }
   return said;
 }
+// Drawings in which a <use> stands in what it refers to, itself or through another one, and in which a style rule tells the
+// original from what is shown.
+const circles = {
+  'a group in itself': '<style>g{fill:lime}rect~#n4{fill:red}</style><rect width="5" height="5"/><g id="n4"><use href="#n4" x="40"/><circle cx="30" cy="30" r="18"/></g>',
+  'two groups in each other': '<style>g{fill:lime}rect~#p,rect~#q{fill:red}</style><rect width="5" height="5"/><g id="p"><circle cx="30" cy="30" r="18"/><use href="#q" x="50"/></g><g id="q"><path d="M0 60h20v20H0z"/><use href="#p" x="90" y="60"/></g><use href="#q" x="20" y="100"/>',
+  'groups in a group that is reused': '<style>rect~g{fill:red}</style><rect width="5" height="5"/><g id="a"><g id="b"><circle cx="30" cy="30" r="18"/><use href="#b" y="60"/></g></g><use href="#b" x="100" y="100"/><use href="#a" x="100"/>',
+  'without a rule for it': '<g id="a"><g id="b"><circle cx="30" cy="30" r="18"/><g><use href="#b" y="60"/></g></g></g><use href="#a" x="100"/>',
+};
+// Safari colors what a <use> shows as if it still lay where the original does, and it ends circles through two elements
+// elsewhere. LocalKit follows the other browsers there, so in Safari these drawings have nothing to be compared with.
+const circlesIn = async page => await page.evaluate(() => 'GestureEvent' in globalThis) ? { 'a group in itself': circles['a group in itself'], 'without a rule for it': circles['without a rule for it'] } : circles;
 export const checks = [
   ...[{}, phone].map(options => vector(`Enter in the artboard draws in the middle, and the arrow keys move it${options === phone ? ', also on a phone' : ''}`, async s => {
     for (const [i, [tool, name]] of Object.entries([['rect', 'rect'], ['ellipse', 'ellipse'], ['line', 'line'], ['polygon', 'polygon'], ['pen', 'path'], ['text', 'text']])) {
@@ -406,6 +417,9 @@ export const checks = [
       'x and y': `<defs>${clip}${square}</defs><use href="#p" x="100" y="100" clip-path="url(#c)"/>`,
       'in percent': `<defs>${clip}${square}</defs><use href="#p" x="50%" y="50%" clip-path="url(#c)"/>`,
       'in a style': `<defs>${clip}${square}</defs><use href="#p" style="x:100px;y:100px" clip-path="url(#c)"/>`,
+      'in percent in a style': `<defs>${clip}${square}</defs><use href="#p" style="x:50%;y:50%" clip-path="url(#c)"/>`,
+      'as a sum in a style': `<defs>${clip}${square}</defs><use href="#p" x="5" style="x:calc(40% + 20px);y:calc(50% - 20px)" clip-path="url(#c)"/>`,
+      'in percent of an inner picture': `<defs>${clip}${square}</defs><svg width="180" height="180" viewBox="0 0 400 200"><use href="#p" style="x:50%;y:50%" clip-path="url(#c)"/></svg>`,
       turned: `<defs>${clip}${square}</defs><use href="#p" x="100" y="20" transform="rotate(30)" clip-path="url(#c)"/>`,
       symbol: '<defs><clipPath id="c"><rect width="40" height="40"/></clipPath><symbol id="s" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12"/></symbol></defs><use href="#s" x="100" y="100" width="80" height="80" clip-path="url(#c)"/>',
       blending: `${yellow}<defs>${clip}<rect id="p" width="90" height="90" fill="#0cf"/></defs><use href="#p" x="100" y="100" clip-path="url(#c)" style="mix-blend-mode:multiply"/>`,
@@ -558,6 +572,101 @@ export const checks = [
     assert.equal(await s.page.evaluate(() => document.documentElement.dataset.asked), 'yes', 'the drawing is laid out in a page of its own');
     assert.match(said.icon, /: 2 elements (?!.*stay)/);
   }),
+  vector('style rules of a file that move groups do not move inner pictures, and those that move the drawing count once', async s => {
+    const media = css => `<style>@media (min-width:1px){${css}}</style>`, card = '<svg x="20" y="20" width="60" height="60"><rect width="90" height="90" fill="red"/></svg>';
+    const size = 'viewBox="0 0 200 200" width="200" height="200"';
+    await allAlike(s, {
+      moved: media('g{transform:translate(90px,0)}') + card,
+      'moved in every case': media('g{transform:translate(90px,0)!important}') + card,
+      'moved, enlarged and turned': media('g{translate:90px 0;scale:2;rotate:30deg}') + card,
+      'hidden groups': media('g{display:none}') + card,
+      'with a group': '<style>@media (prefers-reduced-motion:no-preference){g{transform:translateX(60px)}}</style><g><rect y="120" width="40" height="40"/></g><svg x="20" y="20" width="60" height="60" opacity=".5"><rect width="40" height="40" fill="red"/><circle cx="40" cy="40" r="20"/></svg>',
+      'every element': media('*{transform:translate(20px,0)}') + card,
+      'the drawing': media('svg{transform:translate(20px,30px)}') + card,
+      'the drawing with padding': [media(':root{transform:translate(30px,10px)}') + card, `${size} style="padding:20px"`],
+    });
+  }),
+  vector('Ctrl+Z in a field takes back what the arrow keys did there, and leaves typed text and other fields to the browser', async s => {
+    const { page } = s;
+    await s.file('<path d="M20 20L80 20L80 90Z" fill="red"/>', '200 200');
+    await page.locator('[data-el-row] .el-kind').first().click();
+    const value = key => page.locator(key).inputValue();
+    for (const field of ['[data-pr-x]', '[data-anchor-x]']) {
+      if (field === '[data-anchor-x]') { await s.pick('nodes'); await s.keys('Enter'); }
+      const before = await value(field);
+      await page.locator(field).focus();
+      await s.keys('ArrowUp', 'ArrowUp');
+      const after = await value(field);
+      assert.ok(Number(after) > Number(before), field);
+      for (let i = 0; i < 5 && await value(field) !== before; i++) await s.keys('Control+z');
+      assert.equal(await value(field), before, `${field}, back`);
+      assert.ok(await page.evaluate(field => document.activeElement.matches(field), field), `${field} keeps the focus`);
+      for (let i = 0; i < 5 && await value(field) !== after; i++) await s.keys('Control+y');
+      assert.equal(await value(field), after, `${field}, again`);
+    }
+    // The size of the artboard counts only when it is applied, so nothing in the drawing is taken back from its fields.
+    const drawing = JSON.stringify(await s.svg());
+    await page.locator('[data-board-w]').focus();
+    await s.keys('ArrowUp', 'Control+z');
+    assert.equal(JSON.stringify(await s.svg()), drawing);
+  }),
+  // Firefox measures these in the space around the viewBox, the other browsers in the space of the viewBox.
+  vector('a clip path and a filter of an inner picture with a viewBox cut what they cut in this browser', async s => {
+    const clip = '<clipPath id="c"><rect width="50" height="60"/></clipPath>', view = 'x="50" y="50" width="100" height="100" viewBox="0 0 50 50"', ball = '<circle cx="25" cy="25" r="25" fill="red"/>';
+    await allAlike(s, {
+      clip: `${clip}<svg ${view} clip-path="url(#c)">${ball}</svg>`,
+      'clip in a moved group': `${clip}<g transform="translate(30 20) scale(.7)"><svg ${view} clip-path="url(#c)" opacity=".5">${ball}<rect width="20" height="20"/></svg></g>`,
+      symbol: `${clip}<symbol id="s" viewBox="0 0 50 50" clip-path="url(#c)">${ball}</symbol><use href="#s" x="50" y="50" width="100" height="100"/>`,
+      filter: `<filter id="c" filterUnits="userSpaceOnUse" x="0" y="0" width="50" height="60"><feOffset dx="0"/></filter><svg ${view} filter="url(#c)">${ball}</svg>`,
+    });
+  }),
+  vector('elements that reuse what they stand in show no more than in the browser', async s => {
+    const said = await allAlike(s, await circlesIn(s.page));
+    assert.match(said['a group in itself'], /: 2 elements/);
+  }),
+  {
+    tool: 'svg-optimizer',
+    name: 'the optimized file and the PNG look like the file, with reused parts of deep files, origins of transforms and circles of reused elements',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('svg-optimizer');
+      const deep = (inner, count = 61) => '<g>'.repeat(count) + inner + '</g>'.repeat(count), square = '<rect width="60" height="60" fill="red"/>', dot = '<circle cx="180" cy="20" r="15"/>';
+      const moved = inner => `<g transform="translate(80)"><g id="s"${inner ? ` ${inner}` : ''}>${square}</g></g>`, turned = 'transform="rotate(45)" transform-origin="70 70"', flag = '<path d="M40 40h60v30z" fill="red"/>';
+      const files = {
+        'a reused part': moved() + '<use href="#s" y="80"/>' + deep(dot),
+        'a reused part with a transform': moved('transform="scale(.5)"') + '<use xlink:href="#s" y="80"/>' + deep(dot),
+        'a reused part of a very deep file': moved('transform="scale(.5)"') + '<use href="#s" y="80"/>' + deep(dot, /Chrome/.test(await page.evaluate(() => navigator.userAgent)) ? 2200 : 300),
+        'origin of a shape': `<rect x="40" y="40" width="60" height="60" fill="red" ${turned}/>`,
+        'origin in percent': '<rect x="40" y="40" width="60" height="60" fill="red" transform="rotate(30)" transform-origin="50% 50%"/>',
+        'origin of a group': `<g ${turned}>${flag}</g>`,
+        'origin around a moved group': `<g ${turned}><g transform="translate(60)">${flag}</g></g>`,
+        'origin in a moved group': `<g transform="translate(60 -30)"><path d="M40 40h60v30z" ${turned}/><path d="M40 90h60v30z" ${turned}/></g>`,
+        'the same origin twice': `<g ${turned}><path d="M40 40h60v30z" ${turned}/></g>`,
+        'origin in a deep file': deep(`<g transform="translate(60)"><g ${turned}>${flag}</g></g>`),
+        'no origin': '<g transform="translate(60)"><path d="M40 40h60v30z" fill="red" transform="rotate(20)"/></g>',
+        ...await circlesIn(page),
+      };
+      for (const [name, inner] of Object.entries(files)) {
+        const input = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200" width="200" height="200">${inner}</svg>`;
+        const { text } = await session.runTool('svg-optimizer', { input });
+        const [png] = (await session.runTool('svg-to-png', { files: { name: 'a.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(input) } })).files;
+        const uri = markup => 'data:image/svg+xml,' + encodeURIComponent(markup);
+        const [shown, ...others] = await page.evaluate(async links => {
+          const pictures = await Promise.all(links.map(async src => {
+            const image = Object.assign(new Image(), { src }), to = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }).getContext('2d');
+            await image.decode();
+            to.drawImage(image, 0, 0, 200, 200);
+            return to.getImageData(0, 0, 200, 200).data;
+          }));
+          const count = other => { let found = 0; for (let i = 0; i < 160000; i += 4) if ([0, 1, 2, 3].some(k => Math.abs(pictures[0][i + k] - (other?.[i + k] ?? 0)) > 60)) found++; return found; };
+          return [count(), count(pictures[1]), count(pictures[2])];
+        }, [uri(input), uri(text), 'data:image/png;base64,' + Buffer.from(png.bytes).toString('base64')]);
+        assert.ok(shown > 100, name);
+        others.forEach((found, i) => assert.ok(found <= 60, `${name}: ${found} of ${shown} pixels are different in the ${['optimized file', 'PNG'][i]}. ${text}`));
+      }
+      const { text } = await session.runTool('svg-optimizer', { input: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">${files['no origin']}</svg>` });
+      assert.doesNotMatch(text, /transform/, 'a plain transform is still worked into the path');
+    },
+  },
   {
     tool: 'svg-to-png',
     name: 'groups inside each other are merged before Safari leaves them out, and what stays too deep is refused',

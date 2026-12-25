@@ -346,6 +346,7 @@ export function mountVectorStudio(host) {
       return;
     } while (isSameArt(before, history.state));
     showAll();
+    syncAnchor(true);
     say(`${isBack ? 'Undo' : 'Redo'}: ${history.steps[history.index + (isBack ? 1 : 0)]}`);
   };
   const undo = () => travel(true);
@@ -1079,14 +1080,15 @@ export function mountVectorStudio(host) {
     else return el;
     return null;
   };
-  const syncAnchor = () => {
+  // What somebody types stays, unless Undo or Redo brings another place.
+  const syncAnchor = (isOther = false) => {
     if (tool !== 'nodes') return;
     const el = selected(), index = anchorOf(el), point = el?.points?.[index];
     $('[data-anchor-readout]').textContent = el?.type !== 'path' ? 'No path is selected.' : point ? `Anchor ${index + 1} of ${el.points.length}` : `${count(el.points.length, 'anchor')}, none chosen.`;
     for (const key of ['x', 'y']) {
       const field = $(`[data-anchor-${key}]`);
       field.disabled = !point;
-      if (field !== document.activeElement || !point) field.value = point ? shown(point[key]) : '';
+      if (isOther || field !== document.activeElement || !point) field.value = point ? shown(point[key]) : '';
     }
   };
   const sayAnchor = (what = '') => {
@@ -1175,7 +1177,8 @@ export function mountVectorStudio(host) {
     // In the list of elements, they are for the whole element.
     { keys: ['Delete', 'Backspace'], when: () => anchorOf(selected()) >= 0 && !isIn('[data-element-list]'), run: deleteAnchor },
     { keys: ['Delete', 'Backspace'], label: 'Remove the selection', when: () => selectedId, run: () => deleteElement(selectedId) },
-    ...undoKeys(undo, redo),
+    // These fields change the drawing at once. The browser cannot take back what the arrow keys did in them.
+    ...undoKeys(undo, redo, { inFields: field => field.matches('[data-props] input, [data-anchor-x], [data-anchor-y]') }),
   ]);
   // A distance in pixels of the screen, on the artboard. A finger is less exact than a mouse.
   const reach = (event, pixels) => pixels * (event.pointerType === 'touch' ? 2 : 1) * screenPixel();
