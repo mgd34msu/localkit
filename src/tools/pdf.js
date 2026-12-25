@@ -487,11 +487,13 @@ async function annotate(document, indices, values, id, signal) {
       // Writes a text whose first line starts at x, y, or with `up` its last one. Lines end 36 points before the edge of the
       // page, or less on a narrow page. Only a word that does not fit before the edge itself is broken.
       const rowsOf = (content, x, size) => face.wrap(content, Math.max(width - margin - x, Math.min(face.widestWord(content, size), width - x), 1), size);
-      const write = (content, x, y, up = false, high = size) => {
+      // Lines from the right end where the longest line ends, or `room` points behind x.
+      const write = (content, x, y, up = false, high = size, room) => {
         if (!content) return;
         const rows = rowsOf(content, x, high), leading = high * 1.2;
+        room ??= Math.max(...rows.map(row => face.width(row, high)));
         rows.forEach((row, i) => {
-          const at = { size: high, color: ink, opacity }, place = y + (up ? rows.length - 1 - i : -i) * leading;
+          const at = { size: high, color: ink, opacity, room }, place = y + (up ? rows.length - 1 - i : -i) * leading;
           if (id !== 'pdf-sign') { face.draw(page, row, { ...at, x, y: place }); return; }
           // The installed fonts for other alphabets have no slanted letters.
           page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, .21, 1, x, place));
@@ -519,8 +521,8 @@ async function annotate(document, indices, values, id, signal) {
           if (fits === high) break;
           high = Math.max(fits, high * .95);
         }
-        write(values.header, margin, top, false, high);
-        write(values.footer, margin, bottom, true, high);
+        write(values.header, margin, top, false, high, width - 2 * margin);
+        write(values.footer, margin, bottom, true, high, width - 2 * margin);
       } else if (id === 'pdf-add-date') write(date, x, y - size);
       else if (illustration) {
         const scaled = illustration.scaleToFit(values.width || 180, values.height || 100);

@@ -832,6 +832,8 @@ tools['qr-label-sheet'] = tool('Print many QR codes at once as a PDF sheet of la
   // All columns fit between the margins of the page. The codes get smaller where there are more than four.
   const cell = Math.min(140, (595 - 72) / cols), side = Math.min(110, cell - 12);
   const label = caption.trim() && regular.fit(caption.trim(), { width: cell - 12, height: 143 - side, size: 9, min: 5 });
+  // A caption from the right ends below the right edge of its code, or further on when it is wider.
+  const under = label && Math.max(side, ...label.lines.map(line => regular.width(line, label.size)));
   if (label === null) throw new Error('The text under each QR code is too long for a label. Shorten it.');
   const footer = footerText?.trim() && regular.fit(footerText.trim(), { width: 523, height: 30, size: 9, min: 6 });
   if (footer === null) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
@@ -847,11 +849,11 @@ tools['qr-label-sheet'] = tool('Print many QR codes at once as a PDF sheet of la
     const image = await doc.embedPng(bytes);
     const x = 36 + col * cell, y = 842 - 40 - side - r * 150;
     page.drawImage(image, { x, y, width: side, height: side });
-    if (label) for (const [i, line] of label.lines.entries()) regular.draw(page, line, { x, y: y - 5 - label.size - i * label.leading, size: label.size, color: rgb(0.2, 0.2, 0.2) });
+    if (label) for (const [i, line] of label.lines.entries()) regular.draw(page, line, { x, y: y - 5 - label.size - i * label.leading, size: label.size, color: rgb(0.2, 0.2, 0.2), room: under });
     index++;
   }
-  if (footer) for (const page of doc.getPages()) for (const [i, line] of footer.lines.entries()) regular.draw(page, line, { x: 36, y: 24 + (footer.lines.length - 1 - i) * footer.leading, size: footer.size, color: rgb(0.4, 0.45, 0.4) });
-  return { ...(type.missing.length ? { note: type.note() } : {}), stats: { Labels: values.length, Columns: cols }, files: [download('qr-labels.pdf', await doc.save(), 'application/pdf')] };
+  if (footer) for (const page of doc.getPages()) for (const [i, line] of footer.lines.entries()) regular.draw(page, line, { x: 36, y: 24 + (footer.lines.length - 1 - i) * footer.leading, size: footer.size, color: rgb(0.4, 0.45, 0.4), room: 523 });
+  return { ...(type.note() ? { note: type.note() } : {}), stats: { Labels: values.length, Columns: cols }, files: [download('qr-labels.pdf', await doc.save(), 'application/pdf')] };
 });
 for (const [id, description, widget] of [
   ['emoji-picker', 'Search and copy emoji without leaving the page.', 'emoji-picker'],

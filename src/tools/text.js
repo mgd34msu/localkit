@@ -659,20 +659,20 @@ tools['text-pagination'] = tool('Lay long text out as numbered pages in a printa
     page = doc.addPage([width, height]);
     pageNumber++;
     if (watermark) type.bold.drawCentred(page, watermark, { width, height, size: 54, angle: 35, color: rgb(0.5, 0.53, 0.5), opacity: 0.08 });
-    type.bold.draw(page, heading, { x: margin, y: height - margin - 4, size: type.bold.shrink(heading, room, 14, 4), color: rgb(0.1, 0.1, 0.1) });
-    header.forEach((line, i) => type.mono.draw(page, line, { x: margin, y: height - margin - 30 - i * 14, size: 10, color: rgb(0.35, 0.4, 0.35) }));
+    type.bold.draw(page, heading, { x: margin, y: height - margin - 4, size: type.bold.shrink(heading, room, 14, 4), color: rgb(0.1, 0.1, 0.1), room });
+    header.forEach((line, i) => type.mono.draw(page, line, { x: margin, y: height - margin - 30 - i * 14, size: 10, color: rgb(0.35, 0.4, 0.35), room }));
     y = top;
   };
   const finishPage = () => {
     const grey = rgb(0.4, 0.4, 0.4);
-    if (footer) type.mono.draw(page, footer, { x: margin, y: 32, size: type.mono.shrink(footer, room - 40, 9, 2), color: grey });
+    if (footer) type.mono.draw(page, footer, { x: margin, y: 32, size: type.mono.shrink(footer, room - 40, 9, 2), color: grey, room: room - 40 });
     type.mono.draw(page, String(pageNumber), { x: width - margin, y: 32, size: 9, color: grey });
   };
   newPage();
   let used = 0;
   for (const line of body) {
     if (used >= count) { finishPage(); newPage(); used = 0; }
-    if (line) type.mono.draw(page, line, { x: margin, y, size: letters, color: rgb(0, 0, 0) });
+    if (line) type.mono.draw(page, line, { x: margin, y, size: letters, color: rgb(0, 0, 0), room });
     y -= step; used++;
     await pause();
   }

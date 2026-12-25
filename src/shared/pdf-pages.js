@@ -17,7 +17,8 @@
 // Documents and pages are those of pdf-lib. Nothing here needs a browser, except the fonts for form values with letters
 // outside Western European.
 import { loadProblem } from './loading.js';
-import { missingNote, pdfText } from './pdf-text.js';
+import { hasRight, isRight, mirrored, paragraph, runs } from './bidi.js';
+import { missingNote, pdfText, PICTURES_NOTE } from './pdf-text.js';
 import { characters } from './words.js';
 
 let library;
@@ -932,6 +933,7 @@ export async function assemblePdf(entries, { main, part = false, info, names = t
     for (const set of copier.sets) set.whole = set.pages.size === copier.source.pages.length;
     const drawn = await drawFormValues(copier.source, pages.flatMap(page => page.place || []).filter(item => item.copier === copier && item.draw !== false).map(item => item.index));
     for (const name of ['lost', 'older', 'unformatted']) job.report[name] += drawn[name];
+    if (drawn.pictures) job.report.pictures = true;
     if (drawn.missing) job.report.missing = [...new Set([...job.report.missing || [], ...drawn.missing])];
   }
 
@@ -1444,7 +1446,8 @@ function fieldKind(source, node, flags) {
 //   older        not drawn either, but the file has a drawing, which may show an older value
 //   unformatted  drawn as they are stored, although a script of the field gives them another form, such as $1,234.50
 //   ticked       ticks that had no drawing under the name the box asks for
-//   missing      characters that no installed font has, if there are any
+//   missing      characters that no installed font has and the device does not either, if there are any
+//   pictures     true if there are characters that the browser has drawn
 export async function drawFormValues(document, indices, { load: loadFont } = {}) {
   const source = await pdfSource(document);
   const { context, PDFName, PDFDict, PDFStream } = source;
@@ -1514,6 +1517,7 @@ export async function drawFormValues(document, indices, { load: loadFont } = {})
   }
   if (fonts.size) await source.document.flush();
   if (type?.missing.length) found.missing = type.missing;
+  if (type?.pictures) found.pictures = true;
   return found;
 }
 
@@ -1549,10 +1553,10 @@ export async function drawChangedFields(document, options) {
     for (const { dict } of field.acroField.getWidgets()) dict.delete(PDFName.of('AP'));
     form.markFieldAsClean(field.ref);
   }
-  const { missing, lost, older, unformatted } = await drawFormValues(document, document.getPageIndices(), options);
+  const { missing, pictures, lost, older, unformatted } = await drawFormValues(document, document.getPageIndices(), options);
   // All values are drawn now. Readers that are still asked to draw them would use a font without these letters.
   if (!lost && !older && !unformatted && !barcodes) form.acroForm.dict.delete(PDFName.of('NeedAppearances'));
-  return { ...report, lost, ...(missing ? { missing } : {}) };
+  return { ...report, lost, ...(missing ? { missing } : {}), ...(pictures ? { pictures } : {}) };
 }
 
 const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -1620,24 +1624,37 @@ async function wideFont({ PDFHexString }, face, basic, values) {
     heightAtSize: (size, options) => basic.heightAtSize(size, options),
   };
 }
-// Returns the drawing with its letters and the fonts it uses.
-function lettered({ PDFName }, operators, { face, texts }) {
-  const fonts = {}, out = [];
-  let size = 0, drawn = [];
-  const page = {
-    node: { newFontDictionary(tag, ref) { const name = `F${Object.keys(fonts).length + 1}`; fonts[name] = ref; return PDFName.of(name); } },
-    pushOperators: (...list) => { drawn = list; },
-  };
+// Returns the drawing with its letters, and the fonts and pictures it uses.
+function lettered({ PDFName, PDFOperator }, operators, { face, texts, across }) {
+  const Font = {}, XObject = {}, out = [];
+  let size = 0, drawn = [], place = [], color;
+  const resource = (list, letter) => (tag, ref) => { const name = `${letter}${Object.keys(list).length + 1}`; list[name] = ref; return PDFName.of(name); };
+  const page = { node: { newFontDictionary: resource(Font, 'F'), newXObject: resource(XObject, 'I') }, pushOperators: (...list) => { drawn = list; } };
   for (const operator of operators) {
-    if (operator.name === 'Tf') size = operator.args[1].asNumber();
-    else if (operator.name === 'Tj') {
+    // The letters bring their own fonts.
+    if (operator.name === 'Tf') { size = operator.args[1].asNumber(); continue; }
+    if (operator.name === 'Tm') place = operator.args;
+    else if (['g', 'rg', 'k'].includes(operator.name)) {
+      const [first, second, third, key] = operator.args.map(value => value.asNumber());
+      color = operator.name === 'g' ? { type: 'Grayscale', gray: first } : operator.name === 'rg' ? { type: 'RGB', red: first, green: second, blue: third } : { type: 'CMYK', cyan: first, magenta: second, yellow: third, key };
+    }
+    if (operator.name === 'Tj') {
+      const text = texts[parseInt(operator.args[0].asString(), 16)];
+      // Of a line from the right that is longer than the box, the beginning stays in sight.
+      const x = isRight(text) && place[4].asNumber() >= 0 ? Math.min(0, across - face.width(text, size)) : 0;
       drawn = [];
-      face.draw(page, texts[parseInt(operator.args[0].asString(), 16)], { x: 0, y: 0, size });
+      // Pictures cannot stand inside a text. So these lines are drawn on their own.
+      if (face.pieces(text).some(piece => piece.drawn)) {
+        face.draw(page, text, { x, y: 0, size, color });
+        out.push(...[['ET'], ['q'], ['cm', ...place]].map(([name, ...args]) => PDFOperator.of(name, args)), ...drawn, ...['Q', 'BT'].map(name => PDFOperator.of(name)));
+        continue;
+      }
+      face.draw(page, text, { x, y: 0, size });
       // Without the start of the text, its place and the end, which the drawing has already.
-      out.push(...drawn.slice(2, -1));
+      out.push(...(x ? [PDFOperator.of('Td', [String(x), '0'])] : []), ...drawn.slice(2, -1));
     } else out.push(operator);
   }
-  return [out, fonts];
+  return [out, { Font, ...(Object.keys(XObject).length ? { XObject } : {}) }];
 }
 
 const sizeInFont = /(\/\S+\s+)(-?[\d.]+)(\s+Tf)/;
@@ -1668,7 +1685,7 @@ const longText = 500;
 const plainLines = text => text.replace(/[\t\u0085\u2028\u2029]/g, '    ').replace(/[\b\v]/g, '').split(/[\n\f\r]/);
 function brokenLines(text, width, measure) {
   return plainLines(text).flatMap(source => {
-    const lines = [];
+    const lines = [], marked = paragraph(source);
     let line = '', gap = '';
     for (const part of source.match(/\s+|\S+/g) || []) {
       if (/\s/.test(part)) { gap = part; continue; }
@@ -1679,7 +1696,7 @@ function brokenLines(text, width, measure) {
       line = '';
       for (const sign of signs) { if (line && measure(line + sign) >= width) { lines.push(line); line = ''; } line += sign; }
     }
-    return [...lines, gap && measure(line + gap) < width ? line + gap : line];
+    return [...lines, gap && measure(line + gap) < width ? line + gap : line].map(marked);
   });
 }
 // The size that pdf-lib takes for a text whose size the form leaves open: the largest whole one at which all lines fit.
@@ -1720,8 +1737,10 @@ function drawBox(source, node, box, { kind, flags, options = [], values = [], pa
       text = brokenLines(text, across, line => font.widthOfTextAtSize(line, used)).join('\n');
       if (!(size > 0)) put('DA', withSize(used));
     }
-    put('V', PDFHexString.fromText(text));
     const cells = source.fieldValue(node, 'MaxLen');
+    // In a field with a cell for each letter, pdf-lib fills the cells from the left.
+    if (cells && flags & (1 << 24) && hasRight(text)) text = runs(text).map(({ from, to, right }) => (right ? [...text.slice(from, to)].reverse().map(char => mirrored(char) || char).join('') : text.slice(from, to))).join('');
+    put('V', PDFHexString.fromText(text));
     if (cells?.asNumber?.() >= values[0].length) put('MaxLen', cells);
   } else if (kind === 'menu' || kind === 'list') {
     put('V', texts(values));
@@ -1738,8 +1757,8 @@ function drawBox(source, node, box, { kind, flags, options = [], values = [], pa
   const [field, model, provider] = fieldModels[kind], ref = PDFRef.of(0);
   const drawn = source[provider](source[field].of(source[model].fromDict(dict, ref), ref, document), PDFWidgetAnnotation.fromDict(dict), font);
   const { normal = drawn } = drawn;
-  const [look, fonts] = font?.face ? lettered(source, normal, font) : [part ? normal[part] : normal, font ? { [font.name]: font.ref } : {}];
-  return context.register(context.formXObject(look, { BBox: [0, 0, right - left, top - bottom], Resources: font ? { Font: fonts } : {} }));
+  const [look, resources] = font?.face ? lettered(source, normal, { ...font, across }) : [part ? normal[part] : normal, font ? { Font: { [font.name]: font.ref } } : {}];
+  return context.register(context.formXObject(look, { BBox: [0, 0, right - left, top - bottom], Resources: resources }));
 }
 
 // The short names belong to pictures inside page contents, but readers know them everywhere.
@@ -1796,7 +1815,7 @@ function leavesMarks(source, look, letters = false) {
 export async function flattenForm(document) {
   const { pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject } = await load();
   const source = await pdfSource(document);
-  const { lost, older, unformatted, missing } = await drawFormValues(source, source.pages.keys());
+  const { lost, older, unformatted, missing, pictures } = await drawFormValues(source, source.pages.keys());
   for (const [index, page] of source.pages.entries()) {
     const looks = source.looks(index).filter(note => note.isField && note.look);
     if (looks.length) ownContents(page, source);
@@ -1812,7 +1831,7 @@ export async function flattenForm(document) {
   // Tags can still refer to the fields. Without the objects nothing of the old values stays in the file.
   for (const ref of source.fields.keys()) source.context.delete(ref);
   source.catalog.delete(source.PDFName.of('AcroForm'));
-  return { lost, older, unformatted, ...(missing ? { missing } : {}) };
+  return { lost, older, unformatted, ...(missing ? { missing } : {}), ...(pictures ? { pictures } : {}) };
 }
 
 // Makes a page of one document drawable on the pages of another, upright and as the reader sees it.
@@ -1830,9 +1849,9 @@ export async function embedView(document, from, index) {
   job.finish();
   mergeLayers(job, [copier], document.catalog);
   const view = pageView(source.pages[index]);
-  const { lost, older, unformatted, undrawn, missing } = job.report;
+  const { lost, older, unformatted, undrawn, missing, pictures } = job.report;
   return {
-    width: view.width, height: view.height, report: { lost, older, unformatted, undrawn, ...(missing ? { missing } : {}) },
+    width: view.width, height: view.height, report: { lost, older, unformatted, undrawn, ...(missing ? { missing } : {}), ...(pictures ? { pictures } : {}) },
     draw(page, { x = 0, y = 0, width = view.width, height = view.height } = {}) {
       if (!drawing) return;
       const matrix = chain(view.inverse, [width / view.width, 0, 0, height / view.height, x, y]);
@@ -1847,10 +1866,10 @@ export function assemblyNote(report) {
   if (Array.isArray(report)) {
     const total = name => report.reduce((sum, item) => sum + item[name], 0);
     // Every file lacks the bookmarks of the others, and each of them left the same attachments behind.
-    return report.length ? assemblyNote({ ...report[0], links: total('links'), bookmarks: 0, signatures: total('signatures'), renamed: total('renamed'), lost: total('lost'), older: total('older'), unformatted: total('unformatted'), missing: [...new Set(report.flatMap(item => item.missing || []))] }) : '';
+    return report.length ? assemblyNote({ ...report[0], links: total('links'), bookmarks: 0, signatures: total('signatures'), renamed: total('renamed'), lost: total('lost'), older: total('older'), unformatted: total('unformatted'), missing: [...new Set(report.flatMap(item => item.missing || []))], pictures: report.some(item => item.pictures) }) : '';
   }
   const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
-  const { links = 0, bookmarks = 0, attachments, signatures, renamed, drawnFields, formLeft, undrawn, lost = 0, older = 0, unformatted = 0, barcodes = 0, missing = [] } = report;
+  const { links = 0, bookmarks = 0, attachments, signatures, renamed, drawnFields, formLeft, undrawn, lost = 0, older = 0, unformatted = 0, barcodes = 0, missing = [], pictures } = report;
   const dead = [links && count(links, 'link'), bookmarks && count(bookmarks, 'bookmark')].filter(Boolean);
   return [
     dead.length && `${dead.join(' and ')} to pages that are not in the new file ${links + bookmarks === 1 ? 'was' : 'were'} removed.`,
@@ -1862,6 +1881,7 @@ export function assemblyNote(report) {
     lost + older + unformatted && 'To keep every value as your PDF reader shows it, first print the form to a PDF file there.',
     barcodes && `${count(barcodes, 'barcode')} in this form may still hold the data from before. Only the program that the form was made for can draw ${barcodes === 1 ? 'it' : 'them'} anew.`,
     missingNote(missing),
+    pictures && PICTURES_NOTE,
     undrawn && `${count(undrawn, 'annotation')} could not be drawn and ${undrawn === 1 ? 'is' : 'are'} missing.`,
     signatures && `${count(signatures, 'digital signature')} ${signatures === 1 ? 'was' : 'were'} removed, because a signature is valid only for the original file.`,
     attachments && `${count(attachments, 'attached file')} ${attachments === 1 ? 'was' : 'were'} not copied.`,

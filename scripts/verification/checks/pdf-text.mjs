@@ -146,16 +146,20 @@ export const checks = [
   },
   {
     tool: 'invoice-generator',
-    name: 'LK-106 names the characters no installed font has',
+    name: 'LK-106 characters no installed font has are drawn by the browser, and those that the device lacks are named',
     async run({ open }) {
       const session = await open();
       const result = await session.runTool('invoice-generator', { recipient: '日本', notes: 'Thanks 🎉' });
-      assert.match(result.content, /The PDF shows \? instead of characters that the installed fonts do not have: 日 \(U\+65E5\), 本 \(U\+672C\), 🎉 \(U\+1F389\)\./);
-      assert.match(textOf(result), /\?\?[\s\S]*Thanks \?/);
+      assert.match(result.content, /Characters that the bundled fonts do not have are in the file as pictures\./);
+      assert.doesNotMatch(result.content, /shows \?/);
+      assert.match(textOf(result), /日本[\s\S]*Thanks 🎉/);
+      const lacking = await session.runTool('invoice-generator', { recipient: '\u0378\u0379', notes: 'Thanks \u{1fbff}' });
+      assert.match(lacking.content, /The PDF shows \? instead of characters that the installed fonts do not have: U\+0378, U\+0379, U\+1FBFF\./);
+      assert.match(textOf(lacking), /\?\?[\s\S]*Thanks \?/);
       // Emoji where a text is cut for measuring: no half of one is named.
-      const note = /The PDF shows \? instead of a character that the installed fonts do not have: 🎉 \(U\+1F389\)\./;
-      assert.match((await session.runTool('text-to-pdf', { input: 'ab '.repeat(199) + 'xy🎉 end' })).content, note);
-      assert.match((await session.runTool('markdown-to-pdf', { input: `|a|b|\n|-|-|\n|${'x'.repeat(199)}🎉z|2|` })).content, note);
+      const note = /The PDF shows \? instead of a character that the installed fonts do not have: U\+1FBFF\./;
+      assert.match((await session.runTool('text-to-pdf', { input: 'ab '.repeat(199) + 'xy\u{1fbff} end' })).content, note);
+      assert.match((await session.runTool('markdown-to-pdf', { input: `|a|b|\n|-|-|\n|${'x'.repeat(199)}\u{1fbff}z|2|` })).content, note);
     },
   },
   {
@@ -175,12 +179,12 @@ export const checks = [
     name: 'LK-106 Document Studio prints rupee signs and says what it cannot print',
     async run({ open }) {
       const session = await open({ plainHttp: true });
-      const { page, status, bytes } = await studio(session, { sender: names.join('\n'), currency: 'INR', notes: '日 → ✓' });
+      const { page, status, bytes } = await studio(session, { sender: names.join('\n'), currency: 'INR', notes: '日 → ✓ \u0378' });
       const shown = squeeze(poppler('pdftotext', ['-layout'], bytes).toString().normalize('NFC'));
       for (const name of names) assert.ok(shown.includes(name), name);
       assert.match(shown, /Total ₹/);
-      assert.match(shown, /\? ?→ ?✓/);
-      assert.match(status, /^Generated Invoice PDF\. The PDF shows \? instead of a character .*日 \(U\+65E5\)/);
+      assert.match(shown, /日 ?→ ?✓ ?\?/);
+      assert.match(status, /^Generated Invoice PDF\. The PDF shows \? instead of a character .*: U\+0378\. Characters that the bundled fonts do not have are in the file as pictures\.$/);
       await page.locator('[data-menu="Export"]').click();
       await page.locator('[data-menu-action="preview"]').click();
       await page.waitForFunction(() => /Page 1 of 1|failed/.test(document.querySelector('[data-preview-info]').textContent));
@@ -697,10 +701,10 @@ export const checks = [
       const session = await open();
       const result = await session.runTool('mnemonic-backup-sheet', { title: 'Резервная копия 🔑', footerText: 'Хранить в сейфе', watermarkText: 'Мой кошелёк' });
       const shown = squeeze(textOf(result, '-raw'));
-      assert.match(shown, /Резервная копия \?/);
+      assert.match(shown, /Резервная копия 🔑/);
       assert.match(shown, /Хранить в сейфе/);
       assert.match(shown.replace(/\s/g, ''), /Мойкошелёк/);
-      assert.match(result.content, /The PDF shows \? instead of a character .*🔑 \(U\+1F511\)/);
+      assert.match(result.content, /Characters that the bundled fonts do not have are in the file as pictures\./);
       const spanish = await session.runTool('mnemonic-backup-sheet', { input: 'ábaco '.repeat(11) + 'abierto' });
       assert.match(textOf(spanish), /11\. +ábaco +12\. +abierto/);
     },

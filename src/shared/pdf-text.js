@@ -1,14 +1,22 @@
 // Text for the PDFs LocalKit writes: picks and embeds the installed fonts a text needs, measures with them, wraps,
-// shrinks, centres and draws. Characters that no installed font has are drawn as '?' and named by note().
+// shrinks, centres and draws. Characters that no installed font has are drawn by the browser with the fonts of the device and
+// stored as pictures, which can still be searched and copied. note() says so. Where the device has no letter for them either,
+// or there is no browser, as in tests, the PDF shows '?' and note() names them.
 //
 //   const type = await pdfText(document, { regular: [body, footer], bold: [title], mono: [code] });
 //   const y = 700, { width } = type.regular;
 //   type.regular.draw(page, 'Łódź ₹5', { x: 48, y, size: 11, color: rgb(0, 0, 0) });
 //   type.note();   // '' or a sentence for the user
 //
+// Lines with Hebrew or Arabic letters are put in order as they are drawn (bidi.js). With `room`, the space that a line has, one
+// that is read from the right ends at the right edge of it. So give draw() the lines of wrap(), lines(), fit() or tabbed() as
+// they are: they hold marks that say on which side their paragraph begins.
+//
 // type.page and type.pageBold write in Liberation Sans alone, for page-text.js, which shows the same text in the browser.
 // Every text has to be named in pdfText() or in use() before it is measured or drawn.
 // Liberation Sans, which is installed for showing PDFs, has the line drawing, block, card and music signs the others lack.
+import { hasRight, isRight, mirrored, paragraph, runs } from './bidi.js';
+import { drawnLetters } from './drawn-words.js';
 import { cannotLoad } from './loading.js';
 import { characters } from './words.js';
 
@@ -23,6 +31,8 @@ export const files = {
     'cyrillic-ext': () => import('@fontsource/noto-sans/files/noto-sans-cyrillic-ext-400-normal.woff?url'),
     'greek-ext': () => import('@fontsource/noto-sans/files/noto-sans-greek-ext-400-normal.woff?url'),
     devanagari: () => import('@fontsource/noto-sans/files/noto-sans-devanagari-400-normal.woff?url'),
+    hebrew: () => import('@fontsource/noto-sans-hebrew/files/noto-sans-hebrew-hebrew-400-normal.woff?url'),
+    arabic: () => import('@fontsource/noto-sans-arabic/files/noto-sans-arabic-arabic-400-normal.woff?url'),
     liberation: served('LiberationSans-Regular'),
   },
   bold: {
@@ -34,6 +44,8 @@ export const files = {
     'cyrillic-ext': () => import('@fontsource/noto-sans/files/noto-sans-cyrillic-ext-700-normal.woff?url'),
     'greek-ext': () => import('@fontsource/noto-sans/files/noto-sans-greek-ext-700-normal.woff?url'),
     devanagari: () => import('@fontsource/noto-sans/files/noto-sans-devanagari-700-normal.woff?url'),
+    hebrew: () => import('@fontsource/noto-sans-hebrew/files/noto-sans-hebrew-hebrew-700-normal.woff?url'),
+    arabic: () => import('@fontsource/noto-sans-arabic/files/noto-sans-arabic-arabic-700-normal.woff?url'),
     liberation: served('LiberationSans-Bold'),
   },
   mono: {
@@ -46,7 +58,8 @@ export const files = {
   },
 };
 const ranges = lists => Object.fromEntries(Object.entries(lists).map(([name, list]) => [name, list.split(' ').map(range => range.split('-').map(value => parseInt(value, 16)))]));
-// Which characters each font file is made for, from the unicode.json of @fontsource/noto-sans.
+// Which characters each font file is made for, from the unicode.json of @fontsource/noto-sans, noto-sans-hebrew and
+// noto-sans-arabic, there without the letters for formulas.
 export const subsets = ranges({
   latin: '0-ff 131 152-153 2bb-2bc 2c6 2da 2dc 304 308 329 2000-206f 20ac 2122 2191 2193 2212 2215 feff fffd',
   'latin-ext': '100-2ba 2bd-2c5 2c7-2cc 2ce-2d7 2dd-2ff 304 308 329 1d00-1dbf 1e00-1e9f 1ef2-1eff 2020 20a0-20ab 20ad-20c0 2113 2c60-2c7f a720-a7ff',
@@ -56,6 +69,8 @@ export const subsets = ranges({
   'cyrillic-ext': '460-52f 1c80-1c8a 20b4 2de0-2dff a640-a69f fe2e-fe2f',
   'greek-ext': '1f00-1fff',
   devanagari: '900-97f 1cd0-1cf9 200c-200d 20a8 20b9 20f0 25cc a830-a839 a8e0-a8ff 11b00-11b09',
+  hebrew: '307-308 590-5ff 200c-2010 20aa 25cc fb1d-fb4f',
+  arabic: '600-6ff 750-77f 870-88e 890-891 897-8e1 8e3-8ff 200c-200e 2010-2011 204f 2e41 fb50-fdff fe70-fe74 fe76-fefc 102e0-102fb 10e60-10e7e 10ec2-10ec4 10efc-10eff',
 });
 // The signs in Liberation Sans that the files before it lack.
 export const signs = ranges({
@@ -134,6 +149,9 @@ const plain = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff
   .replace(/[^\S\r\n\t\v\f\u0085\u2028\u2029]/g, ' ').replace(/[\u2010\u2011]/g, '-');
 export { plain as writtenForm };
 const breakable = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff5e]/g, char => char.normalize('NFKC')).replace(/[\u2010\u2011]/g, '-');
+// Letters of scripts that have to be laid out as words: from the right, or without a font. Those of the other fonts are not here.
+export const beyond = /[\u0530-\u08ff\u0980-\u1c7f\u1c90-\u1cbf\u200f\u2067\u2d00-\u2ddf\u2e80-\ua63f\ua6a0-\ua6ff\ua800-\ua82f\ua840-\ua8df\ua900-\uab2f\uab70-\ufaff\ufb07-\uffef\u{10000}-\u{10ffff}]/u;
+const invisibleCode = code => /^[\p{Default_Ignorable_Code_Point}\p{Cc}]$/u.test(String.fromCodePoint(code));
 const codes = text => Array.from(text, char => char.codePointAt(0));
 const joinedText = /[\S\u00a0\u2007\u202f]+/g;
 // Spaces and words in turn. Text joined by no-break spaces is one word if it fits on a line, and is taken apart at these spaces if not.
@@ -149,7 +167,7 @@ const decimal = value => String(Number(value.toFixed(4)));
 
 class Face {
   constructor(shared, name) {
-    Object.assign(this, { shared, name, parts: new Map(), cells: new Map(), joined: new Map() });
+    Object.assign(this, { shared, name, parts: new Map(), cells: new Map(), joined: new Map(), units: new Map() });
     this.grid = name === 'mono' ? .6 : 0;
   }
   has(code) { for (const part of this.parts.values()) if (part.has(code)) return true; return false; }
@@ -177,7 +195,7 @@ class Face {
       if (this.has(code)) continue;
       for (const symbols of ['Symbol', 'ZapfDingbats']) if (!this.has(code) && this.shared.symbols(symbols).includes(code)) this.parts.set(symbols, await this.shared.part(symbols));
     }
-    this.cells.clear(); this.joined.clear();
+    this.cells.clear(); this.joined.clear(); this.units.clear();
     return this;
   }
   // One written character: the pieces to draw, each { part, hex, width } with the width for size 1.
@@ -199,9 +217,13 @@ class Face {
           if (!this.parts.size || codes(visible).some(code => !this.has(code) && this.shared.order[this.name].some(([set, subset]) => covers(subset, code) && !this.parts.has(set + subset)))) {
             throw new Error('Name this text in pdfText() or use() before measuring or drawing it: ' + visible);
           }
-          const first = this.parts.values().next().value;
-          this.shared.missing.add(visible);
-          pieces = [first.glyph('?')];
+          const drawn = this.drawn(cluster);
+          if (drawn) pieces = [drawn];
+          else {
+            const first = this.parts.values().next().value;
+            this.shared.missing.add(visible);
+            pieces = [first.glyph('?')];
+          }
         }
       }
     }
@@ -210,37 +232,92 @@ class Face {
     return pieces;
   }
   // Fixed-width text: a wide symbol is drawn smaller to fit one column, joined letters take as many columns as they need.
-  onGrid(pieces) {
-    if (pieces.length === 1 && !pieces[0].glyphs && pieces[0].width > this.grid + .001) return [{ ...pieces[0], width: this.grid, scale: this.grid / pieces[0].width }];
+  onGrid(pieces, owed = false) {
+    if (pieces.length === 1 && !pieces[0].glyphs && !pieces[0].text && pieces[0].width > this.grid + .001) return [{ ...pieces[0], width: this.grid, scale: this.grid / pieces[0].width }];
     const width = pieces.reduce((sum, piece) => sum + piece.width, 0);
     const extra = Math.ceil(width / this.grid - .02) * this.grid - width;
-    return extra > .001 ? [...pieces, { gap: extra, width: extra }] : pieces;
+    return extra > .001 ? [...pieces, { gap: extra, width: extra, ...(owed ? { owed } : {}) }] : pieces;
+  }
+  // A piece for characters without a font, drawn by the browser: { drawn, text, width }. null when that is not possible.
+  drawn(text, right = false, family) {
+    const { shared } = this, bold = /bold/i.test(this.name), key = JSON.stringify([text, right, bold, family]);
+    if (!shared.drawings.has(key)) {
+      const letters = drawnLetters(text, { bold, right, family });
+      shared.drawings.set(key, letters && { drawn: { ...letters, key }, text, width: letters.width });
+      if (letters) shared.pictures = true;
+    }
+    return shared.drawings.get(key);
+  }
+  // A sign that stands in a text from the right, where brackets and the like turn round. It is still copied as it was written.
+  // It says so itself, because readers otherwise take it for a part of the English word or the number next to it.
+  turned(char) {
+    const key = '\u202e' + char;
+    if (!this.cells.has(key)) {
+      const other = mirrored(char), part = other && [...this.parts.values()].find(part => part.has(other.codePointAt(0)));
+      const pieces = part ? [part.glyph(other, char)] : this.cell(char);
+      this.cells.set(key, (part && this.grid ? this.onGrid(pieces) : pieces).map(piece => (/\S/.test(char) && piece.hex ? { ...piece, says: char } : piece)));
+    }
+    return this.cells.get(key);
   }
   // Letters that change shape or carry marks: laid out together, with the position of every glyph.
-  shape(part, text) {
-    const key = part.key + text;
+  shape(part, text, right = false) {
+    const key = part.key + (right ? '\u202e' : '') + text;
     if (!this.joined.has(key)) {
       if (this.joined.size > 5000) this.joined.clear();
-      this.joined.set(key, part.shape(text));
+      this.joined.set(key, part === DRAWN ? this.drawn(text, right) : part.shape(text, right));
     }
     return this.joined.get(key);
   }
-  pieces(text) {
+  // What lays out this cluster together with its neighbours: a font, DRAWN for scripts that join and have no font, or null.
+  unit(cluster) {
+    if (!this.units.has(cluster)) {
+      const list = codes(cluster), parts = [...this.parts.values()], bare = list.filter(code => !invisibleCode(code));
+      let unit = null;
+      if (/\p{sc=Devanagari}/u.test(cluster)) unit = parts.find(part => part.joins && list.every(code => part.has(code))) || null;
+      else if (hasRight(cluster) && bare.length) unit = parts.find(part => part.right && bare.every(code => part.has(code))) || null;
+      if (!unit && bare.length && /\p{L}/u.test(cluster) && !ALONE.test(cluster) && !parts.some(part => bare.every(code => part.has(code))) && bare.some(code => !this.has(code)) && this.drawn(cluster, hasRight(cluster))) unit = DRAWN;
+      this.units.set(cluster, unit);
+    }
+    return this.units.get(cluster);
+  }
+  // The pieces of a line from left to right. `right` says in which direction the text runs when it is in order already.
+  pieces(text, right) {
+    text = plain(text);
+    const list = right === undefined && hasRight(text) ? runs(text).flatMap(({ from, to, right }) => this.run(text.slice(from, to), right)) : this.run(text, right);
+    return this.grid ? this.spaced(list, right ?? isRight(text)) : list;
+  }
+  // In fixed-width text, letters of any width are followed by a gap up to the next column. It goes to the next place with two
+  // spaces, where a column can begin, or to the end of the line. Between the words it would look like a column.
+  spaced(list, right) {
+    if (!list.some(({ owed }) => owed)) return list;
+    const [space] = this.cell(' '), out = [];
+    let owed = 0;
+    if (right) list.reverse();
+    for (const [i, piece] of list.entries()) {
+      if (piece.owed) { owed += piece.gap; continue; }
+      if (owed && piece === space && list[i + 1] === space) { out.push({ gap: owed, width: owed }); owed = 0; }
+      out.push(piece);
+    }
+    if (owed) out.push({ gap: owed, width: owed });
+    return right ? out.reverse() : out;
+  }
+  run(text, right) {
     const list = [];
     let run = '', joining = null;
-    const finish = () => { if (run) { const pieces = [this.shape(joining, run)]; list.push(...(this.grid ? this.onGrid(pieces) : pieces)); } run = ''; joining = null; };
-    const joins = [...this.parts.values()].find(part => part.joins);
-    for (const cluster of clusters(plain(text))) {
-      if (joins && /\p{sc=Devanagari}/u.test(cluster) && codes(cluster).every(code => joins.has(code))) { run += cluster; joining = joins; continue; }
+    const finish = () => { if (run) { const pieces = [this.shape(joining, run, right)]; list.push(this.grid ? this.onGrid(pieces, !joining.joins) : pieces); } run = ''; joining = null; };
+    for (const cluster of clusters(text)) {
+      const unit = special.test(cluster) || cluster > '\u0530' ? this.unit(cluster) : null;
+      if (unit) { if (unit !== joining) finish(); run += cluster; joining = unit; continue; }
       finish();
-      list.push(...this.cell(cluster));
+      list.push(right ? this.turned(cluster) : this.cell(cluster));
     }
     finish();
-    return list;
+    // The space that fills up a column stands behind the letters.
+    return (right ? list.reverse().map(pieces => (pieces.at(-1)?.gap ? [pieces.at(-1), ...pieces.slice(0, -1)] : pieces)) : list).flat();
   }
   width(text, size = 1) {
     let total = 0;
-    if (special.test(text)) for (const piece of this.pieces(text)) total += piece.width;
+    if (special.test(text) || beyond.test(text)) for (const piece of this.pieces(text)) total += piece.width;
     else for (const char of plain(text)) for (const piece of this.cell(char)) total += piece.width;
     return total * size;
   }
@@ -262,14 +339,15 @@ class Face {
   // Spaces and tabs at the start of a line and between words are kept. Text joined by no-break spaces stays on one line if it can.
   *lines(text, width, size) {
     const room = typeof width === 'function' ? () => width() + .001 : () => width + .001;
-    for (const source of splitLines(text)) {
+    for (const written of splitLines(text)) {
+      const source = expandTabs(breakable(written)), marked = paragraph(source), joins = beyond.test(source);
       let line = '', used = 0, gap = '';
       const measure = token => token.length > 2000 ? Infinity : this.width(token, size);
-      for (const token of tokens(expandTabs(breakable(source)), token => measure(token) <= room())) {
+      for (const token of tokens(source, token => measure(token) <= room())) {
         if (!/\S/.test(token)) { gap += token; continue; }
         const wide = measure(token);
         let space = this.width(gap, size);
-        if (line && used + space + wide > room()) { yield line; line = ''; used = 0; gap = ''; space = 0; }
+        if (line && used + space + wide > room()) { yield marked(line); line = ''; used = 0; gap = ''; space = 0; }
         // An indented word that fits without all of its indentation is not broken.
         if (!line && gap && space + (wide <= room() ? wide : room() * .3) > room()) {
           gap = gap.slice(0, Math.max(0, Math.floor((room() - (wide <= room() ? wide : room() * .3)) / space * gap.length)));
@@ -277,13 +355,28 @@ class Face {
         }
         line += gap; used += space; gap = '';
         if (used + wide <= room()) { line += token; used += wide; continue; }
-        for (const cluster of clusters(token)) {
-          const step = this.width(cluster, size);
-          if (line && used + step > room()) { yield line; line = ''; used = 0; }
-          line += cluster; used += step;
+        if (!joins) {
+          for (const cluster of clusters(token)) {
+            const step = this.width(cluster, size);
+            if (line && used + step > room()) { yield marked(line); line = ''; used = 0; }
+            line += cluster; used += step;
+          }
+          continue;
         }
+        // Letters that join have another width than each on its own. So this looks for the most of them that fit together.
+        const letters = [...clusters(token)];
+        for (let at = 0; at < letters.length;) {
+          const left = letters.length - at, fits = count => this.width(line + letters.slice(at, at + count).join(''), size) <= room();
+          let most = 0, over = 32;
+          while (over <= left && fits(over)) { most = over; over *= 2; }
+          over = Math.min(over, left + 1);
+          while (over - most > 1) { const middle = (most + over) >> 1; if (fits(middle)) most = middle; else over = middle; }
+          if (most || !line) line += letters.slice(at, at += most || 1).join('');
+          if (at < letters.length) { yield marked(line); line = ''; }
+        }
+        used = this.width(line, size);
       }
-      yield line;
+      yield marked(line);
     }
   }
   wrap(text, width, size) { return [...this.lines(text, width, size)]; }
@@ -298,11 +391,13 @@ class Face {
     }
     return found.at(-1) > width * .8 ? [] : found;
   }
-  // Like lines(), for text whose tabs lead to stops. Every line is a list of { x, text }.
+  // Like lines(), for text whose tabs lead to stops. Every line is a list of { x, text }, with x from the right for a line
+  // that is read from there.
   *tabbed(text, width, size, stops = [], step = 36) {
     const room = typeof width === 'function' ? width : () => width;
     for (const source of splitLines(text)) {
       let line = [], x = 0;
+      const side = hasRight(source) && (isRight(source) ? '\u200f' : '\u200e');
       for (const [i, cell] of source.split('\t').entries()) {
         if (i) x = stops[i - 1] > x ? stops[i - 1] : (Math.floor(x / step + .001) + 1) * step;
         // The first word, and all that no-break spaces join to it.
@@ -312,7 +407,7 @@ class Face {
           line = []; x = 0;
         }
         let begin = x, more = false;
-        for (const part of this.lines(cell, () => room() - begin, size)) {
+        for (const part of this.lines(side && /\S/.test(cell) ? cell.replace(/(?=\S)/, side) : cell, () => room() - begin, size)) {
           if (more) { yield line; line = []; x = 0; }
           if (part) { line.push({ x, text: part }); x += this.width(part, size); }
           more = true; begin = 0;
@@ -333,10 +428,14 @@ class Face {
     }
     return null;
   }
-  // Draws one line with its baseline starting at x, y. `angle` turns it around that point, in degrees.
-  draw(page, text, { x, y, size, color, opacity = 1, angle = 0 }) {
+  // Draws one line with its baseline starting at x, y. `angle` turns it around that point, in degrees. `room` is the space that
+  // a line from the right ends in. `right` is for text that inOrder() has put in order.
+  draw(page, text, { x, y, size, color, opacity = 1, angle = 0, room, right }) {
+    this.drawPieces(page, this.pieces(text, right), { x: x + this.shift(text, size, room), y, size, color, opacity, angle });
+  }
+  shift(text, size, room) { return room !== undefined && isRight(text) ? Math.max(0, room - this.width(text, size)) : 0; }
+  drawPieces(page, pieces, { x, y, size, color, opacity = 1, angle = 0 }) {
     const { lib, document } = this.shared;
-    const pieces = this.pieces(text);
     if (!pieces.length || opacity <= 0) return;
     let names = this.shared.names.get(page.node);
     if (!names) this.shared.names.set(page.node, names = new Map());
@@ -349,17 +448,44 @@ class Face {
     }
     out.push(op(lib, 'BT'));
     if (color) out.push(lib.setFillingColor(color));
-    out.push(op(lib, 'Tm', cos, decimal(sin), decimal(-sin), cos, decimal(x), decimal(y)));
-    let part = null, scale = 1, shown = '';
+    const start = along => op(lib, 'Tm', cos, decimal(sin), decimal(-sin), cos, decimal(x + along * Math.cos(turn)), decimal(y + along * sin));
+    out.push(start(0));
+    let part = null, scale = 1, shown = '', along = 0;
     const flush = () => { if (shown) out.push(op(lib, 'TJ', '[' + shown.replaceAll('><', '') + ']')); shown = ''; };
-    for (const piece of pieces) {
+    for (const [i, piece] of pieces.entries()) {
+      const before = along;
+      along += piece.width * size;
+      if (piece.drawn) {
+        // Pictures side by side are one text. An unseen space as wide as all of them stands for it, to be searched and copied.
+        if (pieces[i - 1]?.drawn) continue;
+        const all = pieces.slice(i), group = all.slice(0, all.findIndex(({ drawn }) => !drawn) + 1 || undefined).filter(({ drawn }) => drawn);
+        const wide = group.reduce((sum, { width }) => sum + width, 0), text = (hasRight(group[0].text) ? [...group].reverse() : group).map(({ text }) => text).join('');
+        const [space] = this.cell(' ');
+        flush();
+        // The size of the letters stands in front, because Poppler takes that of the text around the picture.
+        out.push(op(lib, 'ET'), op(lib, 'Tf', named(space.part.key, () => page.node.newFontDictionary(space.part.font.name, space.part.font.ref)), decimal(size)),
+          op(lib, 'BDC', '/Span', `<</ActualText <${utf16(text)}>>>`), op(lib, 'q'), op(lib, 'BT'), op(lib, 'Tr', '3'), op(lib, 'Tz', decimal(wide / space.width * 100)), start(before), op(lib, 'Tj', `<${space.hex}>`), op(lib, 'ET'), op(lib, 'Q'));
+        let place = before;
+        for (const { drawn, width } of group) {
+          const picture = this.shared.picture(drawn, size, color);
+          if (picture) {
+            const name = named(picture.ref, () => page.node.newXObject('Image', picture.ref)), left = place + picture.left * size, up = picture.bottom * size, [wide, high] = [picture.width * size, picture.height * size];
+            out.push(op(lib, 'q'), op(lib, 'cm', ...[wide * Math.cos(turn), wide * sin, -high * sin, high * Math.cos(turn), x + left * Math.cos(turn) - up * sin, y + left * sin + up * Math.cos(turn)].map(decimal)), op(lib, 'Do', name), op(lib, 'Q'));
+          }
+          place += width * size;
+        }
+        out.push(op(lib, 'EMC'), op(lib, 'BT'), start(place));
+        part = null;
+        continue;
+      }
       if (piece.gap) { shown += ` ${decimal(-piece.gap * 1000 / scale)} `; continue; }
       if (piece.part !== part || (piece.scale || 1) !== scale) {
         flush();
         part = piece.part; scale = piece.scale || 1;
         out.push(op(lib, 'Tf', named(part.key, () => page.node.newFontDictionary(part.font.name, part.font.ref)), decimal(size * scale)));
       }
-      if (!piece.glyphs) { shown += `<${piece.hex}>`; continue; }
+      if (piece.says) { flush(); out.push(op(lib, 'BDC', '/Span', `<</ActualText <${utf16(piece.says)}>>>`)); }
+      if (!piece.glyphs) { shown += `<${piece.hex}>`; if (piece.says) { flush(); out.push(op(lib, 'EMC')); } continue; }
       flush();
       // Copying and searching use the text as written, not the order of the glyphs.
       out.push(op(lib, 'BDC', '/Span', `<</ActualText <${utf16(piece.text)}>>>`));
@@ -392,6 +518,103 @@ class Face {
     });
     return fitted;
   }
+}
+
+// The scripts whose letters stand side by side without a change. Letters of all others are drawn together.
+const ALONE = /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\p{sc=Yi}\p{sc=Thai}\p{sc=Lao}\p{sc=Georgian}\p{sc=Armenian}\p{sc=Ethiopic}\p{sc=Cherokee}\p{sc=Canadian_Aboriginal}\p{sc=Common}]/u;
+const DRAWN = { key: 'drawn' };
+
+// ---- Hebrew and Arabic ----
+
+// The order in which the marks of a letter are attached to it, from HarfBuzz. That of Unicode puts a vowel under a shadda or dagesh.
+const markOrder = new Map(Object.entries({
+  '\u05c1': 10, '\u05c2': 11, '\u05bc': 12, '\u05bf': 13, '\u05b9': 14, '\u05ba': 14, '\u05b1': 15, '\u05b2': 16, '\u05b3': 17, '\u05b5': 18, '\u05b6': 19, '\u05b7': 20, '\u05b8': 21, '\u05c7': 21, '\u05b0': 22, '\u05b4': 23, '\u05bb': 24, '\u05bd': 25,
+  '\u0654': 26, '\u0655': 25, '\u0658': 26, '\u06dc': 26, '\u06e3': 25, '\u06e7': 26, '\u06e8': 26, '\u08ca': 26, '\u08cb': 26, '\u08cd': 26, '\u08ce': 26, '\u08cf': 25, '\u08d3': 25, '\u08f3': 26,
+  '\u0651': 27, '\u064b': 28, '\u08f0': 28, '\u064c': 29, '\u08f1': 29, '\u064d': 30, '\u08f2': 30, '\u064e': 31, '\u064f': 32, '\u0650': 33, '\u0652': 34, '\u0670': 35,
+}));
+const attached = cluster => cluster.replace(/\p{M}{2,}/gu, marks => [...marks].map((mark, i) => [mark, markOrder.get(mark) || 200, i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(([mark]) => mark).join(''));
+// Gives a font of pdf-lib a shape() that lays out a word and stores each letter, joined to its neighbours and with all of its dots
+// and marks, as one glyph. Readers turn a word from the right around character by character. So the glyph stands for the letter
+// alone, and next to it, to the left, each mark has an unseen glyph without a width. But pdf.js adds a mark at the beginning of
+// a piece of text to the piece before it, and leaves out joiners on their own. In these places the glyph of the letter stands
+// for all of them, from left to right.
+function letterByLetter(part) {
+  const { embedder } = part.font, { font: kit, subset } = embedder, unit = 1 / kit.unitsPerEm, known = new Map();
+  // fontkit unpacks a table of a WOFF file again for every glyph.
+  const { _getTableStream } = kit, unpacked = new Map();
+  kit._getTableStream = tag => {
+    if (!unpacked.has(tag)) unpacked.set(tag, _getTableStream.call(kit, tag));
+    const stream = unpacked.get(tag);
+    return stream && stream !== kit.stream ? new stream.constructor(stream.buffer) : _getTableStream.call(kit, tag);
+  };
+  // fontkit keeps one object for each glyph, with the characters of its first use.
+  const { getGlyph } = kit;
+  kit.getGlyph = (id, codePoints = []) => Object.create(getGlyph.call(kit, id), { codePoints: { value: codePoints } });
+  const { _addGlyph } = subset;
+  subset._addGlyph = function (glyph) { return typeof glyph === 'number' ? _addGlyph.call(this, glyph) : writeOutline(this, glyph.path, glyph.advance); };
+  // Some rules are for a part of the marks and pass over the others, which fontkit does not know. And where the font has no
+  // place for a mark on a letter, fontkit stops with an error, although the next rule may have one.
+  kit.layout(' ');
+  const { GSUBProcessor, GPOSProcessor } = kit._layoutEngine.engine;
+  for (const [processor, table] of [[GSUBProcessor, kit.GSUB], [GPOSProcessor, kit.GPOS]]) {
+    const { applyLookup } = processor, marksOf = new Map();
+    for (const { flags, markFilteringSet, subTables } of table.lookupList.toArray()) {
+      if (flags.flags.useMarkFilteringSet) for (const rule of subTables) marksOf.set(rule, kit.GDEF.markGlyphSetsDef.coverage[markFilteringSet]);
+    }
+    processor.applyLookup = function (type, rule) {
+      const only = marksOf.get(rule), signs = this.glyphIterator;
+      if (only) signs.shouldIgnore = glyph => glyph.isMark && this.coverageIndex(only, glyph.id) < 0;
+      try { return applyLookup.call(this, type, rule); } catch { return false; } finally { delete signs.shouldIgnore; }
+    };
+  }
+  part.right = true;
+  part.shape = (text, right) => {
+    const letters = [...clusters(text)], { glyphs, positions } = kit.layout(letters.map(attached).join(''), { kern: false }, undefined, undefined, right ? 'rtl' : 'ltr'), order = glyphs.map((_, i) => (right ? glyphs.length - 1 - i : i));
+    let at = 0;
+    const from = positions.map(({ xAdvance }) => (at += xAdvance) - xAdvance), groups = [];
+    // The glyphs of each letter. A ligature belongs to several letters.
+    let read = 0, end = 0;
+    for (const i of order) {
+      const count = glyphs[i].codePoints.length;
+      if (count && read >= end) {
+        const group = { glyphs: [], text: '' };
+        while (end <= read && letters.length) { const letter = letters.shift(); group.text += letter; end += codes(letter).length; }
+        groups.push(group);
+      }
+      read += count;
+      while (end < read && letters.length) { const letter = letters.shift(); groups.at(-1).text += letter; end += codes(letter).length; }
+      groups.at(-1).glyphs.push(i);
+    }
+    let hex = '';
+    for (const [i, { glyphs: own, text }] of (right ? groups.reverse() : groups).entries()) {
+      if (/^[\u200c\u200d]+$/.test(text)) continue;
+      const left = Math.min(...own.map(i => from[i])), advance = own.reduce((sum, i) => sum + positions[i].xAdvance, 0);
+      const outlines = own.map(i => [glyphs[i], from[i] - left + positions[i].xOffset, positions[i].yOffset]), said = text.replace(/^\u200d+(?=.)|(?<=.)\u200d+$/gu, '');
+      const letters = right ? [...said].reverse() : [...said], whole = !right || !i || /[\u200c\u200d]/.test(said);
+      const stands = whole ? letters.join('') : letters.pop(), key = outlines.map(([glyph, x, y]) => `${glyph.id},${x},${y}`).join(' ') + ' ' + advance + stands;
+      if (!whole) for (const char of letters) {
+        if (!known.has(char)) known.set(char, addGlyph(embedder, { path: { commands: [] }, advance: 0 }, 0, char));
+        hex += known.get(char);
+      }
+      if (!known.has(key)) {
+        const commands = outlines.flatMap(([glyph, x, y]) => glyph.path.commands.map(({ command, args }) => ({ command, args: args.map((value, i) => value + (i % 2 ? y : x)) })));
+        const xs = commands.flatMap(({ args }) => args.filter((_, i) => i % 2 === 0)), ys = commands.flatMap(({ args }) => args.filter((_, i) => i % 2));
+        const path = { commands, bbox: { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) } };
+        known.set(key, addGlyph(embedder, { path, advance }, advance, stands));
+      }
+      hex += known.get(key);
+    }
+    return { part, hex, text, width: at * unit };
+  };
+}
+// Adds a glyph to a font of pdf-lib that stands for the characters `said`, and returns its code. `glyph` is the number of one in
+// the font file, or an outline of its own.
+function addGlyph(embedder, glyph, advanceWidth, said) {
+  const id = embedder.subset.glyphs.push(glyph) - 1, key = `own ${id}`;
+  embedder.glyphs[id - 1] = { id: key, advanceWidth, codePoints: codes(said) };
+  embedder.glyphIdMap.set(key, id);
+  embedder.glyphCache.invalidate();
+  return id.toString(16).toUpperCase().padStart(4, '0');
 }
 
 // fontkit lays out Devanagari with one generator that was compiled for a global called regeneratorRuntime, and does not ship it.
@@ -428,14 +651,23 @@ function encodeOutline({ commands, bbox }) {
 }
 // fontkit copies glyphs from the file as they are, which works for TTF and WOFF. WOFF2 stores them packed, so write the outlines.
 function addOutline(id) {
-  const glyph = this.font.getGlyph(id), { path } = glyph, empty = this.font._getTableStream('glyf').readBuffer(0);
-  const bytes = path.commands.length ? empty.constructor.from(encodeOutline(path)) : empty;
-  this.glyf.push(bytes);
-  this.loca.offsets.push(this.offset);
-  this.hmtx.metrics.push({ advance: glyph.advanceWidth, bearing: path.commands.length ? Math.round(path.bbox.minX) : 0 });
-  this.offset += bytes.length;
-  return this.glyf.length - 1;
+  const { path, advanceWidth } = this.font.getGlyph(id);
+  return writeOutline(this, path, advanceWidth);
 }
+function writeOutline(subset, path, advance) {
+  const empty = subset.font._getTableStream('glyf').readBuffer(0), bytes = path.commands.length ? empty.constructor.from(encodeOutline(path)) : empty;
+  subset.glyf.push(bytes);
+  subset.loca.offsets.push(subset.offset);
+  subset.hmtx.metrics.push({ advance, bearing: path.commands.length ? Math.round(path.bbox.minX) : 0 });
+  subset.offset += bytes.length;
+  return subset.glyf.length - 1;
+}
+// The colour of pdf-lib as three bytes
+const inkOf = color => {
+  if (!color) return [0, 0, 0];
+  const { red, green, blue, gray, cyan, magenta, yellow, key } = color;
+  return (gray !== undefined ? [gray, gray, gray] : cyan !== undefined ? [cyan, magenta, yellow].map(value => (1 - value) * (1 - key)) : [red, green, blue]).map(value => Math.round(value * 255));
+};
 // `load(face, subset)` returns the bytes of a font file; tests outside the browser pass their own.
 export async function pdfText(document, { regular, bold, mono, page, pageBold, load = loadFont } = {}) {
   const [lib, { default: fontkit }] = await Promise.all([import('pdf-lib'), import('@pdf-lib/fontkit')]);
@@ -443,9 +675,20 @@ export async function pdfText(document, { regular, bold, mono, page, pageBold, l
   document.registerFontkit(fontkit);
   const parts = new Map();
   const embedder = name => lib.StandardFontEmbedder.for(name).encoding.supportedCodePoints;
-  const lists = {}, fonts = {};
+  const lists = {}, fonts = {}, stored = new Map();
   const shared = {
-    lib, document, missing: new Set(), names: new WeakMap(),
+    lib, document, missing: new Set(), names: new WeakMap(), drawings: new Map(), pictures: false,
+    // The picture of drawn letters in this colour, sharp enough for this size: { ref, left, bottom, width, height } for size 1
+    picture(drawn, size, color) {
+      // 300 dots per inch or more
+      const sharp = 96 * 2 ** Math.min(4, Math.max(0, Math.ceil(Math.log2(size * 300 / 72 / 96)))), ink = inkOf(color), key = [drawn.key, sharp, ink].join();
+      if (!stored.has(key)) {
+        const picture = drawn.paint(sharp, ink), { context } = document;
+        const image = (space, data, more = {}) => context.register(context.flateStream(data, { Type: 'XObject', Subtype: 'Image', Width: picture.pixels[0], Height: picture.pixels[1], ColorSpace: space, BitsPerComponent: 8, ...more }));
+        stored.set(key, picture && { ...picture, ref: image('DeviceRGB', picture.colors, { SMask: image('DeviceGray', picture.alpha) }) });
+      }
+      return stored.get(key);
+    },
     order: {
       regular: Object.keys(files.regular).map(subset => ['regular', subset]),
       bold: Object.keys(files.bold).map(subset => ['bold', subset]),
@@ -489,10 +732,17 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
         const kit = font.embedder.font, unit = 1 / kit.unitsPerEm, list = new Set(kit.characterSet);
         if (set === 'mono') font.embedder.subset._addGlyph = addOutline;
         // A glyph first met as a part of another one, like the e in é, does not know its own character.
+        const both = new Map();
         const named = text => { for (const code of codes(text)) { const glyph = kit.glyphForCodePoint(code); if (!glyph.codePoints.length) glyph.codePoints = [code]; } };
         part = {
           key, font, joins: subset === 'devanagari', has: code => list.has(code),
-          glyph(char) { named(char); return { part, hex: font.encodeText(char).asString(), width: font.widthOfTextAtSize(char, 1) }; },
+          // `said` is what a reader copies instead of the character.
+          glyph(char, said) {
+            named(char);
+            const width = font.widthOfTextAtSize(char, 1);
+            if (said && !both.has(said)) both.set(said, addGlyph(font.embedder, kit.glyphForCodePoint(char.codePointAt(0)).id, kit.glyphForCodePoint(char.codePointAt(0)).advanceWidth, said));
+            return { part, hex: said ? both.get(said) : font.encodeText(char).asString(), width };
+          },
           shape(text) {
             named(text);
             let glyphs, positions, hex;
@@ -519,6 +769,7 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
             };
           },
         };
+        if (subset === 'hebrew' || subset === 'arabic') letterByLetter(part);
       }
       parts.set(key, part);
       return part;
@@ -532,9 +783,12 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
     ...type,
     // Characters met so far that no installed font has.
     get missing() { return [...shared.missing]; },
-    note: () => missingNote([...shared.missing]),
+    // Whether some of the text is stored as pictures
+    get pictures() { return shared.pictures; },
+    note: () => [missingNote([...shared.missing]), shared.pictures && PICTURES_NOTE].filter(Boolean).join(' '),
   };
 }
+export const PICTURES_NOTE = 'Characters that the bundled fonts do not have are in the file as pictures.';
 export function nameCharacters(characters, limit = 8) {
   const names = characters.slice(0, limit).map(char => {
     const list = codes(char).filter(code => code !== 0xfe0f).map(code => 'U+' + code.toString(16).toUpperCase().padStart(4, '0'));

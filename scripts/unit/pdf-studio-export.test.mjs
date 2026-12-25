@@ -25,8 +25,8 @@ test('LK-396 only characters without a bundled font become pictures', () => {
   assert.deepEqual(parts('Approved \u2713'), ['sans', 'Approved ', '[\u2713]']);
   assert.deepEqual(parts('\u65e5\u672c \u8a9e 5'), ['sans', '[\u65e5\u672c \u8a9e]', ' 5']);
   assert.deepEqual(parts('\u20b9500 M\xfcller'), ['noto', '\u20b9500 M\xfcller']);
-  // The order of these letters is another one on the screen than in the text.
-  assert.deepEqual(parts('No 5 \u05e9\u05dc\u05d5\u05dd'), ['sans', '[No 5 \u05e9\u05dc\u05d5\u05dd]']);
+  assert.deepEqual(parts('No 5 \u05e9\u05dc\u05d5\u05dd'), ['noto', 'No 5 \u05e9\u05dc\u05d5\u05dd']);
+  assert.deepEqual(parts('\u0633\u0644\u0627\u0645 \u65e5\u672c'), ['noto', '\u0633\u0644\u0627\u0645 ', '[\u65e5\u672c]']);
   assert.deepEqual(parts('ok \xa9\ufe0f'), ['sans', 'ok ', '[\xa9\ufe0f]']);
   assert.equal(pageText('a\tb\u00adc\n d\u200be'), 'a bc  de');
 });

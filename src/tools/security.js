@@ -515,7 +515,7 @@ tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet 
   if (watermark) bold.drawCentred(page, watermark, { x: 18, y: 18, width: 559, height: 806, size: 44, angle: 35, color: rgb(0.5, 0.53, 0.5), opacity: 0.07 });
   const top = bold.fit(heading, { width: 499, height: 56, size: 20, min: 8 });
   if (!top) throw new Error('The title is too long for the sheet. Shorten it.');
-  for (const [i, line] of top.lines.entries()) bold.draw(page, line, { x: 48, y: 780 + (top.lines.length - 1 - i) * top.leading, size: top.size, color: rgb(0.1, 0.1, 0.1) });
+  for (const [i, line] of top.lines.entries()) bold.draw(page, line, { x: 48, y: 780 + (top.lines.length - 1 - i) * top.leading, size: top.size, color: rgb(0.1, 0.1, 0.1), room: 499 });
   regular.draw(page, order, { x: 48, y: 758, size: 10, color: rgb(0.4, 0.1, 0.1) });
   const pictures = await Promise.all((drawn || []).map(({ png }) => doc.embedPng(png)));
   words.forEach((word, index) => {
@@ -534,10 +534,10 @@ tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet 
   if (footer) {
     const fitted = regular.fit(footer, { width: 499, height: 72, size: 10, min: 6 });
     if (!fitted) throw new Error('The footer text is too long for the sheet. Shorten it.');
-    for (const [i, line] of fitted.lines.entries()) regular.draw(page, line, { x: 48, y: 82 - fitted.size - i * fitted.leading, size: fitted.size, color: rgb(0.35, 0.35, 0.35) });
+    for (const [i, line] of fitted.lines.entries()) regular.draw(page, line, { x: 48, y: 82 - fitted.size - i * fitted.leading, size: fitted.size, color: rgb(0.35, 0.35, 0.35), room: 499 });
   }
   const bytes = await doc.save();
-  return { ...(type.missing.length ? { note: type.note() } : {}), stats: { Words: words.length }, files: [download('mnemonic-backup.pdf', bytes, 'application/pdf')] };
+  return { ...(type.note() ? { note: type.note() } : {}), stats: { Words: words.length }, files: [download('mnemonic-backup.pdf', bytes, 'application/pdf')] };
 }, { secret: true });
 
 tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase, or inspect an OpenPGP key.', [choice('mode', 'Operation', ['Encrypt', 'Decrypt', 'Inspect key']), asSecret(text('input', 'Message or armored key', 'Meet at the lab at noon.')), field('passphrase', 'Passphrase', '', 'password'), asSecret(text('key', 'Armored public or private key (inspect mode)', ''))], async ({ mode, input, passphrase, key }) => {

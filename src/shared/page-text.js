@@ -10,8 +10,9 @@
 // Liberation Sans, whose letters are as wide as those of Helvetica, writes every text that it has all letters for. Other
 // texts get Noto Sans. What neither of them has, such as Chinese or emoji, is shown by a font of the user's device. That
 // one cannot be put into a file, so the PDF gets a picture of these characters, which can still be searched and copied.
-import { imageBlob } from './canvas.js';
-import { clusters, files, inLiberation, inNoto, loadFont, pdfText, subsets, writtenForm } from './pdf-text.js';
+// The first Hebrew, Arabic or other letter decides whether a line is read from the right, as in an element with dir="auto".
+import { inOrder, isRight } from './bidi.js';
+import { clusters, files, inLiberation, inNoto, loadFont, pdfText, PICTURES_NOTE, subsets, writtenForm } from './pdf-text.js';
 
 const FAMILIES = {
   sans: "'LocalKit Sans', 'Liberation Sans', Arimo, Helvetica, Arial, sans-serif",
@@ -19,7 +20,6 @@ const FAMILIES = {
 };
 // Line heights that put the first baseline one font size below the top: 2 - ascent + descent of the font.
 const LINE = { sans: 1.3066, noto: 1.224 };
-const rightToLeft = /[\u0590-\u08ff\u200f\u202b\u202e\u2067\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
 
 // One line without the characters that are never seen.
 export const pageText = value => writtenForm(String(value ?? '').replace(/[\t\r\n\v\f\u0085\u2028\u2029]+/g, ' ')).replace(/[\p{Cc}\u00ad\u200b\u2060\ufeff]/gu, '');
@@ -29,8 +29,6 @@ const codesOf = text => Array.from(text, char => char.codePointAt(0));
 export function textParts(value) {
   const text = pageText(value), parts = [];
   let font = 'sans';
-  // The order of the letters changes on the way to the screen, so this text is taken as it is shown.
-  if (rightToLeft.test(text)) return { font, parts: [{ text, drawn: true }] };
   for (const cluster of clusters(text)) {
     const codes = codesOf(cluster), last = parts.at(-1);
     const isSans = codes.length === 1 && inLiberation(codes[0]);
@@ -71,20 +69,19 @@ const fontFor = (text, size, bold) => `${bold ? 700 : 400} ${size}px ${FAMILIES[
 export function styleText(element, value, { bold = false } = {}) {
   const { font } = textParts(value);
   element.textContent = pageText(value);
-  Object.assign(element.style, { fontFamily: FAMILIES[font], fontWeight: bold ? 700 : 400, lineHeight: LINE[font] });
+  Object.assign(element.style, { fontFamily: FAMILIES[font], fontWeight: bold ? 700 : 400, lineHeight: LINE[font], direction: isRight(element.textContent) ? 'rtl' : 'ltr' });
 }
 
 let measuring = null;
-// `value` is the whole text, which decides on the font; `part` is what of it is measured.
-function measure(value, bold, part = pageText(value)) {
+function measure(value, bold) {
   measuring ||= document.createElement('canvas').getContext('2d');
   setFont(measuring, value, 1000, bold);
-  return measuring.measureText(part);
+  return measuring.measureText(pageText(value));
 }
 function setFont(ctx, value, size, bold) {
   ctx.font = fontFor(value, size, bold);
   ctx.fontKerning = 'none';
-  ctx.direction = 'ltr';
+  ctx.direction = isRight(pageText(value)) ? 'rtl' : 'ltr';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -104,8 +101,6 @@ export function paintText(ctx, value, { x, y, size, color, bold = false, opacity
 
 // ---- In the PDF
 
-const utf16 = text => 'FEFF' + Array.from({ length: text.length }, (_, i) => text.charCodeAt(i).toString(16).padStart(4, '0')).join('');
-
 // Returns write(page, text, { x, y, size, color, bold, opacity, angle }) for text with its baseline at x, y, in points
 // from the bottom left. `plain` and `bold` are the texts known so far: their fonts are then loaded side by side. write.pictures counts the texts that are pictures at least in part.
 export async function textWriter(document, { plain = [], bold = [], ...options } = {}) {
@@ -116,59 +111,18 @@ export async function textWriter(document, { plain = [], bold = [], ...options }
     (wanted[font === 'sans' ? sans : noto] ||= [' ']).push(...parts.filter(part => !part.drawn).map(part => part.text));
   }
   const type = await pdfText(document, { ...wanted, ...options });
-  const drawings = new Map(); // the same characters on many pages are stored once
-  const draw = (value, part, size, color, bold) => {
-    const key = JSON.stringify([part, size, color, bold, textParts(value).font]);
-    if (!drawings.has(key)) drawings.set(key, (async () => {
-      // Sharp in print. Browsers refuse canvases that are much larger.
-      const box = measure(value, bold, part), long = Math.max(box.width, box.actualBoundingBoxRight + box.actualBoundingBoxLeft, 1000) / 1000 + .4;
-      const scale = Math.min(Math.max(64, size * 300 / 72), 4000 / Math.max(long, 2));
-      const [left, right, top, bottom] = [box.actualBoundingBoxLeft, box.actualBoundingBoxRight, box.actualBoundingBoxAscent, box.actualBoundingBoxDescent].map(side => Math.ceil((side / 1000 + .1) * scale));
-      const canvas = globalThis.document.createElement('canvas');
-      canvas.width = Math.max(1, left + right);
-      canvas.height = Math.max(1, top + bottom);
-      const ctx = canvas.getContext('2d');
-      setFont(ctx, value, scale, bold);
-      ctx.fillStyle = color;
-      ctx.fillText(part, left, top);
-      const image = await document.embedPng(await (await imageBlob(canvas)).arrayBuffer());
-      const unit = size / scale;
-      return { image, left: -left * unit, bottom: -bottom * unit, width: canvas.width * unit, height: canvas.height * unit };
-    })());
-    return drawings.get(key);
-  };
   const write = async (page, value, { x, y, size, color, bold = false, opacity = 1, angle = 0 }) => {
     const { font, parts } = textParts(value);
     const face = type[font === 'sans' ? (bold ? 'pageBold' : 'page') : bold ? 'bold' : 'regular'];
     const written = ' ' + parts.filter(part => !part.drawn).map(part => part.text).join('');
     if (codesOf(written).some(code => !face.has(code))) await face.use(written);
-    const turn = angle * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
-    const at = (along, up = 0) => ({ x: x + along * cos - up * sin, y: y + along * sin + up * cos });
     const n = parseInt(color.slice(1), 16), ink = lib.rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
-    let along = 0;
     if (parts.some(part => part.drawn)) write.pictures++;
-    for (const { text, drawn } of parts) {
-      if (!drawn) {
-        face.draw(page, text, { ...at(along), size, color: ink, opacity, angle });
-        along += face.width(text, size);
-        continue;
-      }
-      const wide = measure(value, bold, text).width / 1000 * size;
-      if (wide > 0) {
-        const { image, left, bottom, width, height } = await draw(value, text, size, color, bold);
-        // An unseen space as wide as the picture stands for its characters when the text is searched or copied.
-        const op = (name, ...args) => lib.PDFOperator.of(name, args);
-        page.pushOperators(op('BDC', '/Span', `<</ActualText <${utf16(text)}>>>`), op('q'), op('Tr', '3'), op('Tz', (wide / face.width(' ', size) * 100).toFixed(3)));
-        face.draw(page, ' ', { ...at(along), size, angle });
-        page.pushOperators(op('Q'));
-        page.drawImage(image, { ...at(along + left, bottom), width, height, rotate: lib.degrees(angle), opacity });
-        page.pushOperators(op('EMC'));
-      }
-      along += wide;
-    }
+    const pieces = inOrder(parts).flatMap(({ text, drawn, right }) => drawn ? face.drawn(text, right, FAMILIES[font]) : face.pieces(text, right));
+    face.drawPieces(page, pieces, { x, y, size, color: ink, opacity, angle });
   };
   write.pictures = 0;
-  write.note = () => write.pictures ? 'Characters that the bundled fonts do not have are in the file as pictures.' : '';
+  write.note = () => write.pictures ? PICTURES_NOTE : '';
   return write;
 }
 

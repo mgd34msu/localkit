@@ -89,7 +89,10 @@ test('LK-106: decomposed letters, invisible characters and special spaces need n
 });
 
 test('the list of characters per font file matches the installed package', async () => {
-  const installed = JSON.parse(await readFile(new URL('@fontsource/noto-sans/unicode.json', packages)));
+  const listed = async (name) => JSON.parse(await readFile(new URL(`@fontsource/${name}/unicode.json`, packages)));
+  const [{ hebrew }, { arabic }] = [await listed('noto-sans-hebrew'), await listed('noto-sans-arabic')];
+  // Without the Arabic letters for formulas
+  const installed = { ...await listed('noto-sans'), hebrew, arabic: arabic.replace(/,U\+1EE\S*/g, '') };
   const expected = Object.fromEntries(Object.entries(installed).map(([name, list]) => [name, list.split(',').map((range) => range.replace('U+', '').split('-').map((code) => parseInt(code, 16)))]));
   assert.deepEqual({ ...subsets }, expected);
 });

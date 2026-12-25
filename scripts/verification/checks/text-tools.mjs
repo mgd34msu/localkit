@@ -194,12 +194,12 @@ export const checks = [
   },
   {
     tool: 'text-pagination',
-    name: 'LK-670 Cyrillic, Greek and arrows are printed, missing characters are named',
+    name: 'LK-670 Cyrillic, Greek, arrows and emoji are printed, and characters that the device lacks are named',
     async run({ open }) {
-      const result = await paginate(open, { input: 'Привет мир → Ελληνικά Łódź 😀', title: 'Добрый день' });
+      const result = await paginate(open, { input: 'Привет мир → Ελληνικά Łódź 😀\n\u0378', title: 'Добрый день' });
       const text = pageText(result);
-      for (const part of ['Добрый день', 'Привет мир → Ελληνικά Łódź ?']) assert.ok(text.includes(part), part + '\n' + text);
-      assert.match(result.content, /U\+1F600/);
+      for (const part of ['Добрый день', 'Привет мир → Ελληνικά Łódź 😀', '?']) assert.ok(text.includes(part), part + '\n' + text);
+      assert.match(result.content, /do not have: U\+0378\. Characters that the bundled fonts do not have are in the file as pictures\./);
     },
   },
   {

@@ -6,6 +6,7 @@
 //
 // Both can have `ids`, the names that links inside the document use for them. Texts that textStyles() of text-styles.js has
 // marked are for blocksForPDF() and blocksWords(). The others take the texts as they are. No page access.
+import { hasRight } from './bidi.js';
 import { withoutMarks } from './text-styles.js';
 import { countWords } from './words.js';
 
@@ -75,15 +76,15 @@ export function blocksForPDF(blocks) {
 const escaped = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 // A simple page for the preview.
 export function blocksMarkup(blocks) {
-  const indents = listIndents(blocks);
+  const indents = listIndents(blocks), side = text => (hasRight(text) ? ' dir="auto"' : '');
   return blocks.map(block => {
     if (!isText(block)) {
-      return `<table><tbody>${block.rows.map(cells => `<tr>${cells.map(({ text, span = 1 }) => `<td${span > 1 ? ` colspan="${span}"` : ''}>${escaped(text).replaceAll('\n', '<br>')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+      return `<table${side(tableText(block.rows))}><tbody>${block.rows.map(cells => `<tr>${cells.map(({ text, span = 1 }) => `<td${span > 1 ? ` colspan="${span}"` : ''}${side(text)}>${escaped(text).replaceAll('\n', '<br>')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     }
     const text = escaped([block.marker, trimmed(block.text)].filter(Boolean).join(' '));
-    if (block.heading) { const tag = 'h' + Math.min(6, block.heading + 1); return `<${tag}>${text.trim()}</${tag}>`; }
+    if (block.heading) { const tag = 'h' + Math.min(6, block.heading + 1); return `<${tag}${side(text)}>${text.trim()}</${tag}>`; }
     const indent = Math.max(indents.get(block) || 0, block.indent || 0);
-    return `<p style="white-space:pre-wrap${indent ? `;padding-left:${Math.round(Math.min(indent, 240))}pt` : ''}">${text}</p>`;
+    return `<p${side(text)} style="white-space:pre-wrap${indent ? `;padding-inline-start:${Math.round(Math.min(indent, 240))}pt` : ''}">${text}</p>`;
   }).join('\n');
 }
 

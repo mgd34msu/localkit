@@ -11,6 +11,7 @@
 // styles.connect() takes all blocks. Links to places that they do not have then look like ordinary text.
 //
 // No page access.
+import { inOrder } from './bidi.js';
 import { clusters } from './pdf-text.js';
 
 const KEYS = ['bold', 'italic', 'strike', 'underline', 'code', 'rise', 'link'];
@@ -78,11 +79,12 @@ export function styledFace(type, base, styles, lib, link) {
   return Object.assign(Object.create(plain), {
     width(text, size = 1) {
       if (!marked.test(text)) return plain.width(text, size);
-      return styles.split(text).reduce((sum, { text, style }) => sum + type[faceName(base, style)].width(text, size * scaleOf(base, style)), 0);
+      return inOrder(styles.split(text)).reduce((sum, { text, style }) => sum + type[faceName(base, style)].width(text, size * scaleOf(base, style)), 0);
     },
-    draw(page, text, { x, y, size, color, ...rest }) {
-      if (!marked.test(text)) { plain.draw(page, text, { x, y, size, color, ...rest }); return; }
-      for (const { text: part, style } of styles.split(text)) {
+    draw(page, text, { x, y, size, color, room, ...rest }) {
+      if (!marked.test(text)) { plain.draw(page, text, { x, y, size, color, room, ...rest }); return; }
+      if (room !== undefined) x += this.shift(text, size, room);
+      for (const { text: part, style, right } of inOrder(styles.split(text))) {
         const name = faceName(base, style), face = type[name], own = size * scaleOf(base, style), width = face.width(part, own);
         const at = y + (style.rise === 'super' ? .36 : style.rise === 'sub' ? -.14 : 0) * size, isLink = Boolean(style.link) && styles.leads(style.link), ink = isLink ? blue : color;
         // There is no slanted font and no bold one for code, so letters are slanted by the page and get a thin outline.
@@ -91,7 +93,7 @@ export function styledFace(type, base, styles, lib, link) {
           page.pushOperators(lib.pushGraphicsState(), ...(style.italic ? [lib.concatTransformationMatrix(1, 0, .2, 1, -.2 * at, 0)] : []),
             ...(outlined ? [lib.setTextRenderingMode(lib.TextRenderingMode.FillAndOutline), lib.setLineWidth(own * .04), lib.setStrokingColor(ink)] : []));
         }
-        face.draw(page, part, { x, y: at, size: own, color: ink, ...rest });
+        face.draw(page, part, { x, y: at, size: own, color: ink, right, ...rest });
         if (style.italic || outlined) page.pushOperators(lib.popGraphicsState());
         const line = up => page.drawLine({ start: { x, y: at + up * own }, end: { x: x + width, y: at + up * own }, thickness: Math.max(.5, own * .06), color: ink });
         if (style.strike) line(.27);

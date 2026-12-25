@@ -2,6 +2,10 @@
 //
 //   const words = await drawnWords(['あいこくしん'], 'Japanese');   // null when the device has no font for one of the letters
 //   // [{ png, width, height, above }], sizes for a font size of 1. `above` is the part of the height above the baseline.
+//
+//   const letters = drawnLetters('ไทย', { bold, right });   // the same for one word of any script, for pdf-text.js
+//   // { width, paint(pixels, [red, green, blue]) }: how far the text goes, and its picture with so many pixels per font size
+//   // With the `family` of a text that the page shows already, it is drawn as it looks there, also where a letter is missing.
 import { canvasOf, imageBlob } from './canvas.js';
 
 // The same Chinese character looks different in these languages, so each one names its fonts.
@@ -11,6 +15,7 @@ const FONTS = {
   'Chinese (simplified)': ['zh-Hans', 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei'],
   'Chinese (traditional)': ['zh-Hant', 'Noto Sans CJK TC', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei'],
 };
+const NOTHING = '\u0378'; // No character has this number.
 const PIXELS = 100; // per font size, so 13 points are printed with 550 dots per inch
 const ABOVE = 1.1, BELOW = .4, SIDE = .05;
 
@@ -43,10 +48,64 @@ function outline(canvas) {
 }
 
 export async function drawnWords(words, language) {
-  const missing = outline(draw('\u0378', language)); // No character has this number.
+  const missing = outline(draw(NOTHING, language));
   for (const letter of new Set(words.join(''))) if (['', missing].includes(outline(draw(letter, language)))) return null;
   return Promise.all(words.map(async word => {
     const canvas = draw(word, language);
     return { png: new Uint8Array(await (await imageBlob(canvas)).arrayBuffer()), width: canvas.width / PIXELS, height: canvas.height / PIXELS, above: ABOVE };
   }));
+}
+
+const DEVICE_FONTS = 'Helvetica, Arial, sans-serif';
+let sheet = null;
+const tried = new Map();
+// The canvas for measuring and trying, or null outside of a browser
+function measuring(font, right) {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  sheet ||= canvasOf(3 * PIXELS, 2 * PIXELS).getContext('2d', { willReadFrequently: true });
+  return prepare(sheet, font, right);
+}
+function prepare(ctx, font, right) {
+  Object.assign(ctx, { font, fontKerning: 'none', direction: right ? 'rtl' : 'ltr', textAlign: 'left', textBaseline: 'alphabetic' });
+  return ctx;
+}
+// The outline of a letter as the device shows it
+function shown(letter, font) {
+  const key = font + letter;
+  if (!tried.has(key)) {
+    const ctx = measuring(font);
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.fillStyle = '#000';
+    ctx.fillText(letter, PIXELS / 2, 1.3 * PIXELS);
+    tried.set(key, outline(ctx.canvas));
+  }
+  return tried.get(key);
+}
+export function drawnLetters(text, { bold = false, right = false, family } = {}) {
+  const font = pixels => `${bold ? 700 : 400} ${pixels}px ${family || DEVICE_FONTS}`, ctx = measuring(font(PIXELS), right);
+  if (!ctx) return null;
+  const missing = shown(NOTHING, font(PIXELS));
+  if (!family) for (const letter of new Set(text)) if (!/[\p{M}\p{C}\s]/u.test(letter.replace(/\p{Cn}|\p{Co}/u, 'x')) && ['', missing].includes(shown(letter, font(PIXELS)))) return null;
+  // Measured in large letters, because some browsers round the width.
+  const box = measuring(font(1000), right).measureText(text), wide = Math.max(box.width, box.actualBoundingBoxRight + box.actualBoundingBoxLeft) / 1000 + .4;
+  return {
+    width: box.width / 1000,
+    paint(sharp, ink) {
+      const scale = Math.min(sharp, 4000 / wide);
+      const [left, end, top, bottom] = [box.actualBoundingBoxLeft, box.actualBoundingBoxRight, box.actualBoundingBoxAscent, box.actualBoundingBoxDescent].map(side => Math.ceil((side / 1000 + .1) * scale));
+      const canvas = canvasOf(Math.max(1, left + end), Math.max(1, top + bottom)), { width, height } = canvas, ctx = prepare(canvas.getContext('2d'), font(scale), right);
+      ctx.fillStyle = `rgb(${ink.join()})`;
+      ctx.fillText(text, left, top);
+      const { data } = ctx.getImageData(0, 0, width, height), colors = new Uint8Array(width * height * 3), alpha = new Uint8Array(width * height);
+      canvas.width = canvas.height = 0;
+      // Pale pixels lose their exact colour in a canvas. Letters in one colour keep it.
+      let own = false;
+      for (let i = 0; i < alpha.length && !own; i++) own = data[i * 4 + 3] > 127 && ink.some((value, at) => Math.abs(data[i * 4 + at] - value) > 8);
+      for (let i = 0; i < alpha.length; i++) {
+        alpha[i] = data[i * 4 + 3];
+        for (let at = 0; at < 3; at++) colors[i * 3 + at] = own ? data[i * 4 + at] : ink[at];
+      }
+      return { colors, alpha, pixels: [width, height], left: -left / scale, bottom: -bottom / scale, width: width / scale, height: height / scale };
+    },
+  };
 }

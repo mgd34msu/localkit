@@ -1828,6 +1828,7 @@ export function mountPdfStudio(host) {
       const found = await layUnder(laid, n, shapes, options);
       for (const name of Object.keys(covered)) covered[name] += found[name];
       for (const name of ['lost', 'older', 'unformatted']) report[name] += found[name] || 0;
+      if (found.pictures) report.pictures = true;
       if (found.missing) report.missing = [...new Set([...report.missing || [], ...found.missing])];
     };
     const pictures = new Map(); // a picture that is used more than once is stored once
