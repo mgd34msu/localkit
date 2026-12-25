@@ -362,3 +362,74 @@ test('look-data-3: a mapping that is merged into itself is formatted, but has no
     await assert.rejects(run('yaml-json', { input }), /The key << takes over the names of a mapping that contains it\./);
   }
 });
+
+test('look-data-4: phone numbers with a country code get no note, prices per kilogram or month do', async () => {
+  const notes = async (cells) => (await readTable(new File(['Art;v\n' + cells.map((cell) => 'a;' + cell).join('\n')], 'p.csv'))).notes;
+  for (const cells of [['+34 612 345 678', '1 800 555 123'], ['34 612 345 678', '34 611 222 333'], ['+49 170 123 456', '+49 171 123 456'], ['+376 312 345', '+376 312 999'], ['+1.800.555.123', '+1.800.555.124'], ['5 km/h', '6 km/h'], ['12/a', '13/b'], ['1/2 l', '3/4 l'], ['05/Jan', '06/Jan'], ['5 €', '6 €']]) {
+    assert.deepEqual(await notes(cells), [], cells.join());
+  }
+  // sqlite3: select sum(v) reads 1,50 €/kg as 1, $1,200/mo as 0 and 1 250 000 000 as 1.
+  for (const [cells, read] of [
+    [['1,50 €/kg', '2,75 €/kg'], 1], [['$1,200/mo', '$1,300/mo'], 0], [['1,99 €/100 g', '2,50 €/100 g'], 1], [['1,50 EUR/kg', '2,75 EUR/kg'], 1], [['12,50 EUR/Monat', '9,99 EUR/Monat'], 12], [['$1,200 per month', '$900 per month'], 0],
+    [['1 250 000 000', '2 000 000 000'], 1], [['1 250 000 123,50 €', '7,25 €'], 1], [['+1 250', '+2 000'], 1], [['120,5 km/h', '99,5 km/h'], 120],
+  ]) assert.deepEqual(await notes(cells), [`p.csv: v is text because of ${cells[0]}. SUM() and other calculations read ${cells[0]} as ${read}.`]);
+});
+
+test('look-data-4: numbers in an IN list, in quotation marks and on one line', async () => {
+  const both = 'Choose "Commas and line breaks" if they separate values.';
+  for (const [input, expected, note, separator] of [
+    ['"1,250"\n"2,000"', '1250, 2000', 'Commas were read as thousands separators: 1,250 is 1250.'], ['"1,250","2,000"', '1250, 2000', 'Commas were read as thousands separators: 1,250 is 1250.'],
+    ['"1,250",300,400', '1250, 300, 400', 'Commas were read as thousands separators: 1,250 is 1250.'], ['"1","2"', '1, 2', undefined],
+    ['1,234.50, 875.25', '1234.5, 875.25', `Commas were read as thousands separators: 1,234.50 is 1234.50. ${both}`], ['1,234.50, 2,000.00, 875.25', '1234.5, 2000, 875.25', `Commas were read as thousands separators: 1,234.50 is 1234.50. ${both}`],
+    ['1,250.5 ,\n3', '1250.5, 3', `Commas were read as thousands separators: 1,250.5 is 1250.5. ${both}`], ['"7", 1,234.50, 8', '7, 1234.5, 8', `Commas were read as thousands separators: 1,234.50 is 1234.50. ${both}`],
+    ['1,234.50, 875.25', '1, 234.5, 875.25', undefined, 'Commas and line breaks'],
+    // The advice has to lead to a result: "Line breaks" would refuse a line with two amounts.
+    ['1,234, 5,678', '1, 234, 5, 678', 'Commas were read as separators between numbers: 1,234 is 1 and 234. Leave them out if they stand between thousands.'],
+    ['1,250.50', '1, 250.5', 'Commas were read as separators between numbers: 1,250.50 is 1 and 250.50. Choose "Line breaks" or leave them out if they stand between thousands.'],
+    ['1,250.50', '1250.5', 'Commas were read as thousands separators: 1,250.50 is 1250.50.', 'Line breaks'],
+    ['1,,250', '1, 250', undefined], ['1, 2,\n0x10, 1e3', '1, 2, 16, 1000', undefined], ['1,2,3', '1, 2, 3', undefined], ['8, 12, 21', '8, 12, 21', undefined],
+  ]) {
+    const made = await run('sql-in-clause', { input, numeric: true, separator });
+    assert.deepEqual([made.text, made.note], [`IN (${expected})`, note], input);
+  }
+  for (const input of ['1 234, 5', '"1"2', '1,234.50, x', '"1,50"', "1, '"]) await assert.rejects(run('sql-in-clause', { input, numeric: true }), /Enter only numeric values/, input);
+  await assert.rejects(run('sql-in-clause', { input: ',\n,', numeric: true }), /Enter at least one value/);
+});
+
+test('look-data-4: amounts with a space between thousands and a decimal comma get a note', () => {
+  for (const [input, numbers, part] of [
+    ['1 234,50\n875,25', [1, 234, 50, 875, 25], '1 234,50 is 1 and 234 and 50. Write 1234.50'], ['1 234,50, 875,25', [1, 234, 50, 875, 25], '1 234,50 is 1 and 234 and 50. Write 1234.50'],
+    ['12 345 678,90\n5', [12, 345, 678, 90, 5], 'Write 12345678.90'], ['1\u202f234,50\n900', [1, 234, 50, 900], 'Write 1234.50'], ['-1 234,50; 1,250', [-1, 234, 50, 1, 250], 'Write -1234.50'],
+  ]) {
+    const read = readNumberList(input);
+    assert.deepEqual(read.numbers, numbers, input);
+    assert.ok(read.note.startsWith('Spaces and commas were read as separators between numbers: ') && read.note.includes(part), read.note);
+  }
+  for (const input of ['100 200 300', '1 2 3,4', '1 234.50\n875.25', '1 234,50\n2,3,4', '100 200, 300, 400']) assert.equal(readNumberList(input).note, undefined, input);
+});
+
+test('look-data-4: SQL inserts write numbers as the table definition reads them', async () => {
+  for (const tool of ['csv-to-sql', 'sql-insert-generator']) for (const [input, values, note] of [
+    ['Item,Amount\na,"1,250.50"\nb,99.90', "('a', '1250.50'),('b', '99.90')", 'Commas were read as thousands separators in Amount, so 1,250.50 is 1250.50.'],
+    ['Item;Amount\na;1,50\nb;2,25', "('a', '1.50'),('b', '2.25')", undefined], ['Item;Amount\na;1,250\nb;0,5', "('a', '1.250'),('b', '0.5')", 'The comma in the numbers of Amount is the decimal sign: 1,250 is 1.250.'],
+    ['Item,Amount\na,5\nb,', "('a', '5'),('b', NULL)", undefined], ['Item,Code\na,00501\n,10001\nc,', "('a', '00501'),('', '10001'),('c', '')", undefined],
+    ['Item,Amount\na,$5\nb,"$1,250"', "('a', '$5'),('b', '$1,250')", '"Amount" counts as text because of $5.'],
+  ]) {
+    const made = await run(tool, { input, table: 't' });
+    assert.equal(made.text.split('VALUES\n')[1].replace(/\n? {2}/g, ''), values + ';', input);
+    assert.equal(made.note, note);
+    assert.equal((await run('csv-to-ddl', { input, tableName: 't' })).note, note);
+  }
+  assert.match((await run('json-to-sql', { input: '[{"a":"1,250.50"},{"a":""}]' })).text, /\('1,250\.50'\),\s+\(''\);$/);
+});
+
+test('look-data-4: a column of amounts with a currency sign and a decimal comma says why it is text', async () => {
+  const hint = ' Write decimals with a point, and thousands without a comma.';
+  for (const [cells, separator, note] of [
+    [['1,50 €', '2,25 €'], ';', '"v" counts as text because of 1,50 €.'], [['€ 1.250,50', '€ 2,25'], ';', '"v" counts as text because of € 1.250,50.'], [['1 250,50 €', '-2,25 €'], ';', '"v" counts as text because of 1 250,50 €.'],
+    [['"1,50 €"', '"2,25 €"'], ',', '"v" counts as text because of 1,50 €.' + hint], [['"1,50 $"', '2 $'], ',', '"v" counts as text because of 1,50 $.' + hint], [['$5', '"€1,250.50"'], ',', '"v" counts as text because of $5.'],
+    [['1,50', 'k. A.', '2,5'], ';', '"v" counts as text because of k. A.'], [['+34 612 345 678', '+34 612 345 679'], ',', undefined],
+  ]) for (const tool of ['csv-analyzer', 'csv-to-ddl']) {
+    assert.equal((await run(tool, { input: ['a' + separator + 'v', ...cells.map((cell) => 'x' + separator + cell)].join('\n') })).note, note, cells.join());
+  }
+});

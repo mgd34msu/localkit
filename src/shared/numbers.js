@@ -78,9 +78,17 @@ export function commasInList(cells) {
   return { entries, grouped, example };
 }
 export function separatorNote(example, hint = 'Leave them out if they stand between thousands.') {
-  const parts = example.split(/,\s*/), first = parts.slice(0, 4), more = parts.length > 4;
-  const decimal = ONE_COMMA.test(example) && withoutGroups(example) === example;
-  return `Commas were read as separators between numbers: ${first.join()}${more ? ',…' : ''} is ${first.join(' and ')}${more ? ' and so on' : ''}. ${decimal ? `Write ${example.replaceAll('.', '').replace(',', '.')} if the comma stands before the decimals.` : hint}`;
+  const joined = example.replace(/\s/g, ''), parts = example.split(/[\s,]+/), first = parts.slice(0, 4), more = parts.length > 4;
+  const decimal = ONE_COMMA.test(joined) && withoutGroups(joined) === joined;
+  return `${joined === example ? 'Commas' : 'Spaces and commas'} were read as separators between numbers: ${more ? first.join() + ',…' : example} is ${first.join(' and ')}${more ? ' and so on' : ''}. ${decimal ? `Write ${joined.replaceAll('.', '').replace(',', '.')} if the comma stands before the decimals.` : hint}`;
+}
+// 1 234,50 with a space between thousands and a decimal comma. The first such amount in a list where no other number has
+// more than one comma.
+const SPACED = /(?<![^\s;])[-+]?[1-9]\d{0,2}([ \u00a0\u202f])\d{3}(?:\1\d{3}){0,3},(?:\d\d?|\d{4,})(?=,?(?:[\s;]|$))/g;
+function spacedAmount(text) {
+  // The first test is quick, also for long lists without such amounts.
+  const [found] = / \d{3},\d|[\u00a0\u202f]\d{3},\d/.test(text) && text.match(SPACED) || [];
+  return found && text.replace(SPACED, '').split(/[\s;]+/).every(entry => !/,./.test(entry) || ONE_COMMA.test(entry.replace(/,$/, ''))) ? found : undefined;
 }
 // The numbers of a typed or pasted list as { numbers, note }. Commas, semicolons, spaces and line breaks separate them,
 // but see commasInList(). `note` says how commas were read that can stand for something else. With `long`, whole numbers
@@ -94,7 +102,8 @@ export function readNumberList(text, { long = false } = {}) {
   }
   const numbers = text.trim().split(/[\s,;]+/).filter(Boolean).map(number);
   if (!numbers.length || !numbers.every(usable)) throw new Error('Enter a list of numbers separated by spaces or commas.');
-  return { numbers, note: example && separatorNote(example) };
+  const unclear = spacedAmount(text) ?? example;
+  return { numbers, note: unclear && separatorNote(unclear) };
 }
 // What the comma in a cell stands for: 'decimal' (0,5), 'thousands' (1,234.50), 'unclear' (1,250) or '' for neither.
 function commaUse(cell) {

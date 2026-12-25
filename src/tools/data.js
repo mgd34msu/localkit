@@ -290,13 +290,14 @@ function numberNotes({ headers, rows, marks }) {
       if (note) decimal.push(note.replace('its numbers', `the numbers of ${title}`));
       return;
     }
-    const isAmount = value => readNumber(value, { formatted: true }) !== null || /^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+$/.test(value);
+    const isFormatted = value => readNumber(withPoint(value, marks), { formatted: true }) !== null;
+    const isAmount = value => isFormatted(value) || /^[-+\u2212(]?\s?[$€£¥₹]?\s?[-+\u2212]?(?:\d+|\d{1,3}(?:([. \u00a0\u202f])\d{3})(?:\1\d{3})*),\d+\s?[$€£¥₹]?\)?$/.test(value);
     if (values.filter(isAmount).length * 2 <= values.length) return;
     const other = values.filter(value => readNumber(plainCell(value, marks)) === null);
     // Codes such as 00501, phone numbers and long IDs are text for good.
     if (/^\+?\d+$/.test(plainCell(other[0], marks))) return;
-    texts.push(`${isBlank(name) ? 'Column ' + (index + 1) : `"${name}"`} counts as text because of ${other[0].length > 40 ? other[0].slice(0, 40) + '…' : other[0]}.`);
-    hints.push(commaHint(other));
+    texts.push(`${isBlank(name) ? 'Column ' + (index + 1) : `"${name}"`} counts as text because of ${other[0].length > 40 ? other[0].slice(0, 40) + '…' : other[0].replace(/\.$/, '')}.`);
+    hints.push(commaHint(other.filter(value => !isFormatted(value))));
   });
   return [
     grouped.length && `Commas were read as thousands separators in ${grouped.slice(0, 8).join(', ')}${grouped.length > 8 ? ` and ${grouped.length - 8} more` : ''}, so ${example} is ${plainCell(example, marks)}.`,
@@ -436,32 +437,64 @@ function toSQL({ headers, rows }, { table }) {
   const output = `INSERT INTO ${tableIdentifier(table)} (${headers.map(sqlIdentifier).join(', ')}) VALUES\n${rows.map(row => '  (' + headers.map((_, i) => sqlLiteral(row[i])).join(', ') + ')').join(',\n')};`;
   return { text: output, files: [download('insert.sql', output, 'text/plain')] };
 }
-tools['csv-to-sql'] = csvTool('Turn CSV records into SQL INSERT statements to import them into a database table.', toSQL, sqlFields, { extra: 'refuse', pad: false });
+// Numbers are written as csv-to-ddl reads them, 1250.50 and not 1,250.50, and an empty cell among them is NULL. They keep
+// their quotation marks, which fit columns of every type: 1 without them is no value for a BOOLEAN column of PostgreSQL.
+tools['csv-to-sql'] = csvTool('Turn CSV records into SQL INSERT statements to import them into a database table.', (table, values) => {
+  const { headers, rows, marks } = table, numeric = headers.map((_, index) => numericColumn(filledCells(rows, index), marks) !== null);
+  const written = rows.map(row => row.map((cell, i) => !numeric[i] ? cell : isBlank(cell) ? null : plainCell(cell, marks)));
+  return { ...toSQL({ headers, rows: written }, values), note: numberNotes(table) };
+}, sqlFields, { extra: 'refuse', pad: false });
 tools['json-to-sql'] = json('Turn a list of JSON objects into SQL INSERT statements for a database table.', (data, values) => toSQL(objectTable(data), values), sqlFields);
 tools['sql-insert-generator'] = { ...tools['csv-to-sql'], description: 'Write INSERT INTO statements for a table you name, one row for each CSV record.' };
 // The values of a line, separated by commas, as [{ value, quoted }]. One in quotation marks, "Washington, D.C." or
-// 'O''Reilly, Tim', may have commas in it.
+// 'O''Reilly, Tim', may have commas in it. `open` says that the text goes on right behind the comma, as in 1,250.
 function commaValues(line) {
   const values = [], part = /[ \t]*(?:"([^"]*(?:""[^"]*)*)"|'([^']*(?:''[^']*)*)')[ \t]*(?:,|$)|([^,]*)(?:,|$)/y;
   for (let from = 0; from <= line.length; from = part.lastIndex) {
     part.lastIndex = from;
     const [all, double, single, plain] = part.exec(line);
     if (plain === undefined) values.push({ value: double?.replaceAll('""', '"') ?? single.replaceAll("''", "'"), quoted: true });
-    else if (plain.trim()) values.push({ value: plain.trim(), quoted: false });
+    else if (plain.trim()) values.push({ value: plain.trim(), quoted: false, open: /\S,$/.test(all) && /[^\s,]/.test(line[part.lastIndex] ?? '') });
     if (!all.endsWith(',')) break;
   }
   return values;
 }
 const BY_LINES = 'Line breaks', BY_COMMAS = 'Commas and line breaks';
+const isDecimal = text => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text), isNumeric = text => isDecimal(text) || /^0(?:x[\da-f]+|o[0-7]+|b[01]+)$/i.test(text);
+// The same list with numbers in it. With 'Auto', commasInList() tells whether commas without a space behind them stand
+// between thousands.
+function numericInClause(rows, separator) {
+  const read = rows.map(commaValues), split = read.flat(), auto = separator === 'Auto';
+  const byLine = rows.map((row, i) => read[i].length === 1 ? read[i][0] : { value: row.replace(/,$/, '').trimEnd() }).filter(({ value }) => value);
+  const entries = read.flatMap((found, i) => {
+    const list = [];
+    for (const { value, quoted, open } of found) {
+      const last = list.at(-1);
+      if (last?.open && !quoted) Object.assign(last, { value: `${last.value},${value}`, open }); else list.push({ value, quoted, open });
+    }
+    return list.map((entry, at) => ({ ...entry, comma: at < list.length - 1 || rows[i].endsWith(',') ? ',' : '' }));
+  });
+  const { grouped, example } = auto ? commasInList(entries.filter(({ quoted }) => !quoted).map(({ value, comma }) => value + comma)) : {};
+  const usable = list => list.every(({ value }) => isNumeric(withoutGroups(value)));
+  const values = separator === BY_LINES ? byLine : grouped && usable(entries) ? entries : split;
+  if (!values.length) throw new Error('Enter at least one value.');
+  if (!usable(values)) throw new Error('Enter only numeric values in numeric mode.');
+  const joined = values.filter(({ value }) => withoutGroups(value) !== value), shown = joined.find(({ quoted }) => !quoted) ?? joined[0];
+  return {
+    text: 'IN (' + values.map(({ value }) => withoutGroups(value)).map(value => sqlLiteral(isDecimal(value) ? exactNumber(value) : BigInt(value))).join(', ') + ')',
+    note: values === split && example ? separatorNote(example, usable(byLine) ? `Choose "${BY_LINES}" or leave them out if they stand between thousands.` : undefined)
+      : shown && `Commas were read as thousands separators: ${shown.value} is ${withoutGroups(shown.value)}.${auto && !shown.quoted ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}`,
+  };
+}
 tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A value in quotation marks may have commas in it.', [text(), choice('separator', 'Values are separated by', ['Auto', BY_LINES, BY_COMMAS]), toggle('numeric', 'Treat values as numbers')], ({ input, separator = 'Auto', numeric }) => {
-  const rows = lines(input).map(row => row.trim()).filter(Boolean), read = rows.map(commaValues), auto = separator === 'Auto';
+  const rows = lines(input).map(row => row.trim()).filter(Boolean), auto = separator === 'Auto';
+  if (numeric) return numericInClause(rows, separator);
   // With commas at the ends of the lines it is one list of values that goes over several lines.
   const oneList = separator === BY_COMMAS || auto && (rows.length < 2 || rows.slice(0, -1).every(row => row.endsWith(',')));
-  const { entries, grouped, example } = numeric ? commasInList(rows) : {}, inGroups = grouped && entries.every(entry => /^[-+]?\d[\d,]*(?:\.\d*)?$/.test(entry) && !withoutGroups(entry).includes(','));
   let split = false, joined;
-  const values = rows.flatMap((row, i) => {
-    const found = read[i];
-    if (oneList && !(auto && inGroups) || auto && (found.every(({ quoted }) => quoted) || numeric && !inGroups)) {
+  const values = rows.flatMap(row => {
+    const found = commaValues(row);
+    if (oneList || auto && found.every(({ quoted }) => quoted)) {
       split ||= rows.length > 1 && found.length > 1 && !found.every(({ quoted }) => quoted);
       return found.map(({ value }) => value);
     }
@@ -471,21 +504,10 @@ tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A
     return value || [];
   });
   if (!values.length) throw new Error('Enter at least one value.');
-  if (!numeric) return {
+  return {
     text: 'IN (' + values.map(sqlLiteral).join(', ') + ')',
     note: joined ? `Each line is one value, so ${joined.length > 60 ? joined.slice(0, 60) + '…' : joined} stays together.${auto ? ` Choose "${BY_COMMAS}" if the commas separate values.` : ''}`
       : split && auto ? 'The values were separated at commas and line breaks. Put quotation marks around a value that has a comma in it.' : undefined,
-  };
-  const numbers = values.map(typed => {
-    const value = withoutGroups(typed);
-    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return exactNumber(value);
-    if (/^0(?:x[\da-f]+|o[0-7]+|b[01]+)$/i.test(value)) return BigInt(value);
-    throw new Error('Enter only numeric values in numeric mode.');
-  });
-  return {
-    text: 'IN (' + numbers.map(sqlLiteral).join(', ') + ')',
-    note: joined ? `Commas were read as thousands separators: ${joined} is ${withoutGroups(joined)}.${auto ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}`
-      : auto && example && !inGroups ? separatorNote(example, `Choose "${BY_LINES}" or leave them out if they stand between thousands.`) : undefined,
   };
 });
 export const mockNames = ['Ada Brooks', 'Lin Chen', 'Mo Patel', 'Avery Reed', 'Maya Khan', 'Jules Rivera', 'Noah Ellis', 'Sana Park', 'Remy Singh', 'Rafa Silva'];

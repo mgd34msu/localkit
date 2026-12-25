@@ -236,4 +236,29 @@ check('average-calculator', 'look-data-3 amounts with a comma behind each one', 
   assert.deepEqual([weighted.error, weighted.stats['Weighted average']], [undefined, '1808.625']);
 });
 
+check('duckdb-explorer', 'look-data-4 the table of CSV to DDL takes the rows of CSV to SQL', async (session) => {
+  for (const [input, rows] of [
+    ['Item,Amount\na,"1,250.50"\nb,99.90', [['a', '1250.5'], ['b', '99.9']]], ['Item;Amount\na;1,50\nb;2,25', [['a', '1.5'], ['b', '2.25']]],
+    ['Item,Amount\na,5\nb,', [['a', '5'], ['b', null]]], ['Item,Amount\na,+5\nb,7.', [['a', '5'], ['b', '7']]],
+  ]) for (const tool of ['csv-to-sql', 'sql-insert-generator']) {
+    const ddl = await session.runTool('csv-to-ddl', { input, tableName: 't', sampleRows: 0 }), inserts = await session.runTool(tool, { input, table: 't' });
+    const { table, error } = await session.runTool('duckdb-explorer', { files: file('x.csv', 'x\n1\n'), query: `${ddl.text}\n${inserts.text}\nSELECT coalesce("Item", '') AS i, coalesce(CAST("Amount" AS VARCHAR), 'none') AS a FROM t` });
+    assert.equal(error, undefined);
+    assert.deepEqual(table.map(([item, amount]) => [item, amount === 'none' ? null : String(Number(amount))]), rows, input);
+  }
+});
+
+check('sql-in-clause', 'look-data-4 amounts in quotation marks and on one line, and notes about prices', async (session) => {
+  const quoted = await session.runTool('sql-in-clause', { input: '"1,250"\n"2,000"', numeric: true });
+  assert.deepEqual([quoted.text, quoted.note], ['IN (1250, 2000)', 'Commas were read as thousands separators: 1,250 is 1250.'], quoted.error);
+  const line = await session.runTool('sql-in-clause', { input: '1,234.50, 2,000.00, 875.25', numeric: true });
+  assert.equal(line.text, 'IN (1234.5, 2000, 875.25)');
+  assert.match(line.note, /thousands separators: 1,234\.50 is 1234\.50\. Choose "Commas and line breaks"/);
+  assert.match((await session.runTool('statistics-calculator', { input: '1 234,50\n875,25' })).note ?? '', /1 234,50 is 1 and 234 and 50\. Write 1234\.50 if/);
+  assert.equal((await session.runTool('csv-analyzer', { input: 'Item;Amount\na;1,50 €\na;2,25 €' })).note, '"Amount" counts as text because of 1,50 €.');
+  const playground = async (text) => (await session.runTool('sql-playground', { files: file('p.csv', text), query: 'select * from data' })).note;
+  assert.equal(await playground('Name,Phone\nAna,+34 612 345 678\nLuis,1 800 555 123'), undefined);
+  assert.equal(await playground('Art;Preis\na;1,50 €/kg\nb;2,75 €/kg'), 'p.csv: Preis is text because of 1,50 €/kg. SUM() and other calculations read 1,50 €/kg as 1.');
+});
+
 export { checks };

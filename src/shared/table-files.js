@@ -76,18 +76,21 @@ function numericCells(cells) {
   return long && values.some(value => typeof value === 'number' && !Number.isInteger(value)) ? null : { values, long, rounded, grouped };
 }
 // Cells with one number, and at most a few characters in front of it and behind it. Phone numbers such as 612 345 678 and
-// addresses such as 192.168.100.200 only look like amounts.
+// addresses such as 192.168.100.200 only look like amounts. So does +34 612 345 678, but 1 250 000 000 is one.
 const AMOUNT = /^[^\d.,\p{L}]{0,3}\p{L}{0,3}\.?[^\d.,\p{L}]{0,3}[.,]?\d(?:[\d.,]|[ \u00a0\u202f'’](?=\d{3}(?!\d)))*[^\d]{0,8}$/u;
-const NO_AMOUNT = /^(?:0\d{0,2}(?: \d{3})+|[1-9]\d\d \d{3} \d{3}|\d{1,3}(?:\.\d{1,3}){3})$/;
+const NO_AMOUNT = /^\+?(?:0\d{0,2}(?: \d{3})+|[1-9]\d\d \d{3} \d{3}|[1-9]\d{0,2}(?: \d{3}){2} (?!000)\d{3}|\d{1,3}(?:\.\d{1,3}){3})$/;
+// What a price or a speed is for, such as the end of 1,50 €/kg, $1,200/mo and 1,99 €/100 g.
+const PER = /(?<=[\d\p{Sc}\p{L}])\s?(?:\/|per |pro )\s?(?:10{0,3} ?)?\p{L}[\p{L}²³]{0,11}\.?$/iu;
 // A unit such as % or kg behind the number, but not DR or CR of a bank.
 const UNIT = /(?<=\d)[ \u00a0\u202f]*(?!(?:dr|cr)\b)[%‰°\p{L}µ][\p{L}²³/]{0,5}\.?$/iu;
 // A column of amounts that stays text, because of cells such as n/a, $5 or 1,50 €: SUM() reads each cell only up to the
 // first character that is no part of a number. Returns { cell, amount }, one that is no number here and one that SUM()
 // gets wrong. `marks` is what decimalMarks() gives for the file.
 function unreadAmounts(cells, marks) {
-  const filled = cells.filter(cell => !isBlank(cell)).map(cell => cell.trim()), likely = filled.filter(cell => AMOUNT.test(cell) && !NO_AMOUNT.test(cell));
+  const filled = cells.filter(cell => !isBlank(cell)).map(cell => cell.trim()), amount = cell => cell.replace(PER, '');
+  const likely = filled.filter(cell => AMOUNT.test(amount(cell)) && !NO_AMOUNT.test(amount(cell)));
   if (likely.length * 2 <= filled.length) return undefined;
-  const read = readAmounts(likely.map(cell => cell.replace(UNIT, '')), { usual: marks && ',' });
+  const read = readAmounts(likely.map(cell => amount(cell).replace(UNIT, '')), { usual: marks && ',' });
   const wrong = likely.find((cell, i) => read[i].value !== undefined && Number(read[i].value) !== (Number.parseFloat(cell) || 0));
   if (wrong === undefined || read.filter(({ problem }) => problem !== 'unreadable').length * 2 <= filled.length) return undefined;
   return { cell: filled.find(cell => readNumber(withoutGroups(withPoint(cell, marks))) === null) ?? wrong, amount: wrong };
