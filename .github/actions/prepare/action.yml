@@ -25,7 +25,7 @@ runs:
         apt-get update -qq
         apt-get install -qq --no-install-recommends chromium ffmpeg fonts-dejavu fonts-liberation fonts-noto-cjk fonts-noto-color-emoji fonts-noto-core \
           gnupg imagemagick libarchive-tools libheif-plugin-aomenc libheif-plugin-x265 librsvg2-bin libtiff-tools libxml2-utils \
-          openssh-client openssl poppler-data poppler-utils python3 qpdf sqlite3 systemd unzip zbar-tools zip zsh zstd > /dev/null
+          openssh-client openssl poppler-data poppler-utils python3 qpdf sqlite3 systemd unzip xvfb zbar-tools zip zsh zstd > /dev/null
         echo LOCALKIT_TEST_CHROMIUM=/usr/bin/chromium >> "$GITHUB_ENV"
     - shell: bash
       run: npm ci --no-audit --no-fund
