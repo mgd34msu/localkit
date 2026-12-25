@@ -4,6 +4,8 @@ export const text = (id = 'input', label = 'Input', value = '', placeholder = ''
 // Field options besides min, max and step:
 //   secret    holds a password, key, recovery phrase or text to encrypt. It is never stored in drafts, presets, links,
 //             recipes or profile exports. Set for every password field.
+//   secretWhen(value)  tells for a field that is not always secret whether this value is, such as an address with a
+//             password in it. Such a value is treated like that of a secret field.
 //   optional  may stay empty: an empty number reaches the tool as '', and recipes do not ask for an empty password.
 export const field = (id, label, value = '', type = 'text', extra = {}) => ({ id, label, value, type, ...(type === 'password' ? { secret: true } : {}), ...extra });
 export const number = (id, label, value = 0, extra) => field(id, label, value, 'number', extra);

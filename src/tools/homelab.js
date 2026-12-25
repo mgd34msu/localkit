@@ -3,14 +3,15 @@ import { isNested, parseJSON, parseYAML, stringifyJSON, valueText } from '../sha
 import { checkAddresses } from '../shared/requests.js';
 import { withFileText } from '../shared/decode.js';
 import { hmac } from '../shared/crypto.js';
+import { textHasLogin } from '../shared/logins.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText;
 const needQuote = async () => { ({ braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } = await import('../shared/quote.js')); };
 let lintDockerfile, runsDownload;
 const needDockerfile = async () => { ({ lintDockerfile, runsDownload } = await import('../shared/dockerfile.js')); };
-let composeFile, composePort, dockerOptions, readDockerRun;
-const needDocker = async () => { ({ composeFile, composePort, dockerOptions, readDockerRun } = await import('../shared/docker.js')); };
+let checkVolume, composeFile, composePort, dockerOptions, readDockerRun, readImage, readPublished;
+const needDocker = async () => { ({ checkVolume, composeFile, composePort, dockerOptions, readDockerRun, readImage, readPublished } = await import('../shared/docker.js')); };
 let checkNginx;
 const needNginx = async () => { ({ checkNginx } = await import('../shared/nginx.js')); };
 let readAuthorizedKey, resolveSshConfig;
@@ -48,28 +49,35 @@ tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volum
 }));
 
 const listed = value => lines(value || '').map(line => line.trim()).filter(Boolean);
-// The form as words of a docker run command. The Compose file is built from the same words, so both files agree.
+// The form as words of a docker run command. The Compose file is built from the same words, so both files agree. What
+// docker would not accept is refused with the name of the field.
 function runWords({ name, image, pull, ports, volumes, env, restart, network, extra }) {
   if (name?.trim() && !/^[A-Za-z0-9][\w.-]*$/.test(name.trim())) throw new Error(`"${name.trim()}" is not a container name. Use letters, digits, _, . and -, starting with a letter or digit.`);
   const words = [];
   if (pull) words.push('--pull', 'always');
   if (name?.trim()) words.push('--name', name.trim());
-  for (const port of listed(ports)) words.push('-p', port);
-  for (const volume of listed(volumes)) words.push('-v', pathWord(volume));
-  for (const entry of listed(env)) words.push('-e', entry);
+  for (const port of readPublished(ports || '')) words.push('-p', port);
+  for (const volume of listed(volumes)) { checkVolume(volume); words.push('-v', pathWord(volume)); }
+  for (const entry of listed(env)) {
+    if (entry[0] === '=') throw new Error(`"${entry}" in Environment has no name before the =. Write it as KEY=value.`);
+    words.push('-e', entry);
+  }
   if (restart && restart !== 'None') words.push('--restart', restart);
+  if (/^-|\s/.test(network?.trim() ?? '')) throw new Error(`"${network.trim()}" in Network is not the name of a network. Use one name, such as proxy or host.`);
   if (network?.trim()) words.push('--network', network.trim());
   const added = shellSplit(extra || '', { variables: true }), { image: stray, missing } = dockerOptions(added);
   if (missing) throw new Error(`${missing} in Extra arguments needs a value after it.`);
   if (stray) throw new Error(`"${typed(stray)}" in Extra arguments is not an option of docker run. Enter options such as --memory 512m.`);
-  return [...words, ...added, image?.trim() || 'alpine:latest'];
+  return [...words, ...added, image?.trim() ? readImage(image) : 'alpine:latest'];
 }
+// docker takes such names, but shells and most programs cannot read them.
+const blankNames = env => listed(env).map(entry => entry.split('=')[0]).filter(name => /\s/.test(name)).map(name => `The variable "${name}" has a blank in its name, which few programs can read. Write KEY=value without blanks around the =.`);
 const buildRun = words => ['docker', 'run', '-d', ...words].map(shellQuote).join(' ');
-function buildCompose(words, { name }) {
+function buildCompose(words, { name, env }) {
   const parsed = dockerOptions(words);
   const { text, notes } = composeFile({ ...parsed, options: parsed.options.filter(option => option.name !== 'name') }, { service: name?.trim() || 'app' });
   if (words.some(word => typed(word).includes('$')) && text.includes('$$')) notes.push('A $ in a value is written as $$ in the Compose file, which Compose turns back into one $.');
-  return { compose: text, note: notes.join(' ') || undefined };
+  return { compose: text, note: [...blankNames(env), ...notes].join(' ') || undefined };
 }
 const runFields = [
   field('name', 'Container name', 'app'),
@@ -94,7 +102,7 @@ tools['docker-run-builder'] = tool('Build a docker run command and the matching 
       if (listNames[name]) parsed[listNames[name]].push(typed(value));
       else if (name === 'pull' && value === 'always') parsed.pull = value;
       else if (name === 'name' || name === 'restart' || name === 'network' && !parsed.network) parsed[name] = typed(value);
-      else if (name !== 'detach') parsed.extra.push(...words.map(typed));
+      else if (name !== 'detach' || value === false) parsed.extra.push(...words.map(typed));
     }
     if (run.command.length) parsed.command = run.command.map(typed);
     return { stats: { Ports: parsed.ports.length, Volumes: parsed.volumes.length, Environment: parsed.environment.length }, text: pretty(parsed), note: run.others.length ? 'Only the docker run command was read. Left out: ' + run.others.join('; ') : undefined };
@@ -321,16 +329,34 @@ function checkBrackets(name) {
   if (!inner.includes(':')) throw new Error(`"[${inner}]" is not an IPv6 address. Leave the brackets out for a name or an IPv4 address.`);
   readIPv6(inner);
 }
+// A regular expression as a name for nginx. It is put in quotes when nginx would otherwise end the name in the middle.
+function serverPattern(pattern, server, quoted) {
+  if (server === 'Caddy') throw new Error(`"${pattern}" in Public name is a regular expression, which Caddy does not take as a name. Enter names such as app.example.com or *.example.com.`);
+  if (!pattern.slice(1)) throw new Error('"~" in Public name has no regular expression after it.');
+  if (/(?<!\\)(?:\\\\)*\\$/.test(pattern)) throw new Error(`"${pattern}" in Public name ends in a \\ with nothing after it.`);
+  let open = 0;
+  // Escaped signs and sets such as [(] open and close nothing.
+  for (const [sign] of pattern.replace(/\\[^]/g, '').replace(/\[\^?\]?[^\]]*\]/g, '').matchAll(/[()]/g)) if ((open += sign === '(' ? 1 : -1) < 0) break;
+  if (open) throw new Error(`"${pattern}" in Public name has a ${open > 0 ? '( without its )' : ') without its ('}.`);
+  return quoted || /[{};\s"']/.test(pattern) ? `"${pattern.replace(/\\[^]|"/g, part => part === '"' ? '\\"' : part)}"` : pattern;
+}
 for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-generator', 'Nginx'], ['caddyfile-generator', 'Caddy']]) {
   tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], async ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
     await needReaders();
     // A pasted address such as https://app.example.local/ gives the name. Several names are separated by spaces or commas.
-    // Placeholders such as {$DOMAIN} keep their capitals.
-    const hosts = domain.trim().replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).split(/[\s,]+/).map(name => name.replace(/^https?:\/\//, '').replace(/\/+$/, '')).filter(Boolean);
+    // Placeholders such as {$DOMAIN} keep their capitals, and so does a regular expression for nginx, which starts with ~:
+    // \D and \d mean the opposite there. A comma belongs to it unless a blank follows.
+    const hosts = (domain.match(/"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|~\S*|[^\s,]+/g) ?? []).map(typedName => {
+      const name = /^(["'])[^]*\1$/.test(typedName) && typedName.length > 1 ? typedName.slice(1, -1).trim() : typedName.replace(/^(~.*?),+$/, '$1');
+      if (name[0] === '~') return serverPattern(name, which, name !== typedName && /^["']/.test(typedName));
+      return name.replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).replace(/^https?:\/\//, '').replace(/\/+$/, '');
+    }).filter(Boolean);
     if (!hosts.length) throw new Error('Enter a public name.');
     hosts.forEach(checkBrackets);
+    const strange = hosts.find(name => !/^"?~/.test(name) && /["'\s]/.test(name) || /^"~[^"]*$/.test(name));
+    if (strange) throw new Error(`"${strange}" in Public name is not a host name.`);
     // nginx reads { } and ; as its own signs, except in ${NAME} and in quotes.
-    const unreadable = which !== 'Caddy' && hosts.find(name => !/^"[^"]*"$/.test(name) && /[{};]/.test(name.replace(/\$\{\w+\}/g, '')));
+    const unreadable = which !== 'Caddy' && hosts.find(name => name[0] !== '"' && /[{};]/.test(name.replace(/\$\{\w+\}/g, '')));
     if (unreadable) throw new Error(/\{(?:\$|env\.)/.test(unreadable) ? `"${unreadable}" is a Caddy placeholder, which nginx does not read. Enter a name or address.` : `"${unreadable}" is not a host name.`);
     // nginx compares only the name with the request, in the form in which browsers send it.
     const notes = [], names = which === 'Caddy' ? hosts : [...new Set(hosts.map(typedName => {
@@ -339,6 +365,9 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
       const [, typedHost, after] = /^(\[[^\]]*\]|[\da-f.]*:[\da-f.]*:[\da-f:.]*|[^/?#:]*)([^]*)$/.exec(typedName), zone = /^\[[^%]*(%[^]*)\]$/.exec(typedHost)?.[1] ?? '';
       const host = typedHost.replace(zone, ''), rest = zone + after, name = host.includes(':') ? `[${readIPv6(host.replace(/^\[|\]$/g, '')).text}]` : asciiHost(host);
       if (!host) throw new Error(`"${typedName}" has no host name.`);
+      // A star stands for the first or the last part of a name, and nginx refuses it anywhere else.
+      const fixed = name.replace(/^(?:\*\.|\.)(?=[^.])|(?<=[^.])\.\*$/g, '');
+      if (/\*|^\.|\.\./.test(fixed)) throw new Error(`"${typedName}" in Public name is not a name that nginx accepts. ${fixed.includes('*') ? 'A * can only be the first or the last part, as in *.example.com or www.example.*' : 'It has an empty part between two dots'}.`);
       if (rest) notes.push(`${rest} was left out, because server_name takes only the name.${rest[0] === ':' ? ' The port that nginx answers on stands after listen.' : ''}`);
       if (name !== host) notes.push(`${host} is written as ${name}, which is what browsers send.`);
       return name;
@@ -362,8 +391,8 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
       out = `${hosts.map(host => tls ? host : 'http://' + host).join(', ')} {\n  reverse_proxy ${scheme.toLowerCase() === 'http' ? '' : scheme.toLowerCase() + '://'}${upstream}\n}\n`;
     } else {
       // A listen line without an address takes only requests over IPv4.
-      const port = tls ? '443 ssl' : '80', listens = names.some(name => name[0] === '[') ? [port, '[::]:' + port] : [port];
-      out = `server {\n${listens.map(listen => `  listen ${listen};\n`).join('')}  server_name ${names.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + names[0] + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + names[0] + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
+      const port = tls ? '443 ssl' : '80', certificate = names.find(name => !/^["~]/.test(name)) ?? 'server', listens = names.some(name => name[0] === '[') ? [port, '[::]:' + port] : [port];
+      out = `server {\n${listens.map(listen => `  listen ${listen};\n`).join('')}  server_name ${names.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + certificate + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + certificate + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
     }
     return { text: out, files: [download(which === 'Caddy' ? 'Caddyfile.snippet' : 'nginx.conf.snippet', out, 'text/plain')], notes };
   });
@@ -521,7 +550,20 @@ const spfTerm = /^(?:[-+~?]?(?:all|(?:a|mx|ptr)(?:[:/]\S*)?|(?:include|exists):\
 function spfAddress(text) {
   try { return /^[\da-f:./]+$/i.test(text) ? (text.includes('/') ? readCidr(text) : readAddress(text)).version : 0; } catch { return 0; }
 }
-const isSpf = entry => { const range = /^[-+~?]?ip[46]:([^]*)$/i.exec(entry)?.[1]; return range === undefined ? spfTerm.test(entry) : spfAddress(range) > 0; };
+// The place of a mail server is a full name, which can be put together from parts such as %{i} and then ends in one of them or
+// in a name with a dot.
+const isSpfPlace = text => /^(?:%\{[a-z]\d*r?[-.+,/_=]*\}|%[%_-]|[!-$&-~]|[^\0-\x7f])+$/i.test(text) && /(?:%\{[^}]*\}|\.[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?\.?)$/u.test(text) && !/\.\.|^\.|@|:/.test(text);
+function isSpf(entry) {
+  const range = /^[-+~?]?ip[46]:([^]*)$/i.exec(entry)?.[1];
+  if (range !== undefined) return spfAddress(range) > 0;
+  if (!spfTerm.test(entry)) return false;
+  const [, kind, mark, rest = ''] = /^[-+~?]?([a-z]+)(?:([:=/])([^]*))?$/i.exec(entry);
+  if (!mark) return true;
+  if (!/^(?:a|mx)$/i.test(kind)) return isSpfPlace(rest);
+  // a and mx can have the length of a range for IPv4 and, behind //, for IPv6.
+  const [, place, four, six] = /^([^]*?)(?:\/(\d{1,3}))?(?:\/\/(\d{1,3}))?$/.exec(mark === '/' ? '/' + rest : rest);
+  return (mark === ':' ? isSpfPlace(place) : !place) && !(four > 32 || six > 128);
+}
 // A typed word as an SPF record has it. An address is meant as ip4 or ip6, a name alone as an include.
 function spfEntry(word) {
   const [, sign, range] = /^([-+~?]?)(?:ip[46]:)?([^]*)$/i.exec(word), version = spfAddress(range);
@@ -549,9 +591,9 @@ function spfRecord(input) {
   // A part with other words is a sentence or a record for something else, in which "a" and names are no entries.
   const add = (text, line, read = spfEntry) => {
     for (const part of partsOf(text)) {
-      const words = wordsOf(part), entries = words.map(read), whole = entries.every(isSpf), fits = entries.map((entry, i) => whole || (/[:=]|^[-+~?]/.test(words[i]) || !i && spfAddress(words[i])) && isSpf(entry));
+      const words = wordsOf(part), entries = words.map(read), whole = entries.every(entry => spfTerm.test(entry) || /^[-+~?]?ip[46]:/i.test(entry)), fits = entries.map((entry, i) => isSpf(entry) && (whole || /[:=]|^[-+~?]/.test(words[i]) || !i && spfAddress(words[i]) > 0));
       entries.forEach((entry, i) => { if (fits[i]) kept.push({ entry, line }); });
-      if (!whole) left.push(fits.includes(true) ? words.filter((_, i) => !fits[i]).join(' ') : (part.split('"').length % 2 ? part : part.replaceAll('"', '')).trim());
+      if (fits.includes(false)) left.push(fits.includes(true) ? words.filter((_, i) => !fits[i]).join(' ') : (part.split('"').length % 2 ? part : part.replaceAll('"', '')).trim());
     }
   };
   lines(source).forEach((typedLine, line) => {
@@ -593,7 +635,42 @@ function spfRecord(input) {
     if (!seen.has(include.toLowerCase())) terms.push(include);
     notes.push(`${entry} is written as ${include}, because ${all ? `mail servers ignore redirect= next to ${all}` : 'a record can have only one redirect='}.`);
   }
+  const asked = [...terms, ...last].filter(part => /^[-+~?]?(?:include:|exists:|(?:a|mx|ptr)(?:[:/]|$))|^redirect=/i.test(part)).length;
+  if (asked > 10) notes.push(`Mail servers look up at most 10 names for one SPF record, and this one has ${asked}. Use addresses with ip4: or ip6: for some of them.`);
   return { record: ['v=spf1', ...terms.filter(entry => !isAll(entry) && (entry === exp || !/^exp=/i.test(entry))), ...all ? [all] : last.length ? last : ['~all']].join(' '), notes };
+}
+// The tags of a DMARC record. The reports go to typed addresses, or to those of rua= and ruf= in a part of a record or in a
+// whole one, which may also bring other settings.
+const dmarcSettings = { sp: /^(?:none|quarantine|reject)$/i, np: /^(?:none|quarantine|reject)$/i, adkim: /^[rs]$/i, aspf: /^[rs]$/i, fo: /^[01ds](?::[01ds])*$/i, rf: /^afrf$/i, ri: /^\d+$/, pct: /^(?:\d\d?|100)$/, psd: /^[ynu]$/i, t: /^[yn]$/i };
+function dmarcTags(typedText, policy) {
+  const addresses = { rua: [], ruf: [] }, others = new Map(), fail = (what, why) => { throw new Error(`"${what}" in DMARC reports to ${why}.`); };
+  let list = 'rua', note, source = straight(typedText);
+  // A whole record as a zone file or a DNS program shows it, with its name in front and its text in quotes.
+  const start = source.search(/\bv\s*=\s*DMARC1\b/i);
+  if (start >= 0) source = source.slice(start).replace(/"\s*"/g, '').replace(/"[^]*$/, '');
+  for (const part of source.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {
+    const [, tag, value = part] = /^\s*([a-z]+)\s*=([^]*)$/i.exec(part) || [], name = tag?.toLowerCase(), text = value.trim();
+    if (name === 'rua' || name === 'ruf') list = name;
+    else if (name === 'v') { if (!/^DMARC1$/i.test(text)) fail(part.trim(), 'is not the start of a DMARC record, which is v=DMARC1'); continue; }
+    else if (name === 'p') { if (text.toLowerCase() !== policy) note = `p=${text} was left out, because the policy ${policy} is chosen under DMARC policy.`; continue; }
+    else if (dmarcSettings[name]) { if (!dmarcSettings[name].test(text)) fail(part.trim(), `has a value that ${name}= cannot have`); others.set(name, text); continue; }
+    else if (name && /@/.test(value) === false) fail(part.trim(), 'is not a setting of a DMARC record');
+    for (const entry of (name === list ? value : part).match(/(?:"[^"]*"|[^\s,"])+/g) ?? []) {
+      // The second list may also stand behind a comma.
+      const [, other, word] = /^(?:(rua|ruf)=)?([^]*)$/i.exec(entry);
+      list = other?.toLowerCase() ?? list;
+      if (!word) continue;
+      const [, encoded, local, host, limit = ''] = /^(mailto:)?("[^"]+"|[^\s"(),:;<>@[\]\\]+)@([^@!]+)(![\d]+[kmgt]?)?$/i.exec(word) || [];
+      if (!local) throw new Error(`"${word}" is not an email address for DMARC reports.`);
+      let place;
+      try { place = asciiHost(readHostName(host)); } catch { throw new Error(`"${word}" is not an email address for DMARC reports, because "${host}" is not the name of a mail server.`); }
+      // In the address of a link, signs with a meaning of their own are written as numbers.
+      addresses[list].push(`mailto:${local.replace(encoded ? /[^\w.#$&'*+/=?^`{|}~%-]/gu : /[^\w.#$&'*+/=?^`{|}~-]/gu, char => char === '!' ? '%21' : encodeURIComponent(char))}@${place}${limit.toLowerCase()}`);
+    }
+    list = 'rua';
+  }
+  const reports = Object.entries(addresses).filter(([, list]) => list.length).map(([name, list]) => [name, [...new Set(list)].join(',')]);
+  return { tags: [['v', 'DMARC1'], ['p', policy], ...others, ...reports].map(([name, value]) => `${name}=${value}`).join('; '), note };
 }
 tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a domain.', [field('domain', 'Domain', 'example.local'), text('spfIncludes', 'SPF includes, one per line', 'include:_spf.google.com'), field('dkimSelector', 'DKIM selector', 'mail'), text('dkimKey', 'DKIM public key (optional)', ''), choice('dmarcPolicy', 'DMARC policy', ['none', 'quarantine', 'reject']), field('dmarcMail', 'DMARC reports to', 'dmarc@example.local')], async ({ domain, spfIncludes, dkimSelector, dkimKey, dmarcPolicy, dmarcMail }) => {
   await Promise.all([needQuote(), needReaders()]);
@@ -603,14 +680,15 @@ tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a d
   const { record: spf, notes } = spfRecord(spfIncludes);
   const rows = [[name, 'TXT', spf]];
   if (dkimKey.trim() && !star) {
-    if (!dkimSelector.trim()) throw new Error('Enter the DKIM selector, which your mail server names together with the key.');
-    rows.push([`${dkimSelector.trim()}._domainkey.${name}`, 'TXT', dkimTags(dkimKey)]);
+    const selector = dkimSelector.trim().replace(/\._domainkey(?:\.[^]*)?$/i, '');
+    if (!selector) throw new Error('Enter the DKIM selector, which your mail server names together with the key.');
+    if (!/^[a-z\d](?:[\w-]*[a-z\d])?(?:\.[a-z\d](?:[\w-]*[a-z\d])?)*$/i.test(selector)) throw new Error(`"${selector}" in DKIM selector is not a name. It has letters, digits and -, such as mail or s2026.`);
+    rows.push([`${selector}._domainkey.${name}`, 'TXT', dkimTags(dkimKey)]);
   }
   if (!star) {
-    const reports = dmarcMail.split(/[\s,]+/).filter(Boolean).map(address => address.replace(/^mailto:/i, ''));
-    const wrong = reports.find(address => !/^[^@]+@[^@]+$/.test(address));
-    if (wrong) throw new Error(`"${wrong}" is not an email address for DMARC reports.`);
-    rows.push([`_dmarc.${name}`, 'TXT', [`v=DMARC1; p=${dmarcPolicy}`, ...reports.length ? ['rua=' + reports.map(address => 'mailto:' + address.replaceAll(';', '%3B')).join(',')] : []].join('; ')]);
+    const { tags, note } = dmarcTags(dmarcMail, dmarcPolicy);
+    if (note) notes.push(note);
+    rows.push([`_dmarc.${name}`, 'TXT', tags]);
   // Mail servers look for a DMARC record at the name itself and then at the registered domain, not in between.
   } else notes.unshift(`Only the SPF record can stand at ${name}. For DKIM and DMARC enter ${main.split('.').length > 2 ? 'the domain that you registered, without the names in front of it. Its DMARC record also applies' : `${main}, whose DMARC record also applies`} to the names below it that have none of their own.`);
   const zone = rows.map(([owner, type, data]) => `${owner.replace(/\.?$/, '.')} IN TXT ${zoneText(data)}`).join('\n');
@@ -1079,13 +1157,13 @@ tools['rsync-builder'] = tool('Build an rsync command from source, destination, 
   const parts = ['rsync', ...(letters ? [`-${letters}`] : []), ...(progress ? ['--progress'] : []), ...(del ? ['--delete'] : []), ...(Number(bwlimit) > 0 ? [`--bwlimit=${Math.floor(bwlimit)}`] : []), ...(remote ? ['-s'] : []), ...paths.map((path, index) => shellQuote(remote && beyond[index].startsWith('~/') ? path.slice(0, -beyond[index].length) + beyond[index].slice(2) : path))];
   return { stats: { Flags: letters.length }, text: parts.join(' '), note: notes.join(' ') || undefined };
 });
-tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal, progress } = {}) => {
+tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [{ ...text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), secretWhen: textHasLogin }, number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal, progress } = {}) => {
   const list = lines(urls).map(line => line.trim()).filter(Boolean);
   let done = 0;
   const answers = await checkAddresses(list, { seconds: Number(timeout) || 5, signal, onAnswer() { progress?.(`Checked ${++done} of ${list.length} addresses…`); } });
   const rows = answers.map(({ problem, reached, status, ms }, i) => [list[i], problem || (reached ? status === null ? 'Reachable (status hidden)' : String(status) : 'Unreachable'), problem ? '' : ms]);
   const reachable = answers.filter(answer => answer.reached).length;
-  return { stats: { URLs: list.length, Reachable: reachable }, table: { headers: ['URL', 'Status', 'Time (ms)'], rows } };
+  return { stats: { URLs: list.length, Reachable: reachable }, table: { headers: ['URL', 'Status', 'Time (ms)'], rows }, ...textHasLogin(urls) && { secret: true } };
 });
 
 

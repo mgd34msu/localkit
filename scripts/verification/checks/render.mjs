@@ -654,7 +654,7 @@ export const checks = [
       assert.equal(await run('---\ntitle: a\ntext: a --- b\n---\nBody'), 'Body');
       const commented = '---\n# Site settings\ntitle: My post: part 2\n---\nBody';
       assert.equal(await run(commented), 'Body');
-      assert.match(await run(commented, 'Set frontmatter'), /^---\ntitle: T\ndate: [\d-]+\n---\nBody$/);
+      assert.match(await run(commented, 'Set frontmatter'), /^---\n# Site settings\ntitle: T\ndate: [\d-]+\n---\nBody$/);
     },
   },
   {

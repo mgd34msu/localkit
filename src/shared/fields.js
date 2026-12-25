@@ -2,6 +2,9 @@
 
 // Passwords, keys, recovery phrases and text that is about to be encrypted. Never stored.
 export const isSecret = field => Boolean(field?.secret) || field?.type === 'password';
+// Whether a value of a field may not be stored: always in a secret field, and in a field with secretWhen(value) when that
+// says so, such as an address with a password in it.
+export const isSecretValue = (field, value) => isSecret(field) || Boolean(typeof value === 'string' && value && field?.secretWhen?.(value));
 
 // Turns what was entered into the values a tool's run() receives.
 // `entered` maps field ids to raw values: undefined means the field was never set, so its default applies.
@@ -48,21 +51,21 @@ export function fileInsteadOfText(fields) {
 }
 
 export function withoutSecrets(fields, values) {
-  const secret = new Set((fields || []).filter(isSecret).map(field => field.id));
+  const secret = new Set((fields || []).filter(field => isSecretValue(field, values?.[field.id])).map(field => field.id));
   return Object.fromEntries(Object.entries(values || {}).filter(([id]) => !secret.has(id)));
 }
 
 // A recipe step as it is stored: without its secret values, but with the ids of those that were filled in,
 // so that running the recipe can ask for them.
 export function storedStep(step, fields) {
-  const filled = (fields || []).filter(field => isSecret(field) && step.values?.[field.id]).map(field => field.id);
+  const filled = (fields || []).filter(field => isSecretValue(field, step.values?.[field.id]) && step.values?.[field.id]).map(field => field.id);
   const { ask: before = [], ...rest } = step;
   const ask = [...new Set([...before, ...filled])];
   return { ...rest, values: withoutSecrets(fields, step.values), ...(ask.length ? { ask } : {}) };
 }
 
 // The secret fields a recipe step still needs before it can run.
-export const secretsToAsk = (step, fields) => (fields || []).filter(field => isSecret(field) && !step.values?.[field.id]
+export const secretsToAsk = (step, fields) => (fields || []).filter(field => (isSecret(field) || field.secretWhen) && !step.values?.[field.id]
   && (step.ask?.includes(field.id) || field.type === 'password' && !field.optional));
 
 // Version 1.1.0 kept secret fields that were not of type password in drafts and presets, and all of them in
@@ -82,7 +85,7 @@ export function removeStoredSecrets(storage, fieldsOf) {
     if (!name) continue;
     if (name.startsWith('draft:')) {
       const fields = fieldsOf(name.slice(6)) || [];
-      if (!fields.some(isSecret)) continue;
+      if (!fields.some(field => isSecret(field) || field.secretWhen)) continue;
       const draft = read(key);
       if (draft) update(key, draft, withoutSecrets(fields, draft));
       continue;

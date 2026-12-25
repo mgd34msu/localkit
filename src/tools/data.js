@@ -5,10 +5,11 @@ import { withFileText } from '../shared/decode.js';
 import { evenLineEnds } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
-import { diffTextLines } from '../shared/diff.js';
 import { sortedIndexes } from '../shared/tables.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
+let compareTexts;
+const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
 let commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML;
 const needConfigText = async () => { ({ commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML } = await import('../shared/config-text.js')); };
 let cborTags, messagePackTime, plainData, readAvro, readBSON;
@@ -45,21 +46,16 @@ function sortKeys(data) {
 tools['json-sort-keys'] = json('Sort object keys recursively.', data => jsonOutput(sortKeys(data)));
 tools['json-diff'] = tool('Compare two JSON documents while ignoring whitespace and object key order.', [
   text('before', 'Original JSON'), text('after', 'Changed JSON'),
-], async ({ before, after }) => {
+], async ({ before, after }, { signal } = {}) => {
   function normalized(source, label) {
     try { return pretty(sortKeys(readJSON(source, { exact: true }))); }
     catch (error) { throw new Error(label + ': ' + error.message); }
   }
   const original = normalized(before, 'Original JSON');
   const changed = normalized(after, 'Changed JSON');
-  const parts = await diffTextLines(original, changed);
-  return {
-    diff: parts,
-    stats: {
-      Added: parts.reduce((count, part) => count + (part.added ? part.count : 0), 0),
-      Removed: parts.reduce((count, part) => count + (part.removed ? part.count : 0), 0),
-    },
-  };
+  await needCompare();
+  const { parts, stats, note } = await compareTexts(original, changed, { signal });
+  return { diff: parts, stats, ...note && { note } };
 }, { live: true });
 function flat(data, prefix = null, output = Object.create(null)) {
   if (isNested(data) && Object.keys(data).length) {

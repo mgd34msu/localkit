@@ -5,7 +5,7 @@ import { curlStart, shellSingle } from './quote.js';
 const methods = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace', 'query'];
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 /** The address that stands in when the document names no host. */
-export const placeholderHost = 'http://127.0.0.1:8080';
+const placeholderHost = 'http://127.0.0.1:8080';
 
 // Follows references such as #/components/parameters/limit. A reference that leads nowhere gives { missing: reference }.
 function follow(spec, value) {
@@ -98,7 +98,7 @@ export function openApiEndpoints(spec) {
   return { endpoints, notes: [...notes] };
 }
 /** The curl command for an endpoint. {id} in the address becomes <id>. */
-export function curlFor({ method, url, body }) {
+function curlFor({ method, url, body }) {
   const parts = curlStart(method, url.replace(/\{([^}]+)\}/g, (_, name) => `<${name.trim()}>`));
   if (body && method !== 'HEAD') parts.push(...curlBody(body));
   return parts.join(' \\\n  ');

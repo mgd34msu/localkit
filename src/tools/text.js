@@ -1,11 +1,12 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
 import { withFileText } from '../shared/decode.js';
 import { splitFrontmatter } from '../shared/frontmatter.js';
-import { diffTextLines } from '../shared/diff.js';
 import { characters, countCharacters, words, countWords, READING_RATE, readingMinutes, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
 import { once } from '../shared/once.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
+let compareTexts;
+const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
 let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid;
 const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } = await import('../shared/render.js')); };
 let markdownToDocx, xmlText;
@@ -202,10 +203,10 @@ tools['markdown-toc'] = tool('Build a linked table of contents from Markdown hea
     return '  '.repeat(open.length - 1) + `- [${label}](#${id})`;
   }).join('\n');
 }, { live: true });
-export const diffTool = tool('Compare two versions and see additions and removals.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }) => {
-  const diff = await import('diff');
-  const parts = mode === 'Lines' ? await diffTextLines(before, after) : (mode === 'Words' ? diff.diffWordsWithSpace : diff.diffChars)(before, after);
-  return { diff: parts, stats: { Added: parts.filter(part => part.added).reduce((sum, part) => sum + part.count, 0), Removed: parts.filter(part => part.removed).reduce((sum, part) => sum + part.count, 0) } };
+export const diffTool = tool('Compare two versions and see additions and removals.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }, { signal } = {}) => {
+  await needCompare();
+  const { parts, stats, note } = await compareTexts(before, after, { mode, signal });
+  return { diff: parts, stats, ...note && { note } };
 });
 for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) tools[id] = diffTool;
 
@@ -475,16 +476,17 @@ tools['markdown-table-generator'] = tool('Turn CSV or TSV into an aligned Markdo
   return { text, files: [download('table.md', text, 'text/markdown')], stats: { Rows: rows.length - (header ? 1 : 0), Columns: width } };
 });
 tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter in Markdown.', [text('input', 'Markdown', '# Notes\n\nHello world.'), choice('mode', 'Mode', ['Set frontmatter', 'Remove frontmatter']), field('title', 'Title (set mode)'), field('author', 'Author (set mode)'), field('tags', 'Tags comma-separated (set mode)')], async ({ input, mode, title, author, tags }) => {
-  const [, body] = await splitFrontmatter(input);
-  if (mode === 'Remove frontmatter') return body;
-  const { YAMLText, writeYAML } = await import('../shared/config-text.js');
+  if (mode === 'Remove frontmatter') return (await splitFrontmatter(input))[1];
+  const { YAMLText } = await import('../shared/config-text.js');
+  const { setFrontmatter } = await import('../shared/set-frontmatter.js');
   const data = {};
   if (title.trim()) data.title = title.trim();
   if (author.trim()) data.author = author.trim();
   const tagList = tags.split(',').map(tag => tag.trim()).filter(Boolean);
   if (tagList.length) data.tags = tagList;
-  data.date = new YAMLText(localDate());
-  return `---\n${await writeYAML(data)}---\n${body}`;
+  // An empty field changes nothing, and neither does this tool change settings without a field, such as draft or a date.
+  const { text: result, left } = await setFrontmatter(input, data, { date: new YAMLText(localDate()) });
+  return left ? { text: result, note: `These settings are not valid YAML and were left out: ${left}.` } : result;
 });
 tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
   await needRender();

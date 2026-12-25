@@ -4,12 +4,12 @@ import { drawFiltered } from '../shared/canvas.js';
 import { brandFields, brandFrom, documentPDF } from './business.js';
 import { loadPdfjs, viewFiles } from '../shared/pdf-view.js';
 import { UNSPACED, countWords, slug } from '../shared/words.js';
-import { diffTextLines } from '../shared/diff.js';
-import { workerJob } from '../shared/worker-job.js';
 import { once } from '../shared/once.js';
 import { isMissingPart } from '../shared/loading.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
+let compareTexts;
+const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
 let htmlToMarkdown, showHtml;
 const needRender = async () => { ({ htmlToMarkdown, showHtml } = await import('../shared/render.js')); };
 let readOdt;
@@ -760,7 +760,9 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
     if (mode === 'Text') {
       const one = (await documentText(first, pages('', first.numPages), signal)).join('\n\n');
       const two = (await documentText(second, pages('', second.numPages), signal)).join('\n\n');
-      return { stats, diff: await diffTextLines(one, two) };
+      await needCompare();
+      const { parts, note } = await compareTexts(one, two, { signal });
+      return { stats, diff: parts, ...note && { note } };
     }
     const count = Math.max(first.numPages, second.numPages);
     const [selected] = pages(String(page), count);
@@ -1196,8 +1198,9 @@ tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.
   };
   const [left, right] = await Promise.all([extract(leftFile), extract(rightFile)]);
   // Texts with little in common take very long to compare word by word.
-  const { parts, byLine } = await workerJob(new Worker(new URL('../shared/diff-worker.js', import.meta.url), { type: 'module' }), { before: left, after: right, seconds: 10 }, { signal, failed: 'The comparison could not start.' });
-  return { diff: parts, ...(byLine ? { note: 'These texts have little in common, so they were compared line by line and not word by word.' } : {}), stats: { 'First words': countWords(left), 'Second words': countWords(right) }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
+  await needCompare();
+  const { parts, note } = await compareTexts(left, right, { mode: 'Loose words', seconds: 10, signal });
+  return { diff: parts, ...note && { note }, stats: { 'First words': countWords(left), 'Second words': countWords(right) }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
 });
 tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password, toggle('removeAttachments', 'Also remove attached files', true)], async ({ files, password: key, removeAttachments: dropFiles = true }, { signal }) => {
   await Promise.all([needPdfPages(), needPdfOpen()]);

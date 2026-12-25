@@ -548,9 +548,10 @@ function attributeXmlNames(attributes, prefixes, renamed) {
   }
   return names;
 }
+const NEEDS_NO_ESCAPE = /^[\w .,:;/+()-]*$/;
 function escapeXml(value, place, attribute) {
   const string = String(value);
-  if (/^[\w .,:;/+()-]*$/.test(string)) return string;
+  if (typeof value === 'number' || NEEDS_NO_ESCAPE.test(string)) return string;
   const bad = NOT_XML.exec(string);
   if (bad) throw new Error(`XML cannot hold the character U+${bad[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, found in ${place()}. Remove it and convert again.`);
   // A reader turns line breaks and tabs in attributes into spaces, and \r in text into \n, unless written as numbers.
@@ -561,11 +562,13 @@ function escapeXml(value, place, attribute) {
 // written wait in `open`, and not in calls of this function, so that deeply nested data does not exceed the depth a
 // browser allows. Places such as $.item[3].name are only put together where a message or a nested value needs them.
 function valueToXml(name, value, state, path, prefixes) {
-  const lines = [], open = [{ names: [name], items: [value], at: 0, depth: 0, prefixes, end: '', place: () => path }];
-  let length = 0;
+  const blocks = [], open = [{ names: [name], items: [value], at: 0, depth: 0, prefixes, end: '', place: () => path }];
+  let lines = [], length = 0;
   const write = line => {
     lines.push(line);
     length += line.length;
+    // Joined text takes far less memory than its many short pieces, and less time to clear away.
+    if (lines.length === 256) { blocks.push(lines.join('\n')); lines = []; }
     if (length > 5e8) throw new Error('The XML would have more than 500 million characters, which is more than a browser can hold. Deeply nested data takes this much because each level is indented. Convert an inner part on its own.');
   };
   while (open.length) {
@@ -579,19 +582,20 @@ function valueToXml(name, value, state, path, prefixes) {
       continue;
     }
     if (value === null || value === undefined) { write(`${pad}<${name}/>`); continue; }
-    if (!isNested(value)) { write(`${pad}<${name}>${escapeXml(value, () => place(i))}</${name}>`); continue; }
-    const path = place(i), attributes = [];
+    if (typeof value !== 'object' || !isNested(value)) { write(`${pad}<${name}>${escapeXml(value, () => place(i))}</${name}>`); continue; }
+    // The place of most objects is never asked for.
+    let known = null;
+    const path = { toString: () => known ??= place(i) }, attributes = [];
     let keys = Object.keys(value);
     // Most objects have neither attributes nor text of their own, which saves much time for large files.
     if (keys.some(key => key[0] === '@' || key === '#text')) {
       for (const key of keys) if (key[0] === '@') attributes.push([key, value[key]]);
       keys = keys.filter(key => key[0] !== '@' && key !== '#text');
     }
-    const items = keys.map(key => value[key]);
     const scope = attributes.length ? withPrefixes(prefixes, declarations(value)) : prefixes;
     // Attributes with null are not written, so they take no name.
     const attributeNames = attributes.length && attributeXmlNames(attributes.filter(([, item]) => item !== null).map(([key, item]) => [key.slice(1), item]), scope, state.renamed);
-    const childNames = keys.every(key => PLAIN_NAME.test(key)) ? null : xmlNames(keys.map((key, n) => [key, items[n]]), scope, state.renamed);
+    const childNames = keys.every(key => PLAIN_NAME.test(key)) ? null : xmlNames(keys.map(key => [key, value[key]]), scope, state.renamed);
     let attrs = '';
     for (const [key, item] of attributes) {
       if (isNested(item)) throw new Error(`The attribute ${path}.${key} holds an object or a list. An XML attribute holds only text.`);
@@ -602,11 +606,24 @@ function valueToXml(name, value, state, path, prefixes) {
     if (isNested(text)) throw new Error(`${path}.#text holds an object or a list. It must be text.`);
     const start = `${pad}<${name}${attrs}>${text === null ? '' : escapeXml(text, () => `${path}.#text`)}`;
     // Nothing is written for an empty list, so an element with nothing else closes on the same line.
-    const filled = items.some(item => !Array.isArray(item) || item.length);
+    const filled = keys.some(key => !Array.isArray(value[key]) || value[key].length);
     write(filled ? start : `${start}</${name}>`);
-    open.push({ names: childNames ? keys.map(key => childNames.get(key)) : keys, items, at: 0, depth: depth + 1, prefixes: scope, end: filled ? `${pad}</${name}>` : '', place: n => `${path}.${keys[n]}` });
+    // Values and lists of values are written here, which takes much less time than another round for each. The first
+    // child that holds objects, and all behind it, wait in `open`.
+    const names = childNames ? keys.map(key => childNames.get(key)) : keys, inner = pad + '  ', end = filled ? `${pad}</${name}>` : '';
+    let n = 0;
+    for (; n < keys.length; n++) {
+      const child = value[keys[n]], childName = names[n];
+      if (child === null) write(`${inner}<${childName}/>`);
+      else if (typeof child !== 'object') write(`${inner}<${childName}>${escapeXml(child, () => `${path}.${keys[n]}`)}</${childName}>`);
+      else if (Array.isArray(child) && child.length && child.every(item => item !== null && typeof item !== 'object')) child.forEach((item, at) => write(`${inner}<${childName}>${escapeXml(item, () => `${path}.${keys[n]}[${at}]`)}</${childName}>`));
+      else break;
+    }
+    if (n === keys.length) { if (end) write(end); continue; }
+    open.push({ names, items: keys.map(key => value[key]), at: n, depth: depth + 1, prefixes: scope, end, place: n => `${path}.${keys[n]}` });
   }
-  return lines.join('\n');
+  if (lines.length) blocks.push(lines.join('\n'));
+  return blocks.join('\n');
 }
 tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attributes, #text for text).', [
   text('input', 'JSON', '{"person":{"@id":"1","name":"Ada"}}'), field('root', 'Root element (when JSON is not an object with one key)', 'root'),

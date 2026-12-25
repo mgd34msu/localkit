@@ -94,7 +94,8 @@ test('LK-667 frontmatter is only removed when it is frontmatter', async () => {
   for (const block of ['title: My post: part 2', 'title: a\ntags:\n\t- a', 'title: *Hello* world', 'title: a\ntitle: b', 'title: a\n\n# note\nog:title: b: c\r\n\r\n  more', 'Überschrift: a: b',
     '# Site settings\ntitle: My post: part 2', '# one\r\n  # two\r\n\r\n# three\r\ntitle: a: b\r\n\r\n# last: x']) {
     assert.equal(await remove(`---\n${block}\n---\n\nBody`), '\nBody', block);
-    assert.match(await tools['markdown-frontmatter'].run({ input: `---\n${block}\n---\nBody`, mode: 'Set frontmatter', title: 'New', author: '', tags: '' }), /^---\ntitle: New\ndate: [\d-]+\n---\nBody$/, block);
+    const set = await tools['markdown-frontmatter'].run({ input: `---\n${block}\n---\nBody`, mode: 'Set frontmatter', title: 'New', author: '', tags: '' });
+    assert.match(set.text ?? set, /^---\r?\n(?:\s*#[^\n]*\n|\s*\n)*title: New\r?\n(?:#[^\n]*\n|\s*\n)*date: [\d-]+\r?\n---\r?\nBody$/, block);
   }
   for (const kept of ['---\nNote: a\n\nSome prose.\n\n---\n\nBody', '---\nSee: a: b\n\n# Part\n\n- one\n---\nBody',
     '---\n# Heading\n\nSome prose: with *this*: here\n---\nBody', '---\n# Heading\nSome prose: a: b\n---\nBody', '---\n# One\n\n# Two\n\n\t- x: y: z\n---\nBody']) assert.equal(await remove(kept), kept);

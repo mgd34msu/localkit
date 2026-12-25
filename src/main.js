@@ -26,7 +26,7 @@ import { diffTextLines } from './shared/diff.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
-import { isSecret, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
+import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { anyDate, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { isMissingPart, loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
@@ -235,7 +235,7 @@ const currentValues = (item, values) => item?.upgrade && values && !values[upToD
 // The file whose text a tool shows in its text box, or null.
 const openedInTool = form => openedFile(form?.elements.namedItem('input'));
 // Drafts, presets and links leave out secret fields and the text that a tool for passwords or keys passed on.
-const notStored = (pane, field) => isSecret(field) || pane.secretText && [mainTextField(pane.item.fields), pane.secretField].includes(field);
+const notStored = (pane, field) => isSecretValue(field, pane.form.elements.namedItem(field.id)?.value) || pane.secretText && [mainTextField(pane.item.fields), pane.secretField].includes(field);
 const storableValues = pane => ({ ...enteredValues({ fields: pane.item.fields.filter(field => field.type !== 'files' && !notStored(pane, field)) }, pane.form), ...freshValues(pane.item) });
 // keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
 function applyValues(item, form, values, { keepFile = false } = {}) {
@@ -882,7 +882,7 @@ function recipeFieldEditors(item, step, index) {
       }).join('');
       control = `<select ${key}>${options}</select>`;
     } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
-    else if (isSecret(field)) control = secretInput(field, key, current);
+    else if (isSecretValue(field, current) || !current && step.ask?.includes(field.id)) control = secretInput(field, key, current);
     else if (field.type === 'textarea') control = `<textarea ${key} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
     else control = `<input type="${esc(field.type)}" ${key} value="${esc(current ?? '')}">`;
     return `<label class="recipe-field">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : receives ? '<small class="muted">Used when the step receives no text. If you change it, it is always used.</small>' : ''}</label>`;
@@ -1045,6 +1045,7 @@ async function downloadRecipeZip() {
   link.dataset.noLibrary = '';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  if (packed.note) toast(packed.note);
 }
 async function keepRecipeResults(run) {
   if (run.secret || !run.results.some(entry => !entry.error)) return;
@@ -3666,6 +3667,7 @@ app.addEventListener('click', async event => {
       link.href = url;
       link.download = packed.name;
       link.click();
+      if (packed.note) toast(packed.note);
       break;
     }
     case 'save-back': {
@@ -4004,7 +4006,7 @@ app.addEventListener('click', async event => {
       document.body.append(link);
       link.click();
       link.remove();
-      toast(`Library backup downloaded (${files.length} file${files.length === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped` : ''}).`);
+      toast(`Library backup downloaded (${files.length} file${files.length === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped` : ''}).${packed.note ? ' ' + packed.note : ''}`);
       break;
     }
     case 'check-update': {

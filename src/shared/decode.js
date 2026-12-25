@@ -237,7 +237,7 @@ function detect(bytes) {
   return mostlyIntact(partly) ? { encoding: 'utf-8', certain: true, text: partly } : { encoding: 'windows-1252', certain: false };
 }
 // The name browsers use for an encoding, or '' when it is not known.
-export function encodingName(declared) {
+function encodingName(declared) {
   const name = String(declared || '').trim().replace(/^["']|["']$/g, '').toLowerCase();
   if (/^utf-?32(le|be)$/.test(name)) return name.replace(/^utf-?/, 'utf-');
   try { return new TextDecoder(ALIASES[name] || name).encoding; } catch { return ''; }

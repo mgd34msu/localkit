@@ -33,6 +33,12 @@ function numberCopies(paths) {
 }
 // The names under which extracted entries are offered.
 const safeNames = entries => numberCopies(entries.map(entry => namesOnly(entry.name) || 'file'));
+// Says that such a name differs from the one in the archive.
+function safeNote(entries) {
+  const changed = [...new Set(entries.filter(entry => entry.read).map(entry => entry.name))].filter(name => (namesOnly(name) || 'file') !== name.replace(/^(\.?\/)+/, ''));
+  if (!changed.length) return '';
+  return `${changed.length === 1 ? '1 name has' : `${changed.length} names have`} characters that Windows does not accept, or parts that lead to another folder, and ${changed.length === 1 ? 'was' : 'were'} changed, for example "${changed[0]}" to "${namesOnly(changed[0]) || 'file'}".`;
+}
 const COPIES = 'All copies are offered. The last one keeps the plain name.';
 function repeatedNote(entries, ending) {
   const counts = new Map();
@@ -50,25 +56,25 @@ function repeatNote(wanted, names) {
 const ROWS_SHOWN = 2000;
 const entryKind = entry => ({ file: 'File', folder: 'Directory', symlink: entry.link ? 'Link to ' + entry.link : 'Link', hardlink: entry.link ? 'Same file as ' + entry.link : 'Hard link', other: 'Device or other special file' })[entry.type];
 // Reads a TAR file, which may be packed with gzip, or returns null for another file. `notes` says what is missing.
-async function readTarData(file, signal) {
-  const { isTar, readTar } = await import('../shared/tar.js');
+// { any: true } takes a file with a header anywhere, for the tools that read nothing else.
+async function readTarData(file, signal, { any = false } = {}) {
+  const { startsLikeTar, readTar } = await import('../shared/tar.js');
   const { gunzip, isGzip } = await import('../shared/gzip.js');
   let bytes = await bytesOf(file), ignored = 0, cut = '';
   const compressed = isGzip(bytes);
   if (compressed) {
     try { ({ bytes, ignored } = await gunzip(bytes, { signal })); }
     catch (error) {
-      if (!error.data || !isTar(error.data)) throw error;
+      if (!error.data || !startsLikeTar(error.data)) throw error;
       bytes = error.data; cut = error.message;
     }
   }
-  if (!isTar(bytes)) return null;
+  if (!any && !startsLikeTar(bytes)) return null;
   const { entries, complete, problem } = readTar(bytes);
   return { entries, compressed, notes: [cut, problem || (complete ? '' : 'The archive has no end mark. If it was cut off, files are missing from this list.'), ignored ? `${plural(ignored, 'byte')} after the gzip data ${ignored === 1 ? 'was' : 'were'} ignored.` : ''].filter(Boolean) };
 }
 async function readTarFile(file, signal) {
-  const tar = await readTarData(file, signal);
-  if (!tar) throw new Error((await import('../shared/tar.js')).NO_TAR);
+  const tar = await readTarData(file, signal, { any: true });
   const links = tar.entries.filter(entry => !entry.read && entry.type !== 'folder').length;
   if (links) tar.notes.unshift(`${plural(links, 'link or special file').replace('link or special files', 'links or special files')} ${links === 1 ? 'is' : 'are'} listed but cannot be downloaded.`);
   return tar;
@@ -100,11 +106,11 @@ async function zipList(file) {
 // undefined when the date is not known. TAR files are read here, because libarchive.js does not give
 // link targets.
 async function readArchive(file, signal) {
-  const { isTar } = await import('../shared/tar.js');
+  const { headerLike } = await import('../shared/tar.js');
   const { isGzip, sumSteps } = await import('../shared/gzip.js');
   const { inTurns } = await import('../shared/turns.js');
   const head = await bytesOf(file.slice(0, 512));
-  const tar = isTar(head) || isGzip(head) ? await readTarData(file, signal) : null;
+  const tar = isGzip(head) || headerLike(head) ? await readTarData(file, signal) : null;
   if (tar) return { entries: tar.entries, note: tar.notes.join(' ') };
   const listed = head[0] === 0x50 && head[1] === 0x4b ? await zipList(file) : [];
   const { needFiles } = await import('../shared/loading.js');
@@ -174,7 +180,7 @@ tools['7z-browser'] = tool('Browse and extract 7z and other libarchive archives 
   const found = entries.filter(entry => entry.read), folders = entries.filter(entry => entry.type === 'folder').length;
   const names = safeNames(found);
   return { stats: { Files: found.length, ...(folders ? { Folders: folders } : {}) }, table: { headers: ['Path', 'Size (bytes)', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: found.map((entry, i) => download(names[i], entry.read())),
-    note: [note, repeatedNote(entries, COPIES), hardLinkNote(entries)].filter(Boolean).join(' ') };
+    note: [note, repeatedNote(entries, COPIES), safeNote(entries), hardLinkNote(entries)].filter(Boolean).join(' ') };
 });
 tools['archive-converter'] = tool('Convert an archive between ZIP and TAR without leaving the browser.', [files('.zip,.tar,.tgz,.tar.gz,.7z,.rar', false, 'Choose an archive'), choice('target', 'Convert to', ['ZIP', 'TAR'])], async ({ files: chosen, target }, { signal } = {}) => {
   const file = requireFile(chosen, 'archive');
@@ -299,16 +305,18 @@ tools['dicom-viewer'] = tool('Inspect a DICOM file: metadata elements and a pixe
   if (elements.length > ROWS_SHOWN) notes.push(`The table shows the first ${ROWS_SHOWN} of ${elements.length} elements.`);
   return { stats, table: { headers: ['Tag', 'Element', 'VR', 'Value'], rows: elements.slice(0, ROWS_SHOWN).map(entry => ['>'.repeat(entry.depth) + entry.tag, entry.name || '—', entry.vr || '—', entry.value]) }, files: filesOut, note: notes.filter(Boolean).join(' ') };
 });
-// Repeated names get a number. So do names that differ only in capital letters, because Windows and macOS keep one of
-// them when the ZIP is unpacked. { keepCase: true } leaves those as they are, for the user's own folders.
+// Repeated names get a number, and the returned `note` says so. So do names that differ only in capital letters, because
+// Windows and macOS keep one of them when the ZIP is unpacked. { keepCase: true } leaves those as they are, for the user's
+// own folders.
 export async function packageFiles(items, title = 'archive', password = '', { keepCase = false } = {}) {
   const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/zip'));
-  const names = uniqueNames(items.map(item => namesOnly(item.name) || 'file'), { ignoreCase: !keepCase });
+  const wanted = items.map(item => namesOnly(item.name) || 'file'), names = uniqueNames(wanted, { ignoreCase: !keepCase });
   for (const [index, item] of items.entries()) {
     await writer.add(names[index], new BlobReader(item.blob), { useWebWorkers: false, ...(password ? { password, encryptionStrength: 3 } : {}) });
   }
-  return download(title + '.zip', await writer.close());
+  const changed = wanted.findIndex((name, i) => name !== names[i]);
+  return { ...download(title + '.zip', await writer.close()), ...changed < 0 ? {} : { note: `"${wanted[changed]}" is "${names[changed]}" in the ZIP file${wanted.filter((name, i) => name !== names[i]).length > 1 ? ', and more names have such a number' : ''}, because another file has the same name or one that differs only in capital letters. Windows and macOS would keep only one of them.` } };
 }
 tools['zip-create'] = tool('Bundle files into a ZIP archive with optional AES encryption.', [multi, { ...files('', true, 'Add a folder', 'folder'), directory: true }, key, field('name', 'ZIP name', 'archive')], async ({ files, folder, name, password }) => {
   const items = [...files, ...folder];
@@ -339,7 +347,7 @@ for (const id of ['zip-tool', 'zip-browser']) tools[id] = tool('Inspect ZIP entr
       results.push(download(names[i], value));
     }
     return { stats: { Entries: entries.length, 'Expanded bytes': declaredSize }, table: { headers: ['Entry', 'Bytes', 'Compressed', 'Encrypted'], rows: entries.map(entry => [entry.filename, entry.uncompressedSize, entry.compressedSize, entry.encrypted ? 'Yes' : 'No']) }, files: results.length > 5 ? [await packageFiles(results, 'extracted')] : results,
-      note: [entries.some(assumedName) ? ASSUMED : '', extract && repeatedNote(stored, COPIES)].filter(Boolean).join(' ') };
+      note: [entries.some(assumedName) ? ASSUMED : '', extract && repeatedNote(stored, COPIES), extract && safeNote(stored)].filter(Boolean).join(' ') };
   } finally { await zip.close(); }
 });
 function hexGrid(bytes, offset = 0) {
@@ -449,7 +457,7 @@ tools['tar-tool'] = tool('Create or browse TAR and TAR.GZ archives.', [choice('m
     const { kept, note } = withinLimit(entries.filter(entry => entry.read));
     const names = safeNames(kept);
     const outputs = kept.map((entry, i) => download(names[i], entry.read()));
-    return { stats: { Entries: entries.length }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [note && note + ' TAR Browser can extract them in smaller groups with its filter.', repeatedNote(kept, COPIES), ...notes].filter(Boolean).join(' ') };
+    return { stats: { Entries: entries.length }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [note && note + ' TAR Browser can extract them in smaller groups with its filter.', repeatedNote(kept, COPIES), safeNote(kept), ...notes].filter(Boolean).join(' ') };
   }
   if (mode === 'Create') {
     requireFile(files, 'file');
@@ -484,7 +492,7 @@ tools['tar-browser'] = tool('List and extract entries from a TAR or TAR.GZ archi
       outputs.push(download(names[index], entry.read()));
     }
   }
-  return { stats: { Entries: entries.length, Compressed: compressed ? 'gzip' : 'none' }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [extract && repeatedNote(entries, COPIES), ...notes].filter(Boolean).join(' ') };
+  return { stats: { Entries: entries.length, Compressed: compressed ? 'gzip' : 'none' }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [extract && repeatedNote(entries, COPIES), extract && safeNote(entries), ...notes].filter(Boolean).join(' ') };
 });
 tools['decompress-tool'] = tool('Compress or decompress files with gzip, deflate, or raw deflate streams.', [choice('mode', 'Mode', ['Decompress', 'Compress']), choice('format', 'Format', ['gzip', 'deflate', 'deflate-raw']), files('', false, 'Choose a file')], async ({ mode, format, files }, { signal } = {}) => {
   const file = requireFile(files, 'file');
@@ -830,8 +838,9 @@ tools['iso-browser'] = tool('Browse files inside an ISO9660 image and extract en
   if (extract) {
     const { kept, note } = withinLimit(entries.filter(entry => entry.read));
     if (note) notes.unshift(note + ' Use the path field to extract a smaller group.');
-    const paths = numberCopies(kept.map(entry => entry.name));
-    outputs = kept.map((entry, i) => download(namesOnly(paths[i]) || 'file', entry.read()));
+    const paths = safeNames(kept);
+    notes.push(repeatedNote(kept, COPIES), safeNote(kept));
+    outputs = kept.map((entry, i) => download(paths[i], entry.read()));
   }
   return { stats: { Entries: entries.length, Files: count(entry => entry.type === 'file'), Folders: count(entry => entry.type === 'folder'), Names: names, 'Root extent': root }, table: { headers: ['Name', 'Bytes', 'Kind', 'Extent'], rows: entries.map(entry => [entry.name, entry.size, entry.type === 'link' ? 'Link to ' + entry.link : kinds[entry.type], entry.size ? entry.extent : '—']) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'iso-extract')] : outputs, note: notes.filter(Boolean).join(' ') };
 });

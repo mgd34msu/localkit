@@ -218,11 +218,13 @@ export function mapNumbers(value, change, seen = new Map()) {
 export const shortIntegers = value => mapNumbers(value, shortInteger);
 
 const longNumber = /[\d.]{16}|\d[eE][+-]?\d{3}/;
+// Only such numbers can come out of JavaScript in another way than they were typed.
+const rewritten = /\d[.eE]|-0|\d{16}/;
 // JSON.parse that keeps whole numbers above 2^53 as BigInt. Numbers out of range, such as 1e400, are refused.
 // With { exact: true } those, and decimals with too many digits, come back as ExactNumber instead. With
 // { written: true } so does every number that JavaScript would write in another way, such as 1.0 or 1e3.
 export function parseJSON(text, { exact = false, written = false } = {}) {
-  if (!written && !longNumber.test(text)) return JSON.parse(text);
+  if (!(written ? rewritten : longNumber).test(text)) return JSON.parse(text);
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (text.includes(mark));
   const found = [], pieces = [], start = /["\d]/g, number = /(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y, colon = /\s*:/y;
@@ -248,6 +250,7 @@ export function parseJSON(text, { exact = false, written = false } = {}) {
     if (colon.test(text)) return JSON.parse(text);
     const from = text[match.index - 1] === '-' ? match.index - 1 : match.index;
     const source = text.slice(from, start.lastIndex);
+    if (written && source.length < 16 && String(Number(source)) === source) continue;
     let value = exactNumber(source);
     if (written && typeof value === 'number' && String(value) !== source) value = new ExactNumber(source);
     if (value instanceof ExactNumber && !exact && !written) {

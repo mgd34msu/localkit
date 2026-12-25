@@ -84,9 +84,9 @@ export async function handover(output) {
   return { files, text: texts.length ? texts.join('\n') : resultText({ diff: output.diff, swatches: output.swatches }) };
 }
 
-// Lines to show above a result: `note` and `notes` as given, and `skipped` as a heading with its entries.
+// Lines to show above a result: `note` and `notes` as given, the `note` of a file such as a ZIP that had to rename something, and `skipped` as a heading with its entries.
 export function resultNotes(result) {
-  const notes = [result?.note, ...[result?.notes ?? []].flat()].filter(Boolean).map(String);
+  const notes = [result?.note, ...[result?.notes ?? []].flat(), ...(result?.files || []).map(file => file?.note)].filter(Boolean).map(String);
   const skipped = (result?.skipped || []).map(entry => typeof entry === 'string' ? { input: entry, reason: '' } : { input: String(entry.input ?? ''), reason: String(entry.reason ?? '') });
   return { notes, skipped };
 }

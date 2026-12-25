@@ -6,6 +6,8 @@ import { countCharacters, countWords } from '../shared/words.js';
 // These parts load with the first run that uses them, because every page loads this file.
 let readLocal, writeCalendar;
 const needIcs = async () => { ({ readLocal, writeCalendar } = await import('../shared/ics.js')); };
+let readLink;
+const needPageLink = async () => { ({ readLink } = await import('../shared/page-link.js')); };
 let findHashtags, limitsUsed, smsInfo, splitThread;
 const needSocialText = async () => { ({ findHashtags, limitsUsed, smsInfo, splitThread } = await import('../shared/social-text.js')); };
 
@@ -64,6 +66,7 @@ tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in 
 }));
 const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.', [field('name', 'Name', 'Ada Lovelace'), field('handle', 'Handle', '@ada'), text('bio', 'Bio', 'Building offline tools.'), text('links', 'Links as Label | URL per line', 'Website | https://example.local\nCode | https://github.com/example'), field('accent', 'Accent color', '#7c5cff'), files('image/*,.png,.jpg,.jpeg,.webp,.svg', false, 'Avatar image (optional)', 'logoImage'), files('image/*,.png,.jpg,.jpeg,.webp', false, 'Background image (optional)', 'backgroundImage'), field('footerText', 'Footer text (optional)')], async ({ name, handle, bio, links, accent, logoImage, backgroundImage, footerText }) => {
+  await needPageLink();
   const accentValue = CSS.supports('color', accent) ? accent : '#7c5cff';
   const dataUrl = async list => {
     const file = list?.[0];
@@ -74,18 +77,28 @@ tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.'
     return `data:${file.type || 'image/png'};base64,${btoa(binary)}`;
   };
   const [logoUrl, backgroundUrl] = await Promise.all([dataUrl(logoImage), dataUrl(backgroundImage)]);
-  const linkList = links.split(/\r?\n/).map(line => {
-    const [label, url] = line.split('|').map(part => part?.trim());
-    return label && url ? `<a href="${escapeHtml(url)}">${escapeHtml(label)}</a>` : null;
-  }).filter(Boolean);
-  if (!linkList.length) throw new Error('Enter at least one "Label | URL" line.');
+  const linkList = [], skipped = [], added = [], relative = [], unused = [];
+  links.split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    const [label, url, ...more] = line.split('|').map(part => part.trim());
+    const link = !label || !url ? { reason: 'needs a label and an address with "|" between them.' } : readLink(url);
+    if (link.reason) { skipped.push({ input: `Line ${index + 1}: ${line.trim()}`, reason: link.reason }); return; }
+    if (more.join('')) unused.push(`"${more.join(' | ')}" for ${label}`);
+    if (link.added) added.push(`${link.added} for ${label}`);
+    if (link.relative && !link.href.startsWith('#')) relative.push(`${label} (${link.href})`);
+    linkList.push(`<a href="${escapeHtml(link.href)}">${escapeHtml(label)}</a>`);
+  });
+  if (!linkList.length) throw new Error(`Enter at least one "Label | URL" line.${skipped.length ? ` ${skipped[0].input} – ${skipped[0].reason}` : ''}`);
+  const named = list => list.slice(0, 5).join(', ') + (list.length > 5 ? ` and ${list.length - 5} more` : '');
+  const notes = [accentValue !== accent && accent.trim() ? `"${accent}" is not a color, so the page uses ${accentValue}.` : '', unused.length ? `Left out behind the second "|": ${named(unused)}.` : '', added.length ? `Added to the addresses: ${named(added)}.` : '',
+    relative.length ? `These links lead to files that must lie next to the page: ${named(relative)}.` : ''];
   const initial = escapeHtml([...name.trim()][0]?.toUpperCase() || '?');
   const avatar = logoUrl ? `<img class="avatar" src="${logoUrl}" alt="">` : `<div class="avatar">${initial}</div>`;
   const backgroundStyle = backgroundUrl ? `body::before{content:"";position:fixed;inset:0;background:url("${backgroundUrl}") center/cover no-repeat;opacity:.18;z-index:-1}` : '';
   const footer = (footerText || '').trim() ? `<footer>${escapeHtml(footerText.trim())}</footer>` : '';
   const html = `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(name)}</title><style>body{font-family:system-ui,sans-serif;background:#101512;color:#eef;margin:0;display:flex;justify-content:center;padding:48px 16px}${backgroundStyle}main{max-width:420px;width:100%;text-align:center;position:relative}.avatar{width:88px;height:88px;border-radius:50%;background:${accentValue};display:flex;align-items:center;justify-content:center;font-size:2.2rem;font-weight:700;margin:0 auto 16px;object-fit:cover}h1{margin:0;font-size:1.4rem}.handle{opacity:.7;margin:4px 0 8px}p{opacity:.85}a{display:block;background:#1d2320;color:#fff;text-decoration:none;padding:14px 18px;border-radius:12px;margin:10px 0;border:1px solid #333}a:hover{background:${accentValue}}footer{margin-top:32px;opacity:.6;font-size:.85rem}</style></head>\n<body><main>${avatar}<h1>${escapeHtml(name)}</h1><div class="handle">${escapeHtml(handle)}</div><p>${escapeHtml(bio)}</p>\n${linkList.join('\n')}\n${footer}</main></body>\n</html>\n`;
   // <base> keeps a click on a link from replacing the preview with an error page.
-  return { preview: html.replace('<head>', '<head><base target="_blank">'), text: html, files: [download('index.html', html, 'text/html')] };
+  return { preview: html.replace('<head>', '<head><base target="_blank">'), text: html, skipped, note: notes.filter(Boolean).join(' ') || undefined, files: [download('index.html', html, 'text/html')] };
 });
 tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a table and an .ics reminder file.', [text('input', 'Plan lines', '2026-01-05 | Instagram | Post the offline reel\n2026-01-07 | X | Thread: five tools\n2026-01-12 | LinkedIn | Launch note')], async ({ input }) => {
   await needIcs();

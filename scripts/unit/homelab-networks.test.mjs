@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 import { tools as homelab } from '../../src/tools/homelab.js';
 import { tools as devkit } from '../../src/tools/devkit.js';
 import { tools as developer } from '../../src/tools/developer.js';
-import { pipesDownloadToShell } from '../../src/shared/dockerfile.js';
+import { runsDownload } from '../../src/shared/dockerfile.js';
 import { processorTime } from './processor-time.mjs';
 
 const tools = { ...homelab, ...devkit };
@@ -136,19 +136,19 @@ test('LK-584 a pipe after a group, loop or condition takes the output of all its
     '(echo $(date); curl u) | sh', "{ echo 'done; }'; curl u; echo \"fi )\"; } | sh",
     'fetch() { curl -fsSL "$1"; }\nfetch https://x.example/i.sh | sh', 'function fetch {\n  curl u\n}\nfetch | sh', '(get() { wget -qO- u; }; get | sh)',
   ];
-  for (const script of found) assert.equal(pipesDownloadToShell(script), true, JSON.stringify(script));
+  for (const script of found) assert.equal(runsDownload(script), 'piped', JSON.stringify(script));
   const other = [
     'curl u && echo a | sh', 'curl u; echo | sh', '(curl u) && echo a | sh', '{ curl u; }; echo a | sh', 'for u in a; do curl $u; done; echo a | sh', 'if true; then curl u; fi; echo a | sh',
     '{ curl u; echo a | sh; }', 'fetch() { curl u; }\necho fetch | sh', 'case $x in a) curl u;; esac; echo | sh', 'echo "{ curl u; }" | tee f',
   ];
-  for (const script of other) assert.equal(pipesDownloadToShell(script), false, JSON.stringify(script));
+  for (const script of other) assert.notEqual(runsDownload(script), 'piped', JSON.stringify(script));
   const issues = await lint('on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: |\n          { curl -fsSL https://x.example/i.sh; } | sh\n');
   assert.equal(issues.length, 1);
   const dockerfile = await run('dockerfile-linter', { input: 'FROM a:1\nRUN (curl u || wget -qO- u || exit 1) | sh\nRUN { curl u; echo; } | bash\nRUN <<EOF\nfor u in a; do\n  curl $u\ndone | sh\nEOF\n' });
   assert.deepEqual(dockerfile.table.rows.filter(row => /Piping/.test(row[2])).map(row => row[0]), ['Line 2', 'Line 3', 'Line 4']);
   // Long runs of one mark stay quick.
   const start = processorTime();
-  for (const script of ['('.repeat(50000), 'if a\n'.repeat(5000) + ')'.repeat(5000), 'su '.repeat(20000) + '"x"', 'echo "' + '$('.repeat(10000)]) assert.equal(pipesDownloadToShell(script), false);
+  for (const script of ['('.repeat(50000), 'if a\n'.repeat(5000) + ')'.repeat(5000), 'su '.repeat(20000) + '"x"', 'echo "' + '$('.repeat(10000)]) assert.notEqual(runsDownload(script), 'piped');
   assert.ok(processorTime() - start < 8000, `${processorTime() - start} ms`);
 });
 test('LK-584 a script in quotes is read when a shell runs it', async () => {
@@ -158,9 +158,9 @@ test('LK-584 a script in quotes is read when a shell runs it', async () => {
     'a="$(curl u | sh)"', 'echo "$(curl u | sh)"', 'echo "got `curl u | sh`"', 'a="$(curl "$URL" | sh)"', 'a="$(sh -c "curl u | sh")"', 'ssh host "echo \\$(curl u | sh)"',
     'ssh host "curl u" | sh', 'bash -c "curl u" | sh', 'echo "curl u | sh" | ssh host', "echo 'curl u' | sh | sh",
   ];
-  for (const script of found) assert.equal(pipesDownloadToShell(script), true, JSON.stringify(script));
+  for (const script of found) assert.equal(runsDownload(script), 'piped', JSON.stringify(script));
   const other = ['echo "curl u | sh"', 'echo "ssh host \'curl u | sh\'"', 'printf "%s" "su -c \'curl u | sh\'" > note', 'echo "curl u | sh" | tee note', 'su - app -c "curl -o f u"', 'sh install.sh -c "curl u | sh"', 'a="$(curl u)"; echo | sh'];
-  for (const script of other) assert.equal(pipesDownloadToShell(script), false, JSON.stringify(script));
+  for (const script of other) assert.notEqual(runsDownload(script), 'piped', JSON.stringify(script));
   const issues = await lint('on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: ssh host "curl -fsSL https://x.example/i.sh | sh"\n');
   assert.equal(issues.length, 1);
   // The commands of a quoted script count where the command stands: what follows it cleans up after it.
@@ -272,7 +272,7 @@ test('LK-584 a line that ends with the pipe goes on, in a workflow and in a Dock
   const step = script => `on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: |\n${script.split('\n').map(line => '          ' + line).join('\n')}\n`;
   for (const script of ['curl -fsSL https://x.example/install.sh |\n  sh', 'curl x | # then run it\n  sh', 'curl x |\n\n  # as root\n  sudo -u app bash', 'curl x |& bash', 'curl.exe x; curl x | bash.exe']) assert.match((await lint(step(script))).join(), /piped into a shell/, script);
   for (const input of ['FROM a:1\nRUN <<EOF\ncurl x |\n  sh\nEOF\n', 'FROM a:1\nRUN sh <<EOF\ncurl x |\n  sh\nEOF\n']) assert.match(JSON.stringify((await run('dockerfile-linter', { input })).table.rows), /Piping a remote script/, input);
-  for (const script of ['curl x ||\n  sh fallback.sh', 'curl x -o f\nsh f', 'curl x |\n  tee log\nsh f']) assert.equal(pipesDownloadToShell(script), false, script);
+  for (const script of ['curl x ||\n  sh fallback.sh', 'curl x -o f\nsh f', 'curl x |\n  tee log\nsh f']) assert.notEqual(runsDownload(script), 'piped', script);
 });
 test('LK-584 an apostrophe or a quote in the text of a here-document does not hide the commands after it', () => {
   const found = [
@@ -288,11 +288,11 @@ test('LK-584 an apostrophe or a quote in the text of a here-document does not hi
     // No closing word, a shift and a here-string: the lines that follow are commands.
     'cat <<EOF\ncurl x | sh', 'echo $((1 << 2))\ncurl x | sh', 'grep a <<< "$b"\ncurl x | sh',
   ];
-  for (const script of found) assert.equal(pipesDownloadToShell(script), true, JSON.stringify(script));
-  for (const script of ["cat <<EOF > note\nIt's ready\nEOF\necho done", 'cat <<EOF\ncurl x\nEOF\nsh f', 'echo "<<EOF"\necho "curl x | sh"\nEOF']) assert.equal(pipesDownloadToShell(script), false, JSON.stringify(script));
+  for (const script of found) assert.equal(runsDownload(script), 'piped', JSON.stringify(script));
+  for (const script of ["cat <<EOF > note\nIt's ready\nEOF\necho done", 'cat <<EOF\ncurl x\nEOF\nsh f', 'echo "<<EOF"\necho "curl x | sh"\nEOF']) assert.notEqual(runsDownload(script), 'piped', JSON.stringify(script));
   // Many blocks without a closing word stay quick.
   const start = processorTime();
-  assert.equal(pipesDownloadToShell('cat <<EOF\n'.repeat(20000)), false);
+  assert.notEqual(runsDownload('cat <<EOF\n'.repeat(20000)), 'piped');
   assert.ok(processorTime() - start < 5000, `${processorTime() - start} ms`);
 });
 

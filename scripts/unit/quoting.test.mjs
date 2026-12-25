@@ -197,7 +197,7 @@ test('LK-187 LK-578 TXT data for zone files', () => {
 
 test('LK-182 LK-252 docker run options', () => {
   const read = line => { const { options, image, command } = dockerOptions(shellSplit(line)); return [options.map(({ name, value }) => [name, value]), image, command]; };
-  assert.deepEqual(read('-dp 8080:80 -eA=1 -m=512m --cap-drop ALL --privileged=true --tty=false img -p x'), [[['detach', true], ['publish', '8080:80'], ['env', 'A=1'], ['memory', '512m'], ['cap-drop', 'ALL'], ['privileged', true]], 'img', ['-p', 'x']]);
+  assert.deepEqual(read('-dp 8080:80 -eA=1 -m=512m --cap-drop ALL --privileged=true --tty=false img -p x'), [[['detach', true], ['publish', '8080:80'], ['env', 'A=1'], ['memory', '512m'], ['cap-drop', 'ALL'], ['privileged', true], ['tty', false]], 'img', ['-p', 'x']]);
   assert.deepEqual(read('--future-option value --net=host img'), [[['future-option', 'value'], ['network', 'host']], 'img', []]);
   assert.equal(dockerOptions(['-d', '--name']).missing, '--name');
   for (const line of ['sudo -E docker run -d img', 'docker --context x container run img', 'A=1 /usr/bin/docker run img', 'docker pull img\ndocker run img', '$ docker run img', 'docker run -d\n--name x\nimg']) assert.equal(readDockerRun(line).image, 'img', line);

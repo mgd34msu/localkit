@@ -308,18 +308,64 @@ tools['age-calculator'] = tool('Calculate elapsed years and calendar days betwee
   return stats({ 'Completed years': years, 'Total days': (when - birth) / dayMs });
 }, { auto: true, live: true });
 tools['relative-time'] = tool('Describe how far a timestamp is from the current time.', [freshField('date', 'Date and time (ISO)', () => localDate() + 'T12:00:00Z')], ({ date }) => {
-  const seconds = (new Date(date) - Date.now()) / 1000;
-  if (!Number.isFinite(seconds)) throw new Error('Enter a valid date and time.');
+  const { date: instant, note } = readInstant(date), seconds = (instant - Date.now()) / 1000;
   const units = [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
   // 23.8 hours round to 24, which is one day.
   const [unit, divisor] = units.find(([, scale], i) => Math.round(Math.abs(seconds) / (units[i + 1]?.[1] ?? 1)) * (units[i + 1]?.[1] ?? 1) >= scale) || ['second', 1];
-  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round(seconds / divisor), unit);
+  const text = new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round(seconds / divisor), unit);
+  return note ? { text, note } : text;
 });
+// Reads a date and time as Date does, but no day that is not in the calendar and no other text. Returns the instant and
+// a `note` that names the time zone if the text has none.
+const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const zoneHours = { EDT: -4, EST: -5, CDT: -5, CST: -6, MDT: -6, MST: -7, PDT: -7, PST: -8 };
+function readInstant(input) {
+  const wanted = 'such as 2026-01-31T12:00:00-06:00.', text = input.trim().replace(/\s+/g, ' ').replaceAll('\u2212', '-');
+  const month = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?', weekday = '^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,? )?';
+  const forms = [
+    [/^([-+]\d{6}|\d{4})([-/.])(\d\d?)\2(\d\d?)(?!\d)/, ([, y,, m, d]) => [y, m, d]],
+    [/^(\d\d?)\/(\d\d?)\/(\d{4})(?!\d)/, ([, m, d, y]) => [y, m, d]],
+    [new RegExp(`${weekday}(\\d\\d?) ${month},? (\\d{4})(?!\\d)`, 'i'), ([, d, m, y]) => [y, monthNames.indexOf(m.toLowerCase()) + 1, d]],
+    [new RegExp(`${weekday}${month} (\\d\\d?),? (\\d{4})(?!\\d)`, 'i'), ([, m, d, y]) => [y, monthNames.indexOf(m.toLowerCase()) + 1, d]],
+  ];
+  let found, read;
+  for (const [pattern, order] of forms) if ((found = pattern.exec(text))) { read = order(found).map(Number); break; }
+  if (!read) throw new Error(text ? `"${text.slice(0, 60)}" is not a date and time. Write it ${wanted}` : `Enter a date and time ${wanted}`);
+  const [year, monthNumber, day] = read, typed = found[0].replace(/^[a-z]+,? (?=.*[a-z])/i, '');
+  const rest = /^(?:(?:T|,? | at )(\d\d?)(?::(\d\d))?(?::(\d\d)(?:[.,](\d+))?)? ?([ap]m)?)? ?(Z|(?:UTC|GMT)? ?[-+]\d\d?(?::?\d\d)?|UTC|GMT|[ECMP][SD]T)?(?: ?\([^()]*\))?$/i.exec(text.slice(found[0].length));
+  if (!rest || rest[1] && !rest[2] && !rest[5]) throw new Error(`"${text.slice(found[0].length).trim().slice(0, 60)}" behind the date is not a time with an offset. Write it ${wanted}`);
+  const [, hours, minutes = 0, seconds = 0, fraction = '', half, zone] = rest;
+  const last = new Date(Date.UTC(2000 + year % 400, monthNumber, 0)).getUTCDate();
+  if (monthNumber < 1 || monthNumber > 12) throw new Error(`${typed} is not a date: there is no month ${monthNumber}.`);
+  if (day < 1 || day > last) throw new Error(`${typed} is not in the calendar: that month has ${last} days.`);
+  const clock = half ? Number(hours) % 12 + 12 * /p/i.test(half) : Number(hours || 0);
+  if (clock > 24 || half && (hours < 1 || hours > 12) || minutes > 59 || seconds > 59 || clock === 24 && (Number(minutes) || Number(seconds) || Number(fraction))) throw new Error(`"${rest[0].trim().replace(/^T/i, '')}" is not a time of day.`);
+  const parts = [[year, monthNumber - 1, day], [clock, Number(minutes), Number(seconds), Number(fraction.slice(0, 3).padEnd(3, '0'))]];
+  const date = new Date(0);
+  const slashes = /^\d\d?\//.test(found[0]) && day < 13 && day !== monthNumber ? `${typed} was read as month/day/year.` : '';
+  // As in ISO 8601 for programs: a date alone, written with hyphens, is midnight UTC.
+  if (!zone && (hours !== undefined || !/^[-+]?\d+-/.test(found[0]) || found[3]?.length < 2 || found[4]?.length < 2)) {
+    date.setFullYear(...parts[0]); date.setHours(...parts[1]);
+    const moved = clock < 24 && (date.getHours() !== clock || date.getMinutes() !== Number(minutes));
+    const time = value => String(value).padStart(2, '0');
+    return { date: checkedDate(date), note: [slashes, `The text has no offset, so it was read in the time zone of this device, ${Intl.DateTimeFormat().resolvedOptions().timeZone}.`,
+      moved ? `The clocks were put forward at that time there, so it stands for ${time(date.getHours())}:${time(date.getMinutes())}.` : ''].filter(Boolean).join(' ') };
+  }
+  date.setUTCFullYear(...parts[0]); date.setUTCHours(...parts[1]);
+  if (!zone) return { date: checkedDate(date), note: 'The text has no time and no offset, so it was read as 00:00 UTC.' };
+  const offset = /([-+])(\d\d?):?(\d\d)?$/.exec(zone), named = zoneHours[zone.toUpperCase()] || 0;
+  if (offset && (offset[2] > 23 || offset[3] > 59)) throw new Error(`"${zone}" is not an offset. Write it as in -06:00.`);
+  const shift = offset ? (offset[1] === '-' ? -1 : 1) * (offset[2] * 60 + Number(offset[3] || 0)) : named * 60;
+  return { date: checkedDate(new Date(date - shift * 60000)), note: slashes || undefined };
+}
+function checkedDate(date) {
+  if (!Number.isFinite(+date)) throw new Error('The date is outside the years that can be shown.');
+  return date;
+}
 const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
 tools['timezone-converter'] = tool('View an instant in another IANA time zone. Include the source offset.', [field('input', 'ISO date with offset', '2026-01-01T12:00:00-06:00'), choice('zone', 'Destination zone', zones, 'America/Chicago')], ({ input, zone }) => {
-  const date = new Date(input);
-  if (!Number.isFinite(+date)) throw new Error('Enter a valid ISO date with an offset.');
-  return stats({ UTC: date.toISOString(), [zone]: new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'full', timeStyle: 'long' }).format(date) });
+  const { date, note } = readInstant(input);
+  return { ...stats({ UTC: date.toISOString(), [zone]: new Intl.DateTimeFormat('en-GB', { timeZone: zone, dateStyle: 'full', timeStyle: 'long' }).format(date) }), ...note && { note } };
 });
 function parseClock(value) {
   if (!/^\d+(?::\d{1,2}){1,2}$/.test(value.trim())) throw new Error('Enter durations like 1:25:00 or 5:30.');

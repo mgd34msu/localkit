@@ -2,6 +2,7 @@ import { text, field, files, choice, tool, download, pretty, bytesOf, asSecret }
 import { needFiles } from '../shared/loading.js';
 import { workerJob } from '../shared/worker-job.js';
 import { tableText } from '../shared/tables.js';
+import { addressHasLogin, requestHasLogin, textHasLogin } from '../shared/logins.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let createLines;
@@ -43,9 +44,9 @@ for (const [id, snippet, description] of [
 }
 
 tools['http-client'] = tool('Send a request to a LAN or loopback IP address and inspect its response.', [
-  field('url', 'LAN URL', typeof location === 'undefined' ? 'http://127.0.0.1:8080/' : location.origin + '/'),
+  field('url', 'LAN URL', typeof location === 'undefined' ? 'http://127.0.0.1:8080/' : location.origin + '/', 'text', { secretWhen: addressHasLogin }),
   choice('method', 'Method', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']),
-  asSecret(text('headers', 'Headers (one per line)')), text('body', 'Request body'),
+  asSecret(text('headers', 'Headers (one per line)')), { ...text('body', 'Request body'), secretWhen: textHasLogin },
 ], (values, { signal, progress }) => new Promise((resolve, reject) => {
   const worker = new Worker('/lan-request.js');
   const unsent = values.body && ['GET', 'HEAD'].includes(values.method) && `Browsers cannot send a body with ${values.method}, so it was left out. Choose POST or another method to send it.`;
@@ -56,7 +57,7 @@ tools['http-client'] = tool('Send a request to a LAN or loopback IP address and 
     signal.removeEventListener('abort', abort);
     worker.terminate();
     if (error) { reject(error); return; }
-    resolve({ stats: { Status: `${data.status} ${data.statusText}`, URL: data.url }, table: { headers: ['Header', 'Value'], rows: data.headers }, text: data.body, notes: [unsent, data.truncated && 'Response output was limited to the first 1 MB.'].filter(Boolean) });
+    resolve({ stats: { Status: `${data.status} ${data.statusText}`, URL: data.url }, table: { headers: ['Header', 'Value'], rows: data.headers }, text: data.body, notes: [unsent, data.truncated && 'Response output was limited to the first 1 MB.'].filter(Boolean), secret: requestHasLogin(data) });
   }
   signal.addEventListener('abort', abort, { once: true });
   worker.onerror = () => end(new Error('The LAN request worker could not start.'));
@@ -123,9 +124,10 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
     const doc = `# ${title || 'API'}${version ? ' ' + version : ''}\n\n` + endpoints.map(endpoint => `## ${endpoint.method} ${endpoint.path}\n\n${endpoint.summary || '_No summary._'}${endpoint.parameters.length ? '\n\nParameters: ' + endpoint.parameters.map(param => '`' + param.name + '` (' + param.in + (param.required ? ', required' : '') + ')').join(', ') : ''}\n`).join('\n');
     return { text: doc, files: [download('api-docs.md', doc, 'text/markdown')], stats: { Endpoints: endpoints.length }, notes };
   }
+  const secret = endpoints.some(({ url }) => addressHasLogin(url));
   if (mode === 'cURL snippets') {
     const text = curlCommands(endpoints);
-    return { text, files: [download('requests.sh', '#!/bin/sh\n# Generated from the OpenAPI document. Replace <placeholders>.\n' + text, 'text/plain')], stats: { Endpoints: endpoints.length }, notes };
+    return { text, secret, files: [download('requests.sh', '#!/bin/sh\n# Generated from the OpenAPI document. Replace <placeholders>.\n' + text, 'text/plain')], stats: { Endpoints: endpoints.length }, notes };
   }
   const collection = {
     info: { name: title || 'API', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
@@ -139,7 +141,7 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
     })),
   };
   const out = pretty(collection);
-  return { text: out, files: [download('collection.postman_collection.json', out, 'application/json')], stats: { Endpoints: endpoints.length }, notes };
+  return { text: out, secret, files: [download('collection.postman_collection.json', out, 'application/json')], stats: { Endpoints: endpoints.length }, notes };
 });
 // Shows a drawing and offers it as an SVG file, and as a PNG on request.
 async function drawingResult(markup, { name, output, sheet, finish }) {

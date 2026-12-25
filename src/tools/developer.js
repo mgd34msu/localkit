@@ -3,6 +3,7 @@ import { parseJSON, readYAMLStream } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
 import { displayWidth, slug } from '../shared/words.js';
 import { workerJob } from '../shared/worker-job.js';
+import { addressHasLogin, requestHasLogin, textHasLogin } from '../shared/logins.js';
 import { cannotLoad } from '../shared/loading.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -227,40 +228,43 @@ for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']
     return { stats: { 'ISO 8601': date.toISOString(), 'Unix seconds': Math.floor(+date / 1000), 'Unix milliseconds': +date, Local: date.toLocaleString() } };
   });
 }
-const urlInput = [field('url', 'URL', '', 'text', { placeholder: 'https://example.test/page?utm_source=newsletter' })];
+// An address can hold a password or a key. Then neither it nor the result is stored.
+const urlInput = [field('url', 'URL', '', 'text', { placeholder: 'https://example.test/page?utm_source=newsletter', secretWhen: addressHasLogin })];
+const kept = (holdsLogin, output) => holdsLogin ? { ...typeof output === 'string' ? { text: output } : output, secret: true } : output;
 function readURL(value) {
   try { return new URL(value); }
   catch { throw new Error('Enter a full address, such as https://example.test/page.'); }
 }
 tools['url-parser'] = tool('Break a URL into its origin, path, query and fragment.', urlInput, ({ url }) => {
   const parsed = readURL(url);
-  return { stats: { Origin: parsed.origin, Protocol: parsed.protocol, Host: parsed.hostname, Port: parsed.port || 'Default', Path: parsed.pathname, Fragment: parsed.hash || '—' }, table: { headers: ['Query key', 'Value'], rows: [...parsed.searchParams] } };
+  return kept(addressHasLogin(url), { stats: { Origin: parsed.origin, Protocol: parsed.protocol, Host: parsed.hostname, Port: parsed.port || 'Default', Path: parsed.pathname, Fragment: parsed.hash || '—' }, table: { headers: ['Query key', 'Value'], rows: [...parsed.searchParams] } });
 });
 for (const id of ['url-cleaner', 'utm-cleaner']) tools[id] = tool('Strip common tracking parameters from a URL.', urlInput, ({ url }) => {
   const parsed = readURL(url);
   // The other parameters keep their exact spelling, which signed links depend on.
   const parts = parsed.search.slice(1).split('&');
-  const kept = parts.filter(part => !/^utm_|^(?:fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga)$/i.test([...new URLSearchParams(part).keys()][0] ?? ''));
-  if (kept.length < parts.length) parsed.search = kept.length ? '?' + kept.join('&') : '';
-  return parsed.toString();
+  const others = parts.filter(part => !/^utm_|^(?:fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga)$/i.test([...new URLSearchParams(part).keys()][0] ?? ''));
+  if (others.length < parts.length) parsed.search = others.length ? '?' + others.join('&') : '';
+  return kept(addressHasLogin(parsed.href), parsed.href);
 });
-map('query-string-parser', 'Decode a query string into its key-value pairs.', input => {
+const queryInput = { ...editor, secretWhen: value => addressHasLogin(value) || textHasLogin(value) };
+tools['query-string-parser'] = tool('Decode a query string into its key-value pairs.', [queryInput], ({ input }) => {
   const source = input.trim(), mark = source.indexOf('?'), before = source.slice(0, Math.max(mark, 0));
   // Text in front of the first "?" is an address unless it looks like parameters, as in a=1&next=/b?c=2.
   const address = mark >= 0 && (!/[=&]/.test(before) || /^(?:[a-z][a-z\d+.-]*:\/\/|\/|(?:localhost|[\w-]+(?:\.[\w-]+)+)(?::\d+)?\/)/i.test(before));
   const bare = mark < 0 && /^https?:\/\/[^=&\s]*$/i.test(source);
   const rows = bare ? [] : [...new URLSearchParams(address ? source.slice(mark + 1).split('#')[0] : source)];
-  return { table: { headers: ['Key', 'Value'], rows }, ...(bare ? { note: 'This address has no query string.' } : {}) };
-});
-map('query-string-builder', 'Encode one key=value pair per line into a query string.', input => {
+  return kept(queryInput.secretWhen(input), { table: { headers: ['Key', 'Value'], rows }, ...(bare ? { note: 'This address has no query string.' } : {}) });
+}, { live: true });
+tools['query-string-builder'] = tool('Encode one key=value pair per line into a query string.', [queryInput], ({ input }) => {
   const given = lines(input), skipped = given.filter(line => line.trim() && !line.includes('='));
   const query = new URLSearchParams(given.filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')).trim(), line.slice(line.indexOf('=') + 1)])).toString();
-  return skipped.length ? { text: query, note: `Left out, because there is no "=": ${skipped.map(line => line.trim()).join(', ')}. Write name= for an empty value.` } : query;
-});
+  return kept(queryInput.secretWhen(input), skipped.length ? { text: query, note: `Left out, because there is no "=": ${skipped.map(line => line.trim()).join(', ')}. Write name= for an empty value.` } : query);
+}, { live: true });
 tools['utm-builder'] = tool('Build a campaign URL with UTM parameters.', [...urlInput, ...['source', 'medium', 'campaign', 'term', 'content'].map(key => field(key, 'UTM ' + key))], values => {
   const url = readURL(values.url);
   for (const key of ['source', 'medium', 'campaign', 'term', 'content']) if (values[key]) url.searchParams.set('utm_' + key, values[key]);
-  return url.toString();
+  return kept(addressHasLogin(url.href), url.href);
 });
 tools['github-url-parser'] = tool('Extract repository information and clone or raw-file URLs.', urlInput, ({ url }) => {
   const parsed = readURL(url);
@@ -289,12 +293,10 @@ tools['github-url-parser'] = tool('Extract repository information and clone or r
 });
 
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
-const requestFields = [...urlInput, choice('method', 'Method', methods), asSecret(text('headers', 'Headers (one per line)')), text('body', 'Request body')];
+const requestFields = [...urlInput, choice('method', 'Method', methods), asSecret(text('headers', 'Headers (one per line)')), { ...text('body', 'Request body'), secretWhen: textHasLogin }];
 function requestHeaders(value) {
   return lines(value).filter(line => line.includes(':')).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]);
 }
-// A result with such a header holds login data, so it is not kept in Your Files.
-const loginHeader = /auth|cookie|token|secret|password|key|session|credential/i;
 // One entry per name, because an object keeps only the last value of a repeated header.
 function joinedHeaders(pairs) {
   const headers = new Map();
@@ -318,7 +320,7 @@ function requestCode({ url, method, headers, body }, target) {
   const code = target === 'cURL' ? [...curlStart(shellQuote(method), url), ...pairs.map(([key, val]) => '-H ' + header(key, val, ': ')), ...(sent ? ['--data-raw ' + shellSingle(sent)] : [])].join(' ')
     : target === 'HTTPie' ? ['http', shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => header(key, val, ':')), ...(sent ? ['--raw ' + shellSingle(sent)] : [])].join(' ')
       : target === 'Axios' ? `const response = await axios(${pretty({ url, ...config })});\nconsole.log(response.data);` : `const response = await fetch(${JSON.stringify(url)}, ${pretty(config)});\nconsole.log(await response.text());`;
-  return { text: code, note, secret: pairs.some(([name]) => loginHeader.test(name)) };
+  return { text: code, note, secret: requestHasLogin({ url, headers: pairs, body: sent }) };
 }
 for (const [id, target] of Object.entries({ 'curl-generator': 'cURL', 'fetch-generator': 'Fetch', 'axios-generator': 'Axios', 'httpie-generator': 'HTTPie' })) {
   tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, async values => { await needQuote(); return requestCode(values, target); });
@@ -762,7 +764,7 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
     return [entry.request?.method || '—', path, entry.response?.status ?? '—', entry.response?.content?.mimeType || '—', entry.response?.content?.size ?? '—', Math.round(entry.time || 0)];
   }).filter(([, url, status]) => (!filter || url.toLowerCase().includes(filter.toLowerCase())) && (!errorsOnly || Number(status) >= 400));
   const totalTime = entries.reduce((sum, entry) => sum + (entry.time || 0), 0);
-  return { stats: { Requests: entries.length, Shown: rows.length, Errors: entries.filter(entry => entry.response?.status >= 400).length, 'Total time (ms)': Math.round(totalTime) }, table: { headers: ['Method', 'URL', 'Status', 'Type', 'Size', 'Time ms'], rows } };
+  return { stats: { Requests: entries.length, Shown: rows.length, Errors: entries.filter(entry => entry.response?.status >= 400).length, 'Total time (ms)': Math.round(totalTime) }, table: { headers: ['Method', 'URL', 'Status', 'Type', 'Size', 'Time ms'], rows }, ...rows.some(([, url]) => addressHasLogin(url)) ? { secret: true } : {} };
 }));
 tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [asSecret(text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT'))], ({ input }) => {
   const rows = [], issues = [];

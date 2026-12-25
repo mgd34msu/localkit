@@ -219,7 +219,7 @@ function firstFrame(parts, frames, format) {
   return joined;
 }
 // Size of the numbers in a JPEG file in bits and the kind of its frame header.
-export function jpegFrame(bytes) {
+function jpegFrame(bytes) {
   for (let at = 2; at + 4 < bytes.length;) {
     if (bytes[at] !== 0xff) { at++; continue; }
     const mark = bytes[at + 1];

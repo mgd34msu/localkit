@@ -247,6 +247,8 @@ function copiedFiles({ name, args }) {
   if (from.length > 1 || /(?:^|\/)\.{0,2}$/.test(into)) folder = true;
   return { from, into, folder };
 }
+// Programs that write out what they read, whole or changed.
+const filters = /^(?:cat|tac|tee|g?zcat|gunzip|gzip|bzcat|bunzip2|bzip2|xzcat|unxz|xz|zstdcat|unzstd|zstd|base64|sed|tr|[efz]?grep|g?awk|head|tail|cut|sort|uniq|dos2unix|envsubst|iconv|pv)$/;
 // Commands that compare a file with its checksum or signature.
 const verifies = /\b(?:sha\d*|md5|b2)sum\b|\bshasum\b|\bopenssl\s+dgst\b|\b(?:gpgv|cosign|minisign)\b/;
 // NAME=, also behind export and the like, and what stands behind it: a $( ) or `, or another variable.
@@ -254,7 +256,7 @@ const assignment = /^(?:(?:export|local|readonly|declare|typeset)(?:\s+-\w+)*\s+
 
 // The scripts that a command hands to a shell in quotes: sh -c, sh <<<, su -c, ssh, eval, and $( ) in double quotes.
 function innerScripts(command) {
-  if (!/["']|<<<|\beval\b/.test(command)) return [];
+  if (!/["']|<<<|\beval\b|\s-[a-zA-Z]*c\s/.test(command)) return [];
   const { words, substituted } = quotedWords(command);
   // echo and printf only write their words, and the words of a list are only stored. What $( ) among them runs is run.
   const scripts = [...substituted], writes = /^(?:echo|printf)$/.test(programOf(command));
@@ -284,9 +286,10 @@ const tests = /^(?:\[\[?|test|command|which|type|hash|grep|false)$/;
 // One script cut at ; && || and line breaks into pipelines, and those at | into commands. `inText` is set for the text of a here-document.
 // A pipeline has `from`, the first command whose output holds a download, and `inner`, the pipelines of its quoted scripts.
 // It has `fed` when it stands in a group that a download is piped into, `piped` when a shell reads the download, and
-// `run` when a shell gets it in another way.
-function cut(script, inText, level, known) {
-  const out = [[]], text = script.replace(/\\\n/g, ' ');
+// `run` when a shell gets it in another way. `fed` is set for a script whose commands read the download, such as that of
+// sh -c behind a pipe.
+function cut(script, inText, level, known, fed) {
+  const out = [Object.assign([], { fed })], text = script.replace(/\\\n/g, ' ');
   let part = '', quote = '';
   // Here-documents opened on the current line, the text of those read, and closing words that no later line has.
   const opened = [], texts = [], unclosed = new Set();
@@ -310,7 +313,10 @@ function cut(script, inText, level, known) {
     for (const group of groups.splice(at)) {
       // The changes of $(cd x) alone are none, because its only command is no command of this script.
       if (group.type === '(' && !group.stays && (group.ends || group.command !== commands) && text.slice(group.start, i).trim()) leaving.push(group);
-      if (group.type === '(') group.downloads ||= downloadWord.test(' ' + text.slice(group.command === commands ? group.start : begin, i));
+      if (group.type === '(') {
+        const inside = text.slice(group.command === commands ? group.start : begin, i);
+        group.downloads ||= downloadWord.test(' ' + inside) || group.fed && filters.test(programOf(inside.trimStart()));
+      }
       if (group.variable) assign(group.variable, group.downloads);
       if (group.runs && group.downloads) out.at(-1).run = true;
       // Defining a function runs nothing. Calling it gives the output of its download.
@@ -412,15 +418,17 @@ function cut(script, inText, level, known) {
     pipeline.push(command);
     // What echo or printf pipes into a shell, here or over ssh, is run as well.
     const call = programCall(run), feeds = pipeline.length > 1 && ran, typedIn = feeds && /^(?:echo|printf)$/.test(programOf(feeds)) && (call.shell || /^(?:.*\/)?ssh$/.test(programOf(run)));
-    const scripts = [...innerScripts(command), ...typedIn ? quotedWords(feeds).words.filter(word => word.quoted).map(word => word.text) : []];
-    const inShell = programOf(run) !== 'eval', inner = level < 8 ? scripts.flatMap(script => {
-      const before = { mark: known.journal.length, folders: known.folders }, lists = pipelines(script, level + 1, known);
+    const first = pipeline.length === 1, reads = pipeline.from < pipeline.length - 1 || first && pipeline.fed;
+    const scripts = [...innerScripts(command).map(script => [script, reads]), ...typedIn ? quotedWords(feeds).words.filter(word => word.quoted).map(word => [word.text]) : []];
+    const inShell = programOf(run) !== 'eval', inner = level < 8 ? scripts.flatMap(([script, fed]) => {
+      const before = { mark: known.journal.length, folders: known.folders }, lists = pipelines(script, level + 1, known, fed);
       if (inShell) leave(before);
       return lists;
     }) : [];
     if (inner.length) (pipeline.inner ??= []).push(...inner);
-    const first = pipeline.length === 1, { name, args } = call;
-    if (call.shell && !call.file && (pipeline.from < pipeline.length - 1 || first && pipeline.fed && call.stdin)) pipeline.piped = true;
+    const { name, args } = call;
+    // With -c a shell takes its commands from the argument, and the download is only what those read.
+    if (call.stdin && reads) pipeline.piped = true;
     if (runsHeld(run, call)) pipeline.run = true;
     if (first && (name === 'cd' || name === 'pushd')) {
       const target = args.find(word => !/^-./.test(word) && !isRedirect(word)), before = known.folders;
@@ -433,7 +441,7 @@ function cut(script, inText, level, known) {
     // The $( ) of NAME=$(...) is a group, and close() has looked at it.
     if (variable && !(substitution === '$(' && !/=["']/.test(run))) assign(variable, substitution ? downloadWord.test(command) : known.variables.has(other));
     const repeats = name === 'echo' || name === 'printf' ? known.variables.size && args.some(word => [...word.matchAll(/\$\{?(\w+)/g)].some(([, name]) => known.variables.has(name)))
-      : name === 'cat' ? args.some(holds) || first && pipeline.fed : name === 'tee' && first && pipeline.fed;
+      : filters.test(name) && (args.some(holds) || first && pipeline.fed);
     if (held || downloadWord.test(command) || repeats || functions.size && functions.has(programOf(run)) || inner.some(list => list.from !== undefined)) {
       pipeline.from ??= pipeline.length - 1;
       if (groups.length) groups.at(-1).downloads = true;
@@ -479,10 +487,10 @@ function cut(script, inText, level, known) {
     held = false;
     if (!list) return;
     if (out.at(-1).length) out.push([]);
-    out.at(-1).fed = groups.at(-1)?.fed;
+    out.at(-1).fed = groups.length ? groups.at(-1).fed : fed;
     if (!texts.length) return;
     const next = out.pop();
-    for (const body of texts.splice(0)) for (const one of cut(body, true, level, known)) out.push(one);
+    for (const body of texts.splice(0)) for (const one of cut(body, true, level, known, fed)) out.push(one);
     out.push(next);
   };
   // Takes the text of the opened here-documents out of the script. Returns the line break after the last closing word.
@@ -563,7 +571,7 @@ function cut(script, inText, level, known) {
 // The commands of a shell script as lists of pipelines: [[first, second], [third]]. Quoted text stays whole.
 // The text of a here-document follows the command that reads it, and so does a script given in quotes.
 // `known` is shared by scripts that see the same variables or files.
-const pipelines = (script, level, known) => cut(script, false, level, known).flatMap(list => [list, ...list.inner ?? []]);
+const pipelines = (script, level, known, fed = false) => cut(script, false, level, known, fed).flatMap(list => [list, ...list.inner ?? []]);
 
 const howRun = lists => lists.some(list => list.piped) ? 'piped' : lists.some(list => list.run) ? 'run' : '';
 /**
@@ -572,8 +580,6 @@ const howRun = lists => lists.some(list => list.piped) ? 'piped' : lists.some(li
  * set for the paths of saved files, for scripts that follow each other, and `folder` the one in which the script starts.
  */
 export const runsDownload = (script, files = new Set(), folder = '') => howRun(pipelines(script, 0, startOf(files, pathFrom('', folder))));
-/** Whether a shell script pipes what curl or wget downloads into a shell. */
-export const pipesDownloadToShell = script => runsDownload(script) === 'piped';
 const aptInstall = /(?:^|[\s(/])apt(?:-get)?(?:\s+(?:-[oct]\s+\S+|-(?![oct]\s)\S+))*\s+install(?=\s|$|\))/;
 const apkAdd = /(?:^|[\s(/])apk(?:\s+(?:(?:-X|--repository)\s+\S+|-(?!(?:X|-repository)\s)\S+))*\s+add(?=\s|$|\))/;
 const pipInstall = /(?<!\buv )(?:(?:^|[\s(/])pip3?(?:\.\d+)?|(?:^|[\s(])python[\d.]*\s+-m\s+pip)(?:\s+-\S+)*\s+install(?=\s|$|\))/;

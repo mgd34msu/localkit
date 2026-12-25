@@ -69,10 +69,14 @@ test('pages and icons on a plain ground are alike only with the same content in 
   assert.equal(sameContent(square, picture([[100, 100, 60, 60]], { scale: 0.5 })), true);
   assert.equal(sameContent(square, bars), false);
   assert.equal(sameContent(square, picture([[200, 100, 60, 60]])), false);
-  // Pictures that fill the frame, or without a plain ground, are not looked at.
-  assert.equal(picture([[0, 100, 60, 60]]), null);
-  assert.equal(picture([]), null);
-  assert.equal(picture(Array.from({ length: 200 }, (_, i) => [0, i * 2, 400, 1, i])), null);
+  // Content that touches an edge is compared as well, and a blank page is like other blank pages only.
+  const cut = picture([[0, 100, 60, 60]]);
+  assert.equal(sameContent(cut, picture([[0, 100, 60, 60]], { scale: 0.5 })), true);
+  for (const different of [[[0, 200, 60, 60]], [[0, 100, 60, 20], [0, 140, 60, 20]], [[100, 100, 60, 60]], []]) assert.equal(sameContent(cut, picture(different)), false);
+  assert.equal(sameContent(picture([]), picture([], { scale: 0.5 })), true);
+  assert.equal(sameContent(picture([]), page), false);
+  // Pictures without a plain ground are not looked at.
+  assert.equal(picture(Array.from({ length: 200 }, (_, i) => [0, i * 2, 400, 2, i])), null);
 });
 
 test('a date, a page number or a strip of margin cut off does not make a copy different', () => {

@@ -31,6 +31,16 @@ function checksumFits(header) {
   return stored === sum || stored === signed;
 }
 export const isTar = bytes => bytes.length >= BLOCK && bytes.subarray(0, BLOCK).some(byte => byte) && checksumFits(bytes.subarray(0, BLOCK));
+const nextHeader = (bytes, at) => { while (at < bytes.length && !isTar(bytes.subarray(at, at + BLOCK))) at += BLOCK; return at; };
+// Whether the first block is a header, or a damaged one: most of its fields still look like those of a header.
+export function headerLike(bytes) {
+  if (isTar(bytes)) return true;
+  if (bytes.length < BLOCK || !bytes[0]) return false;
+  const fields = [[100, 8], [108, 8], [116, 8], [124, 12], [136, 12], [148, 8]].filter(([at, length]) => /^ *[0-7]+[ \0]*$/.test(ascii(bytes.subarray(at, at + length)))).length;
+  return fields + 2 * (ascii(bytes.subarray(257, 262)) === 'ustar') >= 4;
+}
+// Also true for an archive whose first header is damaged, if an intact one follows.
+export const startsLikeTar = bytes => isTar(bytes) || headerLike(bytes) && nextHeader(bytes, BLOCK) < bytes.length;
 
 // PAX records: "<length> <key>=<value>\n". The sparse map may repeat its keys, so it is a list.
 function paxRecords(data, before = {}) {
@@ -73,7 +83,8 @@ function fillHoles(stored, map, size, name) {
 export function readTar(bytes) {
   const entries = [], byName = new Map();
   let at = 0, complete = false, problem = '', globals = {}, pax = null, longName = null, longLink = null;
-  if (!isTar(bytes)) throw new Error(NO_TAR);
+  // As tar does, go on behind a damaged first header. A file without any header is no archive.
+  if (!isTar(bytes) && (!bytes.subarray(0, BLOCK).some(byte => byte) || nextHeader(bytes, BLOCK) >= bytes.length)) throw new Error(NO_TAR);
   const last = () => entries.length ? ` after "${entries.at(-1).name}"` : '';
   try { while (at < bytes.length) {
     const header = bytes.subarray(at, at + BLOCK);
@@ -83,7 +94,7 @@ export function readTar(bytes) {
       // The content of the damaged entry follows. As tar does, go on with the next header.
       problem ||= `The TAR archive is damaged${last()}: a checksum is wrong, so files are missing from this list.`;
       pax = longName = longLink = null;
-      do at += BLOCK; while (at < bytes.length && !isTar(bytes.subarray(at, at + BLOCK)));
+      at = nextHeader(bytes, at + BLOCK);
       continue;
     }
     const flag = header[156] ? String.fromCharCode(header[156]) : '0';

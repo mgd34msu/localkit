@@ -676,21 +676,32 @@ tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash 
     const solid = a.content?.solid && b.content?.solid;
     // A margin cut off moves the content across the cells of the hash. Content that is certainly the same may differ more.
     if (apart > 6) return solid && compareContent(a.content, b.content) > 0;
-    return solid || !a.content || !b.content || compareContent(a.content, b.content) === 0;
+    // Without a plain ground there is only the hash. A blank page is none of those pictures.
+    if (!a.content || !b.content) return !a.content?.blank && !b.content?.blank;
+    return solid || compareContent(a.content, b.content) === 0;
   };
-  const used = new Set(), groups = [], pause = breather(signal);
+  // The picture that is like the most others starts a group with them, whatever the order of the files is.
+  const pause = breather(signal), alike = entries.map(() => new Set());
   for (const [i, entry] of entries.entries()) {
-    if (used.has(i)) continue;
-    used.add(i);
     progress?.(`Comparing image ${i + 1} of ${entries.length}…`);
-    const group = [entry];
     for (let j = i + 1; j < entries.length; j++) {
-      if (used.has(j)) continue;
       await pause();
-      if (close(entry, entries[j])) { group.push(entries[j]); used.add(j); }
+      if (close(entry, entries[j])) { alike[i].add(j); alike[j].add(i); }
     }
-    if (group.length > 1) groups.push(group);
   }
+  const first = (i, j) => alike[j].size - alike[i].size || (entries[i].hash === entries[j].hash ? entries[i].name.localeCompare(entries[j].name) : entries[i].hash < entries[j].hash ? -1 : 1) || i - j;
+  const groups = [], open = new Set([...entries.keys()].filter(i => alike[i].size));
+  while (open.size) {
+    await pause();
+    const [middle] = [...open].reduce((best, i) => first(i, best[0]) < 0 ? [i] : best, [open.values().next().value]);
+    const group = [middle, ...alike[middle]].sort((i, j) => i - j);
+    groups.push(group);
+    for (const i of group) {
+      open.delete(i);
+      for (const j of alike[i]) { alike[j].delete(i); if (!alike[j].size) open.delete(j); }
+    }
+  }
+  groups.sort((one, other) => one[0] - other[0]).forEach((group, i) => { groups[i] = group.map(j => entries[j]); });
   const rows = groups.flatMap((group, gi) => group.map(entry => [`Similar ${gi + 1}`, entry.name, entry.hash.toString(16).padStart(16, '0')]));
   return { stats: { Images: entries.length, ...failed.length && { 'Not read': failed.length }, Groups: groups.length, Duplicates: groups.reduce((sum, g) => sum + g.length - 1, 0) }, table: rows.length ? { headers: ['Group', 'File', 'dHash'], rows } : undefined, text: groups.length ? groups.map((group, i) => `Group ${i + 1}:\n` + group.map(entry => '  ' + entry.name).join('\n')).join('\n') : 'No near-duplicate images found.',
     ...failed.length && { note: `Not compared, because ${failed.length === 1 ? 'this file' : 'these files'} could not be read: ${failed.map(([name]) => name).join(', ')}.` } };
