@@ -54,7 +54,7 @@ test('the result says how many numbers were hidden because of the choice, and of
   const input = 'Order 171 2431424, 10115 Berlin, ada1234@example.org, +49 171 2345678', off = await scanner(input), on = await scanner(input, { uncertain: true });
   assert.equal(off.text, 'Order 171 2431424, 10115 Berlin, [EMAIL], [PHONE]');
   assert.deepEqual([off.offer, on.offer], [{ values: { uncertain: true, redact: true }, label: 'Hide the 2 uncertain numbers too' }, undefined]);
-  assert.ok(off.notes.includes('2 numbers that could be phone numbers, cards, postcodes or IDs stay readable.'));
+  assert.ok(off.notes.includes('2 numbers that could be phone numbers, cards, postcodes or IDs stay readable. Switch on “Hide uncertain numbers too” to hide them.'));
   assert.equal(on.text, 'Order [NUMBER], [NUMBER] Berlin, [EMAIL], [PHONE]');
   assert.deepEqual(on.stats, { Matches: 4, Email: 1, Phone: 1, 'Uncertain numbers': 2 });
   assert.match(on.notes[0], /^2 uncertain numbers were hidden as \[NUMBER\]\./);
