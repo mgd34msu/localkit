@@ -1,7 +1,7 @@
 // Media engine (FFmpeg) for the audio and video tools, the trim widgets and the Studios:
 // running a job, reading a file's tracks, encoder settings per format and checking the result.
 import { bytesOf, requireFile } from '../tools/schema.js';
-import { loadProblem, needFiles, ofEngine } from './loading.js';
+import { loadProblem, ofEngine, startEngine } from './loading.js';
 
 const limit = 512 * 1024 ** 2;
 export const extension = file => file.name.split('.').at(-1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
@@ -352,8 +352,8 @@ export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'Abort
 export async function engineTask(files, job, { signal, progress = () => {}, inPlace = false } = {}) {
   requireFile(files, 'media file');
   if (!inPlace && files.reduce((total, file) => total + file.size, 0) > limit) throw new Error('Choose up to 512 MB of media per operation.');
-  const [{ FFmpeg }, { default: coreURL }, { default: wasmURL }] = await ofEngine('FFmpeg', Promise.all([
-    import('@ffmpeg/ffmpeg'), import('@ffmpeg/core?url'), import('@ffmpeg/core/wasm?url'),
+  const [{ FFmpeg }, { default: coreURL }, { default: wasmURL }, { default: classWorkerURL }] = await ofEngine('FFmpeg', Promise.all([
+    import('@ffmpeg/ffmpeg'), import('@ffmpeg/core?url'), import('@ffmpeg/core/wasm?url'), import('@ffmpeg/ffmpeg/worker?worker&url'),
   ]));
   if (signal?.aborted) throw stopped();
   const ffmpeg = new FFmpeg();
@@ -377,12 +377,8 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
   });
   try {
     progress('Loading the local media engine…');
-    const parts = { coreURL: new URL(coreURL, location.href).href, wasmURL: new URL(wasmURL, location.href).href };
-    await ofEngine('FFmpeg', ffmpeg.load(parts, { signal })).catch(async error => {
-      // The engine reports a missing .wasm file in words of its own.
-      if (!signal?.aborted) await needFiles('FFmpeg', Object.values(parts));
-      throw error;
-    });
+    const [core, wasm, own] = [coreURL, wasmURL, classWorkerURL].map(url => new URL(url, location.href).href);
+    await startEngine('FFmpeg', [core, wasm, own], ffmpeg.load({ coreURL: core, wasmURL: wasm, classWorkerURL: own }, { signal }), signal);
     const names = files.map((file, i) => `${inPlace ? 'inputs/' : ''}input-${i}.${extension(file)}`);
     if (inPlace) {
       await ffmpeg.createDir('inputs', { signal });

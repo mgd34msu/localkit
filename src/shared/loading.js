@@ -70,6 +70,19 @@ export const ofEngine = (name, loading) => loading.catch(error => {
   const problem = loadProblem(error);
   throw problem ? new Error(cannotLoad(name, pageBuild().leftOut, problem.endsWith('reload the page.'))) : error;
 });
+// The same for large files. Only their heads are asked for, because some have hundreds of megabytes. A file that this does
+// not find may still be kept in the browser, and only a full request tells. While the server is silent, no answer comes.
+export const lookForFiles = (name, paths) => Promise.all(paths.map(async path => {
+  const response = await fetch(path, { method: 'HEAD' }).catch(() => null);
+  if (!response?.ok) await needFiles(name, [path]);
+}));
+// For engines that wait forever, or stop with words of their own, when one of their files is missing. `starting` is the
+// promise of the start. The files are looked for meanwhile.
+export function startEngine(name, paths, starting, signal) {
+  const looking = lookForFiles(name, paths);
+  const started = ofEngine(name, starting).catch(async error => { if (!signal?.aborted) await looking; throw error; });
+  return Promise.race([started, looking.then(() => started)]);
+}
 // Fills the place of a Studio or widget while its code is on the way, unless something is there already.
 export function showLoading(host) {
   if (!host.firstElementChild) host.innerHTML = '<div class="widget-panel" data-studio-wait><p role="status">Loading…</p></div>';

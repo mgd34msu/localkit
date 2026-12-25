@@ -36,9 +36,9 @@ export const tools = {
   ], async ({ input, files, engine, packages, bibliography, makeindex, rerun }, { signal, progress }) => {
     await needTex();
     const url = '/busytex';
-    const { needFiles } = await import('../shared/loading.js');
+    const { lookForFiles, needFiles, ofEngine, startEngine } = await import('../shared/loading.js');
     await needFiles('TeX', [url + '/busytex_worker.js']);
-    const { BusyTexRunner, PdfLatex, XeLatex, LuaLatex } = await import('texlyre-busytex');
+    const { BusyTexRunner, PdfLatex, XeLatex, LuaLatex, isPackageCached } = await ofEngine('TeX', import('texlyre-busytex'));
     const primary = await mainFile(files), { contents, note: encodings } = await texSources(files, engine);
     const mainPath = primary ? basename(pathOf(primary)) : 'main', name = nameIn(mainPath), folder = mainPath.slice(0, -name.length);
     const additionalFiles = [];
@@ -70,13 +70,22 @@ export const tools = {
       signal.addEventListener('abort', stop, { once: true });
       try {
         progress(loading);
-        await runner.initialize(true);
+        // Biber is loaded only for a document that uses it. Without its files TeX runs alone, and its log tells whether they
+        // are needed.
+        let noBiber = null;
+        if (bibliography === 'Biber') lookForFiles('TeX', ['biber.js', 'biber.wasm', 'biber.data'].map(name => `${url}/${name}`)).catch(error => { noBiber = error; });
+        const parts = ['busytex_biber.js', 'busytex_pipeline.js', 'busytex.js', 'busytex.wasm', `texlive-${collection}.js`];
+        // The package keeps the files of a collection in the browser.
+        if (!await isPackageCached(only[0])) parts.push(`texlive-${collection}.data`);
+        await startEngine('TeX', parts.map(name => `${url}/${name}`), runner.initialize(true), signal);
         if (signal.aborted) throw new Error('Compilation was cancelled.');
         progress('Compiling LaTeX…');
-        return await new Engine(runner).compile({
+        const result = await new Engine(runner).compile({
           input: source, mainTexPath: folder + job + '.tex', additionalFiles: projectFiles,
-          bibtex: bibliography === 'BibTeX', biber: bibliography === 'Biber', makeindex, rerun, shellEscape: false,
+          bibtex: bibliography === 'BibTeX', biber: bibliography === 'Biber' && !noBiber, makeindex, rerun, shellEscape: false,
         });
+        if (noBiber && /Please \(re\)run Biber/.test(result.log)) throw noBiber;
+        return result;
       } catch (error) {
         // An engine that gives up is a failed compilation like any other, with its report as the log.
         if (!error.message?.startsWith('Exception during compilation:')) throw error;

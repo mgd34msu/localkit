@@ -266,6 +266,44 @@ export const checks = [
     }),
   },
   {
+    name: 'LK-320 one missing file of an engine is named, also where the engine itself would wait for it',
+    run: withStandIn(async ({ open, fixtures, front }) => {
+      const folder = await fixtures(), { page } = await open();
+      for (const [id, file, engine, parts] of [
+        ['audio-converter', 'sound.wav', 'FFmpeg', [/^\/assets\/worker-(?!bundle)/, /^\/assets\/ffmpeg-core.*\.wasm$/]],
+        ['7z-browser', 'sample.7z', 'The archive engine', [/^\/assets\/libarchive-/]],
+        ['latex-editor', null, 'TeX', [/busytex_pipeline\.js$/, /busytex\.wasm$/, /texlive-basic\.data$/]],
+      ]) for (const part of parts) {
+        let refused = 0;
+        front.rules.answer = (path) => { if (part.test(path)) { refused++; return missing; } };
+        await page.goto(`${front.url}/#/tool/${id}`);
+        await page.reload();
+        await page.waitForSelector('#tool-form');
+        if (file) await page.setInputFiles('#tool-form input[type=file] >> nth=0', join(folder, file));
+        assert.match(await run(page), new RegExp(`^${engine} could not be loaded\\. Check`), `${id} ${part}`);
+        assert.ok(refused, `${id} did not ask for ${part}`);
+      }
+    }),
+  },
+  {
+    name: 'LK-320 LaTeX without the files of Biber names TeX only for a document that needs them',
+    timeout: 240000,
+    run: withStandIn(async ({ open, fixtures, front }) => {
+      const folder = await fixtures(), { page } = await open(), main = join(folder, 'cites.tex'), list = join(folder, 'refs.bib');
+      await writeFile(main, '\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\nText \\cite{knuth}.\n\\printbibliography\n\\end{document}\n');
+      await writeFile(list, '@book{knuth, author={Donald Knuth}, title={The TeXbook}, year={1984}}\n');
+      front.rules.answer = (path) => (/biber\.wasm$/.test(path) ? missing : undefined);
+      await page.goto(front.url + '/#/tool/latex-editor');
+      await page.waitForSelector('#tool-form');
+      await page.selectOption('#tool-form [name=bibliography]', 'Biber');
+      await run(page, 120000);
+      assert.match(await page.locator('#result a[download]').first().getAttribute('download'), /\.pdf$/);
+      await page.setInputFiles('#tool-form input[type=file] >> nth=0', [main, list]);
+      await page.click('#tool-form #run');
+      await page.getByText('TeX could not be loaded.').first().waitFor({ timeout: 120000 });
+    }),
+  },
+  {
     name: 'LK-320 a recipe names the engine that is missing',
     run: withStandIn(async ({ open, fixtures, front }) => {
       const folder = await fixtures();

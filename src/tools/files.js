@@ -116,9 +116,9 @@ async function readArchive(file, signal) {
   const tar = isGzip(head) || headerLike(head) ? await readTarData(file, signal) : null;
   if (tar) return { entries: tar.entries, note: tar.notes.join(' ') };
   const listed = head[0] === 0x50 && head[1] === 0x4b ? await zipList(file) : [];
-  const { needFiles } = await import('../shared/loading.js');
+  const { needFiles, ofEngine } = await import('../shared/loading.js');
   await needFiles('The archive engine', ['/libarchive/worker-bundle.js', '/libarchive/libarchive.wasm']);
-  const { Archive } = await import('libarchive.js');
+  const { Archive } = await ofEngine('The archive engine', import('libarchive.js'));
   Archive.init({ workerUrl: '/libarchive/worker-bundle.js' });
   const archive = await Archive.open(file);
   try {

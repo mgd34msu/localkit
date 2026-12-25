@@ -2497,7 +2497,7 @@ app.addEventListener('click', async event => {
           video.remove();
         }
         const blob = await picture.catch(() => { throw new Error('The browser could not save a picture of the screen. Choose a smaller window.'); });
-        const [{ default: Tesseract }, { pageText }] = await Promise.all([import('tesseract.js'), import('./tools/images.js')]);
+        const [{ default: Tesseract }, { pageText }] = await Promise.all([ofEngine('OCR', import('tesseract.js')), import('./tools/images.js')]);
         await needFiles('OCR', ['/ocr/worker.min.js', '/ocr/eng.traineddata.gz']);
         const worker = await ofEngine('OCR', Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' }));
         try {
