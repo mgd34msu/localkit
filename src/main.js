@@ -13,7 +13,7 @@ import { fieldFit, fileRouter, filesFor, nameTypes, shareFiles, typesInFile } fr
 import { watchFolder } from './shared/folder-watch.js';
 import { customToolName, readCustomTool } from './shared/custom-tools.js';
 import { textKind } from './shared/text-kind.js';
-import { decodeText } from './shared/decode.js';
+import { readText } from './shared/decode.js';
 import { imageBlob } from './shared/canvas.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
@@ -28,7 +28,7 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { resultText, resultNotes, handover } from './shared/results.js';
-import { choiceFor, fillStep, place, resultFiles, runSteps, StepError, stepName, stepTextField, worksOnText } from './shared/recipes.js';
+import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepName, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
@@ -221,7 +221,7 @@ const currentValues = (item, values) => item?.upgrade && values && !values[upToD
 // The file whose text a tool shows in its text box, or null.
 const openedInTool = form => openedFile(form?.elements.namedItem('input'));
 // Drafts, presets and links leave out secret fields and the text that a tool for passwords or keys passed on.
-const notStored = (pane, field) => isSecret(field) || pane.secretText && field === mainTextField(pane.item.fields);
+const notStored = (pane, field) => isSecret(field) || pane.secretText && [mainTextField(pane.item.fields), pane.secretField].includes(field);
 const storableValues = pane => ({ ...enteredValues({ fields: pane.item.fields.filter(field => field.type !== 'files' && !notStored(pane, field)) }, pane.form), ...freshValues(pane.item) });
 // keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
 function applyValues(item, form, values, { keepFile = false } = {}) {
@@ -835,9 +835,9 @@ const secretInput = (field, attributes, value = '') => (field.type === 'textarea
 function recipeFieldEditors(item, step, index) {
   const fields = item.fields || [], values = step.values || {}, entered = fromStep(fields, values);
   const receiver = stepTextField(step, fields), takesFiles = fields.some(field => field.type === 'files');
-  return fields.filter(field => field.type !== 'files' && (field !== receiver || takesFiles)).map(field => {
-    // Text that the step can also receive is not filled in with the example of the tool.
-    const optional = field === receiver && worksOnText(fields, receiver);
+  return fields.filter(field => field.type !== 'files' && (field !== receiver || takesFiles || keepsDefault(fields, field))).map(field => {
+    // Text that the step can also receive is not filled in with the example of the tool, except where that is a setting.
+    const receives = field === receiver && worksOnText(fields, receiver), optional = receives && takesFiles;
     const current = Object.hasOwn(values, field.id) ? entered[field.id] : field.type === 'password' || optional ? '' : field.value;
     const key = `data-step-field="${index}:${esc(field.id)}"`;
     let control;
@@ -853,7 +853,7 @@ function recipeFieldEditors(item, step, index) {
     else if (isSecret(field)) control = secretInput(field, key, current);
     else if (field.type === 'textarea') control = `<textarea ${key} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
     else control = `<input type="${esc(field.type)}" ${key} value="${esc(current ?? '')}">`;
-    return `<label class="recipe-field">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : ''}</label>`;
+    return `<label class="recipe-field">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : receives ? '<small class="muted">Used when the step receives no text. If you change it, it is always used.</small>' : ''}</label>`;
   }).join('');
 }
 function recipeStepRows() {
@@ -1033,7 +1033,7 @@ async function startRecipe(chosen) {
   const run = recipeRun = { title, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
   drawRecipeRun();
   const log = message => { if (run.running) recipeLog(run, message); };
-  const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, signal, say: log });
+  const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, check: numberProblem, signal, say: log });
   const finish = entry => { run.results.push(entry); drawRecipeResult(run, entry); };
   let failed = 0, message = '';
   try {
@@ -1115,8 +1115,9 @@ function wireRecipesPage() {
     const [at, fieldId] = input.dataset.stepField.split(':'), step = recipeDraft.steps[at], fields = byID.get(step?.id)?.fields || [];
     const field = fields.find(candidate => candidate.id === fieldId);
     if (!field) return;
-    // Emptied text that the step can also receive counts as not set.
-    if (input.value === '' && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
+    // Emptied text that the step can also receive counts as not set, and so does the default value of a setting.
+    const unset = fields.some(other => other.type === 'files') ? '' : field.value;
+    if (input.value === unset && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
     else step.values[fieldId] = field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value;
     persistDraft();
   }
@@ -1233,6 +1234,7 @@ function wireRecipesPage() {
 }
 function render() {
   setNav(false);
+  closeRecipeResults(); // Takes over the last edits, which needs the page they were made on.
   closePanes(0);
   revokeURLs(resultURLs);
   const [view, arg, routeState] = currentRoute();
@@ -1256,7 +1258,7 @@ function render() {
     save('usage', state.usage);
   }
   document.title = view ? pageTitle(view, arg, item) + ' · LocalKit' : 'LocalKit — Local toolbox';
-  if (state.pending?.dropCandidates) dropState = { files: state.pending.files || [], candidates: state.pending.dropCandidates, route: location.hash };
+  if (state.pending?.dropCandidates) dropState = { files: state.pending.files || state.pending.pipeline?.given?.files || [], candidates: state.pending.dropCandidates, route: location.hash };
   else if (dropState && dropState.route !== location.hash) dropState = null;
   app.innerHTML = shell(view, arg, item);
   const main = document.querySelector('#main');
@@ -1335,6 +1337,7 @@ function redraw({ typed = false } = {}) {
   const [view, arg] = currentRoute();
   const main = document.querySelector('#main');
   const controls = () => [...main.querySelectorAll('input:not([type="file"]), textarea, select')].map(control => [JSON.stringify([control.tagName, control.id, control.getAttribute('value'), control.dataset]), control]);
+  closeRecipeResults();
   const before = new Map(typed ? controls().map(([name, control]) => [name, { control, value: control.value, checked: control.checked, from: control.selectionStart, to: control.selectionEnd }]) : []);
   keepFocus(() => {
     const fresh = document.createElement('template');
@@ -1470,7 +1473,10 @@ function resetPane(pane) {
   fresh.start?.();
   pane.root.querySelector('[data-action="reset-tool"]')?.focus({ preventScroll: true });
 }
-const chainHref = ids => toolHref(panes[0].item.id) + (ids.length ? '?chain=' + ids.map(id => encodeURIComponent(id)).join(',') : '');
+function chainHref(ids) {
+  const params = [openRoute.popout && 'popout=1', ids.length && 'chain=' + ids.map(id => encodeURIComponent(id)).join(',')].filter(Boolean);
+  return toolHref(panes[0].item.id) + (params.length ? '?' + params.join('&') : '');
+}
 // Adds and removes tools behind the first one without touching the tools that stay, so their files and results
 // remain. Returns false if the address now names something else and the page has to be drawn again.
 let chosenPane = 0;
@@ -1543,12 +1549,14 @@ function startPipeline(recipe, { files, dropCandidates } = {}) {
 }
 // Opens the tool of the next step. Returns false after the last one.
 function nextStep(pane, given) {
-  const { pipeline } = pane, index = pipeline.index + 1, step = pipeline.steps[index];
-  if (!step) { toast(`Recipe finished: ${pipeline.title}`); return false; }
+  const { pipeline, stepNote } = pane, index = pipeline.index + 1, step = pipeline.steps[index];
+  const tell = message => toast(stepNote ? `${message}. ${stepNote}` : message);
+  pane.stepNote = '';
+  if (!step) { tell(`Recipe finished: ${pipeline.title}`); return false; }
   const item = byID.get(step.id);
   if (!item?.run) { toast(`The recipe ends here: step ${index + 1} (${step.id}) is not a runnable tool.`); return false; }
   navigate(step.id, { pipeline: { ...pipeline, index, given }, secret: holdsSecret(pane) });
-  toast(`Next: ${item.name}`);
+  tell(`Next: ${item.name}`);
   return true;
 }
 function pipelineBar({ pipeline: { title, steps, index }, item }) {
@@ -1563,10 +1571,16 @@ const router = fileRouter(catalog, aliases);
 // What the content of a file shows about its type. Learned once, before a file is routed.
 const typesOf = file => sniffedExts.get(file) || [];
 async function learnTypes(file) { if (!sniffedExts.has(file)) sniffedExts.set(file, await typesInFile(file)); }
-// The text of a file in any encoding.
-const readText = async file => decodeText(new Uint8Array(await file.arrayBuffer())).text;
 // How well a field takes a file, 0 if it does not. place() uses the field that fits best.
 const fieldAccepts = (field, file) => fieldFit(field, file, typesOf(file));
+// What the browser says about a number on the page of a tool, or ''.
+function numberProblem(field, value) {
+  const box = document.createElement('div');
+  box.innerHTML = `<input type="number" ${numberLimits(field)} value="${esc(field.value ?? '')}">`;
+  const input = box.firstChild;
+  input.value = value;
+  return input.validationMessage;
+}
 const dropCandidates = files => router.candidates(files, { rules: state.prefs.dropRules, defaults: state.prefs.defaultTools, usage: state.usage, typesOf });
 async function intake(input) {
   const files = Array.from(input || []);
@@ -1661,7 +1675,7 @@ async function watchedRecipe(recipe, file) {
   try {
     const ready = await withSecrets(recipe);
     if (!ready) return 'stopped';
-    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts });
+    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts, check: numberProblem, left: message => toast(`Watch: ${message}`) });
     const steps = recipeStepsOf(ready).map(step => byID.get(step.id)), secret = steps.some(item => item.secret);
     if (!secret) recordGallery({ item: steps.at(-1) }, output);
     watchRecipe = false;
@@ -1850,14 +1864,14 @@ async function recordLibraryFile({ blob, name, toolId, toolName }) {
     return entry;
   } catch { return null; }
 }
-function recordGallery(pane, output) {
+async function recordGallery(pane, output) {
   if (holdsSecret(pane)) return;
   const { item } = pane;
   try {
-    const text = resultText(output);
-    const jobs = (output?.files || []).filter(file => file.blob).map(file => recordLibraryFile({ blob: file.blob, name: file.name, toolId: item.id, toolName: item.name }));
-    if (text != null && text.length <= 200000) jobs.push(recordLibraryFile({ blob: new Blob([text], { type: 'text/plain' }), name: `${item.id}-result.txt`, toolId: item.id, toolName: item.name }));
-    Promise.all(jobs).catch(() => {});
+    const own = output?.files || [], files = await resultFiles(output, `${item.id}-result.txt`);
+    // A text that is no file of the result is kept up to this length.
+    const kept = files.filter(file => own.includes(file) || resultText(output).length <= 200000);
+    await Promise.all(kept.map(({ blob, name }) => recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name })));
   } catch { /* library recording is best-effort */ }
 }
 // The content of a row of Your Files, or null when it is not found. isFileGone() tells whether that is for good.
@@ -1914,6 +1928,12 @@ const STUDIO_ACCEPTS = {
   'social-suite': e => (e.mime || '').startsWith('image/'),
   'vault-suite': e => /\.json$/i.test(e.name),
 };
+// What to say when a file is dropped that a Studio does not take.
+const STUDIO_TAKES = {
+  'image-editor': 'pictures and Photoshop files', 'gif-editor': 'GIFs and pictures', 'pdf-suite': 'PDF files and pictures', 'data-suite': 'CSV, TSV, JSON and Excel files (.xlsx)',
+  'video-suite': 'videos and subtitles (.srt, .vtt)', 'audio-suite': 'sound files', 'text-suite': 'text, Markdown, JSON, CSV and HTML files', 'vector-suite': 'SVG files',
+  'document-suite': 'document specs (.json) and pictures', 'social-suite': 'pictures', 'vault-suite': 'files only through its own buttons',
+};
 function defaultEditorFor(entry) {
   if (/\.svg$/i.test(entry.name)) return 'vector-suite';
   if (/\.gif$/i.test(entry.name)) return 'gif-editor';
@@ -1936,6 +1956,21 @@ function compatibleTools(entry) {
     const studioRank = tool => studioIds.has(tool.id) && STUDIO_ACCEPTS[tool.id](entry) ? 0 : 1;
     return (studioRank(a) - studioRank(b)) || (Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id))) || ((catalogOrder.get(a.id) ?? 0) - (catalogOrder.get(b.id) ?? 0));
   }).slice(0, 14);
+}
+// The tools that 'Send result to another tool' offers: favorites first, then the ones that fit best.
+const offered = (ids, from) => {
+  const list = [...new Set(ids)].filter(id => byID.has(id) && id !== from.id), isFavorite = id => state.favorites.includes(id);
+  return [...list.filter(isFavorite), ...list.filter(id => !isFavorite(id))].slice(0, 14).map(id => byID.get(id));
+};
+function toolsForText(text, from) {
+  const worksOn = ({ fields }) => fields && mainTextField(fields)?.type === 'textarea' && worksOnText(fields);
+  return offered([...(detectKind(text)?.ids || []), ...catalog.filter(worksOn).map(tool => tool.id)], from);
+}
+async function toolsForFiles(files, from) {
+  await Promise.all(files.map(learnTypes));
+  const several = files.length === 1 ? null : ['video-suite', 'audio-suite'];
+  const studios = Object.keys(STUDIO_ACCEPTS).filter(id => canReceive(byID.get(id)) && (!several || several.includes(id)) && files.every(file => STUDIO_ACCEPTS[id]({ name: file.name, mime: file.type })));
+  return offered([...studios, ...dropCandidates(files)], from);
 }
 async function openLibraryEntry(entry, targetId) {
   // The row can leave the list, and its file with it, while the tool still uses the file.
@@ -2469,6 +2504,7 @@ function wireWidget(pane, files) {
     pane.secretInput ||= secret;
     const module = await mounted;
     const opened = given.length > 0 && canReceive(pane.item) && await module.feedWidget(host, given, { closed: () => pane.closed, stopSaving: pane.secretInput ? pane.item.widget : '', restored: pane.cleanup?.restored });
+    if (opened && opened !== true && opened.length < given.length) toast(`${pane.item.name} uses ${amount(opened)} of the ${given.length} files.`);
     if (opened && pane.secretInput && pane.item.group === 'studios' && !pane.root.querySelector('.not-kept')) {
       host.insertAdjacentHTML('beforebegin', `<p class="muted not-kept" role="status">Autosave is off, because ${esc(pane.item.name)} was given the result of a tool for passwords, keys or encrypted data. Download your work to keep it.</p>`);
     }
@@ -2556,7 +2592,20 @@ function wireForm(pane, pending) {
     drawFiles(openField.id);
   });
   // Some tools use a field only with a certain choice in another one, such as ZIP archive instead of Text.
-  const chooseFor = field => { for (const [id, choice] of Object.entries(choiceFor(field))) form.elements.namedItem(id).value = choice; };
+  // `automatic` holds the choices that were made here and not by the user.
+  const deciding = new Set(item.fields.flatMap(field => Object.keys(field.when || {}))), picked = new Set(), automatic = new Map();
+  form.addEventListener('change', ({ target }) => { if (deciding.has(target.name)) { picked.add(target.name); automatic.delete(target.name); } });
+  const chooseFor = field => {
+    for (const [id, choice] of Object.entries(choiceFor(field))) {
+      const control = form.elements.namedItem(id);
+      if (control.value === choice) continue;
+      control.value = choice;
+      picked.delete(id);
+      automatic.set(id, choice);
+    }
+  };
+  const ownChoices = () => Object.fromEntries([...deciding].map(id => [id, form.elements.namedItem(id).value])
+    .filter(([id, value]) => picked.has(id) || value !== item.fields.find(field => field.id === id).value && automatic.get(id) !== value));
   function setFiles(id, files) {
     reading.delete(id); // The last choice counts.
     selected.set(id, files);
@@ -2819,6 +2868,7 @@ function wireForm(pane, pending) {
     const accept = input => {
       const chosen = Array.from(input);
       if (input.folders) chosen.folders = input.folders;
+      if (chosen.length > 1 && !fileField.multiple && !fileField.directory) toast(`${item.name} uses only ${chosen[0].name}.`);
       chooseFiles(fileField, chosen);
     };
     const takesFolders = fileField.directory || fileField.folders || (fileField.multiple && !fileField.accept);
@@ -2893,6 +2943,7 @@ function wireForm(pane, pending) {
     form.elements.namedItem(field.id).value = value;
     chooseFor(field);
     pane.secretText = pane.secretInput;
+    pane.secretField = field;
   };
   const receive = ({ field, value }) => { if (field.type === 'files') setFiles(field.id, value); else fillText(field, value); };
   const placed = pending?.text != null && place(item.fields, { text: pending.text });
@@ -2909,8 +2960,14 @@ function wireForm(pane, pending) {
   // Fills in what the step before made, or the files of the user, and runs the tool.
   async function runStep({ steps, index, given }) {
     try {
-      const { values } = await fillStep(item, steps[index], index, given, fieldAccepts);
+      const { values, notes } = await fillStep(item, steps[index], index, given, fieldAccepts);
       if (pane.closed) return;
+      if (notes.length) {
+        // The message about the next step follows at once and repeats it.
+        pane.stepNote = notes.map(note => `${item.name} ${note}`).join(' ');
+        toast(pane.stepNote);
+        root.querySelector('.pipeline-bar span')?.append(` ${pane.stepNote}`);
+      }
       const chosen = item.fields.filter(field => field.type === 'files' && values[field.id]?.length);
       if (chosen.includes(openField)) delete values.input; // The box shows the text of the opened file.
       for (const field of chosen) setFiles(field.id, values[field.id]);
@@ -2953,6 +3010,7 @@ function wireForm(pane, pending) {
       } else refuse('Choose a file supported by this tool.');
     }
   }
+  let said = ''; // The last message about files that this tool left out.
   function cancel() {
     ended('stopped');
     clearTimeout(debounce);
@@ -2989,25 +3047,33 @@ function wireForm(pane, pending) {
       applyValues(item, form, values, options);
       form.dispatchEvent(new Event('input', { bubbles: true }));
     },
+    // Returns how many of the files the tool uses.
     attach(files) {
-      const shares = shareFiles(item.fields, files, { typesOf });
+      let shares = shareFiles(item.fields, files, { typesOf, values: ownChoices() });
+      if (!shares.length && fileFields.length) shares = [{ field: fileFields[0], files: filesFor(fileFields[0], files, typesOf) }];
       if (shares.length) shareOut(shares);
-      else if (fileFields.length) chooseFiles(fileFields[0], filesFor(fileFields[0], files, typesOf));
+      return shares.reduce((sum, share) => sum + share.files.length, 0);
     },
     // Receives what the tool before this one in the chain made. It is not saved as a draft, because nobody typed it.
     feed({ text, files, keep, secret, from, outdated }) {
       pane.secretInput = secret;
       // A file of an unknown type is worth a try where there is no text to use instead.
-      const placed = place(item.fields, { text, files }, { accepts: fieldAccepts, anyFile: files.every(file => file.type === 'application/octet-stream') });
+      const values = ownChoices(), options = { accepts: fieldAccepts, anyFile: files.every(file => file.type === 'application/octet-stream') };
+      const placed = place(item.fields, { text, files }, { ...options, values });
       if (placed?.field.type === 'files') {
         setFiles(placed.field.id, placed.value);
+        const uses = placed.left ? `${item.name} uses ${amount(placed.value)} of the ${files.length} files from ${from}.` : '';
+        if (uses && (keep || uses !== said)) toast(uses);
+        said = uses;
         if (keep && !pane.secretInput && files.length) remember(placed.value, item);
       } else if (placed) {
         replaceFile(from, keep);
         fillText(placed.field, text);
       } else {
         cancel();
-        showProblem(pane, `${from} passed on no text or file that ${item.name} can use.`, false);
+        // Another choice in this tool would do, but the user's stays.
+        const other = place(item.fields, { text, files }, options), chosen = Object.keys(other?.field.when || {}).filter(id => id in values).map(id => `${item.fields.find(field => field.id === id).label} set to ${values[id]}`).join(' and ');
+        showProblem(pane, `${from} passed on no text or file that ${item.name} can use${chosen && ` with ${chosen}`}.`, false);
         markOutdated(pane.index + 1, 'This result is for earlier input.');
         return undefined;
       }
@@ -3500,10 +3566,8 @@ app.addEventListener('click', async event => {
       const panel = pane.root.querySelector('#send-to-panel');
       if (!panel.hidden) { panel.hidden = true; break; }
       const { files, text } = await handover(pane.output);
-      const byFavorite = (a, b) => Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id));
-      const withField = type => catalog.filter(tool => tool.id !== pane.item.id && tool.fields?.some(field => field.type === type)).sort(byFavorite).slice(0, 14);
-      const textTools = text != null ? withField('textarea') : [];
-      const fileTools = files.length ? withField('files') : [];
+      const textTools = text != null ? toolsForText(text, pane.item) : [];
+      const fileTools = files.length ? await toolsForFiles(files, pane.item) : [];
       panel.innerHTML = [
         ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="text">${esc(tool.name)}</button>`),
         ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="files">${esc(tool.name)}</button>`),
@@ -3573,7 +3637,9 @@ app.addEventListener('click', async event => {
         return storedStep(recipeStep(id, 'auto', toStep(fields, values)), fields);
       });
       if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }] })) break;
-      toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.`);
+      const [{ item: { fields }, form }] = chain, main = mainTextField(fields);
+      const open = keepsDefault(fields, main) && form.elements.namedItem(main.id).value !== main.value ? ` The recipe takes its input as ${main.label}, so what you entered there is not stored. Set it under Step values to keep it.` : '';
+      toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.${open}`);
       break;
     }
     case 'save-recipe': {
@@ -4087,13 +4153,27 @@ document.addEventListener('drop', event => {
   event.preventDefault();
   document.querySelector('#universal-drop')?.classList.remove('dragging');
   if (hasFolder(event.dataTransfer)) toast('To use a folder, drop it on the file field of a tool, such as Folder Size Report.');
-  else if (panes[0]?.open && canReceive(panes[0].item)) void dropOnWidget(panes[0], [...event.dataTransfer.files]);
-  else intake(event.dataTransfer.files);
+  else if (!givenToPage(event.target, [...event.dataTransfer.files])) intake(event.dataTransfer.files);
 });
+// Files that are dropped or pasted on a page that can use them itself. Returns false if they open a tool.
+function givenToPage(target, files) {
+  const pane = paneOf(target), input = recipesRoot()?.querySelector('#recipe-files');
+  if (input) {
+    const chosen = new DataTransfer();
+    for (const file of files) chosen.items.add(file);
+    input.files = chosen.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    toast(`Input of the recipe: ${namesOf(files)}.`);
+    return true;
+  }
+  if (!pane?.open || !canReceive(pane.item) && pane.item.group !== 'studios') return false;
+  void giveToWidget(pane, files);
+  return true;
+}
 // An open Studio keeps the page: it opens the file or says that it cannot.
-async function dropOnWidget(pane, files) {
+async function giveToWidget(pane, files) {
   if (await pane.open(files)) return;
-  if (pane.item.group === 'studios') toast(`${pane.item.name} cannot open ${namesOf(files)}. To use another tool, drop the file on the home page.`);
+  if (pane.item.group === 'studios') toast(`${pane.item.name} cannot open ${namesOf(files)} here. It takes ${STUDIO_TAKES[pane.item.id]}. For another tool, use the home page.`);
   else await intake(files);
 }
 // On Linux the browser pastes the marked text after a middle click. Outside of a field that is no wish to open it.
@@ -4112,9 +4192,9 @@ document.addEventListener('paste', event => {
     const takesFiles = pane => pane?.attach && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file)));
     const pane = [paneOf(event.target), ...panes].find(takesFiles);
     if (pane) {
-      pane.attach(pasted);
-      toast(`Added to ${pane.item.name}`);
-    } else intake(pasted);
+      const used = pane.attach(pasted);
+      toast(used < pasted.length ? `${pane.item.name} uses ${used} of the ${pasted.length} files.` : `Added to ${pane.item.name}`);
+    } else if (!givenToPage(event.target, pasted)) intake(pasted);
     return;
   }
   else {

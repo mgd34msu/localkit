@@ -188,6 +188,12 @@ export function decodeText(bytes, declared = '') {
   const lost = text.includes('\ufffd') && strict(body, encoding) === null ? (text.match(/\ufffd/g) || []).length : 0;
   return { text, encoding, label: LABELS[encoding] || encoding.toUpperCase(), bom, certain, lost };
 }
+// The text of a file. An XML file names its encoding, but files that were saved as UTF-8 later often keep the old name.
+export function decodeFile(bytes) {
+  const [, declared = ''] = bytesToBinary(bytes.subarray(0, 200)).match(/^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([\w.:-]+)["']/) || [];
+  return decodeText(bytes, declared && (/2022/.test(declared) || !isUtf8(bytes)) ? declared : '').text;
+}
+export const readText = async file => decodeFile(new Uint8Array(await file.arrayBuffer()));
 // A sentence for the user when characters were lost or the encoding was only assumed, else ''.
 export function encodingNote({ encoding, label, certain, lost }) {
   if (lost) return `${lost === 1 ? '1 character' : lost + ' characters'} could not be read as ${label} and ${lost === 1 ? 'is' : 'are'} shown as \ufffd.`;

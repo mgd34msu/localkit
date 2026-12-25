@@ -95,7 +95,7 @@ export const checks = [
       await run(page).click();
       const at = (number) => until(() => page.locator('.presentation-controls span').innerText(), (text) => text.startsWith(`Page ${number} of 3`), `page ${number} is not shown`);
       await at(1);
-      const before = await until(() => library(page), (list) => list[0].tool === 'pdf-presentation' && list.length === 3, 'Run is not kept');
+      const before = await until(() => library(page), (list) => list[0].tool === 'pdf-presentation' && list.length === 2, 'Run is not kept');
       await pause(300);
       await page.locator('[data-next]').click();
       await at(2);

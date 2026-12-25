@@ -24,8 +24,8 @@ export function collectValues(fields, entered) {
 }
 
 // The fields of a tool that the user added in Settings. Its number fields without a default value may stay empty, as
-// they could in version 1.1.0, which did not know `optional`.
-export const customFields = fields => Array.isArray(fields) ? fields.map(field => field?.type === 'number' && [undefined, null, ''].includes(field.value) ? { optional: true, ...field } : field) : [];
+// they could in version 1.1.0, which did not know `optional`. Whether they need their file is not known either.
+export const customFields = fields => Array.isArray(fields) ? fields.map(field => field?.type === 'number' && [undefined, null, ''].includes(field.value) || field?.type === 'files' ? { optional: true, ...field } : field) : [];
 
 const mapNumbers = (fields, values, change) => Object.fromEntries(Object.entries(values || {})
   .map(([id]) => [id, fields?.find(field => field.id === id)]).map(([id, field]) => [id, field?.type === 'number' ? change(values[id], field) : values[id]]));

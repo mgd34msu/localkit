@@ -224,7 +224,7 @@ export async function inputFor(host, files, closed = () => false) {
   return null;
 }
 // Hands files to a widget or Studio as if they had been chosen in its file input. Resolves to false if it has no input
-// that takes them. `restored` ends when the Studio shows its last session, which would replace files opened earlier.
+// that takes them, else to the files that it uses. `restored` ends when the Studio shows its last session, which would replace files opened earlier.
 // `stopSaving` names a Studio whose autosave has to stop first.
 export async function feedWidget(host, files, { closed = () => false, stopSaving = '', restored } = {}) {
   try { await restored; } catch { /* The files open without it. */ }
@@ -233,9 +233,10 @@ export async function feedWidget(host, files, { closed = () => false, stopSaving
   if (stopSaving) await stopAutosave('autosave-' + stopSaving.replace(/-(?:suite|editor)$/, ''));
   const transfer = new DataTransfer();
   for (const file of files.filter(file => takesFile(input, file)).slice(0, input.multiple ? undefined : 1)) transfer.items.add(file);
+  const used = [...transfer.files];
   input.files = transfer.files;
   input.dispatchEvent(new Event('change', { bubbles: true }));
-  return true;
+  return used;
 }
 // Hands files over once: as soon as there is an input for them, and not before the Studio has restored its
 // last session, which would replace them.

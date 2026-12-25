@@ -21,6 +21,13 @@ const ascii = (bytes, from = 0, to = bytes.length) => String.fromCharCode(...byt
 // text (ff fe) reads as Layer I.
 const isMp3 = ([first, second, third]) => first === 0xff && (second & 0xe6) === 0xe2 && (second & 0x18) !== 0x08 && (third & 0xf0) !== 0xf0 && (third & 0x0c) !== 0x0c;
 const isText = bytes => Boolean(byteOrderMark(bytes)[0]) || bytes.length > 0 && !/[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x84\x86-\x9f]/.test(decodeText(bytes).text);
+// Whether a text is an SVG drawing: <svg> after any XML line, comments and DOCTYPE. Graphviz writes comments behind the
+// DOCTYPE, and Illustrator writes entities into it. Each part is skipped once, so many comments take no longer.
+export function isSvg(text) {
+  const part = /\s*(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE\s+svg\b[^[>]*(?:\[[\s\S]*?\]\s*)?>)/iy, drawing = /\s*<svg[\s>]/iy;
+  while (part.test(text)) drawing.lastIndex = part.lastIndex;
+  return drawing.test(text);
+}
 const START = 2048;
 // The types that the first bytes of a file show, the best one first. Text of any encoding gives 'txt'.
 export function contentTypes(bytes) {
@@ -56,7 +63,7 @@ export function contentTypes(bytes) {
   const start = decodeText(bytes).text.trimStart();
   return [
     ...(start.startsWith('{\\rtf') ? ['rtf'] : /^[{[]/.test(start) ? ['json'] : []),
-    ...(/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE svg[^>]*>\s*)*<svg[\s>]/i.test(start) ? ['svg'] : /^<\?xml/.test(start) ? ['xml'] : /^<(?:!doctype html|html[\s>])/i.test(start) ? ['html'] : []),
+    ...(isSvg(start) ? ['svg'] : /^<\?xml/.test(start) ? ['xml'] : /^<(?:!doctype html|html[\s>])/i.test(start) ? ['html'] : []),
     ...(/^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----/.test(start) ? ['pem'] : []),
     'txt',
   ];
@@ -90,14 +97,16 @@ const MIME = {
 const fileFields = fields => (fields || []).filter(field => field.type === 'files');
 const takesSeveral = field => Boolean(field.multiple || field.directory);
 const takesRest = field => takesAny(field) && !field.when;
+// Some fields belong to a choice in another one, such as { mode: 'Create' }. False if `values` hold another choice.
+export const fitsChoice = (field, values = {}) => Object.entries(field.when || {}).every(([id, value]) => values[id] == null || values[id] === value);
 // The file field that receives these files, or undefined when none takes one of them. The field that names their type
 // goes before one for any file, and one that belongs to another choice than the user's in `values`, such as
 // { mode: 'Create' }, comes last. A field for any file that follows one for a type, such as the attachments of a PDF, is
 // for the other files. `fit` returns how well a field takes a file.
 export function receivingField(fields, files, { typesOf = () => [], values = {}, fit = (field, file) => fieldFit(field, file, typesOf(file)) } = {}) {
   const rated = fileFields(fields).map(field => {
-    const fits = files.map(file => Number(fit(field, file))), all = fits.every(Boolean), against = Object.entries(field.when || {}).some(([id, value]) => values[id] != null && values[id] !== value);
-    return { field, fits: fits.some(Boolean), rate: [!against, all && (files.length < 2 || takesSeveral(field)), all, Math.max(0, ...fits)].map(Number) };
+    const fits = files.map(file => Number(fit(field, file))), all = fits.every(Boolean);
+    return { field, fits: fits.some(Boolean), rate: [fitsChoice(field, values), all && (files.length < 2 || takesSeveral(field)), all, Math.max(0, ...fits)].map(Number) };
   }).filter(entry => entry.fits);
   rated.sort((a, b) => b.rate.map((value, index) => value - a.rate[index]).find(Boolean) || 0);
   const [best] = rated;
@@ -113,8 +122,8 @@ export function filesFor(field, files, typesOf = () => []) {
 }
 // Shares files among the fields of a tool: [{ field, files }]. What the receiving field leaves over goes to a field for
 // any file that follows it. Empty when no field takes one of the files.
-export function shareFiles(fields, files, { typesOf = () => [] } = {}) {
-  const field = receivingField(fields, files, { typesOf });
+export function shareFiles(fields, files, { typesOf = () => [], values = {} } = {}) {
+  const field = receivingField(fields, files, { typesOf, values });
   if (!field) return [];
   const list = fileFields(fields), kept = filesFor(field, files, typesOf), rest = files.filter(file => !kept.includes(file));
   const next = rest.length && !takesAny(field) && list.slice(list.indexOf(field) + 1).find(takesRest);

@@ -872,7 +872,7 @@ const socialSizes = {
   'profile-picture-maker': [512, 512], 'social-image-maker': [1080, 1080], 'social-image-resizer': [1080, 1080],
 };
 for (const [id, [width, height]] of Object.entries(socialSizes)) {
-  tools[id] = tool('Fit an image and optional headline to the selected social dimensions.', [imageFiles, ...dimensions(width, height), choice('fit', 'Image fit', ['Cover', 'Contain']), { ...tint, value: '#26363a' }, text('caption', 'Headline (optional)'), toggle('circle', 'Round avatar', id === 'profile-picture-maker')], async ({ files, width, height, fit, background, caption: label, circle }) => {
+  tools[id] = tool('Fit an image and optional headline to the selected social dimensions.', [{ ...imageFiles, optional: true }, ...dimensions(width, height), choice('fit', 'Image fit', ['Cover', 'Contain']), { ...tint, value: '#26363a' }, text('caption', 'Headline (optional)'), toggle('circle', 'Round avatar', id === 'profile-picture-maker')], async ({ files, width, height, fit, background, caption: label, circle }) => {
     const canvas = canvasOf(width, height);
     const ctx = canvas.getContext('2d');
     if (circle) {
