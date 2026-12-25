@@ -382,7 +382,7 @@ test('LK-585 LK-586 the drive field is the total, and RAID 10 states the guarant
     const { stats } = await run('raid-calculator', { level });
     assert.deepEqual([stats['Drive failures tolerated'], stats['Usable capacity (TB)'], stats['Best case']], [expected, capacity, undefined], level);
   }
-  await assert.rejects(run('raid-calculator', { level: '10', drives: 5 }), /drive count/);
+  await assert.rejects(run('raid-calculator', { level: '10', drives: 5 }), /RAID 10 needs an even number of drives, at least 4\./);
 });
 
 // --- Common Ports and fail2ban ---

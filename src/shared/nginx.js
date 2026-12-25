@@ -134,7 +134,7 @@ function listenAt([, value = '', ...flags]) {
   return { key: (port ? `${address}:${port}` : address) + over, port, label: (port ? (address === '*' ? port : `${address}:${port}`) : address) + (over === ' udp' ? ' udp' : ''), isDefault: flags.includes('default_server') || flags.includes('default') };
 }
 
-/** The findings of Proxy Config Checker as [line or 'File', message], with the server names and ports. */
+/** The findings of Proxy Config Checker as [line or 'File', message], with the server names and ports. `empty` is true for a text without any directive. */
 export function checkNginx(source) {
   const { tokens, problems, cut } = nginxTokens(source);
   const issues = [...problems], servers = [], stack = [];
@@ -217,5 +217,5 @@ export function checkNginx(source) {
       }
     }
   }
-  return { issues: issues.sort((a, b) => a[0] - b[0]), names: allNames.size, ports: ports.size };
+  return { issues: issues.sort((a, b) => a[0] - b[0]), names: allNames.size, ports: ports.size, empty: !tokens.length && !problems.length };
 }

@@ -70,4 +70,28 @@ export const checks = [
     assert.equal(text, '[web_servers]\nweb1\nweb2\n');
     assert.match(content, /Line 1: the group "web servers" is written as web_servers/);
   }),
+  check('12 and 13', 'dig-parser', 'reads a TTL with units, a missing class and netstat of macOS', async (run) => {
+    assert.deepEqual((await run({ input: 'example.com.\t5m\tIN\tA\t1.2.3.4\nexample.com.\t300\tA\t1.2.3.5' })).table, [['example.com.', 'A', '5m', '1.2.3.4'], ['example.com.', 'A', '300', '1.2.3.5']]);
+    assert.deepEqual((await run({ input: 'tcp4       0      0  *.22                   *.*                    LISTEN\ntcp4       0      0  127.0.0.1.8080         *.*                    LISTEN' }, 'network-scan-parser')).table, [['* (all IPv4)', '22/tcp', 'LISTEN', '—'], ['127.0.0.1 (this machine)', '8080/tcp', 'LISTEN', '—']]);
+  }),
+  check('14 and 15', 'docker-run-builder', 'refuses --rm with a restart policy, and a list of services', async (run) => {
+    assert.match((await run({ restart: 'unless-stopped', extra: '--rm' })).error ?? '', /does not accept --rm together with the restart policy unless-stopped/);
+    assert.match((await run({ restart: 'None', extra: '--rm' })).text, / --rm nginx:latest$/);
+    const { stats, text } = await run({ input: 'services:\n  - web' }, 'compose-analyzer');
+    assert.equal(stats.Services, '0');
+    assert.match(text, /^No services found/);
+  }),
+  check('16', 'common-ports-reference', 'knows MQTT and Remote Desktop, and says that its list is short', async (run) => {
+    assert.deepEqual((await run({ query: 'rdp' })).table, [['3389', 'udp/tcp', 'Remote Desktop (RDP)']]);
+    assert.deepEqual((await run({ query: 'mqtt' })).table.map((row) => row[0]), ['1883', '8883']);
+    assert.match((await run({ query: '12345' })).text, /No match for "12345" among the \d+ common ports of this list/);
+  }),
+  check('17', 'raid-calculator', 'names the drives that a level needs', async (run) => {
+    assert.match((await run({ level: '5', drives: 2 })).error ?? '', /RAID 5 needs at least 3 drives\./);
+    assert.match((await run({ level: '10', drives: 5 })).error ?? '', /RAID 10 needs an even number of drives, at least 4\./);
+  }),
+  check('18', 'proxy-config-checker', 'asks for a config when the box is empty', async (run) => {
+    assert.match((await run({ input: '' })).error ?? '', /Paste an nginx config/);
+    assert.match((await run({ input: '' }, 'systemd-hardening-checker')).error ?? '', /Paste its unit file/);
+  }),
 ];

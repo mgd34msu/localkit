@@ -219,3 +219,97 @@ test('u-homelab 11 the name of a group has no spaces', async () => {
   assert.equal(result.notes.length, 1);
   assert.match(result.notes[0], /^Line 1: the group "web servers" is written as web_servers/);
 });
+
+// --- dig Output Parser ---
+const dig = async (input) => (await run('dig-parser', { input })).table.rows.map((row) => row.join(' | '));
+test('u-homelab 12 dig output with +ttlunits, +nottlid and +noclass is read', async () => {
+  for (const [line, ttl] of [['5m IN', '5m'], ['300', '300'], ['1w2d3h4m5s', '1w2d3h4m5s'], ['0s IN', '0s'], ['IN', '—'], ['', '—'], ['300 CH', '300'], ['1h CLASS32', '1h']]) assert.deepEqual(await dig(`example.com. ${line} A 1.2.3.4`.replaceAll(' ', '\t')), [`example.com. | A | ${ttl} | 1.2.3.4`], line);
+  assert.deepEqual(await dig('isi.edu.\t1h SOA VENERA.ISI.EDU. a.ISI.EDU. (\n\t20 ; serial\n\t2h ; refresh\n\t10m ; retry\n\t1w ; expire\n\t1d ; minimum\n\t)\nisi.edu. 1h MX 10 a.isi.edu.'), ['isi.edu. | SOA | 1h | VENERA.ISI.EDU. a.ISI.EDU. 20 2h 10m 1w 1d', 'isi.edu. | MX | 1h | 10 a.isi.edu.']);
+  // The question, comments, and lines that are no records
+  for (const input of [';example.com. IN A', ';; Query time: 5 msec', 'example.com. 300 IN', 'example.com. IN lowercase text', 'Done. NOTE this', 'example.com A 1.2.3.4', '300 IN A 1.2.3.4', 'A new 5m plan']) await assert.rejects(dig(input), /No answer records/, input);
+});
+const resolved = spawnSync('resolvectl', ['query', '-t', 'A', 'localhost'], { encoding: 'utf8', timeout: 5000 });
+test('u-homelab 12 output of resolvectl query is read, which has no TTL', { skip: !/^localhost IN A 127\.0\.0\.1/.test(resolved.stdout ?? '') && 'resolvectl does not answer here' }, async () => {
+  assert.deepEqual(await dig(resolved.stdout), ['localhost | A | — | 127.0.0.1']);
+});
+
+// --- Network Scan Parser ---
+test('u-homelab 13 netstat output of macOS, FreeBSD and OpenBSD is read', async () => {
+  const input = `Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  *.22                   *.*                    LISTEN
+tcp4       0      0  127.0.0.1.8080         *.*                    LISTEN
+tcp46      0      0  *.80                   *.*                    LISTEN
+tcp6       0      0  ::1.631                *.*                    LISTEN
+tcp6       0      0  *.ssh                  *.*                    LISTEN
+tcp4       0      0  192.168.1.5.50123      17.57.144.84.5223      ESTABLISHED
+tcp6       0      0  fe80::1%lo0.1024       fe80::2%lo0.1025       FIN_WAIT_2
+tcp4       0      0  mac.lan.50124          nas.lan.netbios-ns     CLOSE_WAIT
+tcp          0      0  *.443                  *.*                    LISTEN     131072 131072    812      0
+udp4       0      0  *.5353                 *.*
+udp4       0      0  *.*                    *.*
+udp6       0      0  fe80::1%en0.123        *.*
+`;
+  const expected = ['* (all IPv4) | 22/tcp | LISTEN | —', '127.0.0.1 (this machine) | 8080/tcp | LISTEN | —', '* (all) | 80/tcp | LISTEN | —', '::1 (this machine) | 631/tcp | LISTEN | —', '* (all IPv6) | ssh/tcp | LISTEN | —', '192.168.1.5 | 50123/tcp | ESTABLISHED | —', 'fe80::1%lo0 | 1024/tcp | FIN_WAIT_2 | —', 'mac.lan | 50124/tcp | CLOSE_WAIT | —', '* (all) | 443/tcp | LISTEN | —', '* (all IPv4) | 5353/udp | — | —', 'fe80::1%en0 | 123/udp | — | —'];
+  for (const format of ['Auto', 'netstat']) {
+    const { stats, table } = await run('network-scan-parser', { format, input });
+    assert.deepEqual(table.rows.map((row) => row.join(' | ')), expected);
+    assert.equal(stats.Format, 'netstat');
+  }
+  // A dot in the address of Linux is no port, also behind the name of an interface such as eth0.5.
+  assert.deepEqual((await run('network-scan-parser', { input: 'tcp 0 0 127.0.0.1:5432 0.0.0.0:* LISTEN\nudp6 0 0 fe80::1%eth0.5:546 :::*\ntcp6 0 0 ::ffff:10.0.0.1:22 ::ffff:10.0.0.2:5 ESTABLISHED' })).table.rows.map((row) => row.slice(0, 2)), [['127.0.0.1 (this machine)', '5432/tcp'], ['fe80::1%eth0.5', '546/udp'], ['::ffff:10.0.0.1', '22/tcp']]);
+});
+
+// --- Docker Run Builder, Compose Generator, Compose Analyzer ---
+test('u-homelab 14 --rm together with a restart policy is refused, as docker does', async () => {
+  for (const id of ['docker-run-builder', 'compose-generator']) {
+    for (const values of [{ restart: 'unless-stopped', extra: '--rm' }, { restart: 'on-failure', extra: '--memory 1g --rm=true' }, { extra: '--rm --restart=always' }]) await assert.rejects(run(id, values), /does not accept --rm together with the restart policy (?:unless-stopped|on-failure|always)/, JSON.stringify(values));
+    // The last option counts. The policy no is none.
+    for (const values of [{ extra: '--rm' }, { restart: 'always', extra: '--rm=false' }, { restart: 'always', extra: '--rm --restart no' }, { restart: 'always' }, { restart: 'always', extra: '--label --rm' }]) await run(id, values);
+  }
+  assert.match((await run('docker-run-builder', { mode: 'Parse command', command: 'docker run --rm --restart always nginx' })).text, /"restart": "always"/);
+});
+test('u-homelab 15 services have to be a mapping, and so does each of them', async () => {
+  for (const input of ['services:\n  - web', 'services: [{image: a:1}]', 'services: {}', 'services: web', '']) {
+    const { stats, text, table } = await run('compose-analyzer', { input });
+    assert.deepEqual([stats, table], [{ Services: 0 }, undefined], input);
+    assert.match(text, /^No services found\. Paste a Compose file with a top-level "services" mapping/, input);
+  }
+  for (const input of ['services:\n  web: nginx', 'services:\n  web:', 'services:\n  web: [a]', 'services:\n  web:\nimage: nginx']) {
+    const { stats, text, table } = await run('compose-analyzer', { input });
+    assert.deepEqual([stats, table.rows], [{ Services: 1, Warnings: 1 }, [['web', '—', '—', '—', '0']]], input);
+    assert.match(text, /- web has no settings\. Docker Compose refuses the file/, input);
+  }
+});
+
+// --- Common Ports Reference ---
+test('u-homelab 16 the common ports are found by number, name and other names', async () => {
+  const find = async (query) => (await run('common-ports-reference', { query })).table.rows.map((row) => row[0]);
+  for (const [query, port] of [['mqtt', '1883'], ['rdp', '3389'], ['3389', '3389'], ['ftp', '21'], ['smtp', '587'], ['dhcp', '67'], ['ntp', '123'], ['imap', '993'], ['snmp', '161'], ['ldap', '389'], ['nfs', '2049'], ['vnc', '5900'], ['sftp', '22'], ['samba', '445'], ['Port 25', '25'], ['22/tcp', '22'], ['mqtt port', '8883'], ['remote desktop', '3389'], ['443/tcp https', '443'], ['mariadb', '3306']]) assert.ok((await find(query)).includes(port), query);
+  assert.deepEqual([await find('80'), await find('ssh'), await find('22')], [['80'], ['22'], ['22']]);
+  assert.ok((await find('808')).includes('8080'));
+  const { stats, text, table } = await run('common-ports-reference', { query: 'nosuch' }), all = (await run('common-ports-reference', { query: '' })).table.rows;
+  assert.deepEqual([stats.Matches, table.rows], [0, []]);
+  assert.match(text, new RegExp(`No match for "nosuch" among the ${all.length} common ports of this list`));
+  assert.deepEqual(all.map((row) => row[0]), [...new Set(all.map((row) => row[0]))].sort((a, b) => a - b));
+  assert.ok(all.every((row) => row.length === 3));
+});
+
+// --- RAID Calculator ---
+test('u-homelab 17 the message names the drives that a RAID level needs', async () => {
+  for (const [level, drives, message] of [['5', 2, 'RAID 5 needs at least 3 drives.'], ['6', 3, 'RAID 6 needs at least 4 drives.'], ['0', 1, 'RAID 0 needs at least 2 drives.'], ['10', 5, 'RAID 10 needs an even number of drives, at least 4.'], ['10', 2, 'RAID 10 needs an even number of drives, at least 4.'], ['5', 3.5, 'Enter a whole number of drives.']]) await assert.rejects(run('raid-calculator', { level, drives }), { message });
+  for (const [level, drives] of [['0', 2], ['1', 2], ['5', 3], ['6', 4], ['10', 4]]) await run('raid-calculator', { level, drives });
+});
+
+// --- Proxy Config Checker, Systemd Hardening Checker ---
+test('u-homelab 18 an empty box is no checked file', async () => {
+  for (const input of ['', ' \n\t\n', '# only a comment\n']) {
+    await assert.rejects(run('proxy-config-checker', { input }), /^Error: Paste an nginx config/, input);
+    await assert.rejects(run('systemd-hardening-checker', { input }), /^Error: No settings of a service were found\. Paste its unit file/, input);
+  }
+  await assert.rejects(run('systemd-hardening-checker', { input: '[Timer]\nOnCalendar=daily\n' }), /No settings of a service/);
+  // A part of a file and a file with a mistake are still checked.
+  assert.equal((await run('proxy-config-checker', { input: 'listen 80;' })).stats.Issues, 0);
+  for (const input of [';', '"open', '}']) assert.equal((await run('proxy-config-checker', { input })).stats.Issues, 1, input);
+  assert.equal((await run('systemd-hardening-checker', { input: 'PrivateTmp=yes' })).stats.Present, 1);
+});

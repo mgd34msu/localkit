@@ -31,9 +31,14 @@ tools['compose-analyzer'] = tool('Inspect a Docker Compose file: services, ports
   let doc;
   try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
   const services = doc?.services;
-  if (!services || typeof services !== 'object') return { stats: { Services: 0 }, text: 'No services found. Paste a Compose file with a top-level "services" mapping.' };
+  const isMapping = value => value && typeof value === 'object' && !Array.isArray(value);
+  if (!isMapping(services) || !Object.keys(services).length) return { stats: { Services: 0 }, text: 'No services found. Paste a Compose file with a top-level "services" mapping.' };
   const warnings = [];
   const rows = Object.entries(services).map(([name, service]) => {
+    if (!isMapping(service)) {
+      warnings.push(`${name} has no settings. Docker Compose refuses the file until they stand below it, such as image: nginx:1.27.`);
+      return [name, '—', '—', '—', '0'];
+    }
     const mapped = [].concat(service?.ports ?? []).map(composePort), ports = mapped.map(port => port.text);
     const publicBinds = mapped.filter(port => port.open).map(port => port.text);
     if (publicBinds.length) warnings.push(`${name} publishes on all interfaces: ${publicBinds.join(', ')}`);
@@ -68,6 +73,9 @@ function runWords({ name, image, pull, ports, volumes, env, restart, network, ex
   const added = shellSplit(extra || '', { variables: true }), { image: stray, missing } = dockerOptions(added);
   if (missing) throw new Error(`${missing} in Extra arguments needs a value after it.`);
   if (stray) throw new Error(`"${typed(stray)}" in Extra arguments is not an option of docker run. Enter options such as --memory 512m.`);
+  // The last of several options counts, also for docker.
+  const { options } = dockerOptions([...words, ...added]), policy = options.findLast(option => option.name === 'restart')?.value ?? '';
+  if (options.findLast(option => option.name === 'rm')?.value && /^(?:always|unless-stopped|on-failure)/.test(policy)) throw new Error(`docker run does not accept --rm together with the restart policy ${policy}, because --rm removes the container as soon as it stops. Leave --rm out of Extra arguments, or choose None as Restart policy.`);
   return [...words, ...added, image?.trim() ? readImage(image) : 'alpine:latest'];
 }
 // docker takes such names, but shells and most programs cannot read them.
@@ -467,7 +475,8 @@ for (const [id, server, about] of [
 }
 tools['proxy-config-checker'] = tool('Check an Nginx-style config for balance, duplicate names and missing semicolons.', [text('input', 'Nginx config', sampleNginx)], async ({ input }) => {
   await needNginx();
-  const { issues, names, ports } = checkNginx(input);
+  const { issues, names, ports, empty } = checkNginx(input);
+  if (empty) throw new Error('Paste an nginx config, such as a server block.');
   return { stats: { Issues: issues.length, 'Server names': names, Ports: ports }, table: { headers: ['Line', 'Issue'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
 
@@ -511,7 +520,9 @@ function unitSettings(source) {
 }
 const yes = /^(?:1|yes|y|true|t|on)$/i;
 tools['systemd-hardening-checker'] = tool('Score a systemd unit against common hardening options.', [text('input', 'Unit file', '[Service]\nExecStart=/usr/bin/node server.js\nPrivateTmp=true\nNoNewPrivileges=true\n')], ({ input }) => {
-  const settings = unitSettings(input), dynamic = yes.test(settings.get('DynamicUser') ?? '');
+  const settings = unitSettings(input);
+  if (!settings.size) throw new Error('No settings of a service were found. Paste its unit file, with lines such as ExecStart=/usr/bin/app below [Service].');
+  const dynamic = yes.test(settings.get('DynamicUser') ?? '');
   // What counts as set, and whether DynamicUser= switches it on by itself.
   const options = [
     ['PrivateTmp=true', value => yes.test(value) || value === 'disconnected', true],
@@ -577,13 +588,19 @@ tools['dns-zone-builder'] = tool('Build DNS zone lines, including reverse PTR re
   const plain = relative.filter(entry => entry !== '@' && !entry.endsWith('.'));
   return { text: out + '\n', files: [download('zone-line.txt', out + '\n', 'text/plain')], note: plain.length ? `Written without a closing dot: ${plain.join(', ')}. The zone's own name is added to such a name, so end a full name with a dot.` : undefined };
 });
+// A record as dig prints it: name, TTL, class, type and data. +ttlunits writes the TTL as 1h30m, and +nottlid and +noclass
+// leave a column out. resolvectl has no TTL either.
+const digRecord = /^([^;\s]\S*)(?:\s+(\d+|(?:\d+[wdhms])+))?(?:\s+(IN|CH|HS|CLASS\d+))?\s+(?!(?:IN|CH|HS)\s)([A-Z][A-Z0-9-]*)\s+(.*)$/;
+// Without both columns only these types make a line a record, because a sentence can look the same.
+const recordTypes = /^(?:A|AAAA|AFSDB|CAA|CDNSKEY|CDS|CNAME|CSYNC|DHCID|DNAME|DNSKEY|DS|HINFO|HTTPS|LOC|MX|NAPTR|NS|NSEC|NSEC3|NSEC3PARAM|OPENPGPKEY|PTR|RP|RRSIG|SMIMEA|SOA|SPF|SRV|SSHFP|SVCB|TLSA|TXT|URI|TYPE\d+)$/;
 // Records as dig prints them. With +multiline a record goes on in ( ) over several lines, with comments.
 function digRows(input) {
   const rows = [], all = lines(input);
   for (let i = 0; i < all.length; i++) {
-    const match = all[i].trim().match(/^([^;\s]\S*)\s+(\d+)\s+(?:IN|CH|HS)\s+([A-Z][A-Z0-9-]*)\s+(.*)$/);
+    const match = all[i].replace(/\s-- link: \S+\s*$/, '').trim().match(digRecord);
     if (!match) continue;
-    let [, name, ttl, type, data] = match;
+    let [, name, ttl = '—', recordClass, type, data] = match;
+    if (ttl === '—' && (recordClass ? /^\d+[wdhms]?$/.test(name) : !name.endsWith('.') || !recordTypes.test(type))) continue;
     const bare = text => text.replace(/"(?:[^"\\]|\\.)*"|;.*|([()])/g, (part, bracket) => bracket ? ' ' : part[0] === ';' ? '' : part);
     let depth = 0;
     const count = text => { for (const [part] of text.matchAll(/"(?:[^"\\]|\\.)*"|;.*|[()]/g)) depth += part === '(' ? 1 : part === ')' ? -1 : 0; };
@@ -1107,10 +1124,11 @@ tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and 
   const yamlText = groups.map(group => `${yamlQuote(group.name)}:\n  hosts:\n` + group.hosts.map(host => `    ${yamlQuote(host)}:`).join('\n') + ((user || key) ? `\n  vars:\n${user ? '    ansible_user: ' + yamlQuote(user) : ''}${key ? (user ? '\n' : '') + '    ansible_ssh_private_key_file: ' + yamlQuote(key) : ''}` : '')).join('\n') + '\n';
   return { stats: { Groups: groups.length, Hosts: groups.reduce((sum, group) => sum + group.hosts.length, 0) }, ...(skipped.length ? { skipped } : {}), ...(notes.length ? { notes } : {}), text: ini, files: [download('inventory.ini', ini, 'text/plain'), download('inventory.yml', yamlText, 'text/yaml')] };
 });
-// The local address of a socket, with a word on who can reach it. ss writes [::]%eth0, netstat :::22.
-function socketHost(address) {
+// The local address of a socket, with a word on who can reach it. ss writes [::]%eth0, netstat :::22. For macOS and BSD,
+// where * stands for both kinds of addresses, `family` is the 4, 6 or 46 behind the protocol.
+function socketHost(address, family = '') {
   const host = address.replace(/[[\]]/g, ''), plain = host.split('%')[0];
-  const who = host === '0.0.0.0' ? 'all IPv4' : host === '::' ? 'all IPv6' : host === '*' ? 'all' : /^(?:::ffff:)?127\.|^::1$/.test(plain) ? 'this machine' : '';
+  const who = host === '0.0.0.0' ? 'all IPv4' : host === '::' ? 'all IPv6' : host === '*' ? { 4: 'all IPv4', 6: 'all IPv6' }[family] ?? 'all' : /^(?:::ffff:)?127\.|^::1$/.test(plain) ? 'this machine' : '';
   return who ? `${host} (${who})` : host;
 }
 const nmapPort = /^(\d+\/(?:tcp|udp|sctp))\s+(\S+)\s+(\S+)/;
@@ -1119,6 +1137,8 @@ const nmapPort = /^(\d+\/(?:tcp|udp|sctp))\s+(\S+)\s+(\S+)/;
 const ssSocket = /^(?:(tcp|udp|sctp|dccp|mptcp)\s+)?(LISTEN|UNCONN|ESTAB|SYN-SENT|SYN-RECV|FIN-WAIT-[12]|TIME-WAIT|CLOSE-WAIT|LAST-ACK|CLOSING|NEW-SYN-RECV|BOUND-INACTIVE|UNKNOWN)\s+\d+\s+\d+\s+(\S+):([A-Za-z0-9][^\s:]*)(?=\s|$)/;
 // netstat on Linux has Recv-Q and Send-Q columns, netstat on Windows has none. UDP sockets have no state.
 const netstatSocket = /^(tcp|udp)(?:4|6|46)?\s+(\d+\s+\d+\s+)?(\S+):([A-Za-z0-9][^\s:]*)\s+\S+:\S+(?:\s+(.*))?$/i;
+// macOS and the BSD systems write a dot in front of the port, as in 127.0.0.1.8080, ::1.631 and *.22.
+const bsdSocket = /^(tcp|udp)(4|6|46)?\s+\d+\s+\d+\s+(\S+)\.([A-Za-z0-9][^\s.:]*)\s+\S+\.(?:\*|[A-Za-z0-9][^\s.:]*)(?:\s+(.*))?$/i;
 // With -o, Linux ends the line with the timer of the socket, such as "off (0.00/0/0)".
 const netstatTimer = /(?:^|\s+)(?:off|on|keepalive|timewait|probe|unkn-\d+) \([\d./-]+\)$/;
 function netstatDetails(rest, linux) {
@@ -1145,6 +1165,11 @@ tools['network-scan-parser'] = tool('Parse pasted nmap, ss, or netstat output in
       const [, protocol, state, address, port] = match;
       rows.push([socketHost(address), protocol ? `${port}/${protocol}` : port, state, /users:\(\("([^"]+)"/.exec(line)?.[1] || '—']);
     } else {
+      const bsd = bsdSocket.exec(line);
+      if (bsd) {
+        rows.push([socketHost(bsd[3], bsd[2]), `${bsd[4]}/${bsd[1].toLowerCase()}`, ...netstatDetails(bsd[5] ?? '', true)]);
+        continue;
+      }
       const match = netstatSocket.exec(line);
       if (!match) continue;
       const [, protocol, queues, address, port, rest = ''] = match;
@@ -1168,8 +1193,9 @@ for (const [id, kind] of [['battery-runtime-calculator', 'Battery'], ['ups-runti
   });
 }
 tools['raid-calculator'] = tool('Compute usable capacity and fault tolerance for common RAID levels.', [choice('level', 'RAID level', ['0', '1', '5', '6', '10']), number('drives', 'Total drives in array (excluding hot spares)', 4, { min: 2, max: 64 }), number('size', 'Drive size (TB)', 4, { min: 0.1, max: 1000, step: 'any' }), number('spares', 'Hot spares', 0, { min: 0, max: 8 })], ({ level, drives, size, spares }) => {
-  const errors = { 0: drives >= 2, 1: drives >= 2, 5: drives >= 3, 6: drives >= 4, 10: drives >= 4 && drives % 2 === 0 }[level];
-  if (!errors || !Number.isInteger(drives)) throw new Error(`RAID ${level} needs a different drive count.`);
+  const least = { 0: 2, 1: 2, 5: 3, 6: 4, 10: 4 }[level];
+  if (!Number.isInteger(drives)) throw new Error('Enter a whole number of drives.');
+  if (drives < least || level === '10' && drives % 2) throw new Error(`RAID ${level} needs ${level === '10' ? `an even number of drives, at least ${least}` : `at least ${least} drives`}.`);
   const usableDrives = { 0: drives, 1: 1, 5: drives - 1, 6: drives - 2, 10: drives / 2 }[level];
   const usable = usableDrives * size;
   // The number of failures that the array survives whichever drives fail.
@@ -1178,11 +1204,9 @@ tools['raid-calculator'] = tool('Compute usable capacity and fault tolerance for
   const best = level === '10' ? { 'Best case': `${drives / 2}, one in each mirror pair` } : {};
   return { stats: { 'Usable capacity (TB)': precision(usable), 'Usable capacity (TiB)': precision(usable * 1e12 / 1099511627776), 'Drive failures tolerated': tolerance, ...best, 'Capacity efficiency': Math.round(usable / (drives * size) * 100) + '%', 'Total drives incl. spares': drives + spares }, ...(level === '10' ? { note: 'Only 1 drive failure is certain to be survived. A second one in the same mirror pair loses the array.' } : {}) };
 });
-const commonPorts = [['22', 'tcp', 'SSH'], ['53', 'udp/tcp', 'DNS'], ['80', 'tcp', 'HTTP'], ['443', 'tcp', 'HTTPS'], ['445', 'tcp', 'SMB'], ['3000', 'tcp', 'Grafana and dev servers'], ['5432', 'tcp', 'PostgreSQL'], ['3306', 'tcp', 'MySQL'], ['6379', 'tcp', 'Redis'], ['8080', 'tcp', 'Alternate HTTP'], ['8443', 'tcp', 'Alternate HTTPS'], ['9000', 'tcp', 'Portainer web UI (HTTP) and other apps'], ['32400', 'tcp', 'Plex'], ['8123', 'tcp', 'Home Assistant'], ['6053', 'tcp', 'ESPHome native API'], ['51820', 'udp', 'WireGuard'], ['25565', 'tcp', 'Minecraft Java']];
-tools['common-ports-reference'] = tool('Look up common service ports on a LAN.', [field('query', 'Search port or service', 'ssh')], ({ query }) => {
-  const needle = query.trim().toLowerCase();
-  const rows = commonPorts.filter(([port, protocol, service]) => !needle || port.includes(needle) || protocol.includes(needle) || service.toLowerCase().includes(needle));
-  return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: 'No matches. Try a port number or a service name.' }) };
+tools['common-ports-reference'] = tool('Look up common service ports on a LAN.', [field('query', 'Search port or service', 'ssh')], async ({ query }) => {
+  const { commonPorts, findPorts } = await import('../shared/ports.js'), rows = findPorts(query).map(entry => entry.slice(0, 3));
+  return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: `No match for "${query.trim()}" among the ${commonPorts.length} common ports of this list. Try a port number or another name of the service.` }) };
 });
 // Addresses separated by commas or line breaks, each with an optional prefix length, as one WireGuard list.
 function addressList(value, what) {
