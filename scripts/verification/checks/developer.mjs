@@ -1,6 +1,6 @@
 // Developer tools through the page: look-alike characters, OpenAPI requests, answers in other encodings, lookup tables,
 // the Tailwind sorter, git commands, commit messages, request headers, password hashes, HAR files, data URLs, moved patches,
-// expressions with flags and SSH addresses. Also links with click IDs, bytes as hex and binary code, and mistakes in SQL.
+// expressions with flags and SSH addresses. Also links with click IDs, bytes as hex and binary code, mistakes in SQL, and typed dates.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -97,6 +97,14 @@ export const checks = [
       const { text } = await run({ input: 'curl http://127.0.0.1/ ' + option, target: 'Fetch' });
       assert.ok(text.includes(first) && text.includes('"X-D": "e"'), text);
     }
+  }),
+  check('timestamp-converter', 'reads the dates of programs and of other countries alike in every browser', async (run, { page }) => {
+    for (const [value, iso] of [['2026-01-05 10:00:00 +0200', '2026-01-05T08:00:00.000Z'], ['2026-01-05 10:00:00 UTC', '2026-01-05T10:00:00.000Z'], ['05/Jan/2026:10:00:00 +0000', '2026-01-05T10:00:00.000Z'], ['20260105T100000Z', '2026-01-05T10:00:00.000Z'], ['2026-01-05 10:00:00,123 +0000', '2026-01-05T10:00:00.123Z'], ['5.12.2026 10:00 UTC', '2026-12-05T10:00:00.000Z']])
+      for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']) assert.equal((await run({ value }, id)).stats?.['ISO 8601'], iso, value);
+    assert.equal((await run({ value: '5.12.2026' })).stats['Unix milliseconds'], String(await page.evaluate(() => +new Date(2026, 11, 5))));
+    const { content } = await run({ value: '1/5/2026' });
+    assert.match(content, /Read as 5 January 2026, with the month first\. For 1 May 2026, write 2026-05-01\./);
+    assert.match((await run({ value: '2026-02-30' })).error ?? '', /There is no 30 February 2026\. That month has 28 days\./);
   }),
   check('tailwind-sorter', 'puts unknown classes first and hover: last, and sees two display classes', async (run) => {
     const { text, table, stats } = await run({ input: 'flex hidden p-2 hover:p-1 custom mt-4' });

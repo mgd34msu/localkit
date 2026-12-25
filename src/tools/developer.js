@@ -235,33 +235,16 @@ tools['regex-library'] = tool('Copy a ready-made regular expression for email ad
   'Hex color': '#(?:[A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})\\b', Integer: String.raw`[+-]?\d+`,
 })[key]);
 
-// Date() turns 30 February into 2 March, and reads a date in many forms. So each number that could be such a day is
-// changed: where the result then moves by whole days, that number was the day.
-function checkDay(source) {
-  const day = 864e5, about = (milliseconds, days) => Math.abs(milliseconds - days * day) <= 36e5 * 2;
-  for (const match of source.matchAll(/\d+/g)) {
-    const typed = Number(match[0]);
-    if (typed < 29 || typed > 31) continue;
-    const instead = value => new Date(source.slice(0, match.index) + value + source.slice(match.index + match[0].length));
-    const middle = instead(15);
-    if (!about(middle - instead(14), 1) || !about(new Date(source) - middle, typed - 15)) continue;
-    const last = new Date(middle);
-    last.setUTCMonth(middle.getUTCMonth() + 1, 0);
-    const days = last.getUTCDate();
-    if (typed > days) throw new Error(`There is no ${typed} ${last.toLocaleString('en', { month: 'long', timeZone: 'UTC' })} ${last.getUTCFullYear()}. That month has ${days} days.`);
-  }
-}
 for (const [id, about] of Object.entries({
   'timestamp-converter': 'Turn a Unix or epoch timestamp into a readable date, or a date into seconds and milliseconds.',
   'unix-timestamp': 'Convert Unix time (seconds or milliseconds since 1970) to a date, or a date to Unix time.',
   'iso-8601-formatter': 'Write a date or Unix timestamp in ISO 8601 format, such as 2026-01-01T00:00:00Z.',
 })) {
-  tools[id] = tool(about, [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], ({ value }) => {
+  tools[id] = tool(about, [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], async ({ value }) => {
     const source = value.trim();
-    const date = !source ? new Date() : /^-?\d+(?:\.\d+)?$/.test(source) ? new Date(Number(source) * (Math.abs(Number(source)) < 1e11 ? 1000 : 1)) : new Date(source);
+    const { date, note } = !source ? { date: new Date() } : /^-?\d+(?:\.\d+)?$/.test(source) ? { date: new Date(Number(source) * (Math.abs(Number(source)) < 1e11 ? 1000 : 1)) } : (await import('../shared/timestamps.js')).readTimestamp(source);
     if (Number.isNaN(+date)) throw new Error('Enter a valid date or timestamp.');
-    checkDay(source);
-    return { stats: { 'ISO 8601': date.toISOString(), 'Unix seconds': Math.floor(+date / 1000), 'Unix milliseconds': +date, Local: date.toLocaleString() } };
+    return { ...(note && { note }), stats: { 'ISO 8601': date.toISOString(), 'Unix seconds': Math.floor(+date / 1000), 'Unix milliseconds': +date, Local: date.toLocaleString() } };
   });
 }
 // An address can hold a password or a key. Then neither it nor the result is stored.

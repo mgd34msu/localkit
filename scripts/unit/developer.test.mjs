@@ -1,5 +1,5 @@
 // Developer tools: look-alike characters, requests from an OpenAPI document, lookup tables, the Tailwind sorter and git commands.
-// Also commits, request headers, curl commands, password hashes, HAR files, data URLs, moved patches, expressions with flags and SSH addresses.
+// Also commits, typed dates, request headers, curl commands, password hashes, HAR files, data URLs, moved patches, expressions with flags and SSH addresses.
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { looksLike } from '../../src/shared/look-alikes.js';
+import { readTimestamp } from '../../src/shared/timestamps.js';
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as playgrounds } from '../../src/tools/playgrounds.js';
 
@@ -261,6 +262,39 @@ test('Base64 Encoder writes a data URL without a made-up type for a file of an u
   assert.equal(await url({ files: [new File([Uint8Array.of(0, 255, 254, 1)], 'x.dat7')] }), 'data:application/octet-stream;base64,AP/+AQ==');
   assert.equal(await url({ files: [new File(['a'], 'a.css', { type: 'text/css' })] }), 'data:text/css;base64,YQ==');
   assert.equal(await url({ input: 'a' }), 'data:text/plain;charset=utf-8;base64,YQ==');
+});
+test('the timestamp tools read the dates of programs and of other countries', async () => {
+  const at = { '2026-01-05T08:00:00.000Z': ['2026-01-05 10:00:00 +0200', '2026-01-05 10:00:00+02', 'Mon Jan  5 10:00:00 2026 +0200', 'Mon, 05 Jan 2026 10:00:00 +0200', '2026-01-05T10:00:00+02:00[Europe/Kyiv]', '20260105T100000+0200', '5. Januar 2026 um 10:00 +02:00', 'Mon Jan 05 2026 09:00:00 GMT+0100 (Central European Standard Time)', 'Monday, January 5, 2026 at 3:00:00 AM EST'],
+    '2026-01-05T10:00:00.000Z': ['2026-01-05 10:00:00 UTC', '05/Jan/2026:10:00:00 +0000', '[05/Jan/2026:10:00:00 +0000]', '20260105T100000Z', 'Mon Jan  5 10:00:00 UTC 2026', '+002026-01-05T10:00:00Z'],
+    '2026-01-05T00:00:00.000Z': ['2026-01-05', '5 Jan 2026 UTC', '05.01.2026 00:00Z', '2026-01-04T24:00:00Z'], '2026-01-05T10:00:00.123Z': ['2026-01-05 10:00:00,123 +0000', '2026-01-05T10:00:00.123456Z'], '2026-01-01T00:00:00.000Z': ['2026-01'] };
+  for (const [iso, values] of Object.entries(at)) for (const value of values) for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']) assert.deepEqual([(await run(id, { value })).stats['ISO 8601'], (await run(id, { value })).note], [iso, undefined], value);
+  // Without a zone it is the time of this computer.
+  for (const [value, ...local] of [['5.12.2026', 2026, 11, 5], ['5.12.26', 2026, 11, 5], ['12.31.2026', 2026, 11, 31], ['24.12.2026 18:00', 2026, 11, 24, 18], ['13/5/2026', 2026, 4, 13], ['Jan 5 2026 10:00PM', 2026, 0, 5, 22], ['2026-01-05 10:00:00,123', 2026, 0, 5, 10, 0, 0, 123], ['2026:01:05 10:00:00', 2026, 0, 5, 10]])
+    assert.deepEqual([(await run('timestamp-converter', { value })).stats['Unix milliseconds'], (await run('timestamp-converter', { value })).note], [+new Date(...local), undefined], value);
+  const { stats, note } = await run('timestamp-converter', { value: '1/5/2026' });
+  assert.deepEqual([stats['Unix milliseconds'], note], [+new Date(2026, 0, 5), 'Read as 5 January 2026, with the month first. For 1 May 2026, write 2026-05-01.']);
+  assert.match((await run('timestamp-converter', { value: 'Feb 28' })).note, /no year, so 2001 was taken/);
+  assert.equal((await run('timestamp-converter', { value: '2026' })).stats['Unix seconds'], 2026);
+  for (const value of ['tomorrow', '12:30', '2026-13-05', '2026-01-05 25:00', '2026-01-05 10:60', '2026-01-05T10:00:00[Europe/Berlin]', '1 2 3', '.', 'x'.repeat(1e5)]) await assert.rejects(run('timestamp-converter', { value }), /^Error: Enter a valid date or timestamp\.$/, value.slice(0, 40));
+  await assert.rejects(run('timestamp-converter', { value: '2026-01-05 10:00 CET' }), /hours of the time zone CET are not known here/);
+  for (const value of ['30.02.2026', '30/Feb/2026:10:00:00 +0000', '20260230T100000Z']) await assert.rejects(run('timestamp-converter', { value }), /There is no 30 February 2026\. That month has 28 days\./, value);
+});
+test('the timestamp tools read what the engine of Chromium reads as it does', () => {
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], two = (n) => String(n).padStart(2, '0'), short = (m) => months[m - 1].slice(0, 3);
+  const days = [
+    (y, m, d) => `${y}-${two(m)}-${two(d)}`, (y, m, d) => `${y}-${m}-${d}`, (y, m, d) => `${y}/${two(m)}/${d}`, (y, m, d) => `${m}/${d}/${y}`, (y, m, d) => `${two(m)}-${two(d)}-${y}`, (y, m, d) => `${m}/${d}/${two(y % 100)}`, (y, m, d) => `${d} ${months[m - 1]} ${y}`,
+    (y, m, d) => `${two(d)}-${short(m)}-${two(y % 100)}`, (y, m, d) => `${short(m)} ${d}, ${y}`, (y, m, d) => `Tue, ${two(d)} ${short(m)} ${y}`, (y, m, d) => `Tuesday, ${months[m - 1]} ${d}, ${y}`, (y, m, d) => `${y} ${short(m)} ${d}`, (y, m, d) => `${short(m)}.${d}.${y}`, (y, m, d) => `${y}${short(m)}${two(d)}`,
+    (y, m) => `${y}-${two(m)}`, (y, m) => `${months[m - 1]} ${y}`, (y, m, d) => `${short(m)} ${d}`, (y, m, d) => `${m}/${d}`, (y, m) => `${y}/${m}`,
+  ];
+  let compared = 0;
+  for (const time of ['', 'T10:20', 'T10:20:30.1', ' 9:05', ' 23:59:59', ' 11:05 PM', ' 12:15 am', ', 10:20', ' 24:00']) for (const zone of ['', 'Z', ' UTC', '+02:00', ' +0200', '+0530', '-05:00', ' GMT+0100', ' UTC-3', ' EST', ' PDT']) for (const form of days) for (const [y, m, d] of [[1969, 7, 20], [2026, 2, 28], [2024, 9, 3], [2049, 12, 12]]) {
+    const value = form(y, m, d) + time + zone, expected = new Date(value);
+    // That engine takes the -05:00 of 7/20/2026-05:00 for the time 5:00.
+    if (Number.isNaN(+expected) || !time && zone === '-05:00') continue;
+    assert.equal(+readTimestamp(value).date, +expected, value);
+    compared++;
+  }
+  assert.ok(compared > 3000, String(compared));
 });
 test('GitHub URL Parser reads the SSH address for cloning', async () => {
   for (const url of ['git@github.com:a/b.git', ' git@github.com:a/b\n', 'org-12@GitHub.com:/a/b.git', 'ssh://git@github.com/a/b.git']) {
