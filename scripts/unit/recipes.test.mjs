@@ -3,7 +3,7 @@ import './asset-urls.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fromStep, mainTextField, toStep } from '../../src/shared/fields.js';
-import { choiceFor, fillStep, place, resultFiles, runSteps, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
+import { batchLabels, choiceFor, fillStep, freeTitle, missingTool, namedAfter, place, resultFiles, runSteps, secretsAsked, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
 import { fileText } from '../../src/shared/results.js';
 import { Stopped, untilStopped } from '../../src/shared/stop.js';
 import { tools as security } from '../../src/tools/security.js';
@@ -103,4 +103,47 @@ test('recipes and chains fill the same text field, steps of 1.1.0 keep theirs', 
   assert.equal(stepTextField({ values: {} }, commit).id, 'scope');
   assert.equal(stepTextField({ values: {}, into: 'body' }, commit).id, 'body');
   assert.equal(stepTextField({ values: {}, into: 'gone' }, commit).id, 'body');
+});
+
+test('the results of a batch are named after their input files', async () => {
+  const file = (name) => ({ name, blob: new Blob([name]), time: 5 }), names = (output, input, label = batchLabels([input])[0]) => namedAfter(output, label, input).files.map(({ name }) => name);
+  assert.deepEqual(names({ files: [file('data.json')] }, 'orders.csv'), ['orders-data.json']);
+  assert.deepEqual(names({ files: [file('orders.json'), file('orders-small.png'), file('Orders_2.png'), file('orders2.png')] }, 'orders.csv'), ['orders.json', 'orders-small.png', 'orders_2.png', 'orders-orders2.png']);
+  assert.deepEqual(names({ files: [file('page-1.png')] }, '1.pdf'), ['1-page-1.png']);
+  assert.deepEqual(names({ files: [file('docs/a.txt'), file('b.txt')] }, 'old.tar.gz'), ['old/docs/a.txt', 'old/b.txt']);
+  assert.equal(namedAfter({ files: [file('data.json')] }, 'a', 'a.csv').files[0].time, 5);
+  // One name for each input file, also when it gives no result. Files that differ in their ending keep it.
+  assert.deepEqual(batchLabels(['photo.jpg', 'Photo.png', 'v1.2 notes', 'readme', 'readme.md', 'x.csv', 'x.csv', 'x-2.csv']), ['photo-jpg', 'Photo-png', 'v1.2 notes', 'readme', 'readme-md', 'x', 'x-3', 'x-2']);
+  assert.deepEqual(names({ files: [file('photo.webp')] }, 'photo.jpg', 'photo-jpg'), ['photo-jpg.webp']);
+  assert.deepEqual(batchLabels(['März.csv'.normalize('NFC'), 'März.txt'.normalize('NFD')]).length, 2);
+  // A text that only lists the files is no result of its own, before and after.
+  const listed = namedAfter({ text: 'a.txt\nb.txt', files: [file('a.txt'), file('b.txt')] }, 'pack', 'pack.zip');
+  assert.equal(listed.text, 'pack-a.txt\npack-b.txt');
+  assert.equal((await resultFiles(listed, 'pack.txt')).length, 2);
+  for (const output of ['only text', null, { text: 'a' }, { files: [] }]) assert.equal(namedAfter(output, 'a', 'a.csv'), output);
+});
+
+test('a step without a tool is named before the first step runs', async () => {
+  const ran = [], tools = { first: tool('First', [area('input')], () => { ran.push(1); return 'x'; }), widget: { name: 'Clock' } };
+  await assert.rejects(runSteps([{ id: 'first' }, { id: 'gone' }], { text: 'a' }, recipe(tools)), { message: 'Step 2 (gone) is not a runnable tool.' });
+  assert.deepEqual(ran, []);
+  const find = (id) => tools[id];
+  assert.deepEqual(missingTool([{ id: 'first' }, { id: 'widget' }], find), { index: 1, message: 'Step 2 (Clock) is not a runnable tool.' });
+  assert.deepEqual(missingTool([{ id: '' }], find), { index: 0, message: 'Step 1 has no tool.' });
+  assert.equal(missingTool([{ id: 'first' }], find), null);
+});
+
+test('a recipe gets a name that no other one has', () => {
+  assert.equal(freeTitle('Weekly', ['Monthly']), 'Weekly');
+  assert.equal(freeTitle('weekly', ['Weekly', 'Weekly (2)']), 'weekly (3)');
+  assert.equal(freeTitle('Weekly (2)', ['Weekly', 'Weekly (2)']), 'Weekly (3)');
+  assert.equal(freeTitle('Report 2026', ['Report 2026']), 'Report 2026 (2)');
+});
+
+test('a recipe asks for needed passwords, and for others only if they were filled in', () => {
+  const fields = [area('input'), { id: 'needed', type: 'password' }, { id: 'extra', type: 'password', optional: true }], ids = (step) => secretsAsked({ into: 'input', ...step }, fields).map(({ id }) => id);
+  assert.deepEqual(ids({ values: {} }), ['needed']);
+  assert.deepEqual(ids({ values: {}, ask: ['extra'] }), ['needed', 'extra']);
+  assert.deepEqual(ids({ values: { needed: 'x' } }), []);
+  assert.deepEqual(ids({ into: 'needed', values: {} }).length, 0);
 });

@@ -463,4 +463,198 @@ export const checks = [
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length), 0);
     },
   },
+  {
+    tool: 'csv-to-json',
+    name: 'the results of a batch are named after the input files, in the ZIP, in Your Files and on the page',
+    run: ({ open }) => inFolder(async (folder) => {
+      const { page } = await recipesPage(open);
+      await page.locator('[data-step-tool="0"]').selectOption('csv-to-json');
+      await page.locator('#recipe-batch').check();
+      await page.locator('#recipe-files').setInputFiles([textFile('empty.txt', ''), textFile('sales-february.csv', 'Month,Sum\nFebruary,2\n'), textFile('sales-march.csv', 'Month,Sum\nMarch,3\n'), textFile('sales-march.txt', 'Month,Sum\nApril,4\n')]);
+      await page.locator('[data-recipe-run-draft]').click();
+      assert.match(await until(() => log(page), (text) => /worked/.test(text), 'the batch does not end'), /3 of 4 files worked, 1 failed/);
+      const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-zip]').click()]);
+      await download.saveAs(join(folder, 'out.zip'));
+      const names = ['sales-february-data.json', 'sales-march-csv-data.json', 'sales-march-txt-data.json'];
+      assert.deepEqual(execFileSync('unzip', ['-Z1', join(folder, 'out.zip')], { encoding: 'utf8' }).trim().split('\n'), names);
+      for (const [index, month] of ['February', 'March', 'April'].entries()) assert.match(execFileSync('unzip', ['-p', join(folder, 'out.zip'), names[index]], { encoding: 'utf8' }), new RegExp(`"${month}"`));
+      assert.deepEqual(await page.locator('#recipe-result a[download]').evaluateAll((links) => links.map((link) => link.download)), names);
+      const kept = await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').map((entry) => entry.name)), (list) => list.length >= 3, 'the results are not kept');
+      assert.deepEqual(kept.sort(), names);
+      // One file gives what the tool names it.
+      await page.locator('#recipe-files').setInputFiles(textFile('alone.csv', 'a,b\n1,2\n'));
+      await page.locator('[data-recipe-run-draft]').click();
+      await ended(page);
+      assert.equal(await page.locator('#recipe-result a[download]').first().getAttribute('download'), 'data.json');
+    }),
+  },
+  {
+    tool: 'recipes',
+    name: 'Edit and Save change an own recipe, Save as new adds one, and no two have the same name',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await withRecipes(session, [{ title: 'First', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] }, { title: 'Weekly CSV', steps: [{ id: 'csv-to-json', values: {}, kind: 'auto' }, { id: 'json-to-xml', values: {}, kind: 'auto' }] }, { title: 'Last', kind: 'text', steps: ['case-converter', 'word-counter'] }], '#/recipes');
+      const recipes = () => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:preferences')).recipes.map(({ id, title, text, steps }) => [id, title, text, steps.map((step) => step.id ?? step).join()]));
+      const name = page.locator('[data-recipe-draft-name]'), saveAsNew = page.locator('[data-recipe-save="new"]'), save = page.locator('[data-recipe-save]').first();
+      const before = await recipes();
+      assert.equal(await saveAsNew.count(), 0);
+      await row(page, 'Weekly CSV').locator('[data-recipe-load]').click();
+      assert.match(await page.locator('#recipe-open').innerText(), /You are editing “Weekly CSV”/);
+      await page.locator('[data-step-tool="1"]').selectOption('case-converter');
+      await name.fill('Every week');
+      await save.click();
+      const changed = ['custom-1', 'Every week', 'CSV to JSON → Case Converter', 'csv-to-json,case-converter'];
+      assert.deepEqual(await recipes(), [before[0], changed, before[2]]);
+      assert.equal(await page.locator('.recipe-row', { hasText: 'Every week' }).count(), 1);
+      assert.match(await page.locator('#recipe-open').innerText(), /You are editing “Every week”/);
+      // A copy gets a name of its own, and is the one that is open from then on. The page knows that after a reload too.
+      await saveAsNew.click();
+      assert.equal(await name.inputValue(), 'Every week (2)');
+      await page.reload();
+      await page.locator('[data-step-tool="1"]').selectOption('word-counter');
+      await save.click();
+      const all = await recipes();
+      assert.deepEqual(all.slice(0, 3), [before[0], changed, before[2]]);
+      assert.deepEqual([all.length, ...all[3].slice(1)], [4, 'Every week (2)', 'CSV to JSON → Word Counter', 'csv-to-json,word-counter']);
+      // A recipe of an old version, with only the ids of tools.
+      await row(page, 'Last').locator('[data-recipe-load]').click();
+      await name.fill('Oldest');
+      await save.click();
+      assert.deepEqual((await recipes())[2], ['custom-2', 'Oldest', 'Case Converter → Word Counter', 'case-converter,word-counter']);
+      assert.match(await runRecipe(page, 'Oldest', { text: 'one two' }), /Done\.$/);
+      // A built-in recipe is only copied. A recipe that is deleted while it is open is saved as a new one.
+      await row(page, 'Archive secret scan').locator('[data-recipe-load]').click();
+      assert.equal(await saveAsNew.count(), 0);
+      await save.click();
+      assert.equal((await recipes()).at(-1)[1], 'Archive secret scan (2)');
+      await row(page, 'Archive secret scan (2)').locator('[data-recipe-delete]').click();
+      assert.equal(await page.locator('#recipe-open').innerText(), '');
+      await save.click();
+      assert.equal((await recipes()).filter(([, title]) => title.startsWith('Archive')).length, 1);
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'Edit and New recipe ask before they replace what is not saved in the builder',
+    async run({ open }) {
+      const session = await recipesPage(open, { dialogs: 'dismiss' }), { page } = session;
+      const asked = () => session.log.splice(0).filter((line) => line.startsWith('dialog'));
+      const builder = async () => [await page.locator('[data-recipe-draft-name]').inputValue(), ...await page.locator('[data-step-tool]').evaluateAll((all) => all.map((node) => node.value))];
+      const edit = (title) => row(page, title).locator('[data-recipe-load]').click();
+      // Nothing is lost with an empty builder, or with a recipe as it is in the list.
+      await edit('PDF text to keywords');
+      await edit('CSV to SQL query');
+      await page.reload();
+      await edit('JSON to XML');
+      assert.deepEqual([await builder(), asked()], [['JSON to XML', 'json-to-xml'], []]);
+      await page.locator('[data-recipe-draft-name]').fill('Unsaved big one');
+      await page.locator('[data-recipe-add-step]').click();
+      await page.locator('[data-step-tool="1"]').selectOption('case-converter');
+      const mine = ['Unsaved big one', 'json-to-xml', 'case-converter'];
+      await edit('JSON to XML');
+      assert.deepEqual(await builder(), mine);
+      assert.match(asked().join(), /What is in the builder is not saved\. Open “JSON to XML” instead\?/);
+      await page.locator('[data-recipe-new]').click();
+      assert.deepEqual([await builder(), asked().length], [mine, 1]);
+      await page.locator('[data-recipe-save]').first().click();
+      await edit('JSON to XML');
+      await edit('Unsaved big one');
+      assert.deepEqual([await builder(), asked()], [mine, []]);
+      await page.locator('.recipe-step-values summary').last().click();
+      await page.locator('[data-step-field="1:style"]').selectOption('title-case');
+      await edit('JSON to XML');
+      assert.match(asked().join(), /Your changes to “Unsaved big one” are not saved/);
+      page.removeAllListeners('dialog');
+      page.on('dialog', (dialog) => dialog.accept());
+      await page.locator('[data-recipe-new]').click();
+      assert.deepEqual(await builder(), ['', '']);
+      assert.equal(await page.locator('#recipe-open').innerText(), '');
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'the builder names a step without a tool instead of leaving it out of the run or the saved recipe',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin + '/healthz');
+      await page.evaluate(() => localStorage.setItem('localkit:recipe-draft', JSON.stringify({ name: 'Part', steps: ['json-formatter', 'tool-of-the-full-build', 'json-to-xml'].map((id) => ({ id, kind: 'auto', values: {} })) })));
+      await page.goto(`${session.origin}/#/recipes`);
+      const second = page.locator('[data-step-tool="1"]'), notice = () => page.locator('#notice').innerText();
+      assert.match(await second.locator('option:checked').innerText(), /tool-of-the-full-build/);
+      await page.locator('#recipe-input').fill('{"a":1}');
+      for (const button of ['[data-recipe-run-draft]', '[data-recipe-save]']) {
+        await page.locator(button).first().click();
+        assert.match(await until(notice, Boolean, 'nothing is said'), /^Step 2 \(tool-of-the-full-build\) is not a runnable tool\./);
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.stepTool), '1');
+        await page.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+      }
+      await second.selectOption('');
+      for (const button of ['[data-recipe-run-draft]', '[data-recipe-save]']) {
+        await page.locator(button).first().click();
+        assert.match(await until(notice, Boolean, 'nothing is said'), /^Step 2 has no tool\./);
+        await page.evaluate(() => { document.querySelector('#notice').textContent = ''; });
+      }
+      assert.equal(await log(page), '');
+      assert.equal(await page.locator('[data-recipe-delete]').count(), 0);
+      await page.locator('[data-step-remove="1"]').click();
+      await page.locator('[data-recipe-run-draft]').click();
+      assert.match(await ended(page), /Done\.$/);
+      // A saved recipe says it before its first step runs.
+      await withRecipes(session, [{ title: 'From elsewhere', steps: [{ id: 'json-formatter', values: {} }, { id: 'tool-of-the-full-build', values: {} }] }], '#/recipes');
+      const text = await runRecipe(page, 'From elsewhere', { text: '{"a":1}' });
+      assert.match(text, /Failed: Step 2 \(tool-of-the-full-build\) is not a runnable tool\./);
+      assert.doesNotMatch(text, /Step 1/);
+    },
+  },
+  {
+    tool: 'csv-chart',
+    name: 'CSV to SQL query charts all rows of the file',
+    async run({ open }) {
+      const session = await recipesPage(open), { page } = session;
+      const file = textFile('sales.csv', 'Day,Sum\n' + Array.from({ length: 12 }, (_, i) => `d${i + 1},${100 + i}\n`).join(''), 'text/csv');
+      // Filled stretches on a line through the lower part of all bars.
+      const bars = (where) => page.locator(`${where} canvas`).evaluate((canvas) => {
+        const { data } = canvas.getContext('2d').getImageData(0, canvas.height - 80, canvas.width, 1);
+        let count = 0;
+        for (let x = 1; x < canvas.width; x++) if (data[x * 4 + 3] > 128 && data[x * 4 - 1] <= 128) count++;
+        return count;
+      });
+      await runRecipe(page, 'CSV to SQL query', { files: file });
+      assert.equal(await bars('#recipe-result'), 12);
+      await page.goto(session.origin);
+      await card(page, 'CSV to SQL query').click();
+      await field(page, 'files').setInputFiles(file);
+      await page.locator('#run').click();
+      await until(() => hash(page), (value) => value === '#/tool/csv-chart', 'the second tool does not open');
+      await page.locator('#result canvas').waitFor();
+      assert.equal(await bars('#result'), 12);
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'the note under a password in a recipe step says when it is asked for',
+    async run({ open, fixtures }) {
+      const files = await fixtures(), { page } = await recipesPage(open);
+      const note = async (tool, id) => {
+        await page.locator('[data-step-tool="0"]').selectOption(tool);
+        await page.locator('.recipe-step-values summary').click();
+        return page.locator('.recipe-field', { has: page.locator(`[data-step-field="0:${id}"]`) }).locator('small').innerText();
+      };
+      assert.equal(await note('hmac-signer', 'secret'), 'Not stored. You are asked for it when the recipe runs.');
+      assert.match(await note('pdf-to-text', 'password'), /^Not stored\. If you fill it in, you are asked for it whenever the saved recipe runs\. If you leave it empty, you are not asked\.$/);
+      const dialog = page.locator('.secrets-dialog');
+      await page.locator('#recipe-files').setInputFiles(join(files, 'document.pdf'));
+      await page.locator('[data-recipe-draft-name]').fill('Read');
+      await page.locator('[data-recipe-save]').first().click();
+      await start(page, 'Read');
+      assert.match(await ended(page), /Done\.$/);
+      await page.locator('[data-step-field="0:password"]').fill('localkit');
+      await page.locator('[data-recipe-save]').first().click();
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:preferences')).recipes.map(({ steps }) => [steps[0].values, steps[0].ask])), [[{}, ['password']]]);
+      await start(page, 'Read');
+      await dialog.locator('input').fill('localkit');
+      await dialog.locator('button[value="run"]').click();
+      assert.match(await ended(page), /Done\.$/);
+    },
+  },
 ];

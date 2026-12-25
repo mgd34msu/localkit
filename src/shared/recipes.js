@@ -1,6 +1,7 @@
 // Passing input and results on: which field of a tool receives them, and running the steps of a recipe.
 // Recipes, pipelines and 'Send output to' all use place(), so that a tool behaves the same in each of them.
-import { collectValues, fileInsteadOfText, fromStep, mainTextField } from './fields.js';
+import { collectValues, fileInsteadOfText, fromStep, mainTextField, secretsToAsk } from './fields.js';
+import { splitName, uniqueNames } from './file-names.js';
 import { fileText, handover, resultNotes, resultText, TEXT_LIMIT } from './results.js';
 import { fitsChoice, isSvg, receivingField } from './file-routing.js';
 import { Stopped, untilStopped } from './stop.js';
@@ -12,6 +13,25 @@ const filesOf = fields => fields.filter(field => field.type === 'files');
 // first text field.
 export const stepTextField = (step, fields) => step.into === undefined ? fields.find(field => ['textarea', 'text'].includes(field.type))
   : fields.find(field => field.id === step.into) || mainTextField(fields);
+
+// The secret fields of a step that the user is asked for before it runs. What the step receives is no question.
+export const secretsAsked = (step, fields) => secretsToAsk(step, fields).filter(field => step.ask?.includes(field.id) || field !== stepTextField(step, fields));
+
+// The first step without a tool that can run, as { index, message }, or null.
+export function missingTool(steps, find) {
+  const index = steps.findIndex(step => !find(step.id)?.run);
+  if (index < 0) return null;
+  const { id } = steps[index];
+  return { index, message: `Step ${index + 1} ${id ? `(${find(id)?.name || id}) is not a runnable tool` : 'has no tool'}.` };
+}
+
+// `name`, or with a number behind it if a recipe in the list `taken` has the same name: 'Weekly CSV (2)'.
+export function freeTitle(name, taken) {
+  const used = new Set(taken.map(title => title.toLowerCase())), base = name.replace(/ \(\d+\)$/, '');
+  let free = name;
+  for (let number = 2; used.has(free.toLowerCase()); number++) free = `${base} (${number})`;
+  return free;
+}
 
 // True if a tool works on the text in `receiver`, false if it works on a file and the text is a setting, such as page
 // numbers or a caption. A file field can be an extra there: a logo or a cover.
@@ -143,11 +163,12 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
 //   left     left(message) is called when a step does not use everything that it is given. Default: say
 export async function runSteps(steps, input, { find, accepts, passOn = handover, signal, check = () => '', say = () => {}, left }) {
   if (!steps.length) throw new Error('This recipe has no steps.');
+  const missing = missingTool(steps, find);
+  if (missing) throw new Error(missing.message);
   let given = input.files?.length ? { files: [...input.files] } : { text: input.text ?? null }, output = null, secret = false;
   for (const [index, step] of steps.entries()) {
     if (signal?.aborted) throw new Stopped();
     const item = find(step.id);
-    if (!item?.run) throw new Error(`Step ${index + 1} (${step.id || 'empty'}) is not a runnable tool.`);
     const note = message => { if (!signal?.aborted) say(`  ${item.name}: ${message}`); };
     const filled = await untilStopped(fillStep(item, step, index, given, accepts), signal);
     say(`Step ${index + 1}: ${item.name}`);
@@ -171,6 +192,31 @@ export async function runSteps(steps, input, { find, accepts, passOn = handover,
 }
 
 const stemOf = name => String(name || 'result').replace(/^.*\//, '').replace(/(?!^)\.[^.]+$/, '') || 'result';
+// What the results of the files of a batch are named after, one name for each input file: orders for orders.csv. Where
+// several files have the same name in front of the ending, the ending belongs to it: photo-jpg and photo-png.
+export function batchLabels(names) {
+  const key = name => name.normalize('NFC').toLowerCase(), alike = new Map();
+  for (const name of names) alike.set(key(splitName(name).stem), new Set(alike.get(key(splitName(name).stem))).add(key(name)));
+  const labels = names.map(name => {
+    const { stem, extension } = splitName(name);
+    return alike.get(key(stem)).size > 1 ? stem + extension.replace('.', '-') : stem;
+  });
+  // The ending is there for uniqueNames(), which puts a number in front of it.
+  return uniqueNames(labels.map(label => label + '.txt'), { ignoreCase: true }).map(name => name.slice(0, -4));
+}
+// The result for one file of a batch, with files that are named after it: orders.json stays, data.json becomes
+// orders-data.json, and files in folders come into the folder orders. `input` is the name of the file.
+export function namedAfter(output, label, input) {
+  const files = output?.files || [], { stem } = splitName(input), folders = files.some(file => file?.name?.includes('/'));
+  const rename = name => {
+    if (folders) return `${label}/${name}`;
+    const own = name.slice(0, stem.length).toLowerCase() === stem.toLowerCase() && !/^[\p{L}\p{N}]/u.test(name.slice(stem.length));
+    return own ? label + name.slice(stem.length) : `${label}-${name}`;
+  };
+  if (!files.some(file => file?.blob)) return output;
+  const named = files.map(file => file?.blob ? { ...file, name: rename(file.name) } : file), list = all => all.map(file => file?.name).join('\n');
+  return { ...output, files: named, ...(output.text != null && output.text === list(files) ? { text: list(named) } : {}) };
+}
 // The result of a batch run as files for the ZIP archive: its own files, and its text if no file holds the same.
 export async function resultFiles(output, name) {
   const files = (output?.files || []).filter(file => file?.blob), text = resultText(output);

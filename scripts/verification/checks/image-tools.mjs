@@ -192,6 +192,8 @@ export const checks = [
       await recipes();
       const { '1:radius': radius, '0:gamma': gamma } = await shown();
       assert.deepEqual([radius, gamma], ['16', '2']);
+      // The step without a tool stops the run.
+      await page.locator('[data-step-remove="2"]').click();
       await page.locator('#recipe-files').setInputFiles(photo());
       await page.locator('[data-recipe-run-draft]').click();
       await page.waitForSelector('#recipe-result a[download], #recipe-result img', { state: 'attached' });
