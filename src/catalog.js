@@ -39,9 +39,10 @@ export const customIcons = {
   'password-generator': 'lock', 'word-counter': 'scan', 'unit-converter': 'activity',
   'diff-checker': 'developer', 'photo-editor': 'imageplus', 'regex-tester': 'terminal',
 };
+// The tool that opens a file type first. scripts/unit/files-intake.test.mjs checks that each of them reads its type.
 export const aliases = {
   jpg: 'image-convert', jpeg: 'image-convert', png: 'image-convert', webp: 'image-convert',
-  avif: 'image-convert', heic: 'image-convert', gif: 'gif-frames', bmp: 'image-convert', svg: 'svg-tools',
+  avif: 'image-convert', heic: 'image-convert', heif: 'image-convert', gif: 'gif-frames', bmp: 'image-convert', svg: 'svg-tools',
   pdf: 'pdf-studio', docx: 'docx-to-pdf', pptx: 'pptx-to-pdf', tex: 'latex-editor',
   csv: 'csv-studio', tsv: 'csv-studio', json: 'json-studio', jsonl: 'json-studio',
   yaml: 'yaml-formatter', yml: 'yaml-formatter', xml: 'xml-formatter',
@@ -49,18 +50,18 @@ export const aliases = {
   mp3: 'audio-inspector', wav: 'audio-inspector', ogg: 'audio-inspector', m4a: 'audio-inspector',
   mp4: 'video-inspector', webm: 'video-inspector', mov: 'video-inspector',
   ttf: 'font-inspector', otf: 'font-inspector', woff: 'font-inspector', woff2: 'font-inspector',
-  xlsx: 'spreadsheet-studio', sqlite: 'sqlite-viewer', db: 'sqlite-viewer',
+  xlsx: 'spreadsheet-studio', ods: 'file-inspector', sqlite: 'sqlite-viewer', db: 'sqlite-viewer',
   parquet: 'parquet-viewer', epub: 'epub-reader', odt: 'odt-studio', rtf: 'rtf-converter',
   torrent: 'torrent-viewer', har: 'har-viewer', ics: 'ics-parser', mid: 'file-inspector',
-  tiff: 'tiff-converter', tif: 'tiff-converter', cube: 'lut-applier', tar: 'tar-tool',
-  'tar.gz': 'tar-tool', gz: 'decompress-tool', gpx: 'gpx-analyzer', geojson: 'geojson-studio',
+  tiff: 'tiff-converter', tif: 'tiff-converter', cube: 'lut-applier', tar: 'tar-browser',
+  gz: 'decompress-tool', 'tar.gz': 'tar-browser', gpx: 'gpx-analyzer', geojson: 'geojson-studio', kml: 'xml-formatter',
   toml: 'toml-converter', ini: 'ini-converter', pem: 'cert-inspector', crt: 'cert-inspector',
-  cer: 'cert-inspector', p12: 'cert-inspector', srt: 'subtitle-studio', vtt: 'subtitle-studio',
+  cer: 'cert-inspector', p12: 'cert-inspector', pfx: 'cert-inspector', p7b: 'cert-inspector', p7c: 'cert-inspector', csr: 'cert-inspector', srt: 'subtitle-studio', vtt: 'subtitle-studio',
   ass: 'subtitle-studio', ico: 'ico-extractor',
   ndjson: 'ndjson-filter', html: 'html-article-extractor', htm: 'html-article-extractor',
   iso: 'iso-browser', der: 'pem-der-converter', key: 'pem-bundle-splitter',
   cbor: 'cbor-viewer', msgpack: 'msgpack-viewer', mp: 'msgpack-viewer',
-  pq: 'parquet-viewer', sqlite3: 'sqlite-viewer', tgz: 'tar-tool',
+  pq: 'parquet-viewer', sqlite3: 'sqlite-viewer', tgz: 'tar-browser',
 };
 export const referenceEntries = [...reference, ...additions];
 export const subcategoryRules = subcategoryData;

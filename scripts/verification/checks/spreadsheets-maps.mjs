@@ -223,7 +223,8 @@ check('spreadsheet-studio', 'LK-509 a sheet name in other letter case works, and
 const folder = () => {
   window.written = {};
   window.showDirectoryPicker = async () => ({
-    getFileHandle: async (name) => {
+    getFileHandle: async (name, { create = false } = {}) => {
+      if (!create && !(name in window.written)) throw new DOMException('There is no such file.', 'NotFoundError');
       if (/[\\/:*?"<>|]/.test(name)) throw new TypeError('Name is not allowed.');
       return { createWritable: async () => ({ write: async (blob) => { window.written[name] = await blob.text(); }, close: async () => {} }) };
     },

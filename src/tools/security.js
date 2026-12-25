@@ -262,7 +262,8 @@ async function loadCerts(values) {
 const joinNotes = (...notes) => notes.filter(Boolean).join(' ') || undefined;
 const isoDay = date => date.toISOString().slice(0, 10);
 const daysLeft = cert => Math.floor((cert.notAfter - Date.now()) / 86400000);
-tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, validity, SANs and fingerprints.', certFields, async values => {
+// PKCS#12 and PKCS#7 files and requests are explained, not read.
+tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, validity, SANs and fingerprints.', [certFields[0], { ...certFields[1], accept: certFields[1].accept + ',.p12,.pfx,.p7b,.p7c,.csr' }], async values => {
   const { certs, blocks, note } = await loadCerts(values);
   const { hashes } = await hashFunctions();
   const [first] = certs, fingerprint = algorithm => asHex(hashes[algorithm](first.der)).match(/../g).join(':').toUpperCase();

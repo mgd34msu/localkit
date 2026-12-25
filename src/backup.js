@@ -95,9 +95,8 @@ function mergeRows(local, imported, limit) {
   return [...kept, ...added.slice(0, Math.max(0, limit - kept.length))].sort((a, b) => (b.time || 0) - (a.time || 0));
 }
 
-// Names what an import would replace and nobody could bring back without its password, such as 'the Vault and Secure Notes'.
-// '' when there is nothing.
-export function vaultsReplacedBy(backup) {
+// Names the vaults that an import would replace and nobody could bring back without their password.
+function vaultsReplacedBy(backup) {
   const names = [];
   for (const [key, value] of Object.entries(isObject(backup) ? backup : {})) {
     const { profile, name } = splitKey(key), here = localStorage.getItem(key);
@@ -106,12 +105,39 @@ export function vaultsReplacedBy(backup) {
     if (old === null || here === value || (old?.data && old.data === parse(value)?.data)) continue;
     names.push((name === 'vault' ? 'Secure Notes' : 'the Vault') + (profile === currentProfile() ? '' : ` in the profile “${profile}”`));
   }
-  return names.join(' and ');
+  return names;
 }
+// What else an import can overwrite that the user has made, by key.
+const PARTS = {
+  favorites: 'favorites', presets: 'presets', scratchpad: 'the scratchpad', snippets: 'snippets', kanban: 'the kanban board', habits: 'habits',
+  budget: 'the budget', countdowns: 'countdowns', 'custom-tools': 'custom tools', 'widget:calendar-notes': 'calendar notes', 'widget:subscriptions': 'subscriptions', 'widget:flashcards-text': 'flashcards', 'document-studio-spec': 'the document in Document Studio',
+};
+const PREFERENCES = { recipes: 'recipes', collections: 'collections', services: 'the services wall', dropRules: 'drop rules', watchRules: 'watch rules', defaultTools: 'default tools', pinnedTools: 'pinned tools' };
+const hasContent = value => Array.isArray(value) ? value.length > 0 : isObject(value) ? Object.values(value).some(hasContent) : Boolean(value);
+// Whether everything in `old` is still there in `next`, which may hold more.
+const keeps = (old, next) => Array.isArray(old) ? Array.isArray(next) && old.every(item => next.some(other => keeps(item, other)))
+  : isObject(old) ? isObject(next) && Object.keys(old).every(key => keeps(old[key], next[key])) : old === next;
+function replacedParts(values) {
+  const parts = [...values].flatMap(([key, text]) => {
+    const { name, profile } = splitKey(key), old = parse(localStorage.getItem(key)), next = parse(text), lost = (was, is) => hasContent(was) && !keeps(was, is);
+    const found = name === 'preferences' ? Object.keys(PREFERENCES).filter(part => lost(old?.[part], next?.[part])).map(part => PREFERENCES[part])
+      : (Object.hasOwn(PARTS, name) || studioOf(name)) && lost(old, next) ? [PARTS[name] || 'open Studio projects'] : [];
+    return found.map(part => profile && profile !== 'main' ? `${part} (${profile})` : part);
+  });
+  return [...new Set(parts)];
+}
+function newTools(key, text) {
+  const here = new Set(rowsOf('custom-tools', splitKey(key).profile).map(tool => JSON.stringify([tool.id, tool.run])));
+  return (parse(text) || []).filter(tool => !here.has(JSON.stringify([tool.id, tool.run]))).map(tool => tool.name || tool.id);
+}
+
 // Checks a whole backup first and then stores it. If anything cannot be stored, everything is put back and an
 // error is thrown. Returns { missing, projects, pictures, tooMany }: how many files and which Studio projects and
 // pictures were not in the backup, and how many files did not fit into the list of Your Files.
-export async function restoreBackup(backup) {
+// `ask` is called before anything is stored, with { replaces, tools }: what would be lost here, in words, and the names
+// of custom tools that are new here. It returns null to stop, which this function then returns too, or { tools } to say
+// whether the custom tools may be stored.
+export async function restoreBackup(backup, ask = () => ({ tools: true })) {
   const entries = Object.entries(isObject(backup) ? backup : {})
     .filter(([key, value]) => key.startsWith('localkit:') && typeof value === 'string' && value !== 'undefined')
     .map(([key, value]) => ({ key, value, content: parse(value), ...splitKey(key) }));
@@ -171,6 +197,11 @@ export async function restoreBackup(backup) {
   let blobs;
   try { blobs = [...names].map(name => [name, new Blob([fromBase64(files.get(name).data)], { type: String(files.get(name).type || '') })]); }
   catch { throw new Error('That profile file is damaged: its stored files are not readable. Nothing was imported.'); }
+
+  const tools = [...values].filter(([key]) => splitKey(key).name === 'custom-tools').map(([key, value]) => ({ key, added: newTools(key, value) })).filter(({ added }) => added.length);
+  const answer = ask({ replaces: [...vaultsReplacedBy(backup), ...replacedParts(values)], tools: tools.flatMap(({ added }) => added) });
+  if (!answer) return null;
+  if (!answer.tools) for (const { key } of tools) values.delete(key);
 
   const oldFiles = new Map(), oldValues = new Map([...values.keys()].map(key => [key, localStorage.getItem(key)]));
   const writeValues = map => {

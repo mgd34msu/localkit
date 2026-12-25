@@ -268,6 +268,15 @@ async function getFile(id, copy = file => file) {
   const stored = await cachedFileIdb('get', id).catch(error => { if (!file) throw error; });
   return stored ? checkReadable(stored) : file && copy(file);
 }
+// Whether a stored file is gone for good: both storages could be read, and neither has it. A page that cannot open private
+// file storage, such as one over plain HTTP, cannot know that.
+export async function isFileGone(id) {
+  try {
+    const directory = await navigator.storage.getDirectory();
+    const inDirectory = await directory.getFileHandle(encodeURIComponent(id)).then(() => true, error => { if (error?.name !== 'NotFoundError') throw error; });
+    return !inDirectory && await cachedFileIdb('get', id) === undefined;
+  } catch { return false; }
+}
 // In steps, because one buffer cannot hold a large file.
 const COPY_STEP = 16 * 1024 ** 2;
 async function copyOf(file) {
@@ -321,20 +330,22 @@ export const rowsOf = (key, profile = profileName) => {
   } catch { return []; }
 };
 const recentCopies = profile => rowsOf('recent', profile).filter(row => row.saved).map(copyName);
+const libraryNames = profile => rowsOf('your-files', profile).map(row => row.blobId);
 // Files that no list and no Studio offers any more, such as those that 'Erase local data' of version 1.1.0 left behind.
 export async function leftoverFiles() {
-  const listed = new Set(listProfiles().flatMap(profile => [...recentCopies(profile), ...rowsOf('your-files', profile).map(row => row.blobId)]));
+  const listed = new Set(listProfiles().flatMap(profile => [...recentCopies(profile), ...libraryNames(profile)]));
   return (await storedFiles()).filter(file => file.kind === 'autosave'
     ? !localStorage.getItem(`${prefixFor(file.profile)}autosave-${file.id.split('-')[0]}`) : !listed.has(file.name));
 }
 // Deletes the files of one profile and kind ('recent', 'library', 'autosave') from both storages. Without a kind it
 // deletes all files of the profile, without a profile the files of every profile. `start` limits it to ids that begin
-// with that text. Files without an owner go with any profile. Returns the names that could not be deleted.
+// with that text. Files without an owner go with any profile, and files that another profile lists stay. Returns the
+// names that could not be deleted.
 export async function deleteFiles({ profile, kind, start = '' } = {}) {
   const profiles = listProfiles();
-  const inUse = new Set(profile ? profiles.filter(name => name !== profile).flatMap(recentCopies) : []);
+  const inUse = new Set(profile ? profiles.filter(name => name !== profile).flatMap(name => [...recentCopies(name), ...libraryNames(name)]) : []);
   const chosen = (await storedFiles({ records: true })).filter(file => file.id.startsWith(start) && (!kind || file.kind === kind)
-    && (!profile || file.profile === profile || (!profiles.includes(file.profile) && !inUse.has(file.name))));
+    && !inUse.has(file.name) && (!profile || file.profile === profile || !profiles.includes(file.profile)));
   await Promise.all(chosen.map(file => cachedFile('delete', file.name).catch(() => {})));
   if (!chosen.length) return [];
   const left = new Set((await storedFiles({ records: true })).map(file => file.name));
@@ -344,6 +355,12 @@ export async function deleteFiles({ profile, kind, start = '' } = {}) {
 export async function releaseCopies(rows) {
   const inUse = new Set(listProfiles().flatMap(recentCopies));
   await Promise.all(rows.filter(row => row.saved && !inUse.has(copyName(row))).map(row => cachedFile('delete', copyName(row)).catch(() => {})));
+}
+
+// The same for rows that have left Your Files. A row can name a file of another profile, which stays while that lists it.
+export async function releaseLibraryFiles(rows) {
+  const inUse = new Set(listProfiles().flatMap(libraryNames));
+  await Promise.all(rows.filter(row => row.blobId && !inUse.has(row.blobId)).map(row => cachedFile('delete', row.blobId).catch(() => {})));
 }
 
 // ---- Encryption with a passphrase: AES-GCM, key from PBKDF2 with SHA-256. Used by backups, the Vault and Secure Notes.

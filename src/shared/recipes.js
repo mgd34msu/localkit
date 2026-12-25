@@ -3,6 +3,7 @@
 import { collectValues, fileInsteadOfText, fromStep, mainTextField } from './fields.js';
 import { handover, isTextFile, resultNotes, resultText } from './results.js';
 import { byteOrderMark, decodeText } from './decode.js';
+import { receivingField } from './file-routing.js';
 import { Stopped, untilStopped } from './stop.js';
 
 const own = (values, field) => Object.hasOwn(values || {}, field.id);
@@ -45,13 +46,13 @@ export function textAsFile(text, field) {
 //   kind      'text' or 'files' if the user chose what to pass on, else 'auto'
 //   values    what the user entered for this tool: a text field with a value of its own receives nothing
 //   receiver  the text field to use
-//   accepts   accepts(field, file) says whether a file is of a kind that the field takes
+//   accepts   accepts(field, file) says whether, or as a number how well, the field takes a file
 //   anyFile   gives files of another kind to the first file field when there is nothing else to pass on
 export function place(fields, { text = null, files = [] }, { kind = 'auto', values = {}, receiver = mainTextField(fields), accepts = () => true, anyFile = false } = {}) {
   const fileFields = filesOf(fields), textField = receiver && !own(values, receiver) ? receiver : null;
   if (files.length && kind !== 'text') {
     const fits = field => files.filter(file => accepts(field, file));
-    const target = fileFields.find(field => fits(field).length) || (kind === 'files' || !textField || (text == null && anyFile) ? fileFields[0] : null);
+    const target = receivingField(fields, files, { values, fit: accepts }) || (kind === 'files' || !textField || (text == null && anyFile) ? fileFields[0] : null);
     if (target) {
       const usable = fits(target).length ? fits(target) : files, value = target.multiple || target.directory ? usable : usable.slice(0, 1);
       return { field: target, value, left: files.length - value.length };

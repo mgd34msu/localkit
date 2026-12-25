@@ -234,7 +234,7 @@ globalThis.FileSystemFileHandle = class {
 };
 const directory = {
   async getFileHandle(name, { create } = {}) {
-    if (!opfs.has(name)) { if (!create) throw new Error('not found'); opfs.set(name, { content: '' }); }
+    if (!opfs.has(name)) { if (!create) throw Object.assign(new Error('not found'), { name: 'NotFoundError' }); opfs.set(name, { content: '' }); }
     return new FileSystemFileHandle(name);
   },
   async removeEntry(name) { if (!opfs.delete(name)) throw new Error('not found'); },
@@ -271,6 +271,46 @@ test('LK-336 fileCopy() stays readable when the stored file is written again or 
   await storage.cachedFile('delete', 'main:recent:a');
   assert.equal(await second.text(), 'second');
   assert.equal(await storage.fileCopy('main:recent:a'), undefined);
+});
+
+test('LK-764 a file counts as gone only when both storages could be read and do not have it', async () => {
+  emptyFiles();
+  const { getDirectory } = navigator.storage, { open } = indexedDB, { getFileHandle } = directory, fails = name => async () => { throw Object.assign(new Error(name), { name }); };
+  await put('main:library:there', 'x');
+  canWrite = false;
+  await put('main:library:in-database', 'x');
+  assert.deepEqual(await Promise.all(['there', 'in-database', 'lost'].map(id => storage.isFileGone('main:library:' + id))), [false, false, true]);
+  try {
+    for (const reason of ['UnknownError', 'SecurityError', 'NotFoundError']) {
+      navigator.storage.getDirectory = fails(reason);
+      assert.equal(await storage.isFileGone('main:library:lost'), false, reason);
+    }
+    navigator.storage.getDirectory = undefined; // plain HTTP
+    assert.equal(await storage.isFileGone('main:library:lost'), false);
+    navigator.storage.getDirectory = getDirectory;
+    directory.getFileHandle = fails('InvalidStateError');
+    assert.equal(await storage.isFileGone('main:library:lost'), false);
+    directory.getFileHandle = getFileHandle;
+    indexedDB.open = () => { throw new Error('blocked'); };
+    assert.equal(await storage.isFileGone('main:library:lost'), false);
+  } finally { Object.assign(navigator.storage, { getDirectory }); Object.assign(directory, { getFileHandle }); Object.assign(indexedDB, { open }); emptyFiles(); }
+});
+
+test('LK-333 deleteFiles() leaves files that another profile lists', async () => {
+  emptyStorage();
+  emptyFiles();
+  for (const id of ['own', 'shared']) await put('main:library:' + id, id);
+  await put('main:recent:shared', 'copy');
+  stored['localkit:profiles'] = '["main","work"]';
+  stored['localkit:p:work:your-files'] = JSON.stringify([{ id: 'a', name: 'a.txt', blobId: 'main:library:shared' }]);
+  stored['localkit:p:work:recent'] = JSON.stringify([{ id: 'b', name: 'b.txt', saved: true, copy: 'main:recent:shared' }]);
+  assert.deepEqual(await storage.deleteFiles({ profile: 'main', kind: 'library' }), []);
+  assert.deepEqual((await storage.storedFiles()).map(file => file.name).sort(), ['main:library:shared', 'main:recent:shared']);
+  await storage.deleteFiles({ profile: 'main' });
+  assert.equal((await storage.storedFiles()).length, 2);
+  await storage.deleteFiles();
+  assert.equal((await storage.storedFiles()).length, 0);
+  emptyStorage();
 });
 
 test('LK-054 a file without content does not replace or delete the stored one, and the user is told', async () => {

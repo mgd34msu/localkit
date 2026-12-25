@@ -91,11 +91,11 @@ test('names, descriptions and file endings that the review of all entries correc
   assert.equal(name('colorblind-simulator'), 'Color Vision Comparison');
   for (const item of catalog) assert.doesNotMatch(item.description || '', /Stirling|to slug generator|, without spaces/, item.id);
   assert.match(definitions['csv-chart'].description, /pie/);
-  // A plain .gz file is not a tar archive, and nothing reads ODS or KML.
+  // A plain .gz file is not a tar archive. Nothing reads ODS, and KML is shown as XML.
   assert.equal(aliases.gz, 'decompress-tool');
-  assert.equal(aliases['tar.gz'], 'tar-tool');
-  assert.equal(aliases.ods, undefined);
-  assert.equal(aliases.kml, undefined);
+  assert.equal(aliases['tar.gz'], 'tar-browser');
+  assert.equal(aliases.ods, 'file-inspector');
+  assert.equal(aliases.kml, 'xml-formatter');
 });
 
 test('the root and coin modes that two names promise', async () => {

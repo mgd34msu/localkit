@@ -159,7 +159,7 @@ export const checks = [
         store('history', ['pdf-split-outline']);
         store('usage', { 'pdf-split-outline': 3 });
         store('presets', { 'pdf-split-outline': { Mine: {} } });
-        store('your-files', [{ id: 'f1', name: 'split-by-outline.zip', tool: 'pdf-split-outline', toolName: 'Split PDF by Bookmarks', time: 1, size: 4, mime: 'application/zip', blobId: 'main:1-a' }]);
+        store('your-files', [{ id: 'f1', name: 'split-by-outline.zip', tool: 'pdf-split-outline', toolName: 'Split PDF by Bookmarks', time: 1, size: 4, mime: 'application/zip', text: 'test' }]);
         store('preferences', { pinnedTools: ['pdf-split-outline'], dropRules: [{ ext: 'pdf', tool: 'pdf-split-outline' }], recipes: [{ id: 'custom-1', title: 'Mine', steps: ['pdf-split-outline'] }] });
       });
       await page.reload();
@@ -308,12 +308,12 @@ export const checks = [
     },
   },
   {
-    tool: 'decompress-tool', name: 'a dropped .gz file opens the decompress tool, a .tar.gz the TAR tool', async run({ open }) {
+    tool: 'decompress-tool', name: 'a dropped .gz file opens the decompress tool, a .tar.gz the TAR Browser', async run({ open }) {
       const session = await open(), page = session.page;
       writeFileSync(join(folder, 'notes.txt'), 'one line of text\n'.repeat(20));
       run('gzip', ['-kf', join(folder, 'notes.txt')]);
       run('tar', ['-czf', join(folder, 'pack.tar.gz'), '-C', folder, 'notes.txt']);
-      for (const [file, tool] of [['notes.txt.gz', 'decompress-tool'], ['pack.tar.gz', 'tar-tool']]) {
+      for (const [file, tool] of [['notes.txt.gz', 'decompress-tool'], ['pack.tar.gz', 'tar-browser']]) {
         await page.goto('about:blank');
         await page.goto(session.origin + '/#/browse');
         await page.waitForSelector('#main .tool-card');

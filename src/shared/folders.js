@@ -1,6 +1,9 @@
 // Reads folders with everything in them. The usual folder picker of a browser gives only a list of
 // files, so folders without files never show up in it. Folders that are dropped on the page, or
 // opened with showDirectoryPicker(), can be read in full.
+// Also writes files into a folder that was opened that way.
+import { splitName } from './file-names.js';
+import { fileName } from './words.js';
 
 const dropped = entry => ({
   name: entry.name,
@@ -57,3 +60,65 @@ const entriesOf = transfer => Array.from(transfer.items || [], item => item.kind
 export const hasFolder = transfer => entriesOf(transfer).some(entry => entry.isDirectory);
 export const droppedFolders = (transfer, options) => hasFolder(transfer) ? readTree(entriesOf(transfer).map(dropped), options) : null;
 export const openedFolder = (handle, options) => readTree([opened(handle)], options);
+
+const isThere = async read => {
+  try { await read(); return true; } catch (error) {
+    if (error?.name === 'NotFoundError') return false;
+    if (error?.name === 'TypeMismatchError') return true;
+    throw error;
+  }
+};
+// Writes result files ([{ name, blob }]) into an opened folder. Paths such as 'en/readme.txt' become subfolders. Files that
+// are there already stay: the new file gets a number, as in 'readme-2.txt'. Returns { saved, renamed, failed }: the paths
+// written, those among them that got a number, and [{ name, error }] for files that could not be written.
+export async function saveToFolder(folder, files) {
+  const saved = [], renamed = [], failed = [], folders = new Map([['', { handle: folder, path: '' }]]);
+  const numbers = new Map();
+  // The first free name; `isFree` is asked for each one.
+  async function freeName(key, name, isFree) {
+    const { stem, extension } = splitName(name);
+    for (let number = numbers.get(key) || 1; ; number++) {
+      const next = number === 1 ? name : `${stem}-${number}${extension}`;
+      if (await isFree(next)) { numbers.set(key, number + 1); return next; }
+    }
+  }
+  async function subfolder(parent, part, key) {
+    if (!folders.has(key)) {
+      let handle;
+      // A file can have the name of the folder.
+      const name = await freeName('/' + key, part, async next => {
+        try { handle = await parent.handle.getDirectoryHandle(next, { create: true }); return true; } catch (error) { if (error?.name === 'TypeMismatchError') return false; throw error; }
+      });
+      folders.set(key, { handle, path: `${parent.path}${name}/` });
+    }
+    return folders.get(key);
+  }
+  for (const [index, { name, blob }] of files.entries()) {
+    try {
+      const parts = name.split('/').filter(part => part.trim() && !['.', '..'].includes(part.trim())).map(part => fileName(part)), last = parts.pop() || 'file';
+      let target = folders.get(''), key = '';
+      for (const part of parts) target = await subfolder(target, part, key += (key && '/') + part);
+      const { handle, path } = target;
+      const free = await freeName(`${path}${last}`.toLowerCase(), last, async next => !await isThere(() => handle.getFileHandle(next)));
+      const file = await handle.getFileHandle(free, { create: true });
+      let writable;
+      try {
+        writable = await file.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      } catch (error) {
+        await writable?.abort?.().catch(() => {});
+        // Do not leave an empty file behind.
+        await handle.removeEntry?.(free).catch(() => {});
+        throw error;
+      }
+      saved.push(path + free);
+      if (path + free !== [...parts, last].join('/')) renamed.push(path + free);
+    } catch (error) {
+      failed.push({ name, error });
+      // The rest would fail for the same reason.
+      if (['NotAllowedError', 'QuotaExceededError'].includes(error?.name)) { failed.push(...files.slice(index + 1).map(file => ({ name: file.name, error }))); break; }
+    }
+  }
+  return { saved, renamed, failed };
+}

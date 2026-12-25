@@ -1863,6 +1863,7 @@ function mountKanban(host) {
   host.querySelectorAll('.kanban-col').forEach(columnEl => {
     columnEl.addEventListener('dragover', event => event.preventDefault());
     columnEl.addEventListener('drop', event => {
+      if (event.dataTransfer.files.length) return;
       event.preventDefault();
       try {
         const { column, index, text } = JSON.parse(event.dataTransfer.getData('text/plain')), to = columnEl.dataset.columnId;

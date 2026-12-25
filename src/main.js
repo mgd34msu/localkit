@@ -4,48 +4,57 @@ import '@fontsource-variable/jetbrains-mono/wght.css';
 import './style.css';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
-import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
-import { BACKUP_FILES_LIMIT, createBackup, restoreBackup, vaultsReplacedBy } from './backup.js';
+import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, isFileGone, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, releaseLibraryFiles, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
+import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
 import { discardAutosaves, finishAutosaves } from './autosave.js';
 import { packageFiles } from './tools/files.js';
-import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
+import { droppedFolders, hasFolder, openedFolder, saveToFolder } from './shared/folders.js';
+import { fieldFit, fileRouter, filesFor, nameTypes, shareFiles, typesInFile } from './shared/file-routing.js';
+import { watchFolder } from './shared/folder-watch.js';
+import { customToolName, readCustomTool } from './shared/custom-tools.js';
+import { textKind } from './shared/text-kind.js';
+import { decodeText } from './shared/decode.js';
 import { imageBlob } from './shared/canvas.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { base64url, localDateTime, utf8 } from './tools/schema.js';
 import { openShownLink } from './shared/render.js';
-import { fileName } from './shared/words.js';
-import { uniqueNames } from './shared/file-names.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 import { withRemovedNotes } from './shared/svg.js';
 import { diffTextLines } from './shared/diff.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
-import { isSecret, collectValues, customFields, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
+import { isSecret, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { resultText, resultNotes, handover } from './shared/results.js';
 import { choiceFor, fillStep, place, resultFiles, runSteps, StepError, stepName, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
-import { createToolSearch, fileTypeIndex } from './shared/search.js';
+import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
+// The id of a removed tool still leads to its successor.
+const isTaken = id => Object.hasOwn(definitions, id) || Object.hasOwn(RETIRED, id);
+const isBuiltIn = id => isTaken(id) && !customDefs?.[id];
+// Why a stored definition was not loaded, by its id. Settings shows it.
+const customProblems = new Map();
 function loadCustomTools() {
   const defs = {};
   const meta = new Map();
   for (const entry of load('custom-tools', [])) {
-    if (!entry?.id || typeof entry.id !== 'string' || !entry.run || definitions[entry.id] || Object.hasOwn(RETIRED, entry.id) || defs[entry.id]) continue;
-    let run;
-    try { run = new Function('return (' + entry.run + ')')(); } catch { continue; }
-    if (typeof run !== 'function') continue;
-    defs[entry.id] = { description: String(entry.description || ''), fields: customFields(entry.fields), run };
-    meta.set(entry.id, { name: String(entry.name || ''), group: String(entry.group || 'utilities') });
+    try {
+      const { id, name, group, description, fields, start } = readCustomTool(entry, isTaken, { stored: true });
+      if (Object.hasOwn(defs, id)) continue;
+      defs[id] = { description, fields, run: start };
+      meta.set(id, { name, group });
+    } catch (error) { customProblems.set(entry.id, error.message); }
   }
   return { defs, meta };
 }
-const { defs: customDefs, meta: customMeta } = loadCustomTools();
+let customDefs, customMeta;
+({ defs: customDefs, meta: customMeta } = loadCustomTools());
 Object.assign(definitions, customDefs);
 const knownEntries = new Map(referenceEntries.map(([id, name, group]) => [id, { name, group }]));
 const orphanEntries = Object.keys(definitions).filter(id => !knownEntries.has(id)).map(id => [id, customMeta.get(id)?.name || id.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' '), customMeta.get(id)?.group && groups[customMeta.get(id).group] ? customMeta.get(id).group : 'utilities']);
@@ -518,7 +527,7 @@ const CUSTOM_EXAMPLE = JSON.stringify([{ id: 'hello-tool', name: 'Hello Tool', g
 function customListHtml() {
   const stored = load('custom-tools', []);
   if (!stored.length) return '<p class="muted">No custom tools yet.</p>';
-  return stored.map(entry => `<p class="muted">${esc(entry.name || entry.id)} <code>${esc(entry.id)}</code> <button type="button" class="text-button" data-action="delete-custom" data-custom-id="${esc(entry.id)}">delete</button></p>`).join('');
+  return stored.map(entry => `<p class="muted">${esc(entry.name || entry.id)} <code>${esc(entry.id)}</code> ${customProblems.has(entry.id) ? `<span data-custom-problem>Not in use: ${esc(customProblems.get(entry.id))}.</span> ` : ''}<button type="button" class="text-button" data-action="delete-custom" data-custom-id="${esc(entry.id)}" aria-label="Delete ${esc(entry.name || entry.id)}">delete</button></p>`).join('');
 }
 // Settings that need the browser's help: why this browser refuses, or '' if it does not.
 const blocked = {
@@ -541,7 +550,7 @@ function settings() {
   <section><div><h2>Interface size</h2><p>Scale text and controls.</p></div><label><span class="sr-only">Interface size</span><select data-preference="uiScale">${['90', '100', '110', '125'].map(value => `<option value="${value}" ${String(state.prefs.uiScale || '100') === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></section>
   <section><div><h2>Motion</h2><p>Follow the system, or always show or reduce animation.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
   <section><div><h2>Job notifications</h2><p>Notify when a tool finishes while this tab is in the background.</p>${blockedNote('notify')}</div><label class="switch"><input aria-label="Job notifications" data-preference="notify" type="checkbox" ${isOn('notify') ? 'checked' : ''}><span></span></label></section>
-  <section class="watch-section"><div><h2>Watch folder</h2><p>Open or auto-run tools on new files in a folder (Chromium). Status: <span data-watch-status>${watchState.handle ? `watching "${esc(watchState.handle.name)}"` : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching'}</span>. Rules match by extension.</p><div data-watch-rules>${watchRulesHtml()}</div><div class="widget-controls"><button type="button" class="button secondary-button" data-action="watch-pick">Pick folder</button><button type="button" class="button secondary-button" data-action="watch-stop">Stop watching</button><button type="button" class="button secondary-button" data-action="add-watch-rule">Add rule</button></div></div></section>
+  <section class="watch-section"><div><h2>Watch folder</h2><p>Open or auto-run tools on new files in a folder (Chromium). Status: <span data-watch-status>${watchStatus()}</span>. Rules match by extension. Files that arrive together are opened one after another, and they wait while you type or a tool runs. A tab with LocalKit has to stay open.</p><div data-watch-rules>${watchRulesHtml()}</div><div class="widget-controls"><button type="button" class="button secondary-button" data-action="watch-pick">Pick folder</button><button type="button" class="button secondary-button" data-action="watch-stop">Stop watching</button><button type="button" class="button secondary-button" data-action="add-watch-rule">Add rule</button></div></div></section>
   <section><div><h2>Recent files</h2><p>Remember file names, types and sizes.</p></div><label class="switch"><input aria-label="Remember recent files" data-preference="remember" type="checkbox" ${remember ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Keep file copies</h2><p>Save file copies in this browser for reopening.</p></div><label class="switch"><input aria-label="Keep file copies" data-preference="copies" type="checkbox" ${copies ? 'checked' : ''} ${remember ? '' : 'disabled'}><span></span></label></section>
   <section><div><h2>Keep tool results</h2><p>Save the results of runs you start, and files you download, in Your Files. Results that hold passwords, keys or decrypted text are never kept. Turning this off keeps what is already there.</p></div><label class="switch"><input aria-label="Keep tool results" data-preference="keepResults" type="checkbox" ${keepResults === false ? '' : 'checked'}><span></span></label></section>
@@ -554,7 +563,7 @@ function settings() {
   <section><div><h2>Simple mode</h2><p>Hide onboarding, pipelines, collections, the file tray, and services on the home page.</p></div><label class="switch"><input aria-label="Simple mode" data-preference="simpleMode" type="checkbox" ${state.prefs.simpleMode ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Focus mode</h2><p>Fade the sidebar and footer so the current tool gets the stage.</p></div><label class="switch"><input aria-label="Focus mode" data-preference="focusMode" type="checkbox" ${state.prefs.focusMode ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Keep screen awake</h2><p>Keep the screen on while LocalKit is open and visible. The browser can still turn it off to save power.</p>${blockedNote('wakeLock')}</div><label class="switch"><input aria-label="Keep screen awake" data-preference="wakeLock" type="checkbox" ${isOn('wakeLock') ? 'checked' : ''}><span></span></label></section>
-  <section class="watch-section"><div><h2>Drop rules</h2><p>Force a tool for a file type when dropped, one rule per line as extension=tool-id. Rules beat the automatic routing. Find tool ids in the catalog or search.</p><div class="settings-controls"><textarea class="settings-textarea" data-drop-rules rows="3" aria-label="Drop rules">${esc(dropRulesText())}</textarea><button type="button" class="button secondary-button" data-action="save-drop-rules">Save rules</button></div></div></section>
+  <section class="watch-section"><div><h2>Drop rules</h2><p>Force a tool for a file type when dropped, one rule per line as extension=tool-id. Rules beat the automatic routing. Several files dropped together follow a rule if it fits all of them and its tool takes several files. Find tool ids in the catalog or search.</p><div class="settings-controls"><textarea class="settings-textarea" data-drop-rules rows="3" aria-label="Drop rules">${esc(dropRulesText())}</textarea><button type="button" class="button secondary-button" data-action="save-drop-rules">Save rules</button></div></div></section>
   <section class="watch-section"><div><h2>Browser storage</h2><p>Everything stored in this profile, by size, with the files that belong to it. Deleting a key removes that data and its files.</p><div class="settings-controls"><button class="button secondary-button" data-action="storage-info">Show storage inventory</button></div><div id="storage-info" role="status"></div></div></section>
   <section><div><h2>History</h2><p>Clear recent tools and recent files, with their saved copies. Your Files and Studio projects stay.</p></div><button class="button secondary-button" data-action="clear-history">Clear history</button></section>
   <section class="watch-section"><div><h2>Local data</h2><p>Delete everything stored in ${listProfiles().length > 1 ? `the profile “${esc(currentProfile())}”` : 'this browser'}: favorites, presets, settings, history, notes, the vault, Your Files, saved copies and Studio projects.</p><div class="settings-controls"><button class="button danger-button" data-action="erase">Erase local data</button>${listProfiles().length > 1 ? '<button class="button danger-button" data-action="erase-all">Erase all profiles</button>' : ''}</div></section></div>`;
@@ -614,9 +623,9 @@ function allRecipes() { return [...RECIPE_PRESETS, ...allPipelines()]; }
 function dropBanner(item) {
   if (!dropState?.files?.length) return '';
   const files = dropState.files;
-  const label = files.length === 1 ? `${esc(files[0].name)} (${size(files[0].size)})` : `${files.length} files dropped`;
+  const label = files.length === 1 ? `${esc(files[0].name)} (${size(files[0].size)})` : `${files.length} files`;
   const alternatives = dropState.candidates.filter(id => id !== item.id && byID.has(id)).slice(0, 6);
-  const ext = extChain(files[0].name)[0] || sniffedExts.get(files[0])?.[0] || '';
+  const ext = router.type(files[0], typesOf(files[0]));
   const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
   const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
   const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? ` Last opened in ${esc(byID.get(seen.tool).name)}.` : '';
@@ -774,8 +783,8 @@ function fillDropPreview() {
   if (file.type.startsWith('image/')) {
     const url = resultURL(file);
     host.innerHTML = `<img src="${url}" alt="" style="height:32px;border-radius:6px;vertical-align:middle">`;
-  } else if (file.type.startsWith('text/') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name)) {
-    file.text().then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
+  } else if (file.type.startsWith('text/') || typesOf(file).includes('txt') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name)) {
+    readText(file.slice(0, 2048)).then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
   }
 }
 // Tools that can take the output of another tool: they have a text or file field, or are a widget that opens files.
@@ -817,23 +826,8 @@ let recipeDraft = storedDraft(), draftStored = true;
 const recipeInput = { text: '', files: [], batch: false };
 let recipeRun = null;
 function detectKind(text) {
-  const value = String(text || '').trim();
-  if (!value) return null;
-  const pick = ids => ids.filter(id => byID.has(id));
-  try { JSON.parse(value); if (value.startsWith('{') || value.startsWith('[')) return { label: 'Looks like JSON', ids: pick(['json-formatter', 'json-minifier', 'json-to-xml', 'yaml-to-toml']) }; } catch { /* not JSON */ }
-  if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return { label: 'Looks like a JWT', ids: pick(['jwt-decoder']) };
-  if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value.replace(/\s/g, ''))) return { label: 'Looks like an IBAN', ids: pick(['iban-validator']) };
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { label: 'Looks like an email address', ids: pick(['email-normalizer']) };
-  if (/^https?:\/\/\S+$/.test(value)) return { label: 'Looks like a URL', ids: pick(['url-encoder', 'meta-tag-generator', 'safelink-decoder']) };
-  if (/^-?[\d\s.+\-*/()^%]+$/.test(value) && /\d/.test(value) && /[+\-*/^()]/.test(value)) return { label: 'Looks like a math expression', ids: pick(['math-evaluator']) };
-  if (/^<\?xml|^<!|^<html[\s>]|^<[a-zA-Z][\w-]*[\s>]/.test(value)) return { label: 'Looks like XML or HTML', ids: pick(['xml-to-json', 'html-formatter']) };
-  const lines = value.split('\n').filter(Boolean);
-  if (lines.length > 1 && lines.every(line => /^\S+=\S*$/.test(line))) return { label: 'Looks like key=value lines', ids: pick(['env-parser', 'properties-parser']) };
-  if (lines.length > 1) {
-    const commas = lines.map(line => (line.match(/,/g) || []).length);
-    if (commas[0] > 0 && commas.every(count => count === commas[0])) return { label: 'Looks like CSV', ids: pick(['csv-to-json', 'csv-viewer']) };
-  }
-  return { label: 'Plain text', ids: pick(['word-counter', 'text-analyzer', 'case-converter']) };
+  const kind = textKind(text);
+  return kind && { ...kind, ids: kind.ids.filter(id => byID.has(id)) };
 }
 const secretInput = (field, attributes, value = '') => (field.type === 'textarea'
   ? `<textarea ${attributes} data-secret rows="3" autocomplete="off" spellcheck="false">${esc(value ?? '')}</textarea>`
@@ -1045,7 +1039,7 @@ async function startRecipe(chosen) {
   try {
     log(`Recipe: ${title}`);
     if (files.length && text.trim()) log('The text input is not used, because files are chosen.');
-    await Promise.all(files.map(async file => { if (!sniffedExts.has(file)) sniffedExts.set(file, await sniffExts(file)); }));
+    await Promise.all(files.map(learnTypes));
     if (!batch) finish({ output: await runWith(files.length ? { files } : { text }) });
     else for (const [index, file] of files.entries()) {
       if (signal.aborted) break;
@@ -1099,7 +1093,7 @@ function wireRecipesPage() {
     const detected = detectKind(value);
     if (!detected) { detectEl.textContent = ''; return; }
     const buttons = detected.ids.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
-    detectEl.innerHTML = `${esc(detected.label)} — start with: ${buttons}`;
+    detectEl.innerHTML = `${esc(detected.label)}${buttons ? ` — start with: ${buttons}` : ''}`;
   };
   const showFileDetect = files => {
     if (!files.length) return;
@@ -1462,6 +1456,7 @@ function closePanes(from) {
   for (const pane of panes.splice(from)) { closePane(pane); pane.root.remove(); }
 }
 function resetPane(pane) {
+  pane.end?.('stopped');
   pane.stop?.();
   closePane(pane);
   if (pane.hasDraft) save('draft:' + pane.item.id, null);
@@ -1532,6 +1527,7 @@ const omittedSecrets = pane => pane.item.fields.filter(field => notStored(pane, 
 const leftOut = (what, labels, file) => labels.length ? `${what} without: ${[...labels, ...(file ? [`text of ${file.name}`] : [])].join(', ')}.` : file ? `${what} without the text of ${file.name}.` : undefined;
 function navigate(id, payload = {}) {
   if (!byID.has(id)) id = 'file-inspector';
+  state.pending?.onEnd?.('left'); // It never got to its tool.
   state.pending = { ...payload, id };
   if (location.hash === toolHref(id)) openPage();
   else location.hash = toolHref(id);
@@ -1562,184 +1558,172 @@ function pipelineBar({ pipeline: { title, steps, index }, item }) {
   bar.innerHTML = `${icon('layers', 16)}<span>Recipe <strong>${esc(title)}</strong>, step ${index + 1} of ${steps.length}. ${next ? `Press ${esc(item.action || 'Run tool')} to pass the result on to ${esc(name)}.` : 'This is the last step.'}</span><button type="button" class="button secondary-button" data-leave-recipe>Leave recipe</button>`;
   return bar;
 }
-const { extensions: extIndex, mimes: mimeIndex } = fileTypeIndex(catalog);
-const multiTools = new Set(catalog.filter(entry => entry.fields?.some(field => field.type === 'files' && field.accept && field.multiple)).map(entry => entry.id));
 const catalogOrder = new Map(catalog.map((entry, index) => [entry.id, index]));
-function extChain(name) {
-  const parts = String(name || '').toLowerCase().split('.').filter(Boolean);
-  if (parts.length < 2) return [parts[0] || ''];
-  return parts.length > 2 ? [parts.slice(-2).join('.'), parts.at(-1)] : [parts.at(-1)];
-}
-async function sniffExts(file) {
-  try {
-    const bytes = new Uint8Array(await file.slice(0, 512).arrayBuffer());
-    const text = new TextDecoder('latin1').decode(bytes);
-    const found = new Set();
-    if (text.startsWith('%PDF-')) found.add('pdf');
-    if (bytes[0] === 0x89 && bytes[1] === 0x50) found.add('png');
-    if (bytes[0] === 0xff && bytes[1] === 0xd8) { found.add('jpg'); found.add('jpeg'); }
-    if (text.startsWith('GIF8')) found.add('gif');
-    if (text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP') found.add('webp');
-    if (text.startsWith('RIFF') && text.slice(8, 12) === 'WAVE') found.add('wav');
-    if (bytes[0] === 0x50 && bytes[1] === 0x4b) found.add('zip');
-    if (bytes[0] === 0x1f && bytes[1] === 0x8b) { found.add('gz'); found.add('tgz'); }
-    if (text.startsWith('BM')) found.add('bmp');
-    if (text.startsWith('SQLite format 3')) { found.add('sqlite'); found.add('db'); found.add('sqlite3'); }
-    if (text.startsWith('PAR1')) { found.add('parquet'); found.add('pq'); }
-    if (text.startsWith('ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) found.add('mp3');
-    if (text.startsWith('OggS')) found.add('ogg');
-    if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) found.add('ico');
-    if (text.slice(4, 8) === 'ftyp') {
-      const brand = text.slice(8, 12);
-      if (brand.startsWith('avif')) found.add('avif');
-      else if (brand.startsWith('hei') || brand.startsWith('mif1')) found.add('heic');
-      else if (brand.startsWith('M4A')) found.add('m4a');
-      else if (brand.includes('qt')) found.add('mov');
-      else found.add('mp4');
-    }
-    const first = text.replace(/^\s+/, '').charAt(0);
-    if (first === '{' || first === '[') found.add('json');
-    if (text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg'))) found.add('svg');
-    return [...found];
-  } catch { return []; }
-}
-function fieldAccepts(field, file) {
-  if (!field?.accept) return true;
-  const mime = (file.type || '').toLowerCase();
-  for (const raw of field.accept.split(',')) {
-    const token = raw.trim().toLowerCase();
-    if (!token) continue;
-    if (token.startsWith('.')) {
-      if ([...extChain(file.name), ...(sniffedExts.get(file) || [])].includes(token.slice(1))) return true;
-    } else if (token === mime || (token.endsWith('/*') && mime.startsWith(token.slice(0, -1)))) return true;
-  }
-  return false;
-}
-function fieldMatchesAll(id, files) {
-  return (byID.get(id)?.fields || []).some(field => {
-    if (field.type !== 'files' || !field.multiple || !field.accept) return false;
-    const exts = new Set();
-    const mimes = new Set();
-    for (const raw of field.accept.split(',')) {
-      const token = raw.trim().toLowerCase();
-      if (token.startsWith('.')) exts.add(token.slice(1));
-      else if (token) mimes.add(token);
-    }
-    return files.every(file => {
-      const mime = (file.type || '').toLowerCase();
-      return [...extChain(file.name), ...(sniffedExts.get(file) || [])].some(ext => exts.has(ext)) || mimes.has(mime) || (mime.includes('/') && mimes.has(mime.split('/')[0] + '/*'));
-    });
-  });
-}
-function dropCandidates(files) {
-  const multi = files.length > 1;
-  const scores = new Map();
-  const bump = (id, points) => {
-    if (!id || !byID.has(id)) return;
-    scores.set(id, (scores.get(id) || 0) + points);
-  };
-  files.forEach(file => {
-    const mime = (file.type || '').toLowerCase();
-    for (const ext of extChain(file.name)) for (const id of extIndex.get(ext) || []) bump(id, 10);
-    for (const ext of sniffedExts.get(file) || []) for (const id of extIndex.get(ext) || []) bump(id, 6);
-    for (const id of mimeIndex.get(mime) || []) bump(id, 10);
-    if (mime.includes('/')) for (const id of mimeIndex.get(mime.split('/')[0] + '/*') || []) bump(id, 3);
-  });
-  const nameExts = extChain(files[0].name);
-  const firstExts = [...nameExts, ...(sniffedExts.get(files[0]) || [])];
-  if (!multi) {
-    for (const ext of nameExts) if (aliases[ext]) bump(aliases[ext], 50);
-    for (const ext of sniffedExts.get(files[0]) || []) if (!nameExts.includes(ext) && aliases[ext]) bump(aliases[ext], 30);
-  }
-  const defaultTool = !multi && firstExts.map(ext => state.prefs.defaultTools?.[ext]).find(Boolean);
-  if (defaultTool) bump(defaultTool, 80);
-  if (!multi) for (const rule of state.prefs.dropRules || []) if (rule?.ext && rule?.tool && firstExts.includes(rule.ext.toLowerCase())) bump(rule.tool, 400);
-  for (const [id, count] of Object.entries(state.usage || {})) if (scores.has(id)) bump(id, Math.min(Number(count) || 0, 20) * 3);
-  if (multi && files.every(file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name))) bump('pdf-merge', 50);
-  if (multi && files.every(file => (file.type || '').startsWith('image/'))) bump('batch-images', 50);
-  const mime = (files[0].type || '').toLowerCase();
-  if (mime.startsWith('image/')) bump('image-convert', 4);
-  else if (mime.startsWith('audio/')) bump('audio-inspector', 4);
-  else if (mime.startsWith('video/')) bump('video-inspector', 4);
-  let ranked = [...scores.entries()].sort((a, b) => b[1] - a[1] || catalogOrder.get(a[0]) - catalogOrder.get(b[0])).map(([id]) => id);
-  if (multi) {
-    const universal = ranked.filter(id => fieldMatchesAll(id, files));
-    ranked = [...universal, ...ranked.filter(id => !universal.includes(id) && multiTools.has(id))];
-    if (!universal.length && byID.has('zip-create')) ranked = ['zip-create', ...ranked.filter(id => id !== 'zip-create')];
-  }
-  if (!ranked.includes('file-inspector')) ranked.push('file-inspector');
-  return ranked;
-}
+const router = fileRouter(catalog, aliases);
+// What the content of a file shows about its type. Learned once, before a file is routed.
+const typesOf = file => sniffedExts.get(file) || [];
+async function learnTypes(file) { if (!sniffedExts.has(file)) sniffedExts.set(file, await typesInFile(file)); }
+// The text of a file in any encoding.
+const readText = async file => decodeText(new Uint8Array(await file.arrayBuffer())).text;
+// How well a field takes a file, 0 if it does not. place() uses the field that fits best.
+const fieldAccepts = (field, file) => fieldFit(field, file, typesOf(file));
+const dropCandidates = files => router.candidates(files, { rules: state.prefs.dropRules, defaults: state.prefs.defaultTools, usage: state.usage, typesOf });
 async function intake(input) {
   const files = Array.from(input || []);
   if (!files.length) return;
   onboardDone('drop');
-  await Promise.all(files.map(async file => { sniffedExts.set(file, await sniffExts(file)); }));
+  await Promise.all(files.map(learnTypes));
   const candidates = dropCandidates(files);
   navigate(candidates[0] || 'file-inspector', { files, dropCandidates: candidates });
 }
-const watchState = { handle: null, timer: null, seen: new Map(), pending: new Map() };
-function watchRuleFor(file) {
-  const exts = [...extChain(file.name), ...(sniffedExts.get(file) || [])];
-  return (state.prefs.watchRules || []).find(rule => rule.ext && exts.includes(String(rule.ext).toLowerCase().replace(/^\./, ''))) || null;
+// One channel for sending and listening: a page does not hear what it sends itself. A tab that takes files says so.
+let fileChannel = null;
+const taken = new Map();
+try {
+  fileChannel = new BroadcastChannel('localkit-files');
+  fileChannel.addEventListener('message', ({ data }) => {
+    if (taken.has(data?.taken)) taken.set(data.taken, taken.get(data.taken) + 1);
+    if (!data?.files?.length) return;
+    if (data.id) fileChannel.postMessage({ taken: data.id });
+    void intake(data.files);
+  });
+} catch { /* BroadcastChannel unavailable */ }
+async function sendToTabs(files) {
+  const id = crypto.getRandomValues(new Uint32Array(2)).join('-');
+  try { fileChannel.postMessage({ files, id }); } catch { toast('Could not send the file to other tabs.'); return; }
+  taken.set(id, 0);
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const tabs = taken.get(id);
+  taken.delete(id);
+  toast(tabs ? `Sent to ${tabs === 1 ? 'another LocalKit tab' : `${tabs} other LocalKit tabs`}.` : 'No other LocalKit tab has answered. Open one in this browser, then send again.');
 }
-async function handleWatchFile(file) {
-  sniffedExts.set(file, await sniffExts(file));
-  const action = watchRuleFor(file)?.action || 'drop';
-  if (action.startsWith('recipe:')) {
-    const recipe = allPipelines().find(p => p.id === action.slice(7));
-    if (recipe && startPipeline(recipe, { files: [file], dropCandidates: dropCandidates([file]) })) {
-      toast(`Watch: ${file.name} → ${recipe.title}`);
-      return;
-    }
-  } else if (action.startsWith('tool:')) {
-    const toolId = action.slice(5);
-    if (byID.has(toolId)) {
-      toast(`Watch: ${file.name} → ${byID.get(toolId).name}`);
-      navigate(toolId, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]) });
-      return;
-    }
+const watchState = { handle: null, watcher: null, release: null, queued: null, other: false, waiting: '', done: [] };
+const watchRuleFor = file => router.matching(file, typesOf(file), (state.prefs.watchRules || []).filter(rule => rule.ext).map(rule => [String(rule.ext).toLowerCase().replace(/^\./, ''), rule.action || 'drop']));
+const watchStatus = () => watchState.handle ? `watching "${esc(watchState.handle.name)}"${watchState.waiting ? `, ${watchState.waiting}` : ''}`
+  : watchState.other ? 'another LocalKit tab is watching' : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching';
+function showWatchStatus() {
+  const line = document.querySelector('[data-watch-status]');
+  if (line) line.innerHTML = watchStatus();
+}
+const namesOf = files => files.length === 1 ? files[0].name : files.length <= 3 ? files.map(file => file.name).join(', ') : `${files.slice(0, 2).map(file => file.name).join(', ')} and ${files.length - 2} more`;
+// The last time the user did something on the page that is open.
+let lastTouched = 0;
+for (const type of ['pointerdown', 'keydown', 'input']) document.addEventListener(type, event => { if (event.isTrusted) lastTouched = Date.now(); }, true);
+// The text boxes in Settings that the user has typed into, by their data attribute. LocalKit fills in others itself.
+const typedHere = new Set();
+document.addEventListener('input', event => { const name = event.target.getAttributeNames?.().find(attribute => attribute.startsWith('data-')); if (name) typedHere.add(name); }, true);
+window.addEventListener('hashchange', () => typedHere.clear());
+// Whether opening another tool now would interrupt the user or lose what is on the page.
+function pageInUse() {
+  const [view] = currentRoute();
+  if (layerOpen() || recipeRun?.running || watchRecipe || panes.some(pane => pane.form?.hasAttribute('aria-busy'))) return true;
+  if (Date.now() - lastTouched < 30000 && document.activeElement?.matches('#main :is(input:not([type=checkbox], [type=file]), textarea)')) return true;
+  if (view === 'settings') return [...typedHere].some(name => {
+    const node = document.querySelector(`.settings-list :is(input, textarea)[${name}]`);
+    return node && node.value !== node.defaultValue;
+  });
+  if (view === 'gallery') return Boolean(document.querySelector('[data-lib-rename-input]'));
+  return view === 'tool' && Boolean(panes[0]?.item.widget) || ['tool', 'recipes'].includes(view) && Date.now() - lastTouched < 30000;
+}
+let watchRecipe = false;
+// Opens one waiting file at a time, so that its tool can finish. Files without a rule are opened together, as if they
+// had been dropped together, after all others.
+async function openWatched(files) {
+  await Promise.all(files.map(learnTypes));
+  const planned = files.map(file => {
+    const [, kind, id] = (watchRuleFor(file) || '').match(/^(recipe|tool):(.*)$/) || [];
+    const recipe = kind === 'recipe' && allPipelines().find(entry => entry.id === id), steps = recipe ? recipeStepsOf(recipe) : [];
+    return { file, recipe: steps.length && steps.every(step => byID.get(step.id)?.run) ? recipe : null, tool: kind === 'tool' && byID.get(id)?.run ? id : null };
+  });
+  const next = planned.find(entry => entry.recipe || entry.tool);
+  if (!next) {
+    toast(`Watch: ${namesOf(files)} opened in the matching tool`);
+    await intake(files);
+    return { done: files };
   }
-  toast(`Watch: ${file.name} opened in its matching tool`);
-  intake([file]);
+  const { file, recipe, tool } = next, more = files.length > 1 ? ` (${files.length - 1} more waiting)` : '';
+  toast(`Watch: ${file.name} → ${recipe ? recipe.title : byID.get(tool).name}${more}`);
+  const outcome = recipe ? await watchedRecipe(recipe, file) : await new Promise(resolve => navigate(tool, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]), onEnd: resolve }));
+  // The user went to another page while the tool was running.
+  if (outcome === 'left') return { done: [], failed: [file] };
+  watchState.done.push({ name: file.name, failed: outcome === 'failed' });
+  if (files.length === 1) {
+    const failed = watchState.done.filter(entry => entry.failed).map(entry => entry.name), count = watchState.done.length;
+    if (failed.length) toast(`Watch: ${count - failed.length} of ${count} files processed. Failed: ${failed.join(', ')}.`, 12000);
+    else if (count > 1) toast(`Watch: ${count} files processed.${state.prefs.keepResults === false ? '' : ' The results are in Your Files.'}`);
+    watchState.done = [];
+  }
+  return { done: [file] };
 }
-async function watchTick() {
-  if (!watchState.handle) return;
+// Runs a whole recipe and then shows its result in its last tool.
+async function watchedRecipe(recipe, file) {
+  watchRecipe = true;
   try {
-    for await (const entry of watchState.handle.values()) {
-      if (entry.kind !== 'file') continue;
-      const file = await entry.getFile().catch(() => null);
-      if (!file) continue;
-      const sig = `${file.size}~${file.lastModified}`;
-      if (watchState.seen.get(file.name) === sig) { watchState.pending.delete(file.name); continue; }
-      if (watchState.pending.get(file.name) === sig) {
-        watchState.seen.set(file.name, sig);
-        watchState.pending.delete(file.name);
-        handleWatchFile(file).catch(() => {});
-      } else watchState.pending.set(file.name, sig);
-    }
-  } catch { /* folder handle revoked */ }
+    const ready = await withSecrets(recipe);
+    if (!ready) return 'stopped';
+    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts });
+    const steps = recipeStepsOf(ready).map(step => byID.get(step.id)), secret = steps.some(item => item.secret);
+    if (!secret) recordGallery({ item: steps.at(-1) }, output);
+    watchRecipe = false;
+    // The recipe ran in the background, so the user may have begun something else.
+    if (pageInUse() && !secret && state.prefs.keepResults !== false) toast(`Watch: ${recipe.title} has finished with ${file.name}. The result is in Your Files.`);
+    else navigate(steps.at(-1).id, { output, secret });
+    return 'done';
+  } catch (error) {
+    toast(`Watch: ${file.name}: ${explainStep(error)}`, 8000);
+    return 'failed';
+  } finally { watchRecipe = false; }
 }
 function stopWatching() {
-  if (watchState.timer) clearInterval(watchState.timer);
-  watchState.timer = null;
-  watchState.handle = null;
+  watchState.watcher?.stop();
+  watchState.release?.();
+  watchState.queued?.abort();
+  Object.assign(watchState, { handle: null, watcher: null, release: null, queued: null, other: false, waiting: '', done: [] });
 }
-async function startWatching(handle, announce = true) {
+// Only one tab watches, so that a file is not processed twice. The tab in which the user picks a folder takes over.
+async function startWatching(handle, picked = true) {
   stopWatching();
+  if (navigator.locks) {
+    await new Promise(granted => {
+      if (!picked) watchState.queued = new AbortController();
+      const held = () => new Promise(release => { Object.assign(watchState, { release, queued: null, other: false }); granted(); });
+      navigator.locks.request('localkit-watch-folder', picked ? { steal: true } : { signal: watchState.queued.signal }, held).catch(async () => {
+        if (watchState.handle !== handle) return;
+        stopWatching();
+        watchState.other = Boolean(await watchIdb('get').catch(() => null));
+        showWatchStatus();
+      });
+      if (!picked) navigator.locks.query().then(({ held: locks }) => { if (watchState.queued) { watchState.other = locks.some(lock => lock.name === 'localkit-watch-folder'); showWatchStatus(); } });
+    });
+    // Another tab may have chosen another folder or stopped in the meantime.
+    if (!picked) handle = await watchIdb('get').catch(() => null);
+    if (!handle) { stopWatching(); showWatchStatus(); return; }
+  }
   watchState.handle = handle;
-  watchState.seen = new Map();
-  watchState.pending = new Map();
   changePrefs({ watchName: handle.name }, true);
   try {
-    for await (const entry of handle.values()) {
-      if (entry.kind !== 'file') continue;
-      const file = await entry.getFile().catch(() => null);
-      if (file) watchState.seen.set(file.name, `${file.size}~${file.lastModified}`);
-    }
-  } catch { /* ignore seeding errors */ }
-  watchState.timer = setInterval(() => { watchTick(); }, 4000);
-  if (announce) toast(`Watching folder "${handle.name}".`);
+    watchState.watcher = await watchFolder(handle, {
+      open: openWatched,
+      mayOpen: () => {
+        if (pageInUse()) return false;
+        if (watchState.waiting) { watchState.waiting = ''; showWatchStatus(); }
+        return true;
+      },
+      onWait(files) {
+        const waiting = `${files.length} file${files.length === 1 ? '' : 's'} waiting`;
+        if (waiting === watchState.waiting) return;
+        watchState.waiting = waiting;
+        showWatchStatus();
+        toast(`Watch: ${namesOf(files)} ${files.length === 1 ? 'waits' : 'wait'} until you are done on this page.`, 8000);
+      },
+      onSkip: names => toast(`Watch: ${names.join(', ')} not processed, because the page was left each time the tool ran. Open ${names.length === 1 ? 'it' : 'them'} yourself.`, 12000),
+      onLost() { stopWatching(); showWatchStatus(); toast(`The folder "${handle.name}" can no longer be read, so it is not watched any more.`, 8000); },
+    });
+  } catch {
+    stopWatching();
+    toast(`The folder "${handle.name}" could not be read.`);
+  }
+  if (watchState.handle && picked) toast(`Watching folder "${handle.name}".`);
   refreshSettings();
 }
 function watchDb() {
@@ -1861,7 +1845,8 @@ async function recordLibraryFile({ blob, name, toolId, toolName }) {
     const entries = [entry, ...load('your-files', [])];
     const evicted = entries.slice(LIBRARY_LIMIT);
     if (!save('your-files', entries.slice(0, LIBRARY_LIMIT))) { await cachedFile('delete', blobId).catch(() => {}); return null; }
-    for (const old of evicted) if (old.blobId) cachedFile('delete', old.blobId).catch(() => {});
+    await releaseLibraryFiles(evicted);
+    redrawGallery();
     return entry;
   } catch { return null; }
 }
@@ -1875,16 +1860,15 @@ function recordGallery(pane, output) {
     Promise.all(jobs).catch(() => {});
   } catch { /* library recording is best-effort */ }
 }
-async function libraryBlob(entry, read = id => cachedFile('get', id)) {
-  try {
-    if (entry.blobId) {
-      const blob = await read(entry.blobId);
-      if (blob?.size || (blob && !entry.size)) return blob;
-    }
-    if (entry.text != null) return new Blob([entry.text], { type: entry.mime || 'text/plain' });
-  } catch { /* missing blob */ }
-  return null;
+// The content of a row of Your Files, or null when it is not found. isFileGone() tells whether that is for good.
+async function libraryFile(entry, read = id => cachedFile('get', id)) {
+  if (entry.blobId) {
+    const blob = await read(entry.blobId).catch(error => { if (error?.name !== 'UnreadableFile') throw error; });
+    if (blob?.size || (blob && !entry.size)) return blob;
+  }
+  return entry.text != null ? new Blob([entry.text], { type: entry.mime || 'text/plain' }) : null;
 }
+const libraryBlob = (entry, read) => libraryFile(entry, read).catch(() => null);
 const recordedDownloadHrefs = new Set();
 function recordBlobAnchor(link) {
   if (!link || link.hasAttribute('data-no-library') || link.hasAttribute('data-library-download')) return;
@@ -1945,9 +1929,7 @@ function defaultEditorFor(entry) {
 function compatibleTools(entry) {
   const ids = new Set();
   for (const [toolId, test] of Object.entries(STUDIO_ACCEPTS)) if (test(entry)) ids.add(toolId);
-  for (const id of mimeIndex.get(entry.mime) || []) ids.add(id);
-  const ext = entry.name.split('.').pop()?.toLowerCase() || '';
-  for (const id of extIndex.get(ext) || []) ids.add(id);
+  for (const type of [entry.mime, ...nameTypes(entry.name)]) for (const id of type ? router.toolsFor(type) : []) ids.add(id);
   ids.add('file-inspector');
   const studioIds = new Set(Object.keys(STUDIO_ACCEPTS));
   return [...ids].map(id => byID.get(id)).filter(Boolean).sort((a, b) => {
@@ -1958,7 +1940,10 @@ function compatibleTools(entry) {
 async function openLibraryEntry(entry, targetId) {
   // The row can leave the list, and its file with it, while the tool still uses the file.
   const blob = await libraryBlob(entry, fileCopy);
-  if (!blob) { toast('That file is no longer stored. Re-run its tool to regenerate it.'); return; }
+  if (!blob) {
+    toast(!entry.blobId || await isFileGone(entry.blobId) ? 'That file is no longer stored. Re-run its tool to regenerate it.' : 'The browser cannot read that file on this page. Try again, or open LocalKit over localhost or HTTPS.');
+    return;
+  }
   const target = targetId || defaultEditorFor(entry);
   if (!target) {
     const link = document.createElement('a');
@@ -1968,31 +1953,48 @@ async function openLibraryEntry(entry, targetId) {
     setTimeout(() => URL.revokeObjectURL(link.href), 4000);
     return;
   }
-  navigate(target, { files: [new File([blob], entry.name, { type: entry.mime || blob.type })] });
+  const file = new File([blob], entry.name, { type: entry.mime || blob.type });
+  await learnTypes(file);
+  navigate(target, { files: [file] });
 }
 let libraryUrls = [];
 function hydrateLibrary() {
   libraryUrls.forEach(url => URL.revokeObjectURL(url));
   libraryUrls = [];
-  for (const entry of loadLibrary()) {
-    libraryBlob(entry).then(blob => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      libraryUrls.push(url);
-      const dl = document.querySelector(`[data-lib-download="${entry.id}"]`);
-      if (dl) dl.href = url;
-      if (libraryKindOf(entry) === 'images') {
-        const thumb = document.querySelector(`[data-lib-thumb="${entry.id}"]`);
-        if (thumb && !thumb.querySelector('img')) {
-          const img = document.createElement('img');
-          img.src = url;
-          img.alt = '';
-          img.loading = 'lazy';
-          thumb.replaceChildren(img);
-        }
-      }
-    }).catch(() => {});
-  }
+  const checks = loadLibrary().map(async entry => {
+    const blob = await libraryFile(entry);
+    if (!blob) return entry.blobId && await isFileGone(entry.blobId) && entry.id;
+    const dl = document.querySelector(`[data-lib-download="${CSS.escape(entry.id)}"]`);
+    if (!dl) return null;
+    const url = URL.createObjectURL(blob);
+    libraryUrls.push(url);
+    dl.href = url;
+    dl.download = entry.name;
+    const thumb = libraryKindOf(entry) === 'images' && document.querySelector(`[data-lib-thumb="${CSS.escape(entry.id)}"]`);
+    if (thumb && !thumb.querySelector('img')) {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      img.loading = 'lazy';
+      thumb.replaceChildren(img);
+    }
+    return null;
+  });
+  // Rows whose file is gone for good, for example because the browser has cleared its storage, leave the list.
+  Promise.all(checks.map(check => check.catch(() => null))).then(ids => {
+    const gone = new Set(ids.filter(Boolean)), entries = loadLibrary(), left = entries.filter(entry => !gone.has(entry.id));
+    if (left.length === entries.length || !save('your-files', left)) return;
+    const count = entries.length - left.length;
+    toast(count === 1 ? 'One file is no longer in this browser, so it was taken off the list.' : `${count} files are no longer in this browser, so they were taken off the list.`, 8000);
+    redrawGallery();
+  });
+}
+// Draws Your Files again after the list has changed.
+function redrawGallery() { if (currentRoute()[0] === 'gallery') drawWhenFree(); }
+function sayDeleted() {
+  document.querySelector('#lib-open-dialog')?.close();
+  toast('That file was deleted.');
+  redrawGallery();
 }
 function libraryRow(entry) {
   const kind = LIBRARY_KINDS.find(k => k.id === libraryKindOf(entry)) || LIBRARY_KINDS[LIBRARY_KINDS.length - 1];
@@ -2504,6 +2506,7 @@ function wireWidget(pane, files) {
   if (pane.secretInput && files?.length) void open(files, true);
   return {
     withdraw,
+    open: given => open(given, false),
     feed({ text, files, keep, added, secret, from }) {
       const result = { given: files.length || text == null ? files : [new File([text], 'result.txt', { type: 'text/plain' })], from, secret };
       return keep || added && pane.item.group !== 'studios' ? openOrSay(result) : offer(result);
@@ -2530,6 +2533,10 @@ function wireForm(pane, pending) {
     ? presentationControls(result.closest('.output-panel'), form, () => run())
     : null;
   let debounce, draftTimer = null;
+  // Tells the watched folder how the run of its file ended.
+  let report = pending?.onEnd;
+  const ended = outcome => { report?.(outcome); report = null; };
+  let textComing = false; // The text of an opened file is still being read.
   const openField = textFileField(item.fields);
   const reading = new Map(); // The folder that is still being read, for each file field.
   // What was read from folders that were dropped or opened. The other picker gives only files. Tools
@@ -2583,6 +2590,7 @@ function wireForm(pane, pending) {
     pane.refocus ||= pressed && document.activeElement === button;
     while (reading.size) await Promise.allSettled(reading.values());
     if (!current()) return;
+    let failed = false;
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
       const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
@@ -2643,6 +2651,7 @@ function wireForm(pane, pending) {
       if (!current()) return;
       showProblem(pane, explainFailure(error), pressed, 'error', error?.printed);
       shown = true;
+      failed = true;
       markOutdated(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
       if (current()) {
@@ -2653,6 +2662,7 @@ function wireForm(pane, pending) {
         // Disabling the button took the keyboard focus away from it.
         if (pane.refocus && [null, document.body].includes(document.activeElement)) button.focus({ preventScroll: true });
         pane.refocus = false;
+        ended(failed ? 'failed' : 'done');
       }
     }
   }
@@ -2798,9 +2808,10 @@ function wireForm(pane, pending) {
     clearTimeout(debounce);
     debounce = setTimeout(run, 160);
   });
-  function chooseFiles(field, files) {
-    setFiles(field.id, field.multiple || field.directory ? files : files.slice(0, 1));
-    remember(selected.get(field.id), item);
+  function chooseFiles(field, files) { shareOut([{ field, files: field.multiple || field.directory ? files : files.slice(0, 1) }]); }
+  function shareOut(shares) {
+    for (const { field, files } of shares) setFiles(field.id, files);
+    remember(shares.flatMap(share => share.files), item);
     if (item.live) run({ pressed: true });
   }
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
@@ -2914,25 +2925,36 @@ function wireForm(pane, pending) {
   }
   let opening = item.auto || (pending?.text != null || pending?.values) && item.live ? {} : null;
   if (pending?.files?.length) {
-    const first = fileFields[0];
-    if (first) {
-      setFiles(first.id, pending.files);
-      if (!pane.secretInput) remember(pending.files, item);
+    // Text goes into the text box when no file field takes it.
+    const readable = textField && typesOf(pending.files[0]).includes('txt');
+    let shares = shareFiles(item.fields, pending.files, { typesOf });
+    if (!shares.length && !readable && fileFields.length) shares = [{ field: fileFields[0], files: filesFor(fileFields[0], pending.files, typesOf) }];
+    if (shares.length) {
+      const files = shares.flatMap(share => share.files);
+      for (const share of shares) setFiles(share.field.id, share.files);
+      if (!pane.secretInput) remember(files, item);
+      if (files.length < pending.files.length) toast(files.length === 1 ? `${item.name} uses ${files[0].name} only.` : `${item.name} uses ${files.length} of the ${pending.files.length} files.`);
       if (pending.autoRun || item.live || ['image-viewer', 'file-inspector', 'audio-inspector', 'video-inspector', 'font-inspector'].includes(item.id)) opening = { pressed: true };
     } else {
-      const editor = item.fields.find(field => field.type === 'textarea');
+      const editor = mainTextField(item.fields);
       const [file] = pending.files;
+      const refuse = message => { toast(message); ended('failed'); };
+      const isOther = () => typesOf(file).length > 0 && !typesOf(file).includes('txt');
       if (editor && file.size <= 25 * 1024 ** 2) {
-        file.text().then(value => {
+        textComing = true;
+        learnTypes(file).then(() => isOther() ? null : readText(file)).then(value => {
           if (pane.closed) return;
+          if (value === null) { refuse(`${item.name} works on text, and ${file.name} is not a text file.`); return; }
           fillText(editor, value);
           if (!pane.secretInput) remember([file], item);
-          if (item.live) run({ pressed: true });
-        }).catch(() => toast('The browser could not read that text file.'));
-      } else toast('Choose a file supported by this tool.');
+          if (item.live || pending.autoRun) run({ pressed: true });
+          else ended('done');
+        }).catch(() => refuse('The browser could not read that text file.'));
+      } else refuse('Choose a file supported by this tool.');
     }
   }
   function cancel() {
+    ended('stopped');
     clearTimeout(debounce);
     pane.outdated = '';
     pane.runID++;
@@ -2943,7 +2965,7 @@ function wireForm(pane, pending) {
     showStop(false);
   }
   return {
-    form, result, run,
+    form, result, run, end: ended,
     // Shows a result that did not come from a run of this form, such as one from the run history.
     show(output, options) {
       cancel();
@@ -2951,9 +2973,16 @@ function wireForm(pane, pending) {
       updatePresentation?.(output, true);
       return feedNextPane(pane, options);
     },
-    start() { if (pane.pipeline?.given) void runStep(pane.pipeline); else if (opening) run(opening); },
+    start() {
+      if (pane.pipeline?.given) void runStep(pane.pipeline);
+      else if (pending?.output) {
+        rememberRun(pane, pending.output, {});
+        this.show(pending.output);
+      } else if (opening) run(opening);
+      else if (!textComing) ended('done');
+    },
     save() { if (draftTimer) saveDraft(); },
-    stop() { clearTimeout(debounce); clearTimeout(draftTimer); draftTimer = null; },
+    stop() { ended('left'); clearTimeout(debounce); clearTimeout(draftTimer); draftTimer = null; },
     values: () => storableValues(pane),
     // Fills the form with stored values, as if they had been typed.
     fill(values, options) {
@@ -2961,8 +2990,9 @@ function wireForm(pane, pending) {
       form.dispatchEvent(new Event('input', { bubbles: true }));
     },
     attach(files) {
-      const target = fileFields.find(field => files.every(file => fieldAccepts(field, file))) || fileFields[0];
-      if (target) chooseFiles(target, files);
+      const shares = shareFiles(item.fields, files, { typesOf });
+      if (shares.length) shareOut(shares);
+      else if (fileFields.length) chooseFiles(fileFields[0], filesFor(fileFields[0], files, typesOf));
     },
     // Receives what the tool before this one in the chain made. It is not saved as a draft, because nobody typed it.
     feed({ text, files, keep, secret, from, outdated }) {
@@ -3191,8 +3221,8 @@ async function eraseData(everything) {
   const whose = everything ? `all profiles (${profiles.join(', ')})` : profiles.length > 1 ? `the profile “${profile}”` : 'this browser';
   if (!confirm(`Erase everything LocalKit stores in ${whose}? This deletes favorites, presets, settings, history, notes, the vault, Your Files, saved copies and Studio projects.${!everything && profiles.length > 1 ? ' Other profiles stay.' : ''} It cannot be undone.`)) return;
   await finishAutosaves();
-  stopWatching();
   if (everything || state.prefs.watchName) await watchIdb('delete').catch(() => {});
+  stopWatching();
   clearPreferences(everything ? null : profile);
   const left = await deleteFiles(everything ? {} : { profile }).catch(() => [null]);
   discardAutosaves();
@@ -3211,15 +3241,21 @@ async function importProfile(file) {
     try { backup = JSON.parse(await decryptText(backup, field.value)); }
     catch (error) { throw error.name === 'DecryptError' ? askAgain(`Wrong passphrase for ${file.name}. Check the backup passphrase, then import it again.`) : new Error(`${file.name} is damaged and cannot be read.`); }
   }
-  const replaced = vaultsReplacedBy(backup);
-  if (replaced && !confirm(`This backup replaces ${replaced} in this browser. What is there now is lost, unless you have a backup of it. Import the profile?`)) { toast('Nothing was imported.'); return; }
   await finishAutosaves();
-  const result = await restoreBackup(backup), { missing, tooMany } = result;
+  let leftTools = false;
+  const result = await restoreBackup(backup, ({ replaces, tools }) => {
+    if (replaces.length && !confirm(`This backup replaces ${replaces.join(', ')} in this browser. What is there now is lost, unless you have a backup of it. Import the profile?`)) return null;
+    const some = tools.slice(0, 5).join(', ') + (tools.length > 5 ? ` and ${tools.length - 5} more` : '');
+    leftTools = tools.length > 0 && !confirm(`The backup also contains ${tools.length === 1 ? 'a custom tool' : `${tools.length} custom tools`}: ${some}. A custom tool is JavaScript that can read everything LocalKit stores here and runs each time LocalKit is opened, if the server allows custom tools. Add ${tools.length === 1 ? 'it' : 'them'} only if you trust the person who made the backup. Cancel imports everything else.`);
+    return { tools: !leftTools };
+  });
+  if (!result) { toast('Nothing was imported.'); return; }
+  const { missing, tooMany } = result;
   discardAutosaves();
   announceChange();
   const files = count => `${count} file${count === 1 ? '' : 's'}`;
   const without = missingText(missing && `${files(missing)} of Your Files`, result);
-  reloadWith(`Profile imported.${without ? ` The backup does not contain ${without}.` : ''}${tooMany ? ` ${files(tooMany)} did not fit into Your Files, which holds ${LIBRARY_LIMIT}.` : ''}`);
+  reloadWith(`Profile imported.${without ? ` The backup does not contain ${without}.` : ''}${tooMany ? ` ${files(tooMany)} did not fit into Your Files, which holds ${LIBRARY_LIMIT}.` : ''}${leftTools ? ' Its custom tools were left out.' : ''}`);
 }
 // Shows the message after the reload.
 function reloadWith(message) {
@@ -3252,6 +3288,7 @@ app.addEventListener('click', async event => {
     const entry = state.recent.find(file => file.id === control.dataset.reopen);
     if (!entry) return;
     const file = await savedCopy(entry);
+    if (file) await learnTypes(file);
     navigate(entry.tool, file ? { files: [file] } : {});
     if (entry.saved && !file) toast(`The saved copy of ${entry.name} is no longer in this browser.`);
   }
@@ -3327,15 +3364,12 @@ app.addEventListener('click', async event => {
       const files = paneOf(control)?.output?.files || [];
       if (!files.length) break;
       try {
-        const directory = await window.showDirectoryPicker();
-        const names = uniqueNames(files.map(file => fileName(file.name.split('/').pop())), { ignoreCase: true });
-        for (const [index, file] of files.entries()) {
-          const handle = await directory.getFileHandle(names[index], { create: true });
-          const writable = await handle.createWritable();
-          await writable.write(file.blob);
-          await writable.close();
-        }
-        toast(`Saved ${files.length} file(s) to the chosen folder.`);
+        const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
+        const { saved, renamed, failed } = await saveToFolder(directory, files);
+        if (failed.length) console.warn('Not saved to the folder', failed);
+        const some = names => names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+        toast(`Saved ${saved.length}${failed.length ? ` of ${files.length} files` : saved.length === 1 ? ' file' : ' files'} to the chosen folder.`
+          + (renamed.length ? ` New names, because the old ones were taken: ${some(renamed)}.` : '') + (failed.length ? ` Not saved: ${some(failed.map(file => file.name))}.` : ''));
       } catch (error) { if (error?.name !== 'AbortError') toast('Could not save to that folder.'); }
       break;
     }
@@ -3565,20 +3599,25 @@ app.addEventListener('click', async event => {
     case 'watch-pick': {
       if (!window.showDirectoryPicker) { toast(whyUnavailable('Folder watching needs Chromium with File System Access.')); break; }
       try {
-        let handle = await watchIdb('get').catch(() => null);
-        if (handle && await handle.requestPermission({ mode: 'read' }).catch(() => 'denied') === 'granted') {
-          await startWatching(handle);
+        // The stored folder is for resuming. While a folder is watched, the button changes it.
+        const stored = !watchState.handle && !watchState.other && await watchIdb('get').catch(() => null);
+        if (stored && await stored.requestPermission({ mode: 'read' }).catch(() => 'denied') === 'granted') {
+          await startWatching(stored);
           break;
         }
-        handle = await window.showDirectoryPicker({ mode: 'read' });
+        const handle = await window.showDirectoryPicker({ mode: 'read' });
         await watchIdb('set', handle).catch(() => {});
         await startWatching(handle);
       } catch { toast('Folder pick cancelled.'); }
       break;
     }
     case 'watch-stop':
-      stopWatching();
+      // First of all, so that no other tab goes on with it.
       await watchIdb('delete').catch(() => {});
+      // Taking the lock ends watching in another tab as well.
+      if (watchState.other) await navigator.locks.request('localkit-watch-folder', { steal: true }, () => {});
+      stopWatching();
+      changePrefs({ watchName: undefined }, true);
       toast('Folder watching stopped.');
       refreshSettings();
       break;
@@ -3597,16 +3636,17 @@ app.addEventListener('click', async event => {
       let parsed;
       try { parsed = JSON.parse(document.querySelector('[data-custom-json]')?.value || ''); }
       catch { toast('Those definitions are not valid JSON.'); break; }
-      const valid = [];
+      const valid = new Map(), refused = [];
       for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
-        if (!entry?.id || !entry.run) continue;
-        try { if (typeof new Function('return (' + entry.run + ')')() !== 'function') continue; } catch { continue; }
-        valid.push({ id: String(entry.id), name: String(entry.name || ''), group: String(entry.group || 'utilities'), description: String(entry.description || ''), fields: Array.isArray(entry.fields) ? entry.fields : [], run: String(entry.run) });
+        try {
+          const { start, ...tool } = readCustomTool(entry, isBuiltIn);
+          valid.set(tool.id, tool);
+        } catch (error) { refused.push(`${customToolName(entry)}, because ${error.message}`); }
       }
-      if (!valid.length) { toast('No valid tool definitions found. Each entry needs an id and a run function.'); break; }
-      if (!save('custom-tools', [...load('custom-tools', []).filter(e => !valid.some(v => v.id === e.id)), ...valid])) { toast('The tools were not imported. ' + saveProblem()); break; }
-      toast(`Imported ${valid.length} custom tool${valid.length === 1 ? '' : 's'}. Reloading…`);
-      setTimeout(() => location.reload(), 400);
+      const without = refused.length ? ` Not imported: ${refused.slice(0, 3).join('; ')}${refused.length > 3 ? ` and ${refused.length - 3} more` : ''}.` : '';
+      if (!valid.size) { toast(without.trim() || 'No tool definitions found. Each entry needs an id and a run function.', 12000); break; }
+      if (!save('custom-tools', [...load('custom-tools', []).filter(entry => !valid.has(entry.id)), ...valid.values()])) { toast('The tools were not imported. ' + saveProblem()); break; }
+      reloadWith(`Imported ${valid.size} custom tool${valid.size === 1 ? '' : 's'}.${without}`);
       break;
     }
     case 'export-custom': {
@@ -3617,11 +3657,13 @@ app.addEventListener('click', async event => {
       link.click();
       break;
     }
-    case 'delete-custom':
-      save('custom-tools', load('custom-tools', []).filter(e => e.id !== control.dataset.customId));
-      toast('Custom tool deleted. Reloading…');
-      setTimeout(() => location.reload(), 400);
+    case 'delete-custom': {
+      const tools = load('custom-tools', []), id = control.dataset.customId;
+      if (!confirm(`Delete the custom tool “${customToolName(tools.find(entry => entry.id === id))}”? Export the definitions first if you want to keep it.`)) break;
+      if (!save('custom-tools', tools.filter(entry => entry.id !== id))) { toast('The tool was not deleted. ' + saveProblem()); break; }
+      reloadWith('Custom tool deleted.');
       break;
+    }
     case 'speak-result': {
       if (speechSynthesis.speaking) { speechSynthesis.cancel(); break; }
       const text = resultText(paneOf(control)?.output);
@@ -3664,10 +3706,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'drop-send-tab':
-      try {
-        new BroadcastChannel('localkit-files').postMessage({ files: dropState?.files || [] });
-        toast('Sent to other LocalKit tabs.');
-      } catch { toast('Could not send the file to other tabs.'); }
+      sendToTabs(dropState?.files || []);
       break;
     case 'camera-intake': {
       if (state.cameraAsked) break;
@@ -3775,7 +3814,7 @@ app.addEventListener('click', async event => {
       if (!files.length) { toast('No readable files in the library to back up.'); break; }
       const packed = await packageFiles(files, 'localkit-library-backup');
       const link = document.createElement('a');
-      link.href = URL.createObjectURL(packed.blob);
+      link.href = resultURL(packed.blob);
       link.download = packed.name;
       link.setAttribute('data-no-library', '');
       document.body.append(link);
@@ -3810,29 +3849,36 @@ app.addEventListener('click', async event => {
     case 'clear-gallery': {
       const count = loadLibrary().length;
       if (!count || !confirm(`Delete ${count === 1 ? 'the file' : `all ${count} files`} in Your Files? This cannot be undone.`)) break;
-      save('your-files', []);
-      save('result-gallery', []);
-      redraw();
+      const rows = loadLibrary();
+      if (!save('your-files', []) || !save('result-gallery', [])) { toast('Nothing was deleted. ' + saveProblem()); break; }
       await deleteFiles({ profile: currentProfile(), kind: 'library' }).catch(() => {});
+      await releaseLibraryFiles(rows);
+      render();
+      toast('Your Files is empty now.');
       break;
     }
     case 'lib-delete': {
-      const id = control.dataset.id;
-      const entries = loadLibrary();
-      const entry = entries.find(e => e.id === id);
-      save('your-files', entries.filter(e => e.id !== id));
-      if (entry?.blobId) cachedFile('delete', entry.blobId).catch(() => {});
-      redraw();
+      const entries = loadLibrary(), entry = entries.find(row => row.id === control.dataset.id);
+      if (!entry) { sayDeleted(); break; }
+      if (!confirm(`Delete “${entry.name}” from Your Files? This cannot be undone.`)) break;
+      const buttons = () => [...document.querySelectorAll('[data-action="lib-delete"]')], position = buttons().indexOf(control);
+      // Another tab may have changed the list while the question was open.
+      if (!save('your-files', loadLibrary().filter(row => row.id !== entry.id))) { toast('The file was not deleted. ' + saveProblem()); break; }
+      await releaseLibraryFiles([entry]);
+      redrawGallery();
+      (buttons()[position] || buttons().at(-1) || document.querySelector('#main')).focus({ preventScroll: true });
+      toast(`Deleted ${entry.name}.`);
       break;
     }
     case 'lib-open': {
       const entry = loadLibrary().find(e => e.id === control.dataset.id);
-      if (entry) openLibraryEntry(entry);
+      if (entry) openLibraryEntry(entry); else sayDeleted();
       break;
     }
     case 'lib-open-with': {
       const entry = loadLibrary().find(e => e.id === control.dataset.id);
       const dialog = document.querySelector('#lib-open-dialog');
+      if (!entry) sayDeleted();
       if (!entry || !dialog) break;
       dialog.querySelector('[data-lib-dialog-title]').textContent = `Open "${entry.name}" with…`;
       dialog.querySelector('[data-lib-targets]').innerHTML = compatibleTools(entry).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${esc(entry.id)}" data-lib-target="${esc(tool.id)}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
@@ -3842,13 +3888,14 @@ app.addEventListener('click', async event => {
     case 'lib-open-target': {
       const entry = loadLibrary().find(e => e.id === control.dataset.id);
       document.querySelector('#lib-open-dialog')?.close();
-      if (entry) openLibraryEntry(entry, control.dataset.libTarget);
+      if (entry) openLibraryEntry(entry, control.dataset.libTarget); else sayDeleted();
       break;
     }
     case 'lib-rename': {
       const id = control.dataset.id;
       const entry = loadLibrary().find(e => e.id === id);
       const headingEl = document.querySelector(`[data-lib-name="${id}"]`);
+      if (!entry) sayDeleted();
       if (!entry || !headingEl) break;
       const input = document.createElement('input');
       input.type = 'text';
@@ -4035,12 +4082,20 @@ document.addEventListener('dragleave', event => {
   if (!event.relatedTarget) document.querySelector('#universal-drop')?.classList.remove('dragging');
 });
 document.addEventListener('drop', event => {
-  if (!event.dataTransfer.files.length) return;
+  // Areas of a Studio that open a dropped file themselves prevent the default.
+  if (!event.dataTransfer.files.length || event.defaultPrevented) return;
   event.preventDefault();
   document.querySelector('#universal-drop')?.classList.remove('dragging');
   if (hasFolder(event.dataTransfer)) toast('To use a folder, drop it on the file field of a tool, such as Folder Size Report.');
+  else if (panes[0]?.open && canReceive(panes[0].item)) void dropOnWidget(panes[0], [...event.dataTransfer.files]);
   else intake(event.dataTransfer.files);
 });
+// An open Studio keeps the page: it opens the file or says that it cannot.
+async function dropOnWidget(pane, files) {
+  if (await pane.open(files)) return;
+  if (pane.item.group === 'studios') toast(`${pane.item.name} cannot open ${namesOf(files)}. To use another tool, drop the file on the home page.`);
+  else await intake(files);
+}
 // On Linux the browser pastes the marked text after a middle click. Outside of a field that is no wish to open it.
 let middleClick = false;
 addEventListener('mouseup', event => {
@@ -4074,10 +4129,7 @@ document.addEventListener('paste', event => {
     event.preventDefault();
     let id = 'text-analyzer';
     try { JSON.parse(text); id = 'json-studio'; }
-    catch {
-      if (text.includes('\n') && /[,\t]/.test(text.split('\n')[0])) id = 'csv-studio';
-      else { const detected = detectKind(text); if (detected?.ids?.length) id = detected.ids[0]; }
-    }
+    catch { id = detectKind(text)?.ids[0] || id; }
     navigate(id, { text });
   }
 });
@@ -4252,14 +4304,11 @@ try {
     takeOver('*');
   });
 } catch { /* BroadcastChannel unavailable */ }
-try {
-  new BroadcastChannel('localkit-files').addEventListener('message', event => {
-    if (event.data?.files?.length) intake(event.data.files);
-  });
-} catch { /* BroadcastChannel unavailable */ }
 (async () => {
   try {
     const handle = await watchIdb('get');
+    // Version 1.1.0 forgot the folder on 'Stop watching' but kept its name.
+    if (!handle && state.prefs.watchName) { changePrefs({ watchName: undefined }, true); showWatchStatus(); }
     if (handle && await handle.queryPermission({ mode: 'read' }) === 'granted') await startWatching(handle, false);
   } catch { /* no saved watch folder */ }
 })();
