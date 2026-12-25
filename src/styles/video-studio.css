@@ -1,0 +1,20 @@
+/* Video Studio. */
+.video-editor { position: relative; }
+.video-studio-layout { display: grid; grid-template-columns: 84px minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .video-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+.video-toolbar .button { padding: 6px 2px; font-size: 10px; line-height: 1.15; }
+.video-studio .video-preview-wrap { overflow: auto; max-height: calc(62 * var(--vh)); background: var(--lift); }
+/* `--ratio` is the width of the frame divided by its height. */
+.video-zoombox { margin: 0 auto; width: min(100%, (62 * var(--vh) - 2px) * var(--ratio, 1.78)); }
+.video-stage { position: relative; overflow: hidden; background: #000; }
+.video-picture { position: absolute; overflow: hidden; }
+.video-picture video { position: absolute; left: 50%; top: 50%; max-width: none; margin: 0; object-fit: fill; }
+.transport-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.clip-card.is-drop { outline: 2px solid var(--accent); outline-offset: 2px; }
+.video-side .editor-group label { display: block; margin: 8px 0; }
+.video-side label:has(input:disabled) { opacity: 0.5; }
+.video-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
+.video-editor [data-context-slot] [data-opt-video] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.video-editor [data-context-slot] label { margin: 0; }
+.video-studio .video-create-dialog { position: fixed; inset: 0; }
+.video-create-dialog .create-panel { width: min(800px, 100%); }

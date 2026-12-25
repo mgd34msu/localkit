@@ -1,0 +1,34 @@
+/* Data Studio. */
+.data-editor { position: relative; }
+.data-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .data-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+.data-ribbon { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.data-ribbon .button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; min-height: 34px; }
+.data-ribbon .button svg { width: 16px; height: 16px; }
+.sheet-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.sheet-tab { display: inline-flex; min-width: 0; max-width: min(320px, 100%); background: var(--lift); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 8px 8px 0 0; color: inherit; font: inherit; }
+.sheet-tab button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.sheet-tab [data-sheet-tab], .sheet-tab-add { padding: 6px 12px; cursor: pointer; }
+.sheet-tab [data-sheet-tab] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.data-studio :is([role=status], [data-stats], [data-sheet-info], [data-stats-panel]) { overflow-wrap: anywhere; }
+.sheet-tab.is-active { border-color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
+.sheet-tab [data-sheet-close] { flex: none; min-width: 28px; color: var(--muted); padding: 0 8px 0 2px; }
+.sheet-tab [data-sheet-close]:hover { color: var(--accent); }
+.data-grid { font-size: calc(13px * var(--grid-zoom, 1)); }
+.data-grid :is(input, textarea) { width: 100%; min-width: calc(118px * var(--grid-zoom, 1)); }
+.data-grid textarea { display: block; background: transparent; border: 1px solid transparent; color: inherit; padding: 3px; border-radius: 4px; resize: vertical; }
+.data-grid .grid-gap td { padding: 0; border-block: 0; }
+.data-grid .grid-side { padding: 0; border-inline: 0; }
+.formula-bar { flex: 1; min-width: 160px; position: relative; height: 42px; }
+.formula-bar textarea { position: absolute; inset: 0 0 auto; z-index: 3; width: 100%; line-height: 24px; background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; resize: none; }
+.formula-bar textarea:not(:focus) { overflow: hidden; }
+.data-grid thead th { position: sticky; top: 0; background: var(--panel); z-index: 2; }
+.data-grid th.is-sorted { background: var(--accent-soft); }
+.header-sort { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 2px 4px; }
+.data-side .editor-group label, .data-studio .data-center-col label { display: block; margin: 8px 0; }
+.data-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
+.data-editor [data-context-slot] [data-opt-data] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.data-editor [data-context-slot] label { margin: 0; }
+.data-studio .pdf-create-dialog, .data-studio .data-create-dialog { position: fixed; inset: 0; }
+.data-create-dialog .create-panel { width: min(800px, 100%); }
+.data-grid-scroll, .data-studio .grid-scroll { overflow: auto; max-height: calc(56 * var(--vh)); }

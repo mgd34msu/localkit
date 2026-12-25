@@ -1,0 +1,27 @@
+/* Document Studio. */
+.document-editor { position: relative; }
+.document-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .document-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+.document-side .editor-group label { display: block; margin: 8px 0; }
+.document-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
+.document-studio [aria-invalid=true] { border-color: var(--danger); }
+.document-studio [data-entry-problem] { color: var(--danger); }
+.item-row [data-item-reading] { display: block; font-size: 11px; color: var(--muted); }
+.doc-preview-canvas.is-old { opacity: .4; }
+.item-btns { display: inline-flex; gap: 2px; }
+.item-btns .icon-button { width: 26px; height: 30px; padding: 0; font-size: 11px; }
+.document-studio .items-head, .document-studio .item-row { grid-template-columns: minmax(0, 1fr) 84px 118px 104px 118px; }
+@media (max-width: 700px) {
+  .document-studio .items-head, .document-studio .item-row { grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 4fr); }
+  .document-studio .items-head > :first-child, .document-studio .item-row > :first-child, .document-studio .item-btns { grid-column: 1 / -1; }
+  .document-studio .items-head > :last-child { display: none; }
+  .document-studio .item-row { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .document-studio .item-row > span { overflow-wrap: anywhere; }
+  .document-studio .item-btns { justify-content: flex-end; gap: 6px; }
+  .document-studio .item-btns .icon-button { width: 40px; height: 34px; font-size: 14px; border-color: var(--border); }
+}
+.doc-preview-canvas { width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.document-studio .document-create-dialog { position: fixed; inset: 0; }
+.document-create-dialog .create-panel { width: min(800px, 100%); }
+.document-studio .create-panel label.switch { display: flex; width: fit-content; white-space: normal; }
+.document-studio .create-panel label.switch > span { flex: none; }

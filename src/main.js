@@ -1,7 +1,20 @@
 import '@fontsource-variable/manrope/wght.css';
 import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
-import './style.css';
+// Later files win over earlier ones where both have a rule for the same thing.
+import './styles/app.css';
+import './styles/widgets.css';
+import './styles/editors.css';
+import './styles/pdf-studio.css';
+import './styles/data-studio.css';
+import './styles/video-studio.css';
+import './styles/audio-studio.css';
+import './styles/text-studio.css';
+import './styles/vector-studio.css';
+import './styles/document-studio.css';
+import './styles/panels.css';
+import './styles/library.css';
+import './styles/print.css';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
 import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, isFileGone, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, releaseLibraryFiles, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
@@ -301,7 +314,7 @@ async function exportProfile(passphrase) {
     toast(loadProblem(error) || 'The profile could not be exported. Try again without the stored files.', 8000);
   }
 }
-// Some notices stay, so pages and the side menu end above them (--notice-room in src/style.css).
+// Some notices stay, so pages and the side menu end above them (--notice-room in src/styles/app.css).
 const noticeRoom = new ResizeObserver(() => {
   const heights = [...document.querySelectorAll('.staying-notice')].map(node => getComputedStyle(node).height);
   document.documentElement.style.setProperty('--notice-room', heights.length ? `calc(${heights.join(' + ')} + ${16 + 8 * heights.length}px)` : '0px');

@@ -1,0 +1,163 @@
+/* What the image editor, the GIF editor and the Studios share: menus, tools, dialogs, layers, tables, timelines. */
+.gif-editor canvas[data-preview] { max-width: 100%; height: auto; display: block; margin: 0 auto; background: #101512; border: 1px solid var(--border); border-radius: 10px; }
+.editor-group { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.editor-group > strong { display: block; margin-bottom: 8px; }
+.filmstrip { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.frame-card { border: 1px solid var(--border); border-radius: 8px; padding: 6px; background: var(--lift); max-width: 140px; }
+.frame-card canvas { width: 96px; height: auto; display: block; }
+.image-editor label, .gif-editor label { display: block; margin: 8px 0; }
+.image-editor label.switch, .gif-editor label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; margin: 8px 8px 8px 0; white-space: nowrap; }
+.pixlr-editor label { display: block; margin: 8px 0; }
+.pixlr-editor label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; }
+.pixlr-editor input[type=color] { width: 72px; }
+.pixlr-editor input[type=file] { width: auto; max-width: 100%; }
+.pixlr-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.pixlr-editor fieldset:disabled { opacity: 0.45; }
+.editor-tool-grid [aria-pressed="true"], .widget-panel .button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
+.editor-layout { display: grid; grid-template-columns: 84px minmax(0, 1fr) 350px; gap: 12px; align-items: start; }
+@media (max-width: 980px) { .editor-layout { grid-template-columns: minmax(0, 1fr); } }
+.pixlr-editor { position: relative; }
+.editor-menubar { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.editor-menubar .spacer { flex: 1; }
+/* Places for a download link that is not there yet take no gap. */
+.editor-menubar > span:empty:not(.spacer) { display: none; }
+.menu { position: relative; }
+.menu > button { background: none; border: 0; color: inherit; font: inherit; padding: 6px 7px; border-radius: 6px; cursor: pointer; }
+.menu > button:hover { background: var(--lift); }
+.menu-list { position: absolute; top: calc(100% + 2px); left: 0; z-index: 40; min-width: 220px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 4px; box-shadow: 0 12px 32px rgba(0,0,0,0.5); display: flex; flex-direction: column; }
+.menu-list[hidden] { display: none; }
+.menu-list button { background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 7px 10px; border-radius: 5px; cursor: pointer; }
+.menu-list button:hover { background: var(--lift); }
+/* The open menus lie over the Studio, and the whole bar below the page header when the page scrolls. */
+.widget-panel .editor-menubar { position: relative; z-index: 4; }
+@media (max-width: 760px) {
+  /* A menu near the right edge would open past the screen, so on phones every menu opens over the full width. */
+  .widget-panel .editor-menubar .menu { position: static; }
+  .widget-panel .editor-menubar .menu-list { left: 0; right: 0; min-width: 0; }
+}
+@media (min-width: 761px) and (max-width: 950px) { .widget-panel .editor-menubar .menu:nth-child(n+5) .menu-list { left: auto; right: 0; } }
+.editor-toolbar { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; position: sticky; top: calc(8px + var(--status-room, 0px)); width: 78px; }
+/* The tools become a row across the page where their Studio becomes one column. */
+@media (max-width: 1100px) { .pdf-toolbar, .video-toolbar, .audio-toolbar, .text-toolbar, .vector-toolbar { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); width: auto; position: static; } }
+@media (max-width: 980px) { .pixlr-editor .editor-toolbar { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); width: auto; position: static; } }
+@media (max-width: 900px) { .social-toolbar { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); width: auto; position: static; } }
+.editor-toolbar .button { padding: 5px 2px; min-height: 34px; font-size: 10px; line-height: 1.15; }
+.editor-toolbar .button svg { width: 18px; height: 18px; }
+.editor-menubar .editor-export { display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; border: 0; }
+.editor-menubar .editor-export > strong { display: none; }
+.editor-menubar .editor-export label { display: inline-flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+.editor-contextbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; }
+.editor-contextbar [data-context-slot] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.editor-contextbar [data-context-slot] label { margin: 0; }
+/* The fields and the buttons beside them stand in one row, and the hint in its own row below. */
+.pixlr-editor [data-context-slot], .pixlr-editor [data-context-slot] > [data-opt] { display: contents; }
+.pixlr-editor [data-context-slot] .hint { order: 1; flex: 1 0 100%; margin: 0; }
+.shell .editor-contextbar label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin: 0; }
+.navigate-panel canvas { width: 100%; height: auto; display: block; background: #10130f; border-radius: 6px; cursor: pointer; }
+.create-dialog { position: fixed; inset: 0; z-index: 60; background: rgba(5,7,5,0.72); display: grid; place-items: center; padding: 16px; }
+.create-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(880px, 100%); max-height: 92%; overflow: auto; padding: 18px; box-shadow: 0 24px 64px rgba(0,0,0,0.6); }
+.create-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+/* What the status line says, which the dialog covers. It stays in view while the dialog scrolls. */
+.dialog-status { position: sticky; bottom: -18px; z-index: 1; margin: 12px -18px -18px; padding: 12px 18px; background: var(--panel); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.dialog-status:empty { display: none; }
+.create-body { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 18px; }
+@media (max-width: 760px) { .create-body { grid-template-columns: minmax(0, 1fr); } }
+.create-body label:not(.switch), .create-body .hint { display: block; margin: 8px 0; }
+/* The fields of the 'New design' and 'Create new vault' dialogs, which use the rows of a widget. */
+.create-dialog > .widget-controls { display: grid; gap: 10px; }
+.create-dialog > .widget-controls > label { display: grid; gap: 4px; margin: 0; }
+.create-dialog > .widget-controls :is(input, select) { width: 100%; min-width: 0; }
+.create-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap; }
+.create-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: inherit; font: inherit; padding: 8px 10px; cursor: pointer; }
+.create-tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); font-weight: 700; }
+.create-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; }
+.create-preset { background: var(--lift); border: 1px solid var(--border); border-radius: 10px; padding: 14px 8px; color: inherit; font: inherit; cursor: pointer; text-align: center; }
+.create-preset:hover { border-color: var(--accent); }
+.create-preset.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.create-preset strong { display: block; font-size: 13px; }
+.create-preset small { color: var(--muted); }
+.create-preset .preset-glyph { font-size: 22px; display: block; margin-bottom: 6px; color: var(--accent); }
+.stage-scroll { overflow: auto; max-height: calc(74 * var(--vh)); border: 1px solid var(--border); border-radius: 10px; background: #10130f; padding: 10px; position: relative; }
+.editor-start { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.editor-start[hidden] { display: none; }
+.editor-start-card { pointer-events: auto; display: grid; gap: 12px; justify-items: center; text-align: center; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 28px 34px; max-width: 360px; }
+.editor-start-card svg { color: var(--accent); }
+.editor-start-card p { margin: 0; }
+.editor-start-card .button { min-width: 200px; justify-content: center; }
+.pixlr-editor [data-stage] { display: block; margin: 0 auto; height: auto; touch-action: none; border: 0; border-radius: 0; }
+.editor-tool-grid { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.layer-row { display: flex; align-items: center; gap: 4px; padding: 5px; border: 1px solid var(--border); border-radius: 8px; margin: 6px 0; background: var(--panel); }
+.layer-row.is-active { border-color: var(--accent); background: var(--lift); }
+.layer-row canvas { width: 56px; height: 40px; border-radius: 4px; flex: none; }
+.layer-row input[type=text] { flex: 1; min-width: 0; }
+.history-list .is-current { color: var(--accent); font-weight: 700; }
+.pdf-studio-layout, .video-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 660px; gap: 14px; align-items: start; }
+.video-studio-layout { grid-template-columns: minmax(0, 1fr) 350px; }
+@media (max-width: 1100px) { .pdf-studio-layout, .video-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+.page-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.page-card { width: 164px; border: 1px solid var(--border); border-radius: 8px; padding: 6px; cursor: pointer; background: var(--panel); text-align: center; }
+.page-card.is-active { border-color: var(--accent); }
+.page-card canvas { width: 150px; height: auto; display: block; background: #fff; border-radius: 4px; margin: 0 auto; }
+.pdf-preview-wrap { position: relative; overflow: auto; max-height: calc(72 * var(--vh)); border: 1px solid var(--border); border-radius: 10px; background: #10130f; padding: 10px; }
+.pdf-preview-wrap canvas[data-preview] { display: block; }
+.scribble-layer, .annotation-layer { position: absolute; top: 10px; left: 10px; pointer-events: none; }
+.pdf-studio .scribble-layer { background: transparent; }
+/* Font, weight and line height come from styleText() in src/shared/page-text.js. */
+.anno-text { position: absolute; white-space: pre; direction: ltr; font-kerning: none; letter-spacing: 0; }
+.anno-img { position: absolute; }
+.grid-scroll { overflow: auto; max-height: calc(52 * var(--vh)); border: 1px solid var(--border); border-radius: 8px; }
+.data-grid { border-collapse: collapse; }
+.data-grid th, .data-grid td { border: 1px solid var(--border); padding: 2px; }
+.data-grid input { background: transparent; border: 1px solid transparent; color: inherit; padding: 3px; border-radius: 4px; text-overflow: ellipsis; }
+.data-grid input.is-selected { border-color: var(--accent); background: var(--lift); }
+.formula-bar { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.formula-bar input { flex: 1; min-width: 0; }
+.formula-bar span { font-weight: 700; color: var(--accent); min-width: 52px; text-align: center; }
+.video-preview-wrap { position: relative; background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+.crop-box { position: absolute; border: 2px solid var(--accent); background: rgba(211,245,120,0.16); pointer-events: none; }
+.text-marker { position: absolute; cursor: move; touch-action: none; user-select: none; }
+.text-marker canvas { position: absolute; display: block; max-width: none; border: 0; border-radius: 0; background: none; }
+/* Room for a finger around small letters. */
+.text-marker::after { content: ''; position: absolute; inset: -12px; }
+.timeline { position: relative; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+@media (max-width: 760px) { .timeline { flex-wrap: nowrap; overflow-x: auto; padding: 4px; } .timeline .clip-card { flex: none; width: 148px; } }
+.clip-card { width: 172px; border: 1px solid var(--border); border-radius: 8px; padding: 6px; cursor: pointer; background: var(--panel); }
+.clip-card > * { pointer-events: none; }
+.clip-card.is-active { border-color: var(--accent); }
+.clip-card img { width: 100%; max-height: 120px; object-fit: contain; display: block; border-radius: 5px; }
+.clip-card strong { display: block; font-size: 12px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-thumb-ph { height: 72px; display: grid; place-items: center; background: var(--lift); border-radius: 5px; color: var(--muted); }
+.track-row { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin: 8px 0; background: var(--panel); }
+.track-row.is-active { border-color: var(--accent); }
+.track-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.track-row canvas { width: 100%; height: 64px; display: block; touch-action: none; margin-top: 6px; border-radius: 5px; }
+.editor-with-gutter { display: grid; grid-template-columns: auto minmax(0, 1fr); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel); }
+/* The numbers take the height of the text box and never set it, so that the text box scrolls inside itself. */
+.editor-with-gutter .gutter { position: relative; height: 0; min-height: 100%; margin: 0; padding: 10px 6px; text-align: right; color: var(--muted); overflow: hidden; font: 13px/1.5 ui-monospace, monospace; min-width: 44px; user-select: none; }
+.editor-with-gutter textarea { grid-area: 1 / 2; width: 100%; min-width: 0; height: max(371px, min(64 * var(--vh), 720px)); border: 0; background: transparent; color: inherit; padding: 10px; font: 13px/1.5 ui-monospace, monospace; resize: vertical; }
+.editor-with-gutter [data-gutter-rows] { position: absolute; right: 6px; }
+.editor-with-gutter [data-gutter-height] { display: block; width: 0; }
+/* Lays out lines as the text box does, to find out where they wrap. */
+.editor-with-gutter { position: relative; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.editor-with-gutter .wrap-mirror { position: absolute; grid-area: 1 / 2; left: 0; right: 0; top: 0; height: 0; contain: layout style; padding: 0 10px; overflow: hidden; visibility: hidden; font-weight: 400; overflow-wrap: break-word; }
+.items-head, .item-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 118px 104px 34px; gap: 8px; align-items: center; margin: 6px 0; }
+.items-head { font-size: 12px; color: var(--muted); }
+.vault-entry { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin: 8px 0; background: var(--panel); align-items: center; }
+.vault-entry textarea { grid-column: 1 / -1; }
+.password-field { display: inline-flex; gap: 4px; align-items: center; min-width: 0; }
+.password-field input { flex: 1; min-width: 0; }
+.totp-row { display: flex; gap: 10px; align-items: baseline; margin: 4px 0; }
+.totp-row code { font-size: 18px; color: var(--accent); letter-spacing: 2px; }
+.el-kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); flex: none; width: 52px; }
+.vault-suite label, .document-studio label, .audio-studio label, .video-studio label { display: block; margin: 8px 0; }
+.vault-suite label.switch, .document-studio label.switch, .audio-studio label.switch, .video-studio label.switch, .text-studio label.switch, .vector-studio label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 6px 8px 6px 0; }
+.vault-suite input[type=text], .vault-suite input[type=password] { min-width: 0; }
+.vector-studio input[type=color], .document-studio input[type=color], .social-studio input[type=color], .pdf-studio input[type=color], .video-studio input[type=color] { width: 72px; }
+.social-studio label { display: block; margin: 6px 0; }
+.social-studio label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 6px 8px 6px 0; }
+.social-studio textarea { width: 100%; }
+.document-studio input[type=date], .document-studio input[type=month] { min-width: 165px; }
+.video-studio .widget-controls label, .audio-studio .widget-controls label { flex: none; }
+.video-studio input[type=file], .audio-studio input[type=file] { width: auto; max-width: 260px; }
+.image-editor input[type=color] { width: 72px; }
+.image-editor input[type=file], .gif-editor input[type=file] { width: auto; max-width: 100%; }

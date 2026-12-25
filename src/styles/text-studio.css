@@ -1,0 +1,17 @@
+/* Text Studio. */
+.text-editor { position: relative; }
+.text-studio-layout { display: grid; grid-template-columns: 84px minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .text-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+.text-toolbar .button { padding: 6px 2px; font-size: 10px; line-height: 1.15; }
+.text-editor [data-context-slot] [data-opt-text] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.text-editor [data-context-slot] label { margin: 0; }
+.text-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
+.outline-list { display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; }
+.outline-item { background: none; border: 0; border-radius: 5px; color: inherit; font: inherit; text-align: left; padding: 4px 8px; cursor: pointer; }
+.outline-item:hover { background: var(--lift); }
+.diff-output { white-space: pre-wrap; max-height: 320px; overflow: auto; }
+.diff-line { display: block; }
+.diff-add { background: rgba(120, 200, 90, 0.18); }
+.diff-del { background: rgba(220, 80, 80, 0.18); }
+.text-studio .text-create-dialog { position: fixed; inset: 0; }
+.text-create-dialog .create-panel { width: min(800px, 100%); }

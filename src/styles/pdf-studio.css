@@ -1,0 +1,36 @@
+/* PDF Studio. */
+.pdf-editor { position: relative; }
+.pdf-studio-layout { display: grid; grid-template-columns: 84px 200px minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .pdf-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+.pdf-toolbar .button { padding: 6px 2px; font-size: 10px; line-height: 1.15; }
+.pdf-studio .editor-contextbar [data-context-slot] label { margin: 0; }
+.pdf-pages-rail { position: sticky; top: calc(8px + var(--status-room, 0px)); max-height: calc(80 * var(--vh)); overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel); }
+.pdf-rail-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.pdf-pages-rail .hint { margin-top: 8px; }
+.pdf-page-grid { flex-direction: column; flex-wrap: nowrap; margin-top: 8px; }
+@media (max-width: 1100px) { .pdf-pages-rail { position: static; } }
+.pdf-pages-rail .page-card { width: 100%; }
+.page-card.is-multi { border-color: var(--accent); background: var(--lift); box-shadow: inset 0 0 0 2px var(--accent-soft); }
+.page-card.is-drop { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pdf-preview-wrap { max-height: calc(74 * var(--vh)); }
+.pdf-rotor { position: relative; margin: 4px auto; }
+.pdf-inner { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); transform-origin: center; }
+.pdf-inner canvas[data-preview] { display: block; }
+/* All layers of the page lie exactly on each other, so none of them has a border. */
+.pdf-studio .pdf-inner canvas { border: 0; border-radius: 0; background: none; }
+.pdf-studio .scribble-layer, .pdf-studio .annotation-layer { top: 0; left: 0; width: 100%; height: 100%; }
+.pdf-studio .scribble-layer { touch-action: none; }
+.pdf-studio .pdf-inner .stamp-layer { position: absolute; max-width: none; pointer-events: none; }
+/* A finger that draws, crops or moves something must not scroll the page. The tools that only tap still let it scroll. */
+.pdf-studio:has([data-pdf-tool]:is([data-pdf-tool="draw"], [data-pdf-tool="highlight"], [data-pdf-tool="rect"], [data-pdf-tool="ellipse"], [data-pdf-tool="line"], [data-pdf-tool="crop"])[aria-pressed="true"]) .pdf-inner, .pdf-studio .annotation-layer > * { touch-action: none; }
+.video-studio:has(:is([data-crop-mode], [data-place-text])[aria-pressed="true"]) .video-preview-wrap { touch-action: none; }
+.shape-el { position: absolute; }
+.shape-preview { position: absolute; pointer-events: none; }
+.pdf-side .editor-group label, .pdf-studio .pdf-center-col label { display: block; margin: 8px 0; }
+.pdf-side label.switch, .pdf-studio label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
+.pdf-editor [data-context-slot] [data-opt-pdf] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pdf-editor [data-context-slot] label { margin: 0; }
+.pdf-create-dialog .create-panel { width: min(800px, 100%); }
+.pdf-password-dialog .create-panel { width: min(440px, 100%); display: grid; gap: 12px; }
+.pdf-password-dialog p { overflow-wrap: anywhere; }
+.pdf-studio .pdf-create-dialog { position: fixed; inset: 0; }

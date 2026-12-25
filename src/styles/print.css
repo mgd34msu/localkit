@@ -1,0 +1,31 @@
+/* Paper. Last, so that it wins over the rules for the screen. */
+/* How tables and rendered documents wrap on paper. src/main.js sets .is-measured for a moment to see how wide their tables will be. */
+@media print { .shown-document * { text-wrap-mode: wrap !important; } .shown-document :is(pre, .breaks-words) { overflow-wrap: anywhere; } table.breaks-words { font-size: .56rem; } table.breaks-words :is(td, th) { padding: 3px; } .table-wrap .breaks-words :is(td, th) { min-width: 0; white-space: normal; overflow-wrap: anywhere; } }
+.is-measured .shown-document * { text-wrap-mode: wrap !important; }
+.is-measured .shown-document :is(pre, .breaks-words) { overflow-wrap: anywhere; }
+.is-measured :is(.shown-document, .table-wrap) table { width: min-content; }
+/* Last, so that it wins over the rules for the screen. */
+@media print {
+  .sidebar, .topbar, .foot, .preset-bar, .drop-banner, .result-tools, .log-drawer, .related, #run-history, .form-actions, #tool-widget, .tool-panel:not(.output-panel), .second-tool:not(.is-printed), .second-tool > .section-head button, .print-pane #main > :not(.is-printed) { display: none !important; }
+  /* Paper is white whatever the theme, so every colour that a theme sets gets a dark-on-white value. */
+  :root, :root[data-theme] { --bg: #fff; --rail: #fff; --panel: #fff; --lift: #fff; --border: #999; --ink: #000; --muted: #333; --subtle: #333; --accent: #000; --accent-ink: #fff; --accent-soft: #fff; --danger: #8f1d1d; --added: #14602f; --removed: #8f1d1d; color-scheme: light; }
+  :root[data-theme] .shown-document { --shown-ink: .45; --shown-paper: .92; }
+  body { background: #fff !important; color: #000 !important; zoom: 1 !important; }
+  .shell, .workspace, .tool-layout { display: block !important; min-height: 0; padding-bottom: 0; }
+  #main { width: auto; padding: 0; }
+  .tool-heading > button, .toast, .scrim, dialog { display: none !important; }
+  .tool-panel { overflow: visible; }
+  .second-tool { margin: 0; padding: 0; border: 0; }
+  .tool-panel, .tool-card { border-color: #999 !important; background: #fff !important; color: #000 !important; }
+  /* A scroll box would print only the part that is visible on the screen. */
+  .text-output, .diff-output, .tree, .table-wrap, .prose-preview, .result-skipped ul, .shown-document pre { max-height: none; overflow: visible; }
+  /* One wide part must not push the rest of the result off the paper. */
+  .result { grid-template-columns: minmax(0, 1fr); }
+  .tree details:not([open])::details-content { content-visibility: visible; }
+  .text-output[contenteditable]:not([contenteditable="false"]) { outline: 0 !important; }
+  .table-tools input, .copy-path, .tree-more button, .sort-button::after { display: none; }
+  .sort-button { padding: 0; }
+  th { position: static; }
+  /* A chart is drawn in the colours of the theme, which are pale in the dark ones. */
+  :root:not([data-theme="light"]) .chart { filter: invert(1) hue-rotate(180deg); }
+}

@@ -1,0 +1,95 @@
+/* Tools with a panel of their own: board, calendar, games, players. */
+.widget-panel canvas { max-width: 100%; height: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+.emoji-grid { display: flex; flex-wrap: wrap; gap: 4px; max-height: 320px; overflow: auto; }
+.emoji-grid button { font-size: 1.35rem; line-height: 1; padding: 6px; background: none; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+.emoji-grid button:hover { border-color: var(--border); }
+.kanban { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.kanban-col { border: 1px solid var(--border); border-radius: 10px; padding: 8px; min-height: 120px; }
+.kanban-card { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin: 6px 0; background: var(--lift); cursor: grab; }
+.kanban-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; align-items: start; }
+.kanban-card span { overflow-wrap: anywhere; }
+.kanban-card div { grid-column: 1 / -1; display: flex; gap: 2px; margin-left: -4px; }
+.kanban-card button { min-width: 28px; height: 28px; padding: 0; background: none; border: 0; border-radius: 6px; color: inherit; cursor: pointer; }
+.kanban-card button:enabled:hover { background: var(--bg); }
+.kanban-card button:disabled { opacity: .35; cursor: default; }
+.drop-above { box-shadow: 0 -4px 0 var(--accent); }
+.drop-below { box-shadow: 0 4px 0 var(--accent); }
+.playlist { display: grid; gap: 6px; margin: 10px 0; padding: 0; list-style: none; }
+.playlist button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.serial-log, .terminal-out { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-height: 120px; max-height: 260px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: .85rem; }
+.level-pad { display: block; margin: 0 auto; touch-action: none; }
+.flashcard { width: 100%; color: inherit; border: 1px solid var(--border); border-radius: 12px; background: var(--lift); min-height: 140px; display: grid; place-items: center; font-size: 1.4rem; padding: 20px; margin: 12px 0; cursor: pointer; text-align: center; }
+.flashcard.flipped { background: var(--bg); }
+.typing-passage { font-family: var(--mono); line-height: 1.7; margin: 12px 0; }
+.typing-passage .correct { color: var(--accent); }
+.typing-passage .incorrect { color: var(--removed); text-decoration: underline; }
+.typing-passage .pending { color: var(--muted); }
+.choice-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.chord-diagram svg, .gate-diagram svg { max-width: 100%; height: auto; }
+.piano-strip, .piano-keys { display: flex; overflow-x: auto; padding: 5px; margin: 7px -5px; }
+/* Room for the focus frame when a key or cell is scrolled into view. */
+.piano-strip button, .piano-keys button, .mine-cell { scroll-margin: 5px; }
+.piano-keys { align-items: flex-start; gap: 2px; }
+.piano-keys button { flex: 1 0 32px; }
+.piano-key { flex: 1 0 24px; min-height: 72px; background: var(--lift); border: 1px solid var(--border); color: var(--ink); font: .7rem var(--mono); }
+.piano-key.black { background: #0a0d0b; }
+.piano-key.active { background: var(--accent); color: var(--accent-ink); }
+.gate-table td, .gate-table th { border: 1px solid var(--border); padding: 4px 10px; }
+.mine-grid { display: grid; grid-template-columns: repeat(var(--cols, 9), minmax(var(--least, 34px), 34px)); gap: 3px; overflow-x: auto; padding: 5px; margin: 7px -5px; }
+/* A hidden cell has 3 to 1 against an open one, and 4.5 to 1 against its flag. */
+.mine-cell { --hidden: 40%; width: 34px; height: 34px; background: color-mix(in srgb, var(--ink) var(--hidden), var(--bg)); border: 1px solid var(--border); border-radius: 6px; color: var(--ink); font-family: var(--mono); }
+.mine-grid .mine-cell { width: auto; height: auto; aspect-ratio: 1; padding: 0; }
+.mine-cell.open { background: var(--bg); }
+[data-theme="light"] .mine-cell { --hidden: 53%; }
+[data-theme="light"] .mine-cell:not(.open) { color: #000; }
+.mine-cell:focus-visible { position: relative; z-index: 1; outline-offset: 1px; }
+.game2048 { display: grid; grid-template-columns: repeat(4, 72px); gap: 8px; margin: 12px 0; }
+.tile2048 { width: 72px; height: 72px; display: grid; place-items: center; border-radius: 10px; font: 700 1.3rem var(--mono); color: #101512; }
+.dpad { display: flex; gap: 6px; margin: 8px 0; }
+.dpad button { min-width: 44px; padding: 8px; }
+/* The note stands beside the month where there is room, so that both are in view. */
+.calendar-planner { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.calendar-planner > :first-child { flex: 1 1 280px; max-width: 480px; }
+.calendar-planner > :last-child { flex: 1 1 240px; min-width: 0; margin-top: 10px; }
+.calendar-planner textarea { display: block; width: 100%; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 12px 0; }
+.cal-head { text-align: center; color: var(--muted); font-size: .8rem; }
+.cal-day { aspect-ratio: 1; padding: 0; background: var(--lift); border: 1px solid var(--border); border-radius: 8px; color: var(--ink); }
+.cal-day.today { border-color: var(--accent); }
+.cal-day.has-note { box-shadow: inset 0 -3px 0 var(--accent); }
+.cal-day.selected { background: var(--accent); color: var(--accent-ink); }
+.simulate-pair { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.subs-list li { margin: 6px 0; }
+.snake-board { margin: 0 auto; display: block; }
+body.focus-mode :is(.shell:not(.nav-open) .sidebar, .foot):not(:hover, :focus-within) { opacity: .12; }
+body.popout-mode .sidebar, body.popout-mode .topbar, body.popout-mode .foot, body.popout-mode .scrim { display: none !important; }
+body.popout-mode .shell { grid-template-columns: 1fr !important; }
+body.studio-app .tool-heading, body.studio-app .related, body.studio-app .foot { display: none !important; }
+body.studio-app [role="status"] { font-size: .82rem; margin: 4px 0; color: var(--muted); }
+/* The answer to a button stays in view when its Studio is longer than the window. */
+body.studio-app #tool-widget > * > [role="status"]:not(:empty) { position: sticky; top: var(--status-top, 0px); bottom: 0; z-index: 3; margin: 0; padding: 4px 0; max-height: calc(30 * var(--dvh)); overflow: auto; background: var(--panel); }
+body.studio-app #tool-widget > :has(> [role="status"]:not(:empty)) { --status-room: 28px; }
+html:has(body.studio-app) { scroll-padding-top: calc((var(--header-height) + 36px) * var(--ui-zoom)); }
+/* With overflow `hidden` the panel would count as a scroll container, and what is sticky in it would not stay in view. */
+body.studio-app #tool-widget .widget-panel { overflow: clip; }
+@media (max-width: 950px) { body.studio-app:not(.popout-mode) { --status-top: var(--header-height); } }
+body.studio-app #main { width: 100%; max-width: none; padding: 0; }
+body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-height: calc(100 * var(--dvh)); }
+@media (min-width: 951px) {
+  body.studio-app .topbar, body.studio-app .scrim { display: none !important; }
+  body.studio-app .shell { --rail-width: 72px; }
+  body.studio-app .brand-name, body.studio-app .nav-link span:not(.glyph), body.studio-app .nav-link small, body.studio-app .rail-label, body.studio-app .nav-group-divider span { display: none; }
+  body.studio-app .identity { padding: 0; gap: 4px; flex-direction: column; justify-content: center; height: 90px; }
+  body.studio-app .rail-toggle { width: 26px; height: 24px; }
+  body.studio-app .nav-link { justify-content: center; padding: 5px; }
+}
+.jk-focus { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+.shortcuts-table td { padding: 6px 14px; }
+.shortcuts-table th { padding: 14px 14px 6px; text-align: left; }
+.shortcuts-table + p { margin: 0; padding: 8px 14px 14px; }
+.storage-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.qr-dialog[open] { padding: 15px; }
+.qr-dialog img { width: 280px; max-width: 100%; aspect-ratio: 1; display: block; margin: 0 auto 12px; }
+.qr-dialog .widget-controls { justify-content: center; margin: 0; }
+[data-action="pin-tool"][aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.second-tool { scroll-margin-top: 10px; }
