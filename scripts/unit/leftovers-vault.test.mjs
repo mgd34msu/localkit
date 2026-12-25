@@ -39,7 +39,8 @@ const FINE = {
   'suite-video.js': ['() => null'], // the next file is tried, and its message counts
   // Drags, serial ports and motion sensors. The last one reads the notes again that were stored a moment before.
   'widgets.js': ['() => {}', 'catch { /* Ignore foreign drops. */ }', '() => { allow.hidden = false; }', '() => null'],
-  'shared/document-metadata.js': ["catch { left.add('an embedded file"], // the ZIP reader is loaded by then
+  'shared/document-metadata.js': ["catch { left.add('an embedded file", 'catch (error) { if (!/is encrypted/'], // the ZIP reader and the PDF engine are loaded by then
+  'shared/frontmatter.js': ['catch { /* The mistake is further up. */ }'], // the reader for YAML has just found that mistake
   'shared/page-text.js': ['() => {}'], // it is loaded ahead of time
   'shared/pdf-erase.js': ['() => null', 'catch { found.unread++; return found; }'], // the PDF engine is loaded by then
   'shared/pdf-image.js': ['() => { throw new Error(`${name'], // the browser's own encoder
@@ -47,8 +48,9 @@ const FINE = {
   'suite-pdf.js': ['catch { /* Protected, or'], // the same
   'shared/pdf-pages.js': ['() => null'],
   'shared/png.js': ['catch { /* This browser cannot do it in a worker. */ }'], // the browser's own encoder takes over
+  'shared/set-frontmatter.js': ['catch { return false; }'], // the reader for YAML is loaded in the line before
   'shared/sheets.js': ['() => {}'],
-  'tools/pdf.js': ['catch (error) { if (!error.unreadable ||', 'catch { found.push(i + 1); }'],
+  'tools/pdf.js': ['() => true', 'catch (error) { if (!error.unreadable ||', 'catch { found.push(i + 1); }'],
 };
 test('no catch around code that loads a part of LocalKit calls it damaged, wrong or unreadable', () => {
   const careless = carelessCatches().filter(({ file, text }) => !FINE[file]?.some((start) => text.startsWith(start)));

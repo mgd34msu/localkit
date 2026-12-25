@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { parse } from 'yaml';
 import { tools } from '../../src/tools/devkit.js';
 import { openSession } from '../verification/browser.mjs';
 import { checkResult, exact } from '../verification/check-result.mjs';
+import { carelessCatches, readModule } from '../verification/load-catches.mjs';
 import { cannotWork, needsChromium, whyNot } from '../verification/other-browsers.mjs';
 
 test('a request that the page canceled is no fault, whatever the browser calls it, and every other failed request is', async () => {
@@ -115,6 +117,25 @@ test('checks do not take the placeholder "Loading…" for the tool', async () =>
   assert.deepEqual(early, []);
 });
 
+test('a catch around a function that arrives with a deferred import is found, whatever the form of the import', () => {
+  const part = readModule('/src/part.js', "export async function read(file) { return (await import('some-package')).read(file); }\nexport const plain = () => 1;");
+  const careless = (code) => carelessCatches([part, readModule('/src/tools/user.js', code)]).length;
+  const hides = (before, call = 'read(file)') => careless(`${before}\nasync function run(file) { try { return await ${call}; } catch { return 'damaged'; } }`);
+  assert.equal(hides("import { read } from '../part.js';"), 1);
+  assert.equal(hides("import * as part from '../part.js';", 'part.read(file)'), 1);
+  assert.equal(hides("const { read } = await import('../part.js');"), 1);
+  assert.equal(hides("const { read: own } = await import('../part.js');", 'own(file)'), 1);
+  assert.equal(hides("let read; ({ read } = await import('../part.js'));"), 1);
+  assert.equal(hides("const part = await import('../part.js');", 'part.read(file)'), 1);
+  assert.equal(hides("const { read } = old ? await import('../part.js') : {};"), 1);
+  assert.equal(hides("const [{ other }, { read }] = await Promise.all([import('./other.js'), import('../part.js')]);"), 1);
+  assert.equal(careless("async function run(file) { const { read } = await import('../part.js'); return read(file).catch(() => 'damaged'); }"), 1);
+  // Two functions may give the same name to different things.
+  assert.equal(careless("async function run(file) { const { read } = await import('../part.js'); return read(file).catch(() => 'damaged'); }\nasync function other() { const { read } = await import('./other.js'); return read(); }"), 1);
+  for (const before of ["const { plain } = await import('../part.js');", "import { plain } from '../part.js';"]) assert.equal(hides(before, 'plain(file)'), 0);
+  assert.equal(careless("async function run(file) { const { read } = await import('../part.js'); return read(file).catch((error) => { if (loadProblem(error)) throw error; return 'damaged'; }); }"), 0);
+});
+
 test('each check that cannot work in Firefox or WebKit is there, and has a reason', async () => {
   const folder = new URL('../verification/checks/', import.meta.url);
   for (const [browser, file, begin, reason] of cannotWork) {
@@ -128,6 +149,27 @@ test('each check that cannot work in Firefox or WebKit is there, and has a reaso
   assert.ok(needsChromium('browserContext.newCDPSession: CDP session is only available in Chromium'));
   assert.ok(needsChromium('page.pdf: PDF generation is only supported for Headless Chromium'));
   assert.ok(!needsChromium('page.waitForFunction: Timeout 60000ms exceeded.'));
+});
+
+test('on GitHub every part of the tools and checks runs, results go up as one file, and no run on main is dropped', async () => {
+  const { jobs, concurrency } = parse(await readFile(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  for (const [name, command] of [['tools', 'npm run verify --'], ['checks', 'npm run verify:checks --']]) {
+    const { name: title, strategy, steps } = jobs[name], { part } = strategy.matrix;
+    assert.deepEqual(part, part.map((_, i) => i + 1));
+    assert.ok(title.includes(`(\${{ matrix.part }} of ${part.length})`), title);
+    assert.ok(steps.some(({ run }) => run === `${command} --part \${{ matrix.part }}/${part.length}`), name);
+  }
+  // The samples have a file "a name: with "marks"?.txt", and upload-artifact refuses a folder with such a name in it.
+  const uploads = Object.values(jobs).flatMap(({ steps }) => steps.filter(({ uses }) => uses?.startsWith('actions/upload-artifact@')).map((step) => [step, steps]));
+  assert.equal(uploads.length, 2);
+  for (const [step, steps] of uploads) {
+    const packs = steps[steps.indexOf(step) - 1];
+    assert.match(step.with.path, /^[\w.]+\.tar(?:\.gz)?$/);
+    assert.ok(packs.run.startsWith(`tar -c`) && packs.run.includes(` ${step.with.path} `), packs.run);
+    assert.equal(packs.if, step.if);
+  }
+  // GitHub keeps one waiting run of a group and cancels the one before it, whatever cancel-in-progress says.
+  assert.match(concurrency.group, /refs\/heads\/main' && github\.run_id \|\| github\.ref/);
 });
 
 test('the size of the start file is also tested on GitHub, where the other unit tests run before the build', async () => {

@@ -28,15 +28,30 @@ function addNames(pattern, names) {
   else for (const part of pattern?.properties || pattern?.elements || [pattern?.left || pattern?.argument]) if (part) addNames(part.value || part, names);
 }
 
-function readModule(path) {
-  const text = readFileSync(path, 'utf8'), tree = parsers.acorn.parse(text, {});
+// The code of a file, its functions by name, and where its other names come from: name -> [file, name there], '*' for the
+// whole file. Different functions may load different things under the same name.
+export function readModule(path, text = readFileSync(path, 'utf8')) {
+  const tree = parsers.acorn.parse(text, {});
   const module = { path, text, tree: tree.type === 'File' ? tree.program : tree, imports: new Map(), functions: new Map() };
   const target = (address) => join(dirname(path), address.split('?')[0]);
-  const add = (name, node) => module.functions.set(name, [...(module.functions.get(name) || []), node]);
+  const addTo = (map, name, value) => map.set(name, [...(map.get(name) || []), value]);
+  const add = (name, node) => addTo(module.functions, name, node);
+  // const { a: b } = await import('./x.js'), ({ a } = await import('./x.js')), and lists of these with Promise.all()
+  const bind = (pattern, value) => {
+    if (value?.type === 'AwaitExpression') return bind(pattern, value.argument);
+    if (value?.type === 'ConditionalExpression') return [value.consequent, value.alternate].forEach((part) => bind(pattern, part));
+    if (value?.type === 'CallExpression' && value.callee.object?.name === 'Promise' && pattern.type === 'ArrayPattern')
+      return pattern.elements.forEach((part, i) => part && bind(part, value.arguments[0]?.elements?.[i]));
+    const address = value?.type === 'ImportExpression' && value.source.value;
+    if (!address?.startsWith?.('.')) return;
+    if (pattern.type === 'Identifier') addTo(module.imports, pattern.name, [target(address), '*']);
+    for (const { key, value: local } of pattern.properties || []) if (key) addTo(module.imports, (local.left || local).name, [target(address), key.name]);
+  };
   (function walk(node) {
-    if (node.type === 'ImportDeclaration' && node.source.value.startsWith('.')) for (const { local, imported } of node.specifiers) module.imports.set(local.name, [target(node.source.value), imported?.name]);
+    if (node.type === 'ImportDeclaration' && node.source.value.startsWith('.')) for (const { local, imported } of node.specifiers) addTo(module.imports, local.name, [target(node.source.value), imported?.name || '*']);
     if (node.type === 'FunctionDeclaration') add(node.id.name, node);
-    if (node.type === 'VariableDeclarator' && isFunction(node.init)) add(node.id.name, node.init);
+    if (node.type === 'VariableDeclarator') isFunction(node.init) ? add(node.id.name, node.init) : bind(node.id, node.init);
+    if (node.type === 'AssignmentExpression') bind(node.left, node.right);
     if (node.type === 'Property' && isFunction(node.value)) add(node.key.name, node.value);
     children(node).forEach(walk);
   })(module.tree);
@@ -57,22 +72,26 @@ function uses(node) {
   })(node);
   (function walk(part) {
     if (part.type === 'Identifier') names.add(part.name);
-    else if (part.type === 'MemberExpression') [part.object, part.computed && part.property].filter(Boolean).forEach(walk);
+    else if (part.type === 'MemberExpression') {
+      [part.object, part.computed && part.property].filter(Boolean).forEach(walk);
+      if (part.object.type === 'Identifier' && !part.computed) names.add(`${part.object.name}.${part.property.name}`);
+    }
     else if (part.type === 'VariableDeclarator') part.init && walk(part.init);
     else if (isFunction(part)) walk(part.body);
     else if (part.type === 'Property') walk(part.value);
     else children(part).forEach(walk);
   })(node);
-  return { direct, names: [...names].filter((name) => !own.has(name)) };
+  return { direct, names: [...names].filter((name) => !own.has(name.split('.')[0])) };
 }
 
-export function carelessCatches() {
-  const paths = readdirSync(source, { recursive: true }).filter((name) => name.endsWith('.js')).map((name) => join(source, name));
-  const modules = new Map(paths.map((path) => [path, readModule(path)])), ways = new Map(); // 'path name' -> how it loads something
+const sourceModules = () => readdirSync(source, { recursive: true }).filter((name) => name.endsWith('.js')).map((name) => readModule(join(source, name)));
+
+export function carelessCatches(list = sourceModules()) {
+  const modules = new Map(list.map((module) => [module.path, module])), ways = new Map(); // 'path name' -> how it loads something
   const wayOf = (module, name) => {
     if (module.functions.has(name)) return ways.get(`${module.path} ${name}`) || '';
-    const [path, original] = module.imports.get(name) || [];
-    return (original && ways.get(`${path} ${original}`)) || '';
+    const [first, part] = name.split('.');
+    return (module.imports.get(first) || []).map(([path, original]) => ways.get(`${path} ${original === '*' ? part : original}`)).find(Boolean) || '';
   };
   // From the functions that load something themselves to those that use them, until no more are found
   let open = [...modules.values()].flatMap((module) => [...module.functions].map(([name, nodes]) => ({ module, name, parts: nodes.map(uses) })));

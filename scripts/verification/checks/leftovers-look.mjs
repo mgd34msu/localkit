@@ -63,6 +63,7 @@ async function vaultFields({ open }) {
 
 // Lists color fields that show no color, controls closer than 8 pixels, and buttons that do not stand on the line of the
 // field beside them. The parts of a tool palette, a row of tabs or a row of small signs belong together and may be closer.
+// Between the inside of a column that scrolls and what lies outside, only the part that can be seen counts.
 const faults = (page) => page.evaluate(() => {
   const root = document.querySelector('#tool-widget'), found = [];
   const seen = (node) => node.checkVisibility({ visibilityProperty: true }) && node.getBoundingClientRect().width > 0;
@@ -71,18 +72,36 @@ const faults = (page) => page.evaluate(() => {
   const area = [...root.querySelectorAll('.create-dialog, .create-backdrop')].find(seen) || root;
   const together = '.menu, .data-grid, .editor-toolbar, .create-tabs, .dock-foot, .track-btns, .item-btns, .text-format-bar, .sheet-tabs';
   const nodes = [...area.querySelectorAll('input, select, textarea, button, a.button')].filter((node) => seen(node) && !node.closest(together));
-  const controls = [...new Set(nodes.map((node) => node.closest('label') || node))].map((node) => ({ node, at: node.getBoundingClientRect() }));
+  const frameOf = (node) => { do node = node.parentElement; while (node && node !== root && getComputedStyle(node).overflow === 'visible'); return node; };
+  // On a phone this bar stays above the text while it scrolls, and its lower edge parts the two.
+  const barOf = (node) => { const bar = node.closest('.find-above'); return bar && getComputedStyle(bar).position === 'sticky' ? bar : null; };
+  const inFrame = (node, { left, top, right, bottom }) => {
+    for (let frame = frameOf(node); frame && frame !== root; frame = frameOf(frame)) {
+      const edge = frame.getBoundingClientRect();
+      [left, top, right, bottom] = [Math.max(left, edge.left), Math.max(top, edge.top), Math.min(right, edge.right), Math.min(bottom, edge.bottom)];
+    }
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  };
+  const controls = [...new Set(nodes.map((node) => node.closest('label') || node))].map((node) => {
+    const at = node.getBoundingClientRect();
+    return { node, at, frame: frameOf(node), seen: inFrame(node, at), bar: barOf(node) };
+  });
   for (const node of nodes) if (node.type === 'color') {
     const room = node.clientHeight - 2 * parseFloat(getComputedStyle(node).paddingTop);
     if (room < 16) found.push(`${name(node)} has ${room} pixels for its color`);
   }
+  // In Firefox and WebKit, file fields and sliders are not as high as other fields. A button stands on the lower edge of its
+  // row, so it is up to 4 pixels beside the middle of a field there.
+  const most = /Chrome\//.test(navigator.userAgent) ? 1.5 : 4;
   const shared = (from, to, start, end) => Math.min(from[end], to[end]) - Math.max(from[start], to[start]) > 4;
-  for (const a of controls) for (const b of controls) if (a !== b) {
-    const beside = shared(a.at, b.at, 'top', 'bottom') && b.at.left - a.at.right, below = shared(a.at, b.at, 'left', 'right') && b.at.top - a.at.bottom;
+  for (const a of controls) for (const b of controls) if (a !== b && a.bar === b.bar) {
+    const [from, to] = a.frame === b.frame ? [a.at, b.at] : [a.seen, b.seen];
+    if (!from || !to) continue;
+    const beside = shared(from, to, 'top', 'bottom') && to.left - from.right, below = shared(from, to, 'left', 'right') && to.top - from.bottom;
     for (const gap of [beside, below]) if (gap !== false && gap > -1 && gap < 7.6) found.push(`${gap} pixels between ${name(a.node)} and ${name(b.node)}`);
     if (beside === false || !a.node.matches('.button') || a.node.parentElement !== b.node.parentElement || !field(b.node)) continue;
     const line = field(b.node).getBoundingClientRect(), off = (a.at.top + a.at.bottom - line.top - line.bottom) / 2;
-    if (Math.abs(off) > 1.5) found.push(`${name(a.node)} stands ${off} pixels below the line of ${name(b.node)}`);
+    if (Math.abs(off) > most) found.push(`${name(a.node)} stands ${off} pixels below the line of ${name(b.node)}`);
   }
   return found;
 });
@@ -139,22 +158,27 @@ async function toolBar({ open }) {
 }
 
 async function otherStudios({ open }) {
-  const session = await open(WIDE), wrong = {};
-  for (const [id, kind] of Object.entries({
-    'pdf-suite': 'pdf-tool', 'video-suite': 'video-tool', 'audio-suite': 'audio-tool', 'data-suite': 'data-tool', 'text-suite': 'text-tool',
-    'vector-suite': 'vector-tool', 'social-suite': 'social-tool', 'document-suite': null, whiteboard: null,
-  })) {
-    const page = await session.openTool(id);
-    if (id !== 'whiteboard') await page.locator('.editor-menubar').first().waitFor();
-    const list = await everyTool(page, kind);
-    if (list.length) wrong[id] = list;
+  const wrong = {};
+  for (const size of [WIDE, PHONE]) {
+    const session = await open(size);
+    for (const [id, kind] of Object.entries({
+      'pdf-suite': 'pdf-tool', 'video-suite': 'video-tool', 'audio-suite': 'audio-tool', 'data-suite': 'data-tool', 'text-suite': 'text-tool',
+      'vector-suite': 'vector-tool', 'social-suite': 'social-tool', 'document-suite': null, whiteboard: null,
+    })) {
+      const page = await session.openTool(id);
+      if (id !== 'whiteboard') await page.locator('.editor-menubar').first().waitFor();
+      const list = await everyTool(page, kind);
+      if (list.length) wrong[`${id}, ${size.viewport.width} pixels`] = list;
+    }
+    // An export puts its download link into the row of the menus.
+    const page = await session.openTool('document-suite');
+    await page.locator('.editor-menubar [data-generate]').click();
+    await page.locator('.editor-menubar a.button').waitFor();
+    const list = await faults(page);
+    if (list.length) wrong[`document-suite after an export, ${size.viewport.width} pixels`] = list;
+    await session.close();
   }
   assert.deepEqual(wrong, {});
-  // An export puts its download link into the row of the menus.
-  const page = await session.openTool('document-suite');
-  await page.locator('.editor-menubar [data-generate]').click();
-  await page.locator('.editor-menubar a.button').waitFor();
-  assert.deepEqual(await faults(page), []);
 }
 
 async function fileFields({ open }) {

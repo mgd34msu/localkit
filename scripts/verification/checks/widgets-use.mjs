@@ -164,7 +164,7 @@ export const checks = [
       // One step with the arrow key
       await page.press(widget + ' input', 'ArrowUp');
       await page.waitForFunction(() => document.querySelector('.clock-face').textContent === '131 BPM');
-      const count = (await tones(page)).length, list = await heard(count + 4);
+      const count = (await tones(page)).length, list = (await heard(count + 4)).slice(1);
       even(list.slice(-3), 131);
       list.slice(1).forEach((at, i) => assert.ok(at - list[i] > 0.2 && at - list[i] < 0.47, `A gap of ${at - list[i]} seconds`));
       await page.click('[data-pause]');

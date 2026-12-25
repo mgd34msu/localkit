@@ -8,10 +8,11 @@ on:
 permissions:
   contents: read
 
-# A new push replaces the run before it on the same branch. Runs on main always finish.
+# A new push replaces the run before it on the same branch. Every run on main has a group of its own and finishes: in a
+# shared one, GitHub would drop a run that still waits for its turn when the next push comes.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -88,15 +89,18 @@ jobs:
       - run: npm run verify -- --part ${{ matrix.part }}/6
         env:
           LOCALKIT_TEST_RESULTS: /tmp/results
+      # One file, because GitHub refuses names with characters such as : " and ?, which some of the samples have.
+      - run: tar -czf results.tar.gz -C /tmp results
+        if: failure()
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: tools-${{ matrix.part }}
-          path: /tmp/results
+          path: results.tar.gz
           retention-days: 7
 
   checks:
-    name: Browser checks (${{ matrix.part }} of 4)
+    name: Browser checks (${{ matrix.part }} of 8)
     needs: build
     runs-on: ubuntu-24.04
     container: node:24-trixie
@@ -104,13 +108,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/prepare
         with:
           server: true
-      - run: npm run verify:checks -- --part ${{ matrix.part }}/4
+      - run: npm run verify:checks -- --part ${{ matrix.part }}/8
 
   docker:
     name: Docker image (${{ matrix.profile }})
