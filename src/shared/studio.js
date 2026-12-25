@@ -1,6 +1,7 @@
 // Behaviour that the Studios, the widgets and the app share: text for markup, keyboard shortcuts,
 // dialogs and menus, file pickers, copying, file links and undo history.
 // Nothing touches the page until a function is called, so Node can import and test this file.
+import { goneNote, holdFiles, isGone } from './changed-files.js';
 
 // ---- Text ----
 
@@ -397,7 +398,7 @@ export const VIDEOS = 'video/mp4,video/x-m4v,video/webm,video/ogg,video/quicktim
 export function takeFiles(input, { keep = false } = {}) {
   const files = [...input.files];
   if (!files.length) return files;
-  if (keep) showFiles(input, files); else input.value = '';
+  if (keep) showFiles(input, files); else { input.value = ''; holdFiles(input); }
   return files;
 }
 // Shows files in a file input, or that it holds none. This does not count as a choice, so no event follows.
@@ -407,15 +408,11 @@ export function showFiles(input, files) {
     const copies = new DataTransfer();
     for (const file of files) copies.items.add(new File([file], file.name, { type: file.type, lastModified: file.lastModified }));
     input.files = copies.files;
+    holdFiles(input);
   } catch { /* Only the shown name is missing. */ }
 }
 
-// Whether the content of a chosen file is gone. A file from disk cannot be read any more after another program has changed,
-// moved or deleted it. Programs that read the whole file then report all kinds of errors, so this asks for one byte.
-export async function isGone(file) {
-  try { if (file instanceof Blob) await file.slice(0, 1).arrayBuffer(); return false; } catch { return true; }
-}
-export const goneNote = (names, { many = false, again = 'Open' } = {}) => `${names} can no longer be read, because ${many ? 'they were' : 'it was'} changed, moved or deleted. ${again} ${many ? 'them' : 'it'} again.`;
+export { goneNote, isGone };
 
 // Calls `use(files)` for every choice in a file input, also when the same file is chosen again.
 export function onFiles(input, use, options) {

@@ -2,6 +2,7 @@
 // files, so folders without files never show up in it. Folders that are dropped on the page, or
 // opened with showDirectoryPicker(), can be read in full.
 // Also writes files into a folder that was opened that way.
+import { watchFiles } from './changed-files.js';
 import { splitName } from './file-names.js';
 import { fileName } from './words.js';
 
@@ -55,6 +56,7 @@ async function readTree(roots, { foldersOnly = false } = {}) {
     }
     pending.push(...children.filter(child => child.folder).map(child => ({ node: child, path: `${path}/${child.name}` })).reverse());
   }
+  watchFiles(files);
   return Object.assign(files, { folders, unread });
 }
 // Both are for a drop event and have to be called directly in it, because the browser clears the data

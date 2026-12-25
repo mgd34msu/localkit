@@ -1,5 +1,6 @@
 // Small helpers that several parts of the page use: messages, addresses, headings, types of files, drawing a part of the page again.
 // Nothing here knows the tools or what the page holds: that is in src/main.js, which imports this file and is never imported.
+import { isWatched } from './shared/changed-files.js';
 import { icon } from './icons.js';
 import { groups } from './catalog.js';
 import { fieldFit, typeOf, typesInFile } from './shared/file-routing.js';
@@ -164,13 +165,18 @@ export function numberProblem(field, value) {
   return input.validationMessage;
 }
 
+// Results that hold a chosen file or a part of it, such as those of File Splitter, by their address. The browser reads them
+// from disk when they are saved.
+export const fromDisk = new Map();
+export const CHANGED_SINCE = 'A chosen file was changed, moved or deleted after this result was made, so it cannot be saved. Choose the file and run the tool again.';
 export function resultURL(blob, urls = resultURLs) {
   const url = URL.createObjectURL(blob);
   urls.add(url);
+  if (isWatched(blob)) fromDisk.set(url, blob);
   return url;
 }
 export function revokeURLs(urls) {
-  for (const url of urls) URL.revokeObjectURL(url);
+  for (const url of urls) { URL.revokeObjectURL(url); fromDisk.delete(url); }
   urls.clear();
 }
 export const copyText = (value, message = 'Copied to clipboard.') => copyAndSay(value, toast, message);

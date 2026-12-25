@@ -1,4 +1,5 @@
 import { toBase64, fromBase64 } from './tools/schema.js';
+import { hasChanged } from './shared/changed-files.js';
 import { aesDecrypt, aesEncrypt, DecryptError, pbkdf2 } from './shared/crypto.js';
 import { usablePart } from './shared/stored.js';
 
@@ -462,6 +463,7 @@ async function putFile(id, file) {
       handle = await directory.getFileHandle(name, { create: true });
       writable = await handle.createWritable();
       await writable.write(file);
+      if (await hasChanged(file)) throw new UnreadableFile('The content of this file is gone.');
       await writable.close();
       await cachedFileIdb('delete', id).catch(() => {});
       return;
@@ -471,6 +473,10 @@ async function putFile(id, file) {
     // IndexedDB would take a file without its content, and the file that is stored under this name would be lost.
     await checkReadable(file);
     await putInDatabase(id, file);
+    if (await hasChanged(file)) {
+      await cachedFileIdb('delete', id).catch(() => {});
+      throw new UnreadableFile('The content of this file is gone.');
+    }
   } catch (error) {
     // Do not leave the empty file that getFileHandle() has created.
     if (handle && !(await handle.getFile().catch(() => null))?.size) await directory.removeEntry(name).catch(() => {});

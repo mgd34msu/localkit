@@ -5,11 +5,12 @@ import { packageFiles } from './tools/files.js';
 import { imageBlob } from './shared/canvas.js';
 import { esc, onFiles, showFiles } from './shared/studio.js';
 import { isSecretValue, storedStep, fromStep, mainTextField } from './shared/fields.js';
+import { goneFiles, hasChanged } from './shared/changed-files.js';
 import { batchLabels, freeTitle, keepsDefault, kindOfFiles, missingTool, namedAfter, resultFiles, runSteps, secretsAsked, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { resultText } from './shared/results.js';
 import { say, resultInWords } from './shared/spoken.js';
 import { setDirection } from './shared/direction.js';
-import { freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, typesOf, refreshParts, drawing, size } from './page-parts.js';
+import { CHANGED_SINCE, freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, typesOf, refreshParts, drawing, size } from './page-parts.js';
 import { recordGallery, recordLibraryFile, handedOver, detectKind, dropCandidates } from './your-files.js';
 import { messageMarkup, showResult } from './result-view.js';
 
@@ -222,7 +223,10 @@ export function withSecrets(recipe) {
   });
 }
 // The message for a run that failed, with the step it failed in.
-export const explainStep = error => error instanceof StepError ? `${error.step}: ${explainFailure(error.cause)}` : explainFailure(error);
+export async function explainStep(error, files = []) {
+  const isStep = error instanceof StepError, reason = await goneFiles(files) || explainFailure(isStep ? error.cause : error);
+  return isStep ? `${error.step}: ${reason}` : reason;
+}
 // The files of the input, in the order in which the first step gets them.
 function recipeFileRows({ files }) {
   const mover = (file, i, to, way) => `<button type="button" class="icon-button" data-move-file="${i}" data-to="${to}" aria-label="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" title="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" ${files[to] ? '' : 'disabled'}>${icon(way === 'up' ? 'uparr' : 'downarr', 15)}</button>`;
@@ -323,7 +327,8 @@ async function filesOfRun(run) {
   if (!run.zip) return run.results[0]?.output?.files || [];
   return (await Promise.all(run.results.filter(entry => !entry.error).map(entry => filesOfResult(entry.output, nameOfResult(entry, run.item))))).flat();
 }
-function saveFile({ blob, name }) {
+async function saveFile({ blob, name }) {
+  if (await hasChanged(blob)) { toast(CHANGED_SINCE, 8000); return; }
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
   link.download = name;
@@ -381,7 +386,7 @@ async function startRecipe(chosen) {
       catch (error) {
         if (signal.aborted) break;
         failed++;
-        const reason = explainStep(error);
+        const reason = await explainStep(error, [file]);
         log(`  Failed: ${reason}`);
         finish({ name: file.name, error: reason });
       }
@@ -389,7 +394,7 @@ async function startRecipe(chosen) {
   } catch (error) {
     if (!signal.aborted) {
       failed = 1;
-      message = `Failed: ${explainStep(error)}`;
+      message = `Failed: ${await explainStep(error, files)}`;
       finish({ error: message.slice(8) });
     }
   }

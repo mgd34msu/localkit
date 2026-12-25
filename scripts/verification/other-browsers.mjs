@@ -33,7 +33,6 @@ export const cannotWork = [
   ['firefox', 'recorders-trackers', 'LK-486 tones come in time', 'The sound output starts up to 1.5 seconds late, so the first tone cannot be compared with the others.'],
   ['firefox', 'recorders-trackers', 'LK-487 a recorder that makes MP4', 'Firefox cannot record MP4.'],
   ['firefox', 'server', 'LK-282 a file is not downloaded again', ownSizes],
-  ['firefox', 'storage', 'LK-054 a source file that changes on disk', 'Firefox reads the new content of a file that has changed on disk. The other browsers refuse it.'],
   ['firefox', 'vector-studio-drawing', 'LK-430 what is drawn lies under the pointer', wholePixels],
   ['firefox', 'text-tools', 'LK-677 JSON strings are valid', 'Firefox takes control characters out of a text that a script types into a field.'],
   ['webkit', 'audio-studio', 'LK-350 pressing Record twice', noCamera],

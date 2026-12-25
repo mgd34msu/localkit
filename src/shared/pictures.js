@@ -1,4 +1,5 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
+import { goneNote, isGone } from './changed-files.js';
 import { isMissingPart } from './loading.js';
 import { decodeFile } from './decode.js';
 import { jpegEnds } from './pdf-image.js';
@@ -531,9 +532,9 @@ async function opened(file, side, content) {
     }
   }
   try { return await createImageBitmap(file); } catch { /* Tried in another way below. */ }
-  if (!read) {
-    try { return await throughElement(file); } catch { /* Reported below. */ }
-  }
+  const drawn = read ? null : await throughElement(file).catch(() => null);
+  if (await isGone(file)) throw new Error(goneNote(file.name || 'The file', { again: 'Choose' }));
+  if (drawn) return drawn;
   throw new Error(refusal || (OPENED.includes(format)
     ? `This ${format} file could not be read. It may be damaged.`
     : `${format || 'This kind of'} files cannot be opened here. Use ${OPENED.slice(0, -1).join(', ')} or ${OPENED.at(-1)}.`));

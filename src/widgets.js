@@ -14,7 +14,7 @@ import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue 
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, goneNote, isGone, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
@@ -2181,7 +2181,8 @@ function mountTrimWidget(host, kind) {
       status.textContent = [`Trim exported (${trimClock(exported)}).`, ...notes].join(' ');
     } catch (error) {
       // After another file was chosen, the line tells about that one.
-      if (file === source) status.textContent = before === result.changes ? reasonOf(error) : 'The export was stopped, because the selection was changed. Export it again.';
+      const gone = await isGone(source);
+      if (file === source) status.textContent = before !== result.changes ? 'The export was stopped, because the selection was changed. Export it again.' : gone ? goneNote(source.name, { again: 'Choose' }) : reasonOf(error);
     } finally {
       exporting = false;
       showControls();

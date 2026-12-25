@@ -1020,7 +1020,7 @@ export function mountVaultSuite(host) {
     if (file.size > 2 * 1024 * 1024) { say('File is over 2 MB. The vault only holds small files.'); return; }
     const own = keys, bytes = await file.arrayBuffer().catch(() => null);
     if (keys !== own) return;
-    if (!bytes) { say(`${file.name} could not be read. Choose it again.`); return; }
+    if (!bytes) { say(goneNote(file.name, { again: 'Choose' })); return; }
     const added = { id: uid(), name: file.name, type: file.type || 'application/octet-stream', data: toBase64(new Uint8Array(bytes)) };
     change({ ...vault, files: [...vault.files, added] });
     renderFiles();

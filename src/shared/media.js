@@ -1,6 +1,7 @@
 // Media engine (FFmpeg) for the audio and video tools, the trim widgets and the Studios:
 // running a job, reading a file's tracks, encoder settings per format and checking the result.
 import { bytesOf, requireFile } from '../tools/schema.js';
+import { goneFiles } from './changed-files.js';
 import { loadProblem, ofEngine, startEngine } from './loading.js';
 
 const limit = 512 * 1024 ** 2;
@@ -480,7 +481,11 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error([empty, await brokenOff().catch(() => '')].filter(Boolean).join(' '));
       return ffmpeg.readFile(name, undefined, { signal });
     };
-    return await job({ ffmpeg, exec, probe, duration, contentEnd, brokenOff, cueTimes, fullPicture, result, names, signal, progress });
+    const made = await job({ ffmpeg, exec, probe, duration, contentEnd, brokenOff, cueTimes, fullPicture, result, names, signal, progress });
+    // The engine reads them itself, and Firefox gives it the new content of a file that has changed.
+    const gone = inPlace && await goneFiles(files);
+    if (gone) throw new Error(gone);
+    return made;
   } catch (error) {
     if (signal?.aborted) throw stopped();
     // The engine reports its own crashes as plain text.

@@ -24,6 +24,7 @@
 // An open Studio marks its slot under 'localkit-open:<profile>:<slot>', so that another tab leaves that project alone.
 // 'localkit-closed:<profile>:<slot>' is the time when the project was last open.
 import { icon } from './icons.js';
+import { describeFile, fitsDescription } from './shared/changed-files.js';
 import { pngOf } from './shared/png.js';
 import { usablePart } from './shared/stored.js';
 import { changeBetween, describeAs, restOf, wholeText } from './shared/studio-files.js';
@@ -245,7 +246,8 @@ async function takeOver(slot, onProgress = () => {}, profile = currentProfile())
       let done = 0;
       await Promise.all(Array.from({ length: 6 }, async () => {
         for (let next = waiting.shift(); next; next = waiting.shift()) {
-          const { id, type, width, height, data, parts } = next;
+          const { id, type, width, height, data, parts, seen } = next;
+          if (data && !await fitsDescription(data, seen)) throw new Error('This file has changed since it was chosen.');
           const file = data || new Blob(await contentOfParts(parts), { type });
           await cachedFile('put', fileName('autosave', id, profile), width ? await pictureFile(width, height, await file.arrayBuffer()) : file, true);
           onProgress(++done, count);
@@ -784,7 +786,11 @@ export const autosaveBlobDelete = id => cachedFile('delete', fileName('autosave'
 export const autosaveBlobIds = async start => (await storedFiles({ profile: currentProfile(), kind: 'autosave' })).map(file => file.id).filter(id => id.startsWith(start));
 
 // ---- How to store what a Studio holds: `how` in capture()
-export const storedAs = file => ({ size: 0, onDisk: file.size, blob: async () => file, now: () => ({ data: file }) });
+export const storedAs = file => ({ size: 0, onDisk: file.size, blob: async () => file, now: () => {
+  const seen = describeFile(file);
+  if (seen?.gone) throw new Error('The content of this file is gone.');
+  return { data: file, seen };
+} });
 // For titles: 'a.mp4 and 2 more'
 export const andMore = names => names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0] || '';
 const contents = new WeakMap();

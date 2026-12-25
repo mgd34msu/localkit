@@ -163,7 +163,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
   const vector = isText && (named || /^[^<]*<(?:\?xml|svg|!--|!doctype svg)/i.test(new TextDecoder().decode(bytes.subarray(0, 300))));
   // Browsers read a picture of this kind as UTF-8, whatever encoding it names.
   const { svgText, withViewBox } = vector ? await import('./svg.js') : {}, markup = vector && await svgText(blob);
-  let url = URL.createObjectURL(vector ? new Blob([markup], { type: 'image/svg+xml' }) : named ? new Blob([bytes], { type: kind }) : blob);
+  let url = URL.createObjectURL(vector ? new Blob([markup], { type: 'image/svg+xml' }) : new Blob([bytes], { type: named ? kind : blob.type }));
   try {
     const isCut = kind === 'image/jpeg' && !jpegEnds(bytes);
     // Safari draws what is there of a cut-off JPEG, but decode() refuses the file.

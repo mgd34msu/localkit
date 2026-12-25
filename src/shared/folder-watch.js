@@ -8,6 +8,8 @@
 //   onEnd()         no file waits any more: a batch of files has ended, or there was none
 //   onLost(error)   the folder cannot be read any more; watching has ended
 // After stop() none of them is called again.
+import { watchFiles } from './changed-files.js';
+
 const TRIES = 3;
 export async function watchFolder(folder, { open, mayOpen = () => true, onWait = () => {}, onSkip = () => {}, onEnd = () => {}, onLost = () => {}, every = 4000 }) {
   const done = new Map(), arriving = new Map(), waiting = new Map(), tries = new Map();
@@ -16,7 +18,9 @@ export async function watchFolder(folder, { open, mayOpen = () => true, onWait =
   const files = async () => {
     const entries = [];
     for await (const entry of folder.values()) if (entry.kind === 'file') entries.push(entry);
-    return (await Promise.all(entries.map(entry => entry.getFile().catch(() => null)))).filter(Boolean);
+    const files = (await Promise.all(entries.map(entry => entry.getFile().catch(() => null)))).filter(Boolean);
+    watchFiles(files);
+    return files;
   };
   // Files that are there already are not new.
   for (const file of await files()) done.set(file.name, sign(file));

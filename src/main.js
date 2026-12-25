@@ -15,6 +15,7 @@ import './styles/document-studio.css';
 import './styles/panels.css';
 import './styles/library.css';
 import './styles/print.css';
+import { goneFiles, hasChanged, watchFiles } from './shared/changed-files.js';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
 import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
@@ -42,7 +43,7 @@ import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from '
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
-import { freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
+import { CHANGED_SINCE, fromDisk, freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
 import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, openedBy, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
 import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
@@ -1131,11 +1132,14 @@ try {
   fileChannel.addEventListener('message', ({ data }) => {
     if (taken.has(data?.taken)) taken.set(data.taken, taken.get(data.taken) + 1);
     if (!data?.files?.length) return;
+    watchFiles(data.files);
     if (data.id) fileChannel.postMessage({ taken: data.id });
     void intake(data.files);
   });
 } catch { /* BroadcastChannel unavailable */ }
 async function sendToTabs(files) {
+  const gone = await goneFiles(files);
+  if (gone) { toast(gone, 8000); return; }
   const id = crypto.getRandomValues(new Uint32Array(2)).join('-');
   try { fileChannel.postMessage({ files, id }); } catch { toast('Could not send the file to other tabs.'); return; }
   taken.set(id, 0);
@@ -1231,7 +1235,7 @@ async function watchedRecipe(recipe, file, signal) {
     return { outcome: 'done', secret };
   } catch (error) {
     if (signal.aborted) return { outcome: 'stopped' };
-    const reason = explainStep(error);
+    const reason = await explainStep(error, [file]);
     toast(`Watch: ${file.name}: ${reason}`, 8000);
     return { outcome: 'failed', reason };
   } finally { watchRecipe = false; }
@@ -1629,7 +1633,7 @@ function wireForm(pane, pending) {
     pane.refocus ||= pressed && document.activeElement === button;
     while (reading.size) await Promise.allSettled(reading.values());
     if (!current()) return;
-    let failed = '', start = null;
+    let failed = '', start = null, given = [];
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
       const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
@@ -1642,6 +1646,7 @@ function wireForm(pane, pending) {
         if (pressed && !invalid && isBelow(pane)) toast(missing.map(entry => entry.message).join(' '));
         throw new Error(invalid ? `${label ? label + ': ' : ''}${invalid.validationMessage}` : missing.map(entry => entry.message).join(' '));
       }
+      given = Object.values(values).flat().filter(value => value instanceof Blob);
       if (pressed) start = { scrolled: window.scrollY, focused: document.activeElement };
       button.disabled = !item.live;
       form.setAttribute('aria-busy', 'true');
@@ -1697,8 +1702,10 @@ function wireForm(pane, pending) {
         });
       }
     } catch (error) {
+      // Whatever a tool says about a file that is gone, that is the reason.
+      const gone = given.length ? await goneFiles(given) : '';
       if (!current()) return;
-      failed = explainFailure(error);
+      failed = gone || explainFailure(error);
       showProblem(pane, failed, pressed, 'error', error?.printed);
       shown = true;
       if (pressed) say(''); // The message is read out as an alert.
@@ -3097,6 +3104,17 @@ document.addEventListener('dragover', event => {
 document.addEventListener('dragleave', event => {
   if (!event.relatedTarget) document.querySelector('#universal-drop')?.classList.remove('dragging');
 });
+// Before the listener that keeps downloads in Your Files.
+let unchanged = null;
+addEventListener('click', async event => {
+  const link = event.target.closest?.('a[download]'), blob = link && fromDisk.get(link.href);
+  if (!blob || link === unchanged) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (await hasChanged(blob)) { toast(CHANGED_SINCE, 8000); return; }
+  unchanged = link;
+  try { link.click(); } finally { unchanged = null; }
+}, true);
 document.addEventListener('drop', event => {
   // Areas of a Studio that open a dropped file themselves prevent the default.
   if (!event.dataTransfer.files.length || event.defaultPrevented) return;
@@ -3417,8 +3435,9 @@ if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : unde
     window.launchQueue.setConsumer(async params => {
       const handles = params?.files || [];
       if (!handles.length) return;
-      const files = await Promise.all(handles.map(handle => handle.getFile().catch(() => null)));
-      intake(files.filter(Boolean));
+      const files = (await Promise.all(handles.map(handle => handle.getFile().catch(() => null)))).filter(Boolean);
+      watchFiles(files);
+      intake(files);
     });
   }
 }

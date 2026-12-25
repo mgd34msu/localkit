@@ -1,4 +1,5 @@
 // Your Files, and the choice of tools for a file, a text or a result.
+import { hasChanged } from './shared/changed-files.js';
 import { icon } from './icons.js';
 import { customIcons, aliases } from './catalog.js';
 import { load, save, saveProblem, cachedFile, currentProfile, deleteFiles, fileCopy, isFileGone, fileName as storedName, LIBRARY_LIMIT, releaseLibraryFiles } from './storage.js';
@@ -10,7 +11,7 @@ import { esc } from './shared/studio.js';
 import { mainTextField } from './shared/fields.js';
 import { resultText, handover } from './shared/results.js';
 import { resultFiles, worksOnText } from './shared/recipes.js';
-import { toast, typesOf, holdsSecret, learnAll, explainFailure, shownType, learnTypes, currentRoute, toolHref, size, empty, heading, pageStart, resultURL, glyph } from './page-parts.js';
+import { fromDisk, toast, typesOf, holdsSecret, learnAll, explainFailure, shownType, learnTypes, currentRoute, toolHref, size, empty, heading, pageStart, resultURL, glyph } from './page-parts.js';
 
 // What this file needs from src/main.js. createYourFiles() receives it once, when the page starts.
 let state, catalog, byID, paneOf, navigate, drawWhenFree, drawNow, drawSoon;
@@ -116,10 +117,14 @@ function recordBlobAnchor(link) {
   const pane = paneOf(link);
   if (holdsSecret(pane)) return;
   const tool = pane?.item;
+  const disk = fromDisk.get(href);
   fetch(href).then(async response => {
     // The size is known before the content is read.
     if (Number(response.headers.get('content-length')) > LIBRARY_MAX_BLOB) await response.body?.cancel();
-    else await recordLibraryFile({ blob: await response.blob(), name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' });
+    else {
+      const blob = await response.blob();
+      if (!disk || !await hasChanged(disk)) await recordLibraryFile({ blob, name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' });
+    }
   }).catch(() => {});
 }
 const STUDIO_ACCEPTS = {
