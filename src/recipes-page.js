@@ -5,8 +5,9 @@ import { packageFiles } from './tools/files.js';
 import { imageBlob } from './shared/canvas.js';
 import { esc } from './shared/studio.js';
 import { isSecretValue, storedStep, fromStep, mainTextField } from './shared/fields.js';
-import { batchLabels, freeTitle, keepsDefault, missingTool, namedAfter, resultFiles, runSteps, secretsAsked, StepError, stepTextField, worksOnText } from './shared/recipes.js';
-import { freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, refreshParts, drawing } from './page-parts.js';
+import { batchLabels, freeTitle, keepsDefault, kindOfFiles, missingTool, namedAfter, resultFiles, runSteps, secretsAsked, StepError, stepTextField, worksOnText } from './shared/recipes.js';
+import { resultText } from './shared/results.js';
+import { freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, typesOf, refreshParts, drawing } from './page-parts.js';
 import { recordGallery, recordLibraryFile, handedOver, detectKind, dropCandidates } from './your-files.js';
 import { showResult, drawChart } from './result-view.js';
 
@@ -49,6 +50,8 @@ function storedDraft() {
 }
 const draftToStore = () => ({ ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) });
 let recipeDraft, draftStored = true;
+// The steps whose 'Step values' are open. They stay open when the list of steps is drawn again.
+const openSteps = new WeakSet();
 const isEmptyDraft = () => !recipeDraft.name && recipeDraft.steps.every(step => !step.id);
 const ownRecipes = () => state.prefs.recipes || [];
 // The own recipe that is open in the builder. Undefined for a new one, a copy of a built-in one, or if it was deleted.
@@ -103,7 +106,8 @@ function recipeFieldEditors(item, step, index) {
       + `<small class="muted">Not stored. ${current || asked.includes(field) ? 'You are asked for it when the recipe runs.' : 'If you fill it in, you are asked for it whenever the saved recipe runs. If you leave it empty, you are not asked.'}</small>`;
     else if (field.type === 'textarea') control = `<textarea ${key} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
     else control = `<input type="${esc(field.type)}" ${key} value="${esc(current ?? '')}">`;
-    return `<label class="recipe-field">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : receives ? '<small class="muted">Used when the step receives no text. If you change it, it is always used.</small>' : ''}</label>`;
+    // A color field looks as it does on the page of a tool.
+    return `<label class="recipe-field${field.type === 'color' ? ' form-field' : ''}">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : receives ? '<small class="muted">Used when the step receives no text. If you change it, it is always used.</small>' : ''}</label>`;
   }).join('');
 }
 function recipeStepRows() {
@@ -114,7 +118,7 @@ function recipeStepRows() {
     const missing = step.id && !item?.run ? `<option value="${esc(step.id)}" selected>${esc(item?.name || step.id)} (cannot run here)</option>` : '';
     const options = `<option value="">Choose a tool…</option>${missing}` + runnable.map(tool => `<option value="${esc(tool.id)}" ${tool.id === step.id ? 'selected' : ''}>${esc(tool.name)}</option>`).join('');
     const kindSelect = index > 0 ? `<select data-step-kind="${index}" aria-label="Step ${index + 1} input kind">${[['auto', 'Auto'], ['text', 'Text'], ['files', 'Files']].map(([value, label]) => `<option value="${value}" ${step.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select>` : '';
-    const editors = item ? `<details class="recipe-step-values"><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
+    const editors = item ? `<details class="recipe-step-values" ${openSteps.has(step) ? 'open' : ''}><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
     return `<div class="recipe-step-row"><span class="recipe-step-num">${index + 1}</span><select data-step-tool="${index}" aria-label="Step ${index + 1} tool">${options}</select>${kindSelect}<span class="recipe-step-actions"><button type="button" class="text-button" data-step-move="-1" data-step="${index}" aria-label="Move step up">↑</button><button type="button" class="text-button" data-step-move="1" data-step="${index}" aria-label="Move step down">↓</button><button type="button" class="text-button" data-step-remove="${index}" aria-label="Remove step">×</button></span>${editors}</div>`;
   }).join('');
 }
@@ -201,7 +205,8 @@ function drawRecipeResult(run, entry) {
   if (!host || run !== recipeRun) return;
   const box = document.createElement(run.batch ? 'details' : 'div');
   box.className = 'recipe-file-result';
-  box.innerHTML = `${run.batch ? `<summary>${esc(entry.name)}${entry.error ? ': failed' : ''}</summary>` : ''}<div class="result"></div>`;
+  const button = (attributes, symbol, label) => `<button type="button" class="button secondary-button" ${attributes} ${run.batch ? `aria-label="${label} the result of ${esc(entry.name)}"` : ''} hidden>${icon(symbol, 17)} ${label}</button>`;
+  box.innerHTML = `${run.batch ? `<summary>${esc(entry.name)}${entry.error ? ': failed' : ''}</summary>` : ''}${entry.error ? '' : `<div class="result-tools result-offer" hidden>${button('data-action="copy"', 'copy', 'Copy')}${button('data-recipe-save-result', 'download', 'Download')}</div>`}<div class="result"></div>`;
   const result = box.querySelector('.result');
   const show = () => {
     if (result.childElementCount) return;
@@ -209,6 +214,7 @@ function drawRecipeResult(run, entry) {
     const pane = { index: -1, item: run.item, root: box, result, urls: new Set(), output: null, outdated: '', secretInput: run.secret, entry };
     recipePanes.push(pane);
     showResult(pane, entry.output);
+    void offerResult(pane);
   };
   const zip = host.querySelector('[data-recipe-zip]')?.parentElement;
   if (zip) zip.before(box); else host.append(box);
@@ -217,11 +223,22 @@ function drawRecipeResult(run, entry) {
   box.addEventListener('toggle', () => { if (box.open) show(); });
   if (run.results.indexOf(entry) < 10) { show(); box.open = true; }
 }
+// Shows the buttons of a result. Download is for what is in no file of the result, such as its text or a chart.
+async function offerResult({ root, output }) {
+  const { files = [] } = output, save = root.querySelector('[data-recipe-save-result]');
+  save.hidden = !(files.length ? (await resultFiles(output, 'result.txt')).length > files.length
+    : resultText(output)?.trim() || output.html || typeof output.preview === 'string' && output.preview || output.canvas || output.chart);
+  save.parentElement.hidden = [...save.parentElement.children].every(button => button.hidden);
+}
+const nameOfResult = ({ label }, item) => (label ?? `${item.id}-result`) + '.txt';
+async function downloadRecipeResult({ output, entry, item }) {
+  for (const file of await filesOfResult(output, nameOfResult(entry, item))) if (!output.files?.includes(file)) saveFile(file);
+}
 // Offers all files of a run as one archive, and the results of a batch that are not files as files.
 function drawRecipeZip(run) {
   const host = recipesRoot()?.querySelector('#recipe-result');
-  if (!host || run !== recipeRun || run.files < 2) return;
-  host.insertAdjacentHTML('afterbegin', `<p><button type="button" class="button secondary-button" data-recipe-zip>${icon('archive', 17)} Download all (${run.files} files, ZIP)</button></p>`);
+  if (!host || run !== recipeRun || run.files < (run.zip ? 1 : 2)) return;
+  host.insertAdjacentHTML('afterbegin', `<p><button type="button" class="button secondary-button" data-recipe-zip>${icon('archive', 17)} ${run.files > 1 ? `Download all (${run.files} files, ZIP)` : 'Download as ZIP (1 file)'}</button></p>`);
 }
 function drawRecipeRun() {
   const root = recipesRoot();
@@ -237,7 +254,7 @@ function drawRecipeRun() {
 async function shownAsFile(output, name) {
   const title = name.replace(/(?!^)\.[^.]+$/, '');
   const markup = output?.html || output?.preview;
-  if (markup) return [{ name: title + '.html', blob: new Blob([/<html[\s>]/i.test(markup) ? markup : `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title></head><body>${markup}</body></html>`], { type: 'text/html' }) }];
+  if (typeof markup === 'string' && markup) return [{ name: title + '.html', blob: new Blob([/<html[\s>]/i.test(markup) ? markup : `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title></head><body>${markup}</body></html>`], { type: 'text/html' }) }];
   let { canvas } = output || {};
   if (output?.chart) {
     canvas = Object.assign(document.createElement('canvas'), { width: 720, height: 340 });
@@ -249,23 +266,27 @@ async function shownAsFile(output, name) {
   const blob = canvas?.toBlob ? await imageBlob(canvas).catch(error => { toast(`${title}: ${error.message}`); }) : null;
   return blob ? [{ name: title + '.png', blob }] : [];
 }
+// A result as files, for the archive of a batch and for Download.
+async function filesOfResult(output, name) {
+  const files = await resultFiles(output, name);
+  return files.length ? files : shownAsFile(output, name);
+}
 async function filesOfRun(run) {
-  if (!run.batch) return run.results[0]?.output?.files || [];
-  const lists = await Promise.all(run.results.filter(entry => !entry.error).map(async ({ output, label }) => {
-    const name = label + '.txt', files = await resultFiles(output, name);
-    return files.length ? files : shownAsFile(output, name);
-  }));
-  return lists.flat();
+  if (!run.zip) return run.results[0]?.output?.files || [];
+  return (await Promise.all(run.results.filter(entry => !entry.error).map(entry => filesOfResult(entry.output, nameOfResult(entry, run.item))))).flat();
+}
+function saveFile({ blob, name }) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.dataset.noLibrary = '';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 async function downloadRecipeZip() {
   for (const pane of recipePanes) { pane.takeEdits?.(); pane.entry.output = pane.output; }
   const packed = await packageFiles(await filesOfRun(recipeRun), 'recipe-results');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(packed.blob);
-  link.download = packed.name;
-  link.dataset.noLibrary = '';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  saveFile(packed);
   if (packed.note) toast(packed.note);
 }
 async function keepRecipeResults(run) {
@@ -276,16 +297,22 @@ async function keepRecipeResults(run) {
   // A long batch would push everything else out of Your Files.
   for (const { blob, name } of files.length > 20 ? [await packageFiles(files, 'recipe-results')] : files) await recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name });
 }
+// Whether a part of the page begins above or below what is visible, or so far down that hardly anything of it is.
+const isOutside = element => { const { top } = element.getBoundingClientRect(); return top < 0 || top > innerHeight - 160; };
 async function startRecipe(chosen) {
   const busy = () => { if (recipeRun?.running) toast('A recipe is already running.'); return recipeRun?.running; };
   if (busy()) return;
   const recipe = await withSecrets(chosen);
   if (!recipe || busy()) return;
-  const title = recipe.title || 'Untitled', { text, files } = recipeInput, batch = recipeInput.batch && files.length > 1;
+  const title = recipe.title || 'Untitled', { text, files } = recipeInput, zip = recipeInput.batch && files.length > 0, batch = zip && files.length > 1;
   const controller = new AbortController(), { signal } = controller;
   const items = recipe.steps.map(step => byID.get(step.id));
-  const run = recipeRun = { title, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
+  const run = recipeRun = { title, zip, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
   drawRecipeRun();
+  // Run in the list of recipes is far above the log and the result, so the page goes there.
+  const runRow = recipesRoot()?.querySelector('.recipe-run-row'), focused = document.activeElement;
+  if (runRow && isOutside(runRow)) runRow.scrollIntoView({ block: 'start' });
+  const scrolled = window.scrollY;
   const log = message => { if (run.running) recipeLog(run, message); };
   const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, passOn: handedOver, check: numberProblem, signal, say: log });
   const finish = entry => { run.results.push(entry); drawRecipeResult(run, entry); };
@@ -329,6 +356,10 @@ async function startRecipe(chosen) {
       if (focused) recipesRoot().querySelector('[data-recipe-run-draft]').focus({ preventScroll: true });
     }
     drawRecipeZip(run);
+    // Not if the user has scrolled or gone to another field since the start.
+    const shown = recipesRoot()?.querySelector('#recipe-result'), now = document.activeElement;
+    const isElsewhere = Math.abs(window.scrollY - scrolled) > 2 || now !== focused && now?.matches('input, select, textarea, [contenteditable="true"]');
+    if (runRow?.isConnected && shown.childElementCount && isOutside(shown) && !isElsewhere) shown.scrollIntoView({ block: 'start' });
   }
   const outcome = signal.aborted ? `Recipe stopped: ${title}.` : message.startsWith('Failed') ? `Recipe failed: ${message.slice(8)}` : `Recipe finished: ${title}${failed ? `. ${failed} of ${files.length} files failed.` : ''}`;
   toast(recipesRoot() ? outcome : `${outcome.replace(/[.]?$/, '.')} Open Recipes to see ${done ? 'the result' : 'what happened'}.`);
@@ -383,12 +414,13 @@ export function wireRecipesPage() {
     const buttons = detected.ids.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
     detectEl.innerHTML = `${esc(detected.label)}${buttons ? ` — start with: ${buttons}` : ''}`;
   };
-  const showFileDetect = files => {
-    if (!files.length) return;
-    const candidates = dropCandidates(files).slice(0, 3);
-    if (!candidates.length) return;
+  const showFileDetect = async files => {
+    await learnAll(files);
+    if (files !== recipeInput.files) return;
+    const candidates = dropCandidates(files).slice(0, 3), kind = kindOfFiles(files, typesOf);
+    if (!candidates.length) { detectEl.textContent = ''; return; }
     const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
-    detectEl.innerHTML = `File looks like ${esc(files[0].name)} — start with: ${buttons}`;
+    detectEl.innerHTML = `${kind ? `${files.length > 1 ? 'Files look' : 'File looks'} like ${esc(kind)} — start with` : 'Start with'}: ${buttons}`;
   };
   const showFiles = () => { clearButton.hidden = !recipeInput.files.length; };
   if (recipeInput.files.length) {
@@ -414,7 +446,9 @@ export function wireRecipesPage() {
     const toolSelect = event.target.closest('[data-step-tool]');
     if (toolSelect) {
       const index = Number(toolSelect.dataset.stepTool);
-      recipeDraft.steps[index] = recipeStep(toolSelect.value, recipeDraft.steps[index]?.kind);
+      const before = recipeDraft.steps[index];
+      recipeDraft.steps[index] = recipeStep(toolSelect.value, before?.kind);
+      if (openSteps.has(before)) openSteps.add(recipeDraft.steps[index]);
       persistDraft(); renderSteps(); return;
     }
     const kindSelect = event.target.closest('[data-step-kind]');
@@ -435,7 +469,16 @@ export function wireRecipesPage() {
     if (event.target.matches('[data-recipe-draft-name]')) { recipeDraft.name = event.target.value; persistDraft(); }
     if (event.target.matches('[data-step-field]:is(textarea, [type="text"], [type="password"])')) setStepValue(event.target);
   });
+  // `toggle` does not rise to the elements around it.
+  root.addEventListener('toggle', event => {
+    if (!event.target.matches('.recipe-step-values')) return;
+    const step = recipeDraft.steps[[...stepsEl.children].indexOf(event.target.parentElement)];
+    if (step) openSteps[event.target.open ? 'add' : 'delete'](step);
+  }, true);
   root.addEventListener('click', event => {
+    const pane = recipePanes.find(one => one.root.contains(event.target));
+    pane?.takeEdits?.();
+    if (event.target.closest('[data-recipe-save-result]')) { downloadRecipeResult(pane).catch(error => toast(explainFailure(error))); return; }
     const remove = event.target.closest('[data-step-remove]');
     if (remove) {
       recipeDraft.steps.splice(Number(remove.dataset.stepRemove), 1);

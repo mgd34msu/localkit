@@ -1001,7 +1001,7 @@ export const checks = [
       await page.goto(`${origin}/#/recipes`);
       await page.locator('#recipe-input').fill('SOME WORDS');
       await page.locator('.recipe-row', { hasText: recipes[0].title }).last().locator('[data-recipe-run]').click();
-      await until(() => page.locator('#recipe-result').innerText(), (text) => text.trim() === 'Some Words', 'the recipe does not use the chosen style');
+      await until(() => page.locator('#recipe-result .text-output').innerText(), (text) => text.trim() === 'Some Words', 'the recipe does not use the chosen style');
     },
   },
   {

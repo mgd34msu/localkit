@@ -98,8 +98,8 @@ export const checks = [
       await page.locator('[data-recipe-run-draft]').click();
       assert.match(await ended(page), /Done\.$/);
       await page.locator('#recipe-result a[download$=".pdf"]').waitFor();
+      // The step values stay open for the new tool.
       await page.locator('[data-step-tool="0"]').selectOption('image-watermark');
-      await page.locator('.recipe-step-values summary').click();
       await page.locator('[data-step-field="0:caption"]').waitFor();
     },
   },
@@ -637,7 +637,7 @@ export const checks = [
       const files = await fixtures(), { page } = await recipesPage(open);
       const note = async (tool, id) => {
         await page.locator('[data-step-tool="0"]').selectOption(tool);
-        await page.locator('.recipe-step-values summary').click();
+        await page.locator('.recipe-step-values').evaluate((details) => { details.open = true; });
         return page.locator('.recipe-field', { has: page.locator(`[data-step-field="0:${id}"]`) }).locator('small').innerText();
       };
       assert.equal(await note('hmac-signer', 'secret'), 'Not stored. You are asked for it when the recipe runs.');
@@ -655,6 +655,183 @@ export const checks = [
       await dialog.locator('input').fill('localkit');
       await dialog.locator('button[value="run"]').click();
       assert.match(await ended(page), /Done\.$/);
+    },
+  },
+  {
+    tool: 'csv-to-json',
+    name: 'a picture and a PDF are refused where a recipe step reads text, also when they are named like a table',
+    run: ({ open, fixtures }) => inFolder(async (folder) => {
+      execFileSync('magick', ['-size', '30x30', 'gradient:red-blue', join(folder, 'tiny.png')]);
+      const files = await fixtures(), png = await readFile(join(folder, 'tiny.png')), { page } = await recipesPage(open);
+      await page.locator('[data-step-tool="0"]').selectOption('csv-to-json');
+      await page.locator('#recipe-batch').check();
+      await page.locator('#recipe-files').setInputFiles([
+        { name: 'tiny.png', mimeType: 'image/png', buffer: png }, { name: 'renamed.csv', mimeType: 'text/csv', buffer: png },
+        { name: 'contract.pdf', mimeType: 'application/pdf', buffer: await readFile(join(files, 'document.pdf')) }, textFile('good.csv', 'name,town\nAnna,Köln\n'),
+      ]);
+      await page.locator('[data-recipe-run-draft]').click();
+      const text = await until(() => log(page), (value) => /worked/.test(value), 'the batch does not end');
+      for (const name of ['tiny.png', 'renamed.csv', 'contract.pdf']) assert.ok(text.includes(`Failed: Step 1 (CSV to JSON) needs text, but ${name} is not a text file.`), `${name}: ${text}`);
+      assert.match(text, /Done\. 1 of 4 files worked, 3 failed\.$/);
+      assert.match(await shown(page), /Köln/);
+    }),
+  },
+  {
+    tool: 'word-counter',
+    name: 'a text result of a recipe can be copied and downloaded, and one good file of a batch makes a ZIP',
+    run: ({ open }) => inFolder(async (folder) => {
+      const { page } = await recipesPage(open);
+      const clicked = async (selector) => {
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator(selector).click()]);
+        const path = join(folder, 'got-' + download.suggestedFilename());
+        await download.saveAs(path);
+        return { name: download.suggestedFilename(), path };
+      };
+      await page.evaluate(() => { window.copied = []; for (const type of ['copy', 'cut']) document.addEventListener(type, () => window.copied.push(String(getSelection()) || document.activeElement.value)); if (navigator.clipboard) navigator.clipboard.writeText = async (text) => { window.copied.push(text); }; });
+      await page.locator('[data-step-tool="0"]').selectOption('word-counter');
+      await page.locator('#recipe-batch').check();
+      await page.locator('#recipe-files').setInputFiles([textFile('letter.txt', 'one two three'), { name: 'photo.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 1, 2, 255, 254, 0, 0, 9]) }]);
+      await page.locator('[data-recipe-run-draft]').click();
+      await until(() => log(page), (value) => /1 of 2 files worked/.test(value), 'the batch does not end');
+      const zip = await clicked('[data-recipe-zip]');
+      assert.equal(execFileSync('unzip', ['-Z1', zip.path], { encoding: 'utf8' }).trim(), 'letter.txt');
+      const single = await clicked('[data-recipe-save-result]');
+      assert.equal(single.name, 'letter.txt');
+      const text = await readFile(single.path, 'utf8');
+      assert.match(text, /^Words: 3$/m);
+      assert.equal(execFileSync('unzip', ['-p', zip.path, 'letter.txt'], { encoding: 'utf8' }), text);
+      assert.equal(await page.locator('#recipe-result [data-action="copy"]').count(), 1, 'the failed file has buttons');
+      await page.locator('#recipe-result [data-action="copy"]').click();
+      await until(() => page.evaluate(() => window.copied), (list) => list.at(-1) === text, 'Copy does not copy the figures');
+      // One run on text, with an edit right before the button is pressed.
+      await page.locator('[data-recipe-clear-files]').click();
+      await page.locator('[data-step-tool="0"]').selectOption('case-converter');
+      await page.locator('#recipe-input').fill('hello you');
+      await page.locator('[data-recipe-run-draft]').click();
+      await page.locator('#recipe-result .text-output').waitFor();
+      assert.equal(await page.locator('[data-recipe-zip]').count(), 0);
+      await page.locator('#recipe-result .text-output').fill('CHANGED');
+      const changed = await clicked('[data-recipe-save-result]');
+      assert.deepEqual([changed.name, await readFile(changed.path, 'utf8')], ['case-converter-result.txt', 'CHANGED']);
+      // The text of this result is in its file, so there is nothing else to download.
+      await page.locator('#recipe-input').fill('{"a":1}');
+      await start(page, 'JSON to XML');
+      await page.locator('#recipe-result a[download="data.xml"]').waitFor();
+      await page.locator('#recipe-result [data-action="copy"]').click();
+      await until(() => page.evaluate(() => window.copied.at(-1)), (value) => /<a>1<\/a>/.test(value), 'Copy does not copy the XML');
+      assert.equal(await page.locator('[data-recipe-save-result]').isVisible(), false);
+    }),
+  },
+  {
+    tool: 'a custom tool',
+    name: 'a chart that a recipe shows without a file can be downloaded as a picture',
+    run: ({ open }) => inFolder(async (folder) => {
+      const init = `if (location.protocol !== 'about:') localStorage.setItem('localkit:custom-tools', ${JSON.stringify(JSON.stringify([{ id: 'only-chart', name: 'Only chart', group: 'data', description: '', fields: [{ id: 'input', label: 'Input', type: 'textarea' }], run: "() => ({ chart: { mode: 'Bar', points: [['May', 2], ['June', 5]], label: 'Sum' } })" }]))})`;
+      const { page } = await recipesPage(open, { init, context: { bypassCSP: true } });
+      await page.locator('[data-step-tool="0"]').selectOption('only-chart');
+      await page.locator('#recipe-input').fill('x');
+      await page.locator('[data-recipe-run-draft]').click();
+      await page.locator('#recipe-result canvas').waitFor();
+      const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-save-result]').click()]);
+      assert.equal(download.suggestedFilename(), 'only-chart-result.png');
+      await download.saveAs(join(folder, 'chart.png'));
+      assert.equal(execFileSync('magick', ['identify', '-format', '%m %wx%h', join(folder, 'chart.png')], { encoding: 'utf8' }), 'PNG 720x340');
+    }),
+  },
+  {
+    tool: 'recipes',
+    name: 'the line under Files names the type of the files, not a file',
+    async run({ open }) {
+      const { page } = await recipesPage(open), line = () => page.locator('#recipe-detect').innerText();
+      const says = (expected) => until(line, (text) => text.startsWith(expected) && /start with: \S/i.test(text), `the line does not begin with ${expected}`);
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]);
+      const choose = (...files) => page.locator('#recipe-files').setInputFiles(files);
+      await choose(textFile('a.csv', 'a,b\n1,2\n'));
+      await says('File looks like CSV — start with: CSV');
+      await choose(textFile('letter.txt', 'Dear Sam'));
+      await says('File looks like plain text — start with:');
+      await choose({ name: 'no ending', mimeType: '', buffer: png });
+      await says('File looks like PNG — start with:');
+      await choose(textFile('a.csv', 'a,b\n1,2\n'), { name: 'one.png', mimeType: 'image/png', buffer: png }, { name: 'two.png', mimeType: 'image/png', buffer: png });
+      await says('Files look like CSV and PNG — start with:');
+      await page.locator('[data-recipe-clear-files]').click();
+      assert.equal(await line(), '');
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'Run in the list of recipes goes to the result, unless the user goes elsewhere meanwhile',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const isInView = (selector) => page.locator(selector).evaluate((element) => {
+        const { top } = element.getBoundingClientRect();
+        return top >= document.querySelector('.topbar').getBoundingClientRect().bottom && top < innerHeight - 100;
+      });
+      await page.locator('#recipe-input').fill('{"a":1}');
+      await page.evaluate(() => scrollTo(0, 0));
+      await start(page, 'JSON to XML');
+      await page.locator('#recipe-result a[download]').waitFor();
+      await ended(page);
+      await until(() => isInView('#recipe-result .text-output'), Boolean, 'the result is not in the visible part');
+      assert.ok(await isInView('#recipe-log'), 'the log is not in the visible part');
+      // A batch with a long log ends at its first result.
+      await page.locator('#recipe-batch').check();
+      await page.locator('#recipe-files').setInputFiles(Array.from({ length: 30 }, (_, i) => textFile(`data-${i}.json`, `{"a":${i}}`)));
+      await page.evaluate(() => scrollTo(0, 0));
+      await start(page, 'JSON to XML');
+      await until(() => log(page), (text) => /30 of 30 files worked/.test(text), 'the batch does not end');
+      await until(() => isInView('[data-recipe-zip]'), Boolean, 'the results of the batch are not in the visible part');
+      // Someone who has gone back to the list stays there.
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.evaluate(() => {
+        const log = document.querySelector('#recipe-log');
+        new MutationObserver((_, observer) => { if (log.children.length > 2) { observer.disconnect(); scrollTo(0, 0); } }).observe(log, { childList: true });
+      });
+      await start(page, 'JSON to XML');
+      await until(() => log(page), (text) => /30 of 30 files worked/.test(text), 'the second batch does not end');
+      await page.locator('[data-recipe-zip]').waitFor();
+      await pause(300);
+      assert.equal(await page.evaluate(() => scrollY), 0);
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'opened step values stay open when steps are added, moved, removed or changed',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      const add = async (id) => { await page.locator('[data-recipe-add-step]').click(); await page.locator('[data-step-tool]').last().selectOption(id); };
+      const state = (expected, label) => until(() => page.locator('.recipe-step-row').evaluateAll((rows) => rows.map((row) => [row.querySelector('[data-step-tool]').value, Boolean(row.querySelector('details')?.open)].join(' '))), (list) => list.join() === expected.join(), label);
+      await page.locator('[data-step-tool="0"]').selectOption('case-converter');
+      await page.locator('.recipe-step-values summary').first().click();
+      await add('word-counter');
+      await add('json-to-xml');
+      await state(['case-converter true', 'word-counter false', 'json-to-xml false'], 'after adding');
+      await page.locator('[data-step-move="1"][data-step="0"]').click();
+      await state(['word-counter false', 'case-converter true', 'json-to-xml false'], 'after moving');
+      await page.locator('[data-step-remove="0"]').click();
+      await state(['case-converter true', 'json-to-xml false'], 'after removing');
+      await page.locator('[data-step-tool="1"]').selectOption('word-counter');
+      await state(['case-converter true', 'word-counter false'], 'after changing another tool');
+      await page.locator('[data-step-tool="0"]').selectOption('slug-generator');
+      await state(['slug-generator true', 'word-counter false'], 'after changing the tool of the open step');
+      await page.locator('.recipe-step-values summary').first().click();
+      await add('json-to-xml');
+      await state(['slug-generator false', 'word-counter false', 'json-to-xml false'], 'after closing');
+    },
+  },
+  {
+    tool: 'pdf-watermark',
+    name: 'a color in the step values is shown as an area',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      await page.locator('[data-step-tool="0"]').selectOption('pdf-watermark');
+      await page.locator('.recipe-step-values summary').first().click();
+      const area = await page.locator('.recipe-step-fields input[type="color"]').first().evaluate((input) => {
+        const style = getComputedStyle(input);
+        return input.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      });
+      assert.ok(area >= 18, `the area of the color is ${area} pixels high`);
     },
   },
 ];

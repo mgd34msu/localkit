@@ -1,9 +1,9 @@
 // Passing input and results on: which field of a tool receives them, and running the steps of a recipe.
 // Recipes, pipelines and 'Send output to' all use place(), so that a tool behaves the same in each of them.
-import { collectValues, fileInsteadOfText, fromStep, mainTextField, secretsToAsk } from './fields.js';
+import { collectValues, fileInsteadOfText, fromStep, mainTextField, secretsToAsk, takesOnlyText } from './fields.js';
 import { splitName, uniqueNames } from './file-names.js';
-import { fileText, handover, resultNotes, resultText, TEXT_LIMIT } from './results.js';
-import { fitsChoice, isSvg, receivingField } from './file-routing.js';
+import { fileText, handover, resultNotes, resultText, TEXT_LIMIT, typeOfName } from './results.js';
+import { fitsChoice, isSvg, nameTypes, readTypes, receivingField } from './file-routing.js';
 import { Stopped, untilStopped } from './stop.js';
 
 const own = (values, field) => Object.hasOwn(values || {}, field.id);
@@ -143,6 +143,10 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
   if (!placed && index > 0 && !settled && (fileFields.length || receiver)) {
     throw new Error(`${name} needs ${works ? 'text' : 'a file'}, but step ${index} passed on ${files.length ? 'only files' : text != null ? 'only text' : 'nothing it can use'}.`);
   }
+  // A picture or a PDF for a tool that reads tables or Markdown, also one that is only named like a text.
+  if (placed?.field.type === 'files' && takesOnlyText(placed.field)) for (const file of placed.value) {
+    if (file.size && !(await readTypes(file)).includes('txt')) throw new Error(`${name} needs text, but ${file.name} is not a text file.`);
+  }
   if (placed) {
     entered = { ...entered, [placed.field.id]: placed.value, ...choiceFor(placed.field, entered) };
     if (placed.left) notes.push(chosen ? `uses only ${amount(placed.value)}. ${EACH_FILE}` : `uses ${amount(placed.value)} of the ${files.length} files.`);
@@ -189,6 +193,23 @@ export async function runSteps(steps, input, { find, accepts, passOn = handover,
   }
   // What comes out in the end may hold what a step before it kept out of Your Files.
   return secret && !output?.secret ? { ...(typeof output === 'object' ? output : { text: String(output) }), secret } : output;
+}
+
+const KINDS = {
+  __proto__: null, txt: 'plain text', log: 'plain text', md: 'Markdown', markdown: 'Markdown', htm: 'HTML', yml: 'YAML', toml: 'TOML', jsonl: 'JSON Lines', ndjson: 'JSON Lines', geojson: 'GeoJSON', har: 'HAR', gpx: 'GPX', srt: 'SRT', vtt: 'VTT',
+  js: 'JavaScript', mjs: 'JavaScript', py: 'Python', jpg: 'JPEG', tif: 'TIFF', webp: 'WebP', webm: 'WebM', gz: 'GZIP', '7z': '7z', sqlite: 'SQLite', db: 'SQLite', parquet: 'Parquet',
+};
+// What files are, such as 'CSV' or 'CSV and PDF', or '' if neither their names nor their contents say it. The name goes
+// first, as it does where tools are chosen for a file. `typesOf` returns what the content shows.
+export function kindOfFiles(files, typesOf = () => []) {
+  const kinds = files.map(file => {
+    const ending = file.name.includes('.') ? nameTypes(file.name).at(-1) : '', found = typesOf(file)[0] || '';
+    return KINDS[ending] || (typeOfName(file.name) ? ending.toUpperCase() : KINDS[found] || found.toUpperCase());
+  });
+  const known = [...new Set(kinds.filter(Boolean))], named = known.slice(0, 3);
+  if (!named.length) return '';
+  if (known.length > 3 || kinds.includes('')) named.push('others');
+  return named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0];
 }
 
 const stemOf = name => String(name || 'result').replace(/^.*\//, '').replace(/(?!^)\.[^.]+$/, '') || 'result';

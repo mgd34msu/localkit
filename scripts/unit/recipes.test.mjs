@@ -2,8 +2,8 @@
 import './asset-urls.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fromStep, mainTextField, toStep } from '../../src/shared/fields.js';
-import { batchLabels, choiceFor, fillStep, freeTitle, missingTool, namedAfter, place, resultFiles, runSteps, secretsAsked, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
+import { fromStep, mainTextField, takesOnlyText, toStep } from '../../src/shared/fields.js';
+import { batchLabels, choiceFor, fillStep, freeTitle, kindOfFiles, missingTool, namedAfter, place, resultFiles, runSteps, secretsAsked, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
 import { fileText } from '../../src/shared/results.js';
 import { Stopped, untilStopped } from '../../src/shared/stop.js';
 import { tools as security } from '../../src/tools/security.js';
@@ -146,4 +146,41 @@ test('a recipe asks for needed passwords, and for others only if they were fille
   assert.deepEqual(ids({ values: {}, ask: ['extra'] }), ['needed', 'extra']);
   assert.deepEqual(ids({ values: { needed: 'x' } }), []);
   assert.deepEqual(ids({ into: 'needed', values: {} }).length, 0);
+});
+
+test('a file that is no text is refused where a tool reads text, whatever its name is', async () => {
+  const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13), ran = [];
+  const read = async ({ files }) => { ran.push(files[0].name); return { text: await files[0].text() }; };
+  const tools = {
+    table: tool('Table', [area('input'), chooser('.csv,.tsv,.txt')], read), subtitles: tool('Subtitles', [chooser('.srt,.vtt')], read),
+    keys: tool('Keys', [area('input'), chooser('.pem,.der')], read), picture: tool('Picture', [chooser('image/*')], () => ({ files: [{ name: 'made.png', blob: new Blob([png], { type: 'image/png' }) }] })),
+  };
+  const run = (ids, ...files) => runSteps(ids.map(id => ({ id, values: {} })), { files }, recipe(tools));
+  for (const name of ['photo.png', 'renamed.csv']) await assert.rejects(run(['table'], file(name, png)), { message: `Step 1 (Table) needs text, but ${name} is not a text file.` });
+  await assert.rejects(run(['table'], file('a.pdf', '%PDF-1.7\nplain characters')), /a\.pdf is not a text file/);
+  await assert.rejects(run(['subtitles'], file('film.srt', png)), /Step 1 \(Subtitles\) needs text, but film\.srt/);
+  await assert.rejects(run(['picture', 'table'], file('a.png', png)), /Step 2 \(Table\) needs text, but made\.png/);
+  assert.deepEqual(ran, []);
+  // Text in any encoding and an empty file go on to the tool, and so does everything for a tool that reads other files as well.
+  await run(['table'], file('wide.csv', Uint8Array.of(0xff, 0xfe, 97, 0, 44, 0, 98, 0, 10, 0)));
+  await run(['table'], file('old.csv', Uint8Array.of(75, 246, 108, 110, 44, 49, 10)));
+  await run(['table'], file('empty.csv', ''));
+  await run(['keys'], file('key.der', png));
+  assert.deepEqual(ran, ['wide.csv', 'old.csv', 'empty.csv', 'key.der']);
+});
+
+test('a field for texts names nothing but texts', () => {
+  for (const accept of ['.csv,.tsv,.txt', '.md,.markdown,text/markdown', '.svg, image/svg+xml', '.JSON,.jsonl', '.sha256sum,.sha256sums,.sha256,.txt']) assert.equal(takesOnlyText({ accept }), true, accept);
+  for (const accept of ['', undefined, '*/*', '.pem,.crt,.cer,.der', '.cbor,.bin', 'image/*', '.csv,.parquet', '.docx']) assert.equal(takesOnlyText({ accept }), false, String(accept));
+});
+
+test('the kind of files is named by their endings, else by their contents', () => {
+  const found = { 'no ending': ['png'], 'a.bin': ['pdf'], 'code.xyz': ['json', 'txt'], conf: ['txt'], odd: [] };
+  const kind = (...names) => kindOfFiles(names.map(name => file(name)), one => found[one.name] || []);
+  assert.deepEqual(['a.csv', 'letter.txt', 'x.json', 'contract.pdf', 'IMG_1.JPG', 'data.tar.gz', 'a.xlsx'].map(name => kind(name)), ['CSV', 'plain text', 'JSON', 'PDF', 'JPEG', 'GZIP', 'XLSX']);
+  assert.deepEqual(['no ending', 'a.bin', 'code.xyz', 'conf', 'odd'].map(name => kind(name)), ['PNG', 'PDF', 'JSON', 'plain text', '']);
+  assert.equal(kind('a.csv', 'b.csv'), 'CSV');
+  assert.equal(kind('a.csv', 'b.pdf'), 'CSV and PDF');
+  assert.equal(kind('a.csv', 'odd'), 'CSV and others');
+  assert.equal(kind('a.csv', 'b.pdf', 'c.png', 'd.json'), 'CSV, PDF, PNG and others');
 });

@@ -64,6 +64,13 @@ export function fileInsteadOfText(fields) {
   return fields.find(field => field.type === 'files' && field.id === 'files' && !field.directory && !/image\/\*/.test(field.accept));
 }
 
+const TEXT_TYPE = /^(?:\.(?:txt|md|markdown|csv|tsv|json|jsonl|ndjson|geojson|har|gpx|ics|xml|svg|html?|css|js|ts|py|rb|sh|ya?ml|toml|srt|vtt|ass|sha256(?:sums?)?)|text\/[\w.+-]+|application\/json|image\/svg\+xml)$/;
+// Whether every type that a file field names is a text, such as CSV or Markdown. Any other file gives such a tool only meaningless characters.
+export function takesOnlyText(field) {
+  const types = (field.accept || '').toLowerCase().split(',').map(type => type.trim()).filter(Boolean);
+  return types.length > 0 && types.every(type => TEXT_TYPE.test(type));
+}
+
 export function withoutSecrets(fields, values) {
   const secret = new Set((fields || []).filter(field => isSecretValue(field, values?.[field.id])).map(field => field.id));
   return Object.fromEntries(Object.entries(values || {}).filter(([id]) => !secret.has(id)));
