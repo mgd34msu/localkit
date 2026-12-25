@@ -264,7 +264,7 @@ function fill(units, max, measure, count, weighted) {
 }
 // The posts of a thread, with "1/3 " in front of each when numbered. `weighted` counts as X does.
 export function splitThread(text, limit, { numbered = true, weighted = true } = {}) {
-  const source = text.replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '').trim();
+  const source = text.replace(/\r\n?/g, '\n').replace(/(?<![\t ])[\t ]+$/gm, '').trim();
   // The same word is met many times, and measuring it takes a while.
   const known = new Map(), count = weighted ? xLength : countCharacters;
   const measure = part => {

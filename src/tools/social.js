@@ -26,7 +26,7 @@ for (const [id, about] of Object.entries({
 })) {
   tools[id] = tool(about, [text(), toggle('invisible', 'Protect blank lines with an invisible separator', id === 'line-break-formatter'), toggle('hashtags', 'Move hashtags to the bottom')], async ({ input, invisible, hashtags }) => {
     await needSocialText();
-    let output = input.trim().replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '');
+    let output = input.trim().replace(/\r\n?/g, '\n').replace(/(?<![\t ])[\t ]+$/gm, '');
     if (hashtags) {
       const found = findHashtags(output);
       const tags = [...new Set(found.map(tag => tag.text))];
@@ -37,7 +37,7 @@ for (const [id, about] of Object.entries({
         else if (/^\n?$/.test(output[start - 1] ?? '') && output[end] === ' ') end++;
         output = output.slice(0, start) + output.slice(end);
       }
-      output = output.replace(/[\t ]+$/gm, '').trim() + (tags.length ? '\n\n' + tags.join(' ') : '');
+      output = output.replace(/(?<![\t ])[\t ]+$/gm, '').trim() + (tags.length ? '\n\n' + tags.join(' ') : '');
     }
     return invisible ? output.split('\n').map(line => line.trim() ? line : '\u2063').join('\n') : output;
   }, { live: true });

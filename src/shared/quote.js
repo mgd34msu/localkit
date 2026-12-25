@@ -143,8 +143,9 @@ export function readCommand(source, { variables = false, argumentsOnly = false, 
       // The lines of a <<EOF text belong to the command.
       for (const name of documents.splice(0)) i += new RegExp(`^[^]*?[\\r\\n]\\t*${name.replace(/[^\w]/g, '\\$&')}(?=[\\r\\n]|$)`).exec(source.slice(i))?.[0].length ?? source.length - i;
       // No command starts with a dash, so such a line belongs to this one even without a backslash.
-      if (!argumentsOnly && i >= through && words.length && /^\s*[^\s-]/.test(source.slice(i))) break;
-      i++;
+      const next = !argumentsOnly && i >= through && words.length && /^\s*([^\s-])?/.exec(source.slice(i));
+      if (next?.[1]) break;
+      i += next ? next[0].length : 1;
     } else if (/\s/.test(char)) { finish(); i++; }
     else if (char === '#' && word === null) { while (i < source.length && !/[\r\n]/.test(source[i])) i++; }
     else if (glob?.test(source)) { add(live(source.slice(i, glob.lastIndex))); i = glob.lastIndex; }
@@ -182,7 +183,12 @@ function readCmd(source, through) {
       i += source[i + 1] === '\r' && source[i + 2] === '\n' ? 2 : 1;
       line += source[i] ?? '';
     } else if (!quoted && '&|<>'.includes(char)) break;
-    else if (!quoted && /[\r\n]/.test(char)) { if (i >= through && line.trim() && /^\s*[^\s-]/.test(source.slice(i))) break; line += ' '; }
+    else if (!quoted && /[\r\n]/.test(char)) {
+      const next = i >= through && line.trim() && /^\s*([^\s-])?/.exec(source.slice(i));
+      if (next?.[1]) break;
+      if (next) i += next[0].length - 1;
+      line += ' ';
+    }
     else { if (char === '"') quoted = !quoted; line += char; }
   }
   let word = null, inside = false;

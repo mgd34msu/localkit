@@ -192,6 +192,14 @@ test('new settings begin in the column of those that are there', async () => {
   assert.deepEqual([Object.keys(data), data.title, data.tags, body], [['title', 'tags', 'z', 'author', 'date'], 'B', ['p', 'q'], 'body']);
 });
 
+test('a line of # signs in settings with a mistake is read at once', async () => {
+  // The time doubled with every sign: 26 of them took about ten seconds.
+  const start = processorTime(), { text, note } = await run('markdown-frontmatter', { input: `---\ntitle: a: b\n${'#'.repeat(26)}\n- one\n${'#'.repeat(26)}\n# two\nlayout: post\n---\nbody`, mode: 'Set frontmatter', title: 'B', author: '', tags: '' });
+  assert.ok(processorTime() - start < 2000);
+  assert.match(text, /^---\ntitle: B\n#{26}\n# two\nlayout: post\n/);
+  assert.match(note, /#{26}/);
+});
+
 test('NATO code words are read with signs between them, and digits as they are spoken', async () => {
   const read = (input) => run('nato-phonetic', { mode: 'NATO to text', input });
   const cases = {

@@ -57,7 +57,7 @@ export async function setFrontmatter(source, changes, missing = {}) {
   for (const part of parts) {
     const name = /^(?:"([^"\n]*)"|'([^'\n]*)'|([^\s#-][^\n]*?))[\t ]*:(?:\s|$)/.exec(part)?.slice(1).find(value => value !== undefined);
     if (name !== undefined && Object.hasOwn(changes, name)) { if (!names.has(name)) kept.push(await written({ [name]: changes[name] })); names.add(name); continue; }
-    if ((name === undefined ? /^\s*(?:#.*\s*)*$/.test(part) : !names.has(name)) && await reads(part)) { kept.push(part); if (name !== undefined) names.add(name); } else left.push(name ?? part.trim().split('\n')[0]);
+    if ((name === undefined ? /^\s*(?:#.*(?:[\r\n\u2028\u2029]\s*|$))*$/.test(part) : !names.has(name)) && await reads(part)) { kept.push(part); if (name !== undefined) names.add(name); } else left.push(name ?? part.trim().split('\n')[0]);
   }
   const settings = kept.map(part => part.endsWith('\n') ? part : part + eol).join('');
   if (await reads(settings)) return { text: await wrap(settings, names), left: listNames(left) };

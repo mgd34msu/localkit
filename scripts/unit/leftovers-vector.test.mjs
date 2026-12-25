@@ -2,6 +2,7 @@
 // characters that a file may have, and the encoding of SVG files.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { processorTime } from './processor-time.mjs';
 
 const load = path => import(path).catch(() => ({}));
 const { readPath, strokeBox } = await load('../../src/shared/svg-path.js');
@@ -37,6 +38,11 @@ test('rules are limited to a class and keep their weight to each other', () => {
   assert.equal(limitedCSS('svg:root > g{fill:red}', 'k'), '.k.k>svg > g{fill:red}');
   assert.equal(limitedCSS('rect:is(a,b){fill:red}', 'k'), '.k rect:is(a,b){fill:red}');
   for (const css of ['@keyframes a{from{fill:red}to{fill:blue}}', '@font-face{font-family:a;src:url(a)}', '@import "a";']) assert.equal(limitedCSS(css, 'k'), css, css);
+  // The time grew with the product of the lengths of all states in a selector.
+  const states = ':hover:focus:active:visited'.repeat(2) + ':enabled:checked', start = processorTime();
+  assert.equal(limitedCSS(`a${states}{fill:red}`, 'k'), `.k a${states}{fill:red}`);
+  assert.equal(limitedCSS(`svg${states}:root g{fill:red}`, 'k'), `.k.k>svg${states} g{fill:red}`);
+  assert.ok(processorTime() - start < 1000);
 });
 
 test('limited rules also reach shapes that are reused, because the copy of a <use> has no groups around it', () => {

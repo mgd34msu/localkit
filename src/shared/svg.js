@@ -161,7 +161,7 @@ export function limitedCSS(css, className, renamed = [], reused = '') {
   const near = `.${className}`;
   // Every selector weighs one class more than before, so all of them stay as they are to each other.
   const limited = selector => {
-    const lead = selector.match(/^((?:\\[\s\S]|[^\s>+~\\:([]|:(?!root\b)[\w-]*|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*):root\b/i);
+    const lead = selector.match(/^((?:\\[\s\S]|[^\s>+~\\:([]|:(?!root\b)[\w-]*(?![\w-])|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*):root\b/i);
     if (!lead) {
       const own = selector.replace(/:root\b/gi, `${near}>*`);
       return [`${near} ${own}`, ...reused ? [`.${reused} ${own}`, own.replace(/^(?:(?:(?:\\[\s\S]|[\w-]|[^\0-\x7f])+|\*)?\|)?(?:(?:\\[\s\S]|[\w-]|[^\0-\x7f])+|\*)?/, type => `${type}.${reused}`)] : []].join(',');

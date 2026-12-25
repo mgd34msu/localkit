@@ -9,7 +9,7 @@ import { formatHostPort, readAddress, readCidr, readCron, readHostPort, readIPv4
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as homelab } from '../../src/tools/homelab.js';
 import { tools as textkit } from '../../src/tools/textkit.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const awkward = ['', ' ', 'plain', 'a b', "it's", '"', '\\', '$HOME', '`id`', '$(id)', 'a&b;c|d', '(x)', '<y>', '*', '?', '[a]', '{a,b}', '~', '~/x', '#x', '!x', 'line1\nline2', 'é 😀', '-x', '=', '\t', "a'b\"c\\d$e"];
 const noBash = spawnSync('bash', ['-c', 'true']).status !== 0;
@@ -346,4 +346,9 @@ test('LK-252 Docker Run to Compose names the other commands', async () => {
   const { text: file, note } = await textkit['docker-compose-converter'].run({ input: 'cd /srv && docker run -d --name web nginx' });
   assert.deepEqual(parse(file).services, { web: { image: 'nginx', container_name: 'web' } });
   assert.equal(note, 'Only the docker run command was converted. Left out: cd /srv');
+});
+test('a command with many empty lines behind it is read in time that grows with its length', async () => {
+  for (const cmd of [false, true]) for (const end of ['', '-d x']) {
+    await assertEven((length) => 'curl http://x/' + '\n'.repeat(length) + end, (input) => assert.equal(readCommand(input, { cmd }).words.length, end ? 4 : 2), 4000, `${cmd ? 'cmd' : 'sh'} ${end}`);
+  }
 });

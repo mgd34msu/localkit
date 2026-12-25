@@ -7,7 +7,7 @@ import { fileName } from '../../src/shared/words.js';
 import { tools as textTools } from '../../src/tools/text.js';
 import { tools as socialTools } from '../../src/tools/social.js';
 import { tools as kitTools } from '../../src/tools/textkit.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const tools = { ...textTools, ...socialTools, ...kitTools };
 const run = (id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...values });
@@ -376,7 +376,7 @@ test('LK-936 numeronyms keep accented words and contractions whole', () => {
 });
 
 // Engines of 2024, as in Node 22.13, look back from every position when a pattern begins with a look behind.
-test('long runs of marks, spaces and dots are read in one pass', () => {
+test('long runs of marks, spaces and dots are read in one pass', async () => {
   const limit = (name, work) => {
     const start = processorTime();
     work();
@@ -388,6 +388,7 @@ test('long runs of marks, spaces and dots are read in one pass', () => {
   for (const unit of [' ', '.', '-', '\n']) limit('file name', () => fileName(unit.repeat(1e5) + 'a'));
   limit('hashtags', () => run('extract-hashtags', { input: '#a https://x.org/b '.repeat(2e4) }));
   limit('threads', () => run('thread-splitter', { input: '你好。'.repeat(4e3) + 'word '.repeat(4e3) }));
+  for (const id of ['thread-splitter', 'line-break-formatter']) await assertEven((length) => 'a' + ' '.repeat(length) + 'b \t\nc', (input) => run(id, { input, hashtags: true }), 4000, id);
 });
 
 const nbsp = '\u00a0', narrow = '\u202f';
