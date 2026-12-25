@@ -297,6 +297,34 @@ test('names are found in the letter case of Turkish, Greek and German', () => {
   assert.equal(redact('Alinin, Kalİ, ΝΙΚΟΣΑ, Alo, Aki', { names: ['Ali', 'Νίκος'] }), 'Alinin, Kalİ, ΝΙΚΟΣΑ, Alo, Aki');
 });
 
+test('the number behind a phone number and the amount in front of a card stay', () => {
+  scanAll({
+    '0033 8 56 43 13 08 1225 2024 x': '[phone] 1225 2024 x', '0033 3 35 02 09 65 1626 2024 x': '[phone] 1626 2024 x', '0033 5 27 53 02 18 2246-240 Lisboa': '[phone] 2246-240 Lisboa', '0033 6 53 94 06 96 413.05': '[phone] 413.05',
+    '0171-1234567 - 1 250 000 EUR': '[phone] - 1 250 000 EUR', '089/123456 - 2 500 000 Stück': '[phone] - 2 500 000 Stück', '089-1234567 - 120.50 - 2024': '[phone] - 120.50 - 2024', '0171-1234567 - 1 250 000': '[phone] - 1 250 000',
+    '0171-1234567 - 71 123 456': '[phone] - [phone]', '065 006 27 67 - 090-5541-3185': '[phone] - [phone]',
+    'Paid $1,850 4111 1111 1111 1111': 'Paid $1,850 [card]', 'Paid $1,380 4111 1111 1111 1111': 'Paid $1,380 [card]', 'Order 850 4111 1111 1111 1111': 'Order 850 [card]', '2024-06-14 5903 378636403725596': '2024-06-14 [card]', 'Order 850 3782 822463 10005': 'Order 850 [card]',
+    '812 7390 5249 680 618 368': '[card]',
+  });
+});
+
+test('Egyptian numbers with 002 and numbers behind an extension are hidden to the last digit', () => {
+  scanAll({
+    '138 002 0100 892 7873': '138 [phone]', '030 002 0102 062 9305': '030 [phone]', '084 002 0109 087 8950': '084 [phone]', '01 002 01023731505': '01 [phone]', '065 006 27 67': '[phone]',
+    '089 003895-0 365 831 5893': '[phone]-[phone]', '089 003712-0 415 831 5893': '[phone]-[phone]', '089 003895-0  365 831 5893': '[phone]  [phone]', '089 003895-0 0171 1234567': '[phone] [phone]',
+  });
+});
+
+test('headings with a word such as line, hours or room name phone numbers, those of counts do not', () => {
+  for (const heading of ['Phone line', 'Phone lines', 'Emergency phone line', 'Phone (office hours)', 'Phone, office hours', 'Phone 24 hours', 'Phone (hours 9-5)', 'Phone (days)', 'Phone user', 'Phone (users)', 'Phone room', 'Telefon Zimmer', 'Phone, unit 4', 'Phone (max. 2)', 'Phone, 2 per person', 'Phone number of sales team'])
+    for (const number of ['71 123 456', '555 0147']) scanAll({ [`${heading}\n${number}`]: `${heading}\n[phone]`, [`Name;${heading}\nAda;${number}`]: `Name;${heading}\nAda;[phone]` });
+  for (const heading of ['Phone calls per day', 'Phones sold', 'Phone users', 'Phone lines per country', 'Mobile data', 'Phone (calls, 24 hours)']) for (const number of ['71 123 456', '2200 1800']) scanAll({ [`${heading}\n${number}`]: `${heading}\n${number}` });
+});
+
+test('sizes such as 850 1230 1675 are no Indonesian numbers', () => {
+  for (const text of ['id;w;h;d\n1;850 1230 1675;4\n2;861 1330 1675;4', 'id;w;h;d\n1;853 1231 1677;4\n2;861 1333 1678;4', '840 3490 1125', '850 1200 1600\n860 1250 1700']) assert.equal(scan(text), text);
+  scanAll({ 'Budi;812 3456 5101\nAda;813 4567 6202': 'Budi;[phone]\nAda;[phone]', '812 3456 5101': '[phone]', '812 9305 8692 9619 7678': '[phone] [phone]', '812 9361 6232 98357 96884': '[phone] [phone]', '812 7428 1571 689 510 862': '[phone] [phone]' });
+});
+
 test('the time for long tables, lists and texts with many names grows with their length and not with its square', () => {
   let state = 7;
   const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };

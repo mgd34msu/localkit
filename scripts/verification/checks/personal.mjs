@@ -70,6 +70,16 @@ export const checks = [
     assert.equal((await session.runTool('pii-scanner', { input: tables.join('\n\n'), redact: true })).text, tables.join('\n\n'));
     assert.equal((await session.runTool('pii-scanner', { input: 'name;Mobile\nAda;71 123 456\n\nPhone\n100 200 300', redact: true })).text, 'name;Mobile\nAda;[PHONE]\n\nPhone\n[PHONE]');
   }),
+  check('pii-scanner', 'LK-231 amounts, years and sizes beside phone numbers and cards stay, numbers below "Phone line" and behind 002 are hidden', async (session) => {
+    const lines = {
+      '0033 8 56 43 13 08 1225 2024 x': '[PHONE] 1225 2024 x', '0171-1234567 - 1 250 000 EUR': '[PHONE] - 1 250 000 EUR', '089/123456 - 2 500 000 Stück': '[PHONE] - 2 500 000 Stück', '089-1234567 - 120.50 - 2024': '[PHONE] - 120.50 - 2024',
+      'Paid $1,850 4111 1111 1111 1111': 'Paid $1,850 [CARD]', 'Order 850 4111 1111 1111 1111': 'Order 850 [CARD]', '2024-06-14 5903 378636403725596': '2024-06-14 [CARD]', '138 002 0100 892 7873': '138 [PHONE]', '030 002 0102 062 9305': '030 [PHONE]', '089 003895-0 365 831 5893': '[PHONE]-[PHONE]',
+      '812 9305 8692 9619 7678': '[PHONE] [PHONE]', 'id;w;h;d\n1;850 1230 1675;4\n2;861 1330 1675;4': 'id;w;h;d\n1;850 1230 1675;4\n2;861 1330 1675;4',
+      'Name,Phone line\nAda,71 123 456\nBob,555 0147': 'Name,Phone line\nAda,[PHONE]\nBob,[PHONE]', 'Name;Phone (office hours)\nAda;555 0147': 'Name;Phone (office hours)\nAda;[PHONE]',
+    };
+    const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n'), Object.values(lines));
+  }),
   check('pii-scanner', 'hides the same account numbers as Text Redactor', async (session) => {
     const wanted = accounts.map((line) => line.replace(/[A-Z]{2}.*/, '#')).join('\n');
     assert.equal((await session.runTool('pii-scanner', { input: accounts.join('\n'), redact: true })).text, wanted.replaceAll('#', '[IBAN]'));
