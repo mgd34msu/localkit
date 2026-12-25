@@ -96,18 +96,21 @@ export function glyph(group, name, extra = '') {
 }
 
 export function heading(title, subtitle, group) {
-  return `<div class="page-title">${group ? glyph(group) : ''}<div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>`;
+  return `<div class="page-title">${group ? glyph(group) : ''}<div><h1 tabindex="-1">${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>`;
 }
+// Where the focus goes on a new page, and when what had it is gone: the title. Screen readers read it out then, while most say
+// nothing about <main>.
+export const pageStart = () => document.querySelector('#main h1') ?? document.querySelector('#main');
 export function empty(symbol, title, description) {
   return `<div class="empty">${icon(symbol, 30)}<h2>${title}</h2><p>${description}</p><a class="button secondary-button" href="#/browse">Browse tools</a></div>`;
 }
 
 export const numberLimits = ({ min, max, step, type, value, inputmode }) => `${inputmode ? `inputmode="${esc(inputmode)}"` : ''} ${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
 // Runs `draw`, which replaces the control that has the focus, and gives the focus to the control that took its
-// place, or to the first one that matches `otherwise`. Chromium reports a change of a half-filled field that is taken
+// place, or to the first one that matches `otherwise`, or to the title of the page. Chromium reports a change of a half-filled field that is taken
 // away. Handlers of changes ignore it while `drawing`, because what the field belonged to may have changed.
 export let drawing = false;
-export function keepFocus(draw, otherwise = '#main') {
+export function keepFocus(draw, otherwise) {
   const active = document.activeElement;
   if (!app.contains(active)) { draw(); return; }
   const kind = active.id ? '#' + CSS.escape(active.id) : active.dataset.action ? `[data-action="${active.dataset.action}"]` : active.dataset.star ? '[data-star]' : active.tagName + active.getAttributeNames().filter(name => name.startsWith('data-')).map(name => `[${name}]`).join('');
@@ -120,7 +123,7 @@ export function keepFocus(draw, otherwise = '#main') {
   // A page can hold the same control several times, such as a tool that is a favorite and used often.
   const away = node => Math.abs(nodes.indexOf(node) - at);
   const next = nodes.filter(node => same(node) === was).sort((a, b) => away(a) - away(b))[0] || nodes[Math.min(at, nodes.length - 1)];
-  (next && !next.disabled ? next : document.querySelector(otherwise)).focus({ preventScroll: true });
+  (next && !next.disabled ? next : otherwise ? document.querySelector(otherwise) : pageStart()).focus({ preventScroll: true });
 }
 // Gives `now` the content of `next`. What is the same in both is left alone, with the focus and what is typed there.
 export function updateChildren(now, next) {

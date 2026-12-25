@@ -122,7 +122,7 @@ kbd { border: 1px solid var(--border); background: var(--lift); border-radius: 5
 .theme-button { border-color: var(--border); background: var(--panel); }
 .menu-toggle, .scrim { display: none; }
 #main { width: min(100%, 1530px); align-self: center; flex: 1; padding: clamp(22px, 3.2vw, 53px) clamp(18px, 3.3vw, 55px) 50px; }
-#main:focus, [role="dialog"]:focus { outline: none; }
+#main:focus, #main h1:focus, [role="dialog"]:focus { outline: none; }
 .hero { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(340px, 1fr); min-height: 352px; overflow: hidden; border-radius: 20px; border: 1px solid var(--border); background: radial-gradient(ellipse at 45% 15%, #52633b25, transparent 55%), var(--panel); }
 .hero-copy { padding: clamp(26px, 3.3vw, 50px); display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
 .hero-kicker { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: var(--accent); font: 650 .72rem/1.4 var(--mono); letter-spacing: .09em; }

@@ -16,6 +16,8 @@
   <a class="skip" href="#main">Skip to content</a>
   <!-- LocalKit takes the place of these words. The second sentence appears after 20 seconds (src/styles/app.css). -->
   <div id="app"><p class="first-load" role="status">Loading LocalKit… <span>This takes long. Check that the LocalKit server is running and that this device reaches it, then load the page again.</span></p></div>
+  <!-- Screen readers read out what src/shared/spoken.js writes here. -->
+  <p id="spoken" class="sr-only" role="status"></p>
   <noscript><p class="first-load">LocalKit needs JavaScript, because all tools run in this browser.</p></noscript>
   <script type="module" src="/src/main.js"></script>
 </body>

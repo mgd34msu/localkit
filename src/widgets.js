@@ -1424,7 +1424,7 @@ function mountHabitTracker(host) {
     shown = data.list || [];
     showRows(list, shown.map((habit, index) => {
       const done = ticksOf(data, habit.id);
-      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${esc(habit.name)}, ${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}" aria-label="Delete ${rowName(habit.name)}">Delete</button></div>`;
+      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${esc(habit.name)}, ${day}" aria-label="${esc(habit.name)}, ${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}" aria-label="Delete ${rowName(habit.name)}">Delete</button></div>`;
     }).join('') || '<p class="muted">No habits yet.</p>');
   };
   // The page can stay open over midnight.

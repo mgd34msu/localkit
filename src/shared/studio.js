@@ -209,7 +209,14 @@ export function bindMenus(bar, choose) {
     document.addEventListener('pointerdown', outside, true);
     if (at !== undefined) focusableIn(listOf(head)).at(at)?.focus();
   }
-  heads.forEach(head => { head.setAttribute('aria-haspopup', 'true'); head.setAttribute('aria-expanded', 'false'); });
+  for (const head of heads) {
+    const list = listOf(head);
+    head.setAttribute('aria-haspopup', 'menu');
+    head.setAttribute('aria-expanded', 'false');
+    list.setAttribute('role', 'menu');
+    list.setAttribute('aria-label', head.textContent.trim());
+    for (const item of list.querySelectorAll('[data-menu-action]')) item.setAttribute('role', 'menuitem');
+  }
   bar.addEventListener('click', event => {
     const head = event.target.closest('[data-menu]');
     if (head) { if (current === head) close(); else open(head); return; }

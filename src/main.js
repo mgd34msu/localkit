@@ -36,12 +36,13 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
+import { say, resultInWords } from './shared/spoken.js';
 import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
-import { freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
+import { freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
 import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, openedBy, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
 import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
@@ -341,7 +342,7 @@ function shell(view, arg, activeTool) {
         <button class="icon-button menu-toggle" data-action="mobile" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">${icon('menu')}</button>
         <div class="breadcrumb">${activeTool ? `<a href="${groupHref(activeTool.group)}">${groups[activeTool.group].name}</a>${icon('chevron', 14)}` : ''}<span>${esc(title)}</span></div>
         <button class="global-search" data-action="search" aria-label="Search tools">${icon('search', 17)}<span>Search tools…</span><kbd>${hotkey} K</kbd></button>
-        <div class="top-actions"><button data-action="random-tool" class="icon-button" aria-label="Open a random tool" title="Random tool (R)">${icon('shuffle', 18)}</button><button data-action="shortcuts" class="icon-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">${icon('keyboard', 18)}</button><button data-action="theme" class="icon-button theme-button" aria-label="Toggle light and dark mode" title="Toggle theme">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 18)}</button></div>
+        <div class="top-actions"><button data-action="random-tool" class="icon-button" aria-label="Open a random tool" title="Random tool (R)">${icon('shuffle', 18)}</button><button data-action="shortcuts" class="icon-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">${icon('keyboard', 18)}</button><button data-action="theme" class="icon-button theme-button" aria-label="Toggle light and dark mode" title="Toggle light and dark mode">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 18)}</button></div>
       </header>
       <main id="main" tabindex="-1" aria-label="${esc(title)}"></main>
       <footer class="foot"><span>LocalKit</span><a href="#/privacy">${icon('lock', 14)} On-device processing</a></footer>
@@ -371,7 +372,7 @@ function card(item, compact = false) {
   const saved = state.favorites.includes(item.id);
   return `<article class="tool-card ${compact ? 'compact-card' : ''}"><a href="${toolHref(item.id)}" class="card-link">
     ${glyph(item.group, customIcons[item.id])}<div><h3>${esc(item.name)}</h3>${compact ? '' : `<p>${esc(item.description)}</p>`}</div></a>
-    <button type="button" data-star="${esc(item.id)}" class="icon-button favorite ${saved ? 'is-favorite' : ''}" aria-pressed="${saved}" aria-label="${saved ? 'Remove' : 'Add'} favorite ${esc(item.name)}" title="${saved ? 'Remove favorite' : 'Add favorite'}">${icon('star', 17)}</button>
+    <button type="button" data-star="${esc(item.id)}" class="icon-button favorite ${saved ? 'is-favorite' : ''}" aria-pressed="${saved}" aria-label="${saved ? 'Remove' : 'Add'} favorite ${esc(item.name)}" title="${saved ? 'Remove' : 'Add'} favorite ${esc(item.name)}">${icon('star', 17)}</button>
   </article>`;
 }
 function cards(items, compact = false) { return `<div class="tool-grid ${compact ? 'compact-grid' : ''}">${items.map(item => card(item, compact)).join('')}</div>`; }
@@ -430,7 +431,7 @@ function home() {
   return `<section class="hero">
     <div class="hero-copy">
       <div class="hero-kicker">${icon('network', 16)} <span>SELF-HOSTED TOOLBOX</span></div>
-      <h1>Keep your data <em>yours<span>.</span></em></h1>
+      <h1 tabindex="-1">Keep your data <em>yours<span>.</span></em></h1>
       <p>Edit PDFs and images, format data, and tackle everyday tasks. Everything runs in the browser on your local network.</p>
       <div class="hero-actions"><a class="button primary-button" href="#/browse">${icon('layout', 18)} Browse all tools</a><button class="button secondary-button" data-action="search">${icon('search', 17)} Find a tool</button></div>
       <p class="muted" data-server-status></p>
@@ -571,7 +572,7 @@ function dropBanner(item) {
   const label = files.length === 1 ? `${esc(files[0].name)} (${size(files[0].size)})` : `${files.length} files`;
   const alternatives = dropState.candidates.filter(id => id !== item.id && byID.has(id)).slice(0, 6);
   const ext = router().type(files[0], typesOf(files[0]));
-  const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
+  const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
   const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
   const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? `, last opened in ${esc(byID.get(seen.tool).name)}` : '';
   const pipelineButtons = allPipelines().filter(p => dropState.candidates.includes(recipeStepsOf(p)[0]?.id)).map(p => `<button type="button" class="button secondary-button" data-action="drop-pipeline" data-recipe="${esc(p.id)}">Pipeline: ${esc(p.title)}</button>`).join('');
@@ -762,7 +763,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
   <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}<button class="button secondary-button" id="stop-run" type="button" hidden>Stop</button></div></form></section>
-  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-pressed="${pinnedIn({ item, index: paneIndex })}" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
+  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-pressed="${pinnedIn({ item, index: paneIndex })}" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy result as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Show result as QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates in the result as a calendar file" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all result files into a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR text from a screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
   ${cards(relatedTools(item), true)}</section>`;
@@ -1420,8 +1421,9 @@ function noteEarlier(index, message, rest = message) {
   for (const pane of panes.slice(index)) pane.inputNote = pane.index === index ? message : rest;
 }
 // Passes a finished result on to the next tool. `pressed` is true when the user started the run in this pane, `keep`
-// when the user started a run anywhere before it in the chain, `added` when the next tool has only just been added.
-async function feedNextPane(pane, { pressed = false, keep = false, added = false } = {}) {
+// when the user started a run anywhere before it in the chain, `added` when the next tool has only just been added, `typed`
+// when the run followed typing.
+async function feedNextPane(pane, { pressed = false, keep = false, added = false, typed = false } = {}) {
   const next = panes[pane.index + 1];
   if (!next) return;
   pane.takeEdits?.();
@@ -1429,7 +1431,7 @@ async function feedNextPane(pane, { pressed = false, keep = false, added = false
   const passed = await passedOn(pane);
   if (!passed || pane.closed || panes[pane.index + 1] !== next || ticket !== next.fed) return;
   // Not awaited: this tool can run again while the next one is still working.
-  void next.feed({ ...passed, keep, added, secret: holdsSecret(pane), from: pane.item.name, outdated: Boolean(pane.outdated) });
+  void next.feed({ ...passed, keep, added, typed, secret: holdsSecret(pane), from: pane.item.name, outdated: Boolean(pane.outdated) });
   if (pressed) next.root.scrollIntoView({ behavior: 'auto', block: 'start' });
 }
 // On a narrow screen the result is below the form.
@@ -1558,12 +1560,12 @@ function wireForm(pane, pending) {
     if (!files.folders) return '';
     const { folders } = files, names = folders.filter(folder => !folder.path.includes('/')).map(folder => folder.path).join(', ');
     const count = foldersOnly ? folders.reduce((sum, folder) => sum + folder.files, 0) : files.filter(file => file.webkitRelativePath).length;
-    return `<div>${icon('folder', 15)} <span>${esc(names)}</span><small>${foldersOnly ? `${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ` : ''}${count} ${count === 1 ? 'file' : 'files'}</small><button type="button" class="icon-button" data-remove-file="all" aria-label="Remove ${esc(names)}" title="Remove">${icon('close', 15)}</button></div>`;
+    return `<div>${icon('folder', 15)} <span>${esc(names)}</span><small>${foldersOnly ? `${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ` : ''}${count} ${count === 1 ? 'file' : 'files'}</small><button type="button" class="icon-button" data-remove-file="all" aria-label="Remove ${esc(names)}" title="Remove ${esc(names)}">${icon('close', 15)}</button></div>`;
   }
   function drawFiles(id) {
     const field = item.fields.find(field => field.id === id), files = selected.get(id), several = field.multiple && !field.directory;
-    const mover = (file, i, to, way) => `<button type="button" class="icon-button" data-move-file="${i}" data-to="${to}" aria-label="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" title="Move ${way}" ${files[to] ? '' : 'disabled'}>${icon(way === 'up' ? 'uparr' : 'downarr', 15)}</button>`;
-    form.querySelector(`[data-selected="${CSS.escape(id)}"]`).innerHTML = folderLine(files, field.foldersOnly) + files.map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small>${several && files.length > 1 ? mover(file, i, i - 1, 'up') + mover(file, i, i + 1, 'down') : ''}<button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('')
+    const mover = (file, i, to, way) => `<button type="button" class="icon-button" data-move-file="${i}" data-to="${to}" aria-label="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" title="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" ${files[to] ? '' : 'disabled'}>${icon(way === 'up' ? 'uparr' : 'downarr', 15)}</button>`;
+    form.querySelector(`[data-selected="${CSS.escape(id)}"]`).innerHTML = folderLine(files, field.foldersOnly) + files.map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small>${several && files.length > 1 ? mover(file, i, i - 1, 'up') + mover(file, i, i + 1, 'down') : ''}<button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove ${esc(file.name)}">${icon('close', 15)}</button></div>`).join('')
       + (several && files.length ? `<div><button type="button" class="button secondary-button" data-add-files>${icon('plus', 15)} Add more files</button></div>` : '');
   }
   const fileChanged = openField && followTextFile(controlOf(form, 'input'), () => selected.get(openField.id)?.[0], file => {
@@ -1603,15 +1605,22 @@ function wireForm(pane, pending) {
     if (!unfinished) return;
     showProblem(pane, message, false, 'result-note');
     noteEarlier(pane.index + 1, `${item.name} was stopped. This result is for earlier input.`);
+    say(message);
   }
   stopButton?.addEventListener('click', () => stopRun('Stopped.'));
   // `pressed` is a run that the user started here: it reports problems at once and scrolls to the next tool. Other runs
   // follow typing, a chained result, a turned page or the opening of the page. Only results with `keep` go to Your
-  // Files. `outdated` says that the input came from a result which is itself outdated.
-  async function run({ pressed = false, keep = pressed, preview = false, outdated = false } = {}) {
+  // Files. `outdated` says that the input came from a result which is itself outdated, `typed` that it is what the user has
+  // just typed or chosen, here or in a tool before this one.
+  async function run({ pressed = false, keep = pressed, preview = false, outdated = false, typed = false } = {}) {
     if (pane.closed) return;
     clearTimeout(debounce);
     pane.outdated = pane.inputNote = outdated ? 'This result is for earlier input.' : '';
+    // How a run went is said at once if the user started it, and after a pause if it follows typing. Of a chain, the last
+    // tool has the last word. What comes with the page itself stays silent.
+    const started = pressed || keep, pause = started ? 100 : typed ? 1200 : null;
+    const tell = words => { if (pause) say((panes.length > 1 ? item.name + '. ' : '') + words, pause); };
+    let heard = performance.now();
     const runID = ++pane.runID;
     pane.controller?.abort();
     pane.controller = new AbortController();
@@ -1649,14 +1658,22 @@ function wireForm(pane, pending) {
         if (!current()) return;
         result.classList.remove('outdated');
         result.innerHTML = `<p class="result-note">${esc(message)}</p>`;
+        // Each step of a long run would be too much to listen to.
+        if (!started || performance.now() - heard < 10000) return;
+        heard = performance.now();
+        say(message);
       };
       const runStarted = performance.now();
-      if (pressed) progress('Working…');
+      if (pressed) {
+        progress('Working…');
+        say('Working…', 800);
+      }
       const stage = element => { if (current()) { revokeURLs(pane.urls); result.replaceChildren(element); } };
       const output = await (preview ? item.preview : item.run)(values, { signal, progress, stage });
       if (!current()) return;
       showResult(pane, output);
       shown = true;
+      tell([resultInWords(output, { size, hidden: holdsSecret(pane) || Boolean(output?.secret) }), pane.outdated].filter(Boolean).join(' '));
       const durationMs = Math.round(performance.now() - runStarted);
       const bytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
       rememberRun(pane, output, { durationMs, bytes, typed: !keep, values, preview });
@@ -1667,7 +1684,7 @@ function wireForm(pane, pending) {
         const given = await handedOver(output);
         if (!current() || nextStep(pane, given)) return;
       }
-      if (!preview) await feedNextPane(pane, { pressed, keep });
+      if (!preview) await feedNextPane(pane, { pressed, keep, typed });
       if ((preview || !pressed) && output?.visual) attachVisual(output);
       if (output?.placement) {
         const canvas = output.canvas;
@@ -1684,6 +1701,8 @@ function wireForm(pane, pending) {
       failed = explainFailure(error);
       showProblem(pane, failed, pressed, 'error', error?.printed);
       shown = true;
+      if (pressed) say(''); // The message is read out as an alert.
+      else tell(failed);
       noteEarlier(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
       if (current()) {
@@ -1859,13 +1878,15 @@ function wireForm(pane, pending) {
     draftTimer = setTimeout(saveDraft, 250);
     if (!item.live) return;
     clearTimeout(debounce);
-    debounce = setTimeout(run, 160);
+    debounce = setTimeout(run, 160, { typed: true });
   });
   function chooseFiles(field, files) { shareOut([{ field, files: field.multiple || field.directory ? files : files.slice(0, 1) }]); }
   function shareOut(shares) {
     for (const { field, files } of shares) setFiles(field.id, files);
-    remember(shares.flatMap(share => share.files), item);
+    const chosen = shares.flatMap(share => share.files);
+    remember(chosen, item);
     if (item.live) run({ pressed: true });
+    else if (chosen.length) say(`${chosen.length > 1 ? chosen.length + ' files' : chosen[0].name} chosen.`);
   }
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
     const control = controlOf(form, fileField.id);
@@ -1911,7 +1932,7 @@ function wireForm(pane, pending) {
       // The focus stays on the file. At the end of the list only the way back is left.
       const [up, down] = list.querySelectorAll(`[data-move-file="${to}"]`), same = back ? up : down;
       (same.disabled ? back ? down : up : same).focus();
-      if (item.live) run();
+      if (item.live) run({ typed: true });
     }
     // Choosing files in the field itself replaces the list.
     function addFiles(after) {
@@ -1942,7 +1963,7 @@ function wireForm(pane, pending) {
       setFiles(fileField.id, left);
       control.value = '';
       control.focus();
-      if (item.live) run();
+      if (item.live) run({ typed: true });
     });
     control.closest('.file-select').addEventListener('dragover', event => { event.preventDefault(); });
     control.closest('.file-select').addEventListener('drop', event => {
@@ -2125,7 +2146,7 @@ function wireForm(pane, pending) {
       return shares.reduce((sum, share) => sum + share.files.length, 0);
     },
     // Receives what the tool before this one in the chain made. It is not saved as a draft, because nobody typed it.
-    feed({ text, files, keep, secret, from, outdated }) {
+    feed({ text, files, keep, typed, secret, from, outdated }) {
       pane.secretInput = secret;
       // A file of an unknown type is worth a try where there is no text to use instead.
       const values = ownChoices(), options = { accepts: fieldAccepts, anyFile: files.every(file => file.type === 'application/octet-stream') };
@@ -2142,11 +2163,13 @@ function wireForm(pane, pending) {
         cancel();
         // Another choice in this tool would do, but the user's stays.
         const other = place(item.fields, { text, files }, options), chosen = Object.keys(other?.field.when || {}).filter(id => id in values).map(id => `${item.fields.find(field => field.id === id).label} set to ${values[id]}`).join(' and ');
-        showProblem(pane, `${from} passed on no text or file that ${item.name} can use${chosen && ` with ${chosen}`}.`, false);
+        const refusal = `${from} passed on no text or file that ${item.name} can use${chosen && ` with ${chosen}`}.`;
+        showProblem(pane, refusal, false);
+        if (keep || typed) say(refusal, keep ? 100 : 1200);
         noteEarlier(pane.index + 1, 'This result is for earlier input.');
         return undefined;
       }
-      if (item.live) return run({ keep, outdated });
+      if (item.live) return run({ keep, outdated, typed });
       noteEarlier(pane.index, `${from} has a new result. Press ${item.action || 'Run tool'} to use it here.`, 'This result is for earlier input.');
       pane.inputNote = outdated ? 'This result is for earlier input.' : '';
       return undefined;
@@ -2207,15 +2230,16 @@ function drawSearch() {
   document.querySelector('#search-results').innerHTML = rows.map(({ html, body }, at) => `${html} id="search-item-${at}" role="option" tabindex="-1">${body}`).join('') || '<p class="result-note" role="option" aria-disabled="true">No matching tools.</p>';
   input.setAttribute('aria-expanded', String(rows.length > 0));
   document.querySelector('#search-status').textContent = !rows.length ? 'No matching tools' : found ? [countTools(found.length) + (found.length > items.length ? `, first ${items.length} shown` : ''), ...(actions.length ? [`${actions.length} action${actions.length === 1 ? '' : 's'}`] : [])].join(' · ') : `${countTools(items.length)} suggested`;
-  chooseSearchItem(0);
+  chooseSearchItem(0, Boolean(query));
 }
-// Marks a result, for the eye and for screen readers. The focus stays in the search field.
-function chooseSearchItem(at) {
+// Marks a result, for the eye and for screen readers. The focus stays in the search field. Screen readers read out the marked
+// result instead of the field, so nothing is `told` until the user has typed something or pressed an arrow key.
+function chooseSearchItem(at, told = true) {
   searchIndex = at;
   const items = [...document.querySelectorAll('#search-results .search-item')];
   items.forEach((item, index) => { item.classList.toggle('highlight', index === at); item.setAttribute('aria-selected', String(index === at)); });
   const input = document.querySelector('#search-input');
-  if (items[at]) input.setAttribute('aria-activedescendant', items[at].id); else input.removeAttribute('aria-activedescendant');
+  if (told && items[at]) input.setAttribute('aria-activedescendant', items[at].id); else input.removeAttribute('aria-activedescendant');
   items[at]?.scrollIntoView({ block: 'nearest' });
 }
 function openSearch() {
@@ -2272,7 +2296,7 @@ function showStars() {
     const label = button.querySelector('span');
     if (label) label.textContent = saved ? 'Saved' : 'Favorite';
     button.setAttribute('aria-label', label ? label.textContent : `${saved ? 'Remove' : 'Add'} favorite ${byID.get(button.dataset.star).name}`);
-    if (!label) button.title = saved ? 'Remove favorite' : 'Add favorite';
+    if (!label) button.title = button.getAttribute('aria-label');
   }
 }
 // Brings the "Pin to home" buttons on the page up to date.
@@ -3312,9 +3336,10 @@ function goTo({ top = 0, filter } = {}) {
 // Shows the page that the address names. The focus moves to its start, unless a control outside the page or on the
 // new page has it.
 function openPage(place) {
+  say('');
   render();
   goTo(place);
-  if (!document.activeElement || document.activeElement === document.body) document.querySelector('#main').focus({ preventScroll: true });
+  if (!document.activeElement || document.activeElement === document.body) pageStart().focus({ preventScroll: true });
 }
 window.addEventListener('hashchange', () => {
   for (const dialog of document.querySelectorAll('body > dialog[open]')) dialog.close('cancel');
@@ -3327,8 +3352,19 @@ window.addEventListener('hashchange', () => {
 app.addEventListener('click', event => { if (event.target.closest('.sidebar a')) setNav(false); });
 document.querySelector('.skip').addEventListener('click', event => {
   event.preventDefault();
-  document.querySelector('#main').focus();
+  pageStart().focus();
 });
+// Safari does not give the focus to a button that is clicked, but to what stands around it. Menus and windows return the focus to
+// the button that opened them, so it gets it here, as in other browsers. A control that keeps the focus on purpose, such as a text
+// box beside its toolbar, is left alone.
+let takesFocus = false;
+window.addEventListener('pointerdown', () => { takesFocus = false; }, true);
+window.addEventListener('mousedown', event => { takesFocus = !event.defaultPrevented; });
+document.addEventListener('click', ({ target }) => {
+  const control = takesFocus && target.closest?.('button, summary, input'), around = document.activeElement ?? document.body;
+  takesFocus = false;
+  if (control && control !== around && around.contains(control)) control.focus({ preventScroll: true });
+}, true);
 // The pages that show a stored value. Star buttons are brought up to date everywhere.
 const SHOWN_ON = { favorites: ['', 'favorites'], history: ['recent'], recent: ['', 'recent'], usage: [''], preferences: ['', 'browse', 'gallery'], 'your-files': ['gallery'] };
 // Draws the open page again if it shows one of these values.

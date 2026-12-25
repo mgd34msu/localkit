@@ -7,6 +7,7 @@ import { esc, onFiles, showFiles } from './shared/studio.js';
 import { isSecretValue, storedStep, fromStep, mainTextField } from './shared/fields.js';
 import { batchLabels, freeTitle, keepsDefault, kindOfFiles, missingTool, namedAfter, resultFiles, runSteps, secretsAsked, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { resultText } from './shared/results.js';
+import { say, resultInWords } from './shared/spoken.js';
 import { setDirection } from './shared/direction.js';
 import { freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, typesOf, refreshParts, drawing, size } from './page-parts.js';
 import { recordGallery, recordLibraryFile, handedOver, detectKind, dropCandidates } from './your-files.js';
@@ -185,7 +186,7 @@ export function recipesPage() {
       <p class="muted" id="recipe-detect" role="status"></p>
       <div class="recipe-run-row"><button type="button" class="button primary-button" data-recipe-run-draft>Run recipe</button><button type="button" class="button secondary-button" data-recipe-stop hidden>Stop</button></div>
       <ol id="recipe-log" class="recipe-log"></ol>
-      <div id="recipe-result" class="recipe-result" aria-live="polite"></div>
+      <div id="recipe-result" class="recipe-result"></div>
     </section>
   </div>`;
 }
@@ -224,8 +225,8 @@ export function withSecrets(recipe) {
 export const explainStep = error => error instanceof StepError ? `${error.step}: ${explainFailure(error.cause)}` : explainFailure(error);
 // The files of the input, in the order in which the first step gets them.
 function recipeFileRows({ files }) {
-  const mover = (file, i, to, way) => `<button type="button" class="icon-button" data-move-file="${i}" data-to="${to}" aria-label="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" title="Move ${way}" ${files[to] ? '' : 'disabled'}>${icon(way === 'up' ? 'uparr' : 'downarr', 15)}</button>`;
-  return files.map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${size(file.size)}</small>${files.length > 1 ? mover(file, i, i - 1, 'up') + mover(file, i, i + 1, 'down') : ''}<button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('')
+  const mover = (file, i, to, way) => `<button type="button" class="icon-button" data-move-file="${i}" data-to="${to}" aria-label="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" title="Move ${way} ${esc(file.name)} (${i + 1} of ${files.length})" ${files[to] ? '' : 'disabled'}>${icon(way === 'up' ? 'uparr' : 'downarr', 15)}</button>`;
+  return files.map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${size(file.size)}</small>${files.length > 1 ? mover(file, i, i - 1, 'up') + mover(file, i, i + 1, 'down') : ''}<button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove ${esc(file.name)}">${icon('close', 15)}</button></div>`).join('')
     + (files.length ? `<div><button type="button" class="button secondary-button" data-add-files>${icon('plus', 15)} Add more files</button></div>` : '');
 }
 export const recipesRoot = () => document.querySelector('[data-recipes-page]');
@@ -414,6 +415,8 @@ async function startRecipe(chosen) {
   }
   const outcome = signal.aborted ? `Recipe stopped: ${title}.` : message.startsWith('Failed') ? `Recipe failed: ${message.slice(8).split('\n')[0]}` : `Recipe finished: ${title}${failed ? `. ${failed} of ${files.length} files failed.` : ''}`;
   toast(recipesRoot() ? outcome : `${outcome.replace(/[.]?$/, '.')} Open Recipes to see ${done ? 'the result' : 'what happened'}.`);
+  // The notice says that the run has ended, and this what came out of it.
+  if (!batch && !message && run === recipeRun && recipesRoot()) say(resultInWords(run.results[0].output, { size, hidden: run.secret || Boolean(run.results[0].output?.secret) }));
   void keepRecipeResults(run).catch(() => {});
 }
 export const refreshRecipes = () => keepFocus(() => refreshParts(recipesPage(), ['.recipe-list', '#recipe-open', '.recipe-builder-actions']));

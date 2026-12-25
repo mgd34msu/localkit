@@ -10,7 +10,7 @@ import { esc } from './shared/studio.js';
 import { mainTextField } from './shared/fields.js';
 import { resultText, handover } from './shared/results.js';
 import { resultFiles, worksOnText } from './shared/recipes.js';
-import { toast, typesOf, holdsSecret, learnAll, explainFailure, shownType, learnTypes, currentRoute, toolHref, size, empty, heading, resultURL, glyph } from './page-parts.js';
+import { toast, typesOf, holdsSecret, learnAll, explainFailure, shownType, learnTypes, currentRoute, toolHref, size, empty, heading, pageStart, resultURL, glyph } from './page-parts.js';
 
 // What this file needs from src/main.js. createYourFiles() receives it once, when the page starts.
 let state, catalog, byID, paneOf, navigate, drawWhenFree, drawNow, drawSoon;
@@ -268,7 +268,7 @@ function libraryRow(entry) {
       <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${esc(entry.id)}" aria-label="Open with… ${esc(entry.name)}">Open with…</button>
       <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${esc(entry.id)}" aria-label="Rename ${esc(entry.name)}">Rename</button>
       <a class="button secondary-button" data-library-download data-lib-download="${esc(entry.id)}" href="#" download="${esc(entry.name)}" aria-label="Download ${esc(entry.name)}">Download</a>
-      <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${esc(entry.id)}" title="Delete file" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
+      <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${esc(entry.id)}" title="Delete ${esc(entry.name)}" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
     </div>
   </article>`;
 }
@@ -335,7 +335,7 @@ export async function libraryAction(control) {
       if (!save('your-files', loadLibrary().filter(row => row.id !== entry.id))) { toast('The file was not deleted. ' + saveProblem()); break; }
       await releaseLibraryFiles([entry]);
       redrawGallery();
-      (buttons()[position] || buttons().at(-1) || document.querySelector('#main')).focus({ preventScroll: true });
+      (buttons()[position] || buttons().at(-1) || pageStart()).focus({ preventScroll: true });
       toast(`Deleted ${entry.name}.`);
       break;
     }

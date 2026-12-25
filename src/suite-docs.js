@@ -317,8 +317,8 @@ export function mountDocumentStudio(host) {
       <input type="text" inputmode="decimal" autocomplete="off" data-item-qty="${i}" value="${esc(it.qty)}" aria-label="Quantity">
       ${shown ? `<input type="text" inputmode="decimal" autocomplete="off" data-item-price="${i}" value="${esc(it.price)}" aria-label="Unit price"><span data-item-amount="${i}"></span>` : `<span>—</span><span data-item-amount="${i}"></span>`}
       <span class="item-btns">
-        <button type="button" class="icon-button" data-item-up="${i}" title="Move up" aria-label="Move item up">↑</button>
-        <button type="button" class="icon-button" data-item-down="${i}" title="Move down" aria-label="Move item down">↓</button>
+        <button type="button" class="icon-button" data-item-up="${i}" title="Move item up" aria-label="Move item up">↑</button>
+        <button type="button" class="icon-button" data-item-down="${i}" title="Move item down" aria-label="Move item down">↓</button>
         <button type="button" class="icon-button" data-item-dup="${i}" title="Duplicate item" aria-label="Duplicate item">⧉</button>
         <button type="button" class="icon-button" data-item-del="${i}" title="Remove item" aria-label="Remove item">✕</button>
       </span>

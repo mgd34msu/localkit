@@ -465,7 +465,7 @@ export function mountDataStudio(host) {
   };
   const renderSheetTabs = () => {
     const bar = $('[data-sheet-tabs]'), focused = bar.contains(document.activeElement);
-    bar.innerHTML = sheets.map((s, i) => `<span role="presentation" class="sheet-tab ${i === activeSheet ? 'is-active' : ''}"><button type="button" role="tab" data-sheet-tab="${i}" aria-selected="${i === activeSheet}" title="${esc(s.name)}">${esc(s.name)}</button>${sheets.length > 1 ? `<button type="button" data-sheet-close="${i}" title="Close sheet" aria-label="Close sheet ${esc(s.name)}">×</button>` : ''}</span>`).join('') +
+    bar.innerHTML = sheets.map((s, i) => `<span role="presentation" class="sheet-tab ${i === activeSheet ? 'is-active' : ''}"><button type="button" role="tab" data-sheet-tab="${i}" aria-selected="${i === activeSheet}" title="${esc(s.name)}">${esc(s.name)}</button>${sheets.length > 1 ? `<button type="button" data-sheet-close="${i}" title="Close sheet ${esc(s.name)}" aria-label="Close sheet ${esc(s.name)}">×</button>` : ''}</span>`).join('') +
       '<button type="button" class="sheet-tab sheet-tab-add" data-sheet-add aria-label="Add sheet">+</button>';
     bar.querySelectorAll('[data-sheet-tab]').forEach((tab, i) => {
       tab.addEventListener('click', () => switchSheet(i));
@@ -591,7 +591,7 @@ export function mountDataStudio(host) {
   const headMarkup = slot => {
     if (slot.gap) return gapCell(slot, 'th');
     const { c } = slot, h = headers[c], attributes = `data-header="${c}" aria-label="Header ${colLetter(c)}"`, several = /[\r\n]/.test(h);
-    return `<th${wide(c)}>${several ? `<textarea rows="1" ${attributes}>\n${esc(h)}</textarea>` : `<input value="${esc(h)}" ${attributes}>`}<button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}"></button></th>`;
+    return `<th${wide(c)}>${several ? `<textarea rows="1" ${attributes}>\n${esc(h)}</textarea>` : `<input value="${esc(h)}" ${attributes}>`}<button type="button" class="header-sort" data-sort-head="${c}" title="Sort by column ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}"></button></th>`;
   };
   // The columns in view, a few beside them, the one with the focus and `also`.
   const wantedSlots = also => {

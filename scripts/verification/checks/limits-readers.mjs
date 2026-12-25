@@ -1,0 +1,270 @@
+// What a screen reader is given to say: the outcome of a run, the title of a new page, the menus of the Studios, and one name
+// for each button. NVDA and VoiceOver have read these pages themselves for version 1.2.1.
+import assert from 'node:assert/strict';
+
+// Notes from the start of the page on what the line for spoken words says.
+const listener = () => {
+  window.heard = [];
+  const start = () => {
+    const line = document.querySelector('#spoken');
+    if (!line) { setTimeout(start, 5); return; }
+    new MutationObserver(() => { if (line.textContent) window.heard.push(line.textContent); }).observe(line, { childList: true, characterData: true, subtree: true });
+  };
+  start();
+};
+const init = `(${listener})();`;
+const heard = (page) => page.evaluate(() => window.heard.splice(0));
+// Waits for words and returns all of them.
+async function hear(page) {
+  await page.waitForFunction(() => window.heard.length, null, { timeout: 60000 });
+  return heard(page);
+}
+const field = (page, name, at = 0) => page.locator('#tool-form').nth(at).locator(`[name="${name}"]`);
+const shows = (page, text, at = 0) => page.waitForFunction(([wanted, index]) => document.querySelectorAll('.result')[index]?.innerText.replace(/\s+/g, ' ').includes(wanted), [text, at], { timeout: 60000 });
+// Opens a tool whose timers go on only with page.clock.runFor(), so that a busy computer makes no pause while typing.
+async function openStill(session, hash) {
+  await session.page.clock.install({ time: new Date('2026-03-01T10:00:00Z') });
+  const page = await session.openTool(hash);
+  await page.clock.pauseAt(new Date('2026-03-01T10:30:00Z'));
+  return page;
+}
+const STUDIOS = ['image-editor', 'pdf-suite', 'data-suite', 'document-suite', 'video-suite', 'audio-suite', 'vector-suite', 'vault-suite', 'text-suite', 'social-suite', 'gif-editor'];
+
+export const checks = [
+  {
+    tool: 'word-counter',
+    name: 'the outcome of a run is said in a few words: figures, a short text, or how much there is',
+    async run({ open }) {
+      const session = await open({ init, plainHttp: true });
+      for (const [id, input, words] of [
+        ['word-counter', 'one two three', 'Result: Words 3, Characters 13, Sentences 1, Reading time 1 min.'],
+        ['uppercase', 'alpha beta', 'Result: ALPHA BETA.'],
+        ['csv-to-json', 'a,b\n1,2', 'Result: Text with 6 lines. File data.json, 38 B.'],
+      ]) {
+        const page = await session.openTool(id);
+        await field(page, 'input').fill(input);
+        await page.locator('#run').click();
+        assert.deepEqual((await hear(page)).at(-1), words, id);
+        assert.equal(await page.locator('#result').evaluate((node) => Boolean(node.closest('[aria-live], [role="status"]') || node.querySelector('[aria-live="polite"], [role="alert"]'))), false, `${id}: the result itself is not read out as well`);
+      }
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'while someone types, nothing is said, and after a pause the last result once',
+    async run({ open }) {
+      const page = await openStill(await open({ init }), 'word-counter');
+      const box = field(page, 'input');
+      await box.focus();
+      for (const [letters, words] of [['one', 1], [' two', 2], [' three', 3]]) {
+        await page.keyboard.type(letters);
+        await page.clock.runFor(200);
+        await shows(page, `Words ${words}`);
+      }
+      assert.deepEqual(await heard(page), []);
+      await page.clock.runFor(1300);
+      assert.deepEqual(await heard(page), ['Result: Words 3, Characters 13, Sentences 1, Reading time 1 min.']);
+      await page.clock.runFor(20000);
+      assert.deepEqual(await heard(page), [], 'and not again');
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a result that comes with the page itself is not said, and the page is named by its title',
+    async run({ open }) {
+      const session = await open({ init });
+      await session.openTool('word-counter');
+      await field(session.page, 'input').fill('one two');
+      await shows(session.page, 'Words 2');
+      await session.page.waitForFunction(() => Object.keys(localStorage).some((key) => key.includes('draft')));
+      const page = await openStill(session, 'word-counter');
+      await shows(page, 'Words 2');
+      await page.clock.runFor(10000);
+      assert.deepEqual(await heard(page), []);
+    },
+  },
+  {
+    tool: 'uppercase',
+    name: 'of a chain of tools, the last one says its result',
+    async run({ open }) {
+      const page = await openStill(await open({ init }), 'uppercase?chain=lowercase,word-counter');
+      await field(page, 'input').fill('Alpha beta gamma');
+      await page.clock.runFor(200);
+      await shows(page, 'Words 3', 2);
+      await page.clock.runFor(1300);
+      assert.deepEqual(await heard(page), ['Word Counter. Result: Words 3, Characters 16, Sentences 1, Reading time 1 min.']);
+    },
+  },
+  {
+    tool: 'json-formatter',
+    name: 'an error is an alert when Run was pressed, and is said after a pause while someone types',
+    async run({ open }) {
+      const session = await open({ init, plainHttp: true });
+      let page = await session.openTool('json-formatter');
+      await field(page, 'input').fill('{"a": ');
+      await page.locator('#run').click();
+      await page.waitForSelector('#result [role="alert"]');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await heard(page), [], 'the alert is enough');
+      page = await openStill(session, 'roman-numerals');
+      const message = async () => (await page.locator('#result .error').innerText()).trim();
+      await field(page, 'input').fill('IIIIX!');
+      await page.clock.runFor(200);
+      await page.waitForSelector('#result .error');
+      assert.equal(await page.locator('#result [role="alert"]').count(), 0);
+      assert.deepEqual(await heard(page), []);
+      await page.clock.runFor(1300);
+      assert.deepEqual(await heard(page), [await message()]);
+    },
+  },
+  {
+    tool: 'password-generator',
+    name: 'passwords and keys are not said, only that they are there',
+    async run({ open }) {
+      const session = await open({ init });
+      const page = await session.openTool('password-generator');
+      await page.locator('#run').click();
+      const words = await hear(page), secrets = (await page.locator('#result .text-output').innerText()).trim().split('\n');
+      assert.match(words.at(-1), /^Result: \d+ values\. Text with \d+ lines\.$/);
+      assert.ok(secrets.every((secret) => secret.length > 7 && !words.join().includes(secret)));
+    },
+  },
+  {
+    tool: 'image-resize',
+    name: 'the name of a chosen file is said, and the file that came out',
+    async run({ open }) {
+      const session = await open({ init });
+      const page = await session.openTool('image-resize');
+      await page.locator('#tool-form [type="file"]').setInputFiles({ name: 'red box.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>') });
+      assert.deepEqual(await hear(page), ['red box.svg chosen.']);
+      await page.locator('#run').click();
+      await page.waitForSelector('#result .download-link');
+      await page.waitForFunction(() => window.heard.some((words) => words.startsWith('Result')));
+      assert.match((await heard(page)).at(-1), /^Result: Dimensions .*\. File red box-localkit\.png, [\d.]+ KB\.$/);
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a long run says that it works, and that it was stopped, each once',
+    async run({ open }) {
+      const slow = [{ id: 'slow-check', name: 'Slow check', group: 'text', description: 'Takes long.', fields: [{ id: 'input', label: 'Input', type: 'textarea', value: 'a' }], run: 'async () => { await new Promise(() => {}); }' }];
+      const session = await open({ init: `${init} try { localStorage.getItem('localkit:custom-tools') || localStorage.setItem('localkit:custom-tools', ${JSON.stringify(JSON.stringify(slow))}); } catch {}`, context: { bypassCSP: true } });
+      const page = await session.openTool('slow-check');
+      await page.locator('#run').click();
+      assert.deepEqual(await hear(page), ['Working…']);
+      await page.locator('#stop-run').click();
+      assert.deepEqual(await hear(page), ['Stopped.']);
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'the result of a recipe is said after the notice that it has ended',
+    async run({ open }) {
+      const session = await open({ init });
+      const { page } = session;
+      await page.goto(session.origin);
+      await page.evaluate(() => localStorage.setItem('localkit:preferences', JSON.stringify({ recipes: [{ id: 'custom-0', title: 'Shout', text: 'Shout', glyph: 'cyan', icon: 'layers', steps: [{ id: 'uppercase', values: {} }] }] })));
+      await page.goto('about:blank');
+      await page.goto(`${session.origin}/#/recipes`);
+      await page.locator('#recipe-input').fill('alpha beta');
+      await page.locator('.recipe-row', { hasText: 'Shout' }).first().locator('[data-recipe-run]').click();
+      assert.deepEqual(await hear(page), ['Result: ALPHA BETA.']);
+      assert.match(await page.locator('#notice').innerText(), /Recipe finished: Shout/);
+    },
+  },
+  {
+    tool: 'home',
+    name: 'the search says its own name first, and a tool that was opened from it is named by its title',
+    async run({ open }) {
+      const session = await open({ init });
+      const { page } = session;
+      await page.goto(`${session.origin}/#/privacy`);
+      await page.waitForSelector('.global-search');
+      await page.focus('.global-search');
+      await page.keyboard.press('Enter');
+      const marked = () => page.evaluate(() => [document.activeElement.id, document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.querySelector('strong').textContent]);
+      await page.waitForSelector('#search-results .search-item');
+      assert.deepEqual(await marked(), ['search-input', undefined], 'a marked result would be said instead of the field');
+      await page.keyboard.press('ArrowDown');
+      assert.equal((await marked())[1], await page.locator('#search-results .search-item strong').nth(1).innerText());
+      await page.keyboard.type('json formatter');
+      await page.waitForFunction(() => document.querySelector('#search-results .search-item strong')?.textContent === 'JSON Formatter');
+      assert.deepEqual(await marked(), ['search-input', 'JSON Formatter']);
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#tool-form');
+      assert.deepEqual(await page.evaluate(() => [document.activeElement.tagName, document.activeElement.textContent]), ['H1', 'JSON Formatter']);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'none');
+    },
+  },
+  ...STUDIOS.map((id) => ({
+    tool: id,
+    name: `the menus of ${id} are menus with a name, and all they hold are menu items`,
+    async run({ open }) {
+      const session = await open();
+      const page = await session.openTool(id);
+      await page.waitForSelector('#tool-widget [data-menu]');
+      const names = await page.locator('#tool-widget [data-menu]').allInnerTexts();
+      assert.ok(names.length > 2);
+      for (const name of names) {
+        const head = page.locator(`#tool-widget [data-menu="${name}"]`);
+        assert.deepEqual(await head.evaluate((node) => [node.getAttribute('aria-haspopup'), node.getAttribute('aria-expanded')]), ['menu', 'false']);
+        await head.focus();
+        await page.keyboard.press('ArrowDown');
+        const list = page.getByRole('menu', { name, exact: true });
+        await list.waitFor();
+        assert.equal(await head.getAttribute('aria-expanded'), 'true');
+        assert.deepEqual(await list.evaluate((node) => [...node.children].filter((child) => child.getAttribute('role') !== 'menuitem' || !child.textContent.trim()).map((child) => child.outerHTML)), []);
+        assert.equal(await list.getByRole('menuitem').first().evaluate((node) => node === document.activeElement), true);
+        await page.keyboard.press('Escape');
+        assert.equal(await head.evaluate((node) => node === document.activeElement), true);
+      }
+    },
+  })),
+  {
+    tool: 'word-counter',
+    name: 'the tooltip of a button repeats its name, so that it is not read out as something else',
+    async run({ open }) {
+      const session = await open({ init, context: { permissions: [] } });
+      const page = await session.openTool('word-counter');
+      await field(page, 'input').fill('one two');
+      await shows(page, 'Words 2');
+      const others = (selector) => page.locator(selector).evaluateAll((nodes) => nodes.filter((node) => node.title && node.title !== node.getAttribute('aria-label')).map((node) => `${node.getAttribute('aria-label')} / ${node.title}`));
+      assert.deepEqual(await others('.output-panel button[aria-label]'), []);
+      await page.goto(`${session.origin}/#/browse`);
+      await page.waitForSelector('[data-star]');
+      assert.deepEqual(await others('[data-star]'), []);
+      const star = page.locator('main [data-star]').first();
+      await star.click();
+      assert.match(await star.getAttribute('title'), /^Remove favorite ./);
+      assert.deepEqual(await others('[data-star]'), []);
+    },
+  },
+  {
+    // Safari gives the focus to what stands around a button that is clicked. So do these events in every browser.
+    tool: 'text-suite',
+    name: 'a button that is clicked in Safari has the focus afterwards, but not one that leaves it to a text field',
+    async run({ open }) {
+      const session = await open();
+      const page = await session.openTool('text-suite');
+      await page.waitForSelector('#tool-widget [data-menu]');
+      const click = (selector) => page.locator(selector).first().evaluate((node) => {
+        const at = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1 };
+        node.dispatchEvent(new PointerEvent('pointerdown', at));
+        node.dispatchEvent(new MouseEvent('mousedown', at));
+        node.dispatchEvent(new PointerEvent('pointerup', at));
+        node.dispatchEvent(new MouseEvent('mouseup', at));
+        node.dispatchEvent(new MouseEvent('click', at));
+      });
+      const active = () => page.evaluate(() => document.activeElement.dataset.menu ?? document.activeElement.tagName);
+      await page.evaluate(() => document.activeElement.blur());
+      await click('#tool-widget [data-menu="File"]');
+      assert.equal(await active(), 'File');
+      await page.keyboard.press('Escape');
+      assert.deepEqual([await active(), await page.locator('#tool-widget [data-menu="File"]').getAttribute('aria-expanded')], ['File', 'false']);
+      // A text field that has the focus keeps it, as far as the button's own program does not take it.
+      await page.evaluate(() => { const box = document.createElement('input'); box.id = 'beside'; document.querySelector('#main').append(box); box.focus(); });
+      await click('#tool-widget [data-menu="Edit"]');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'beside');
+    },
+  },
+];

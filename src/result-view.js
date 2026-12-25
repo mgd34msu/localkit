@@ -12,6 +12,7 @@ import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './s
 import { loadProblem } from './shared/loading.js';
 import { showDirection } from './shared/direction.js';
 import { revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
+import { say } from './shared/spoken.js';
 import { passedOn, toolsForText, toolsForFiles } from './your-files.js';
 
 // What this file needs from src/main.js. createResultView() receives it once, when the page starts.
@@ -43,7 +44,7 @@ function enhanceTable(table, data) {
   const body = table.tBodies[0];
   const tools = document.createElement('div');
   tools.className = 'table-tools';
-  tools.innerHTML = '<input type="search" data-table-filter placeholder="Filter rows…" aria-label="Filter table rows"><span data-table-count></span>';
+  tools.innerHTML = '<input type="search" data-table-filter placeholder="Filter rows…" aria-label="Filter table rows"><span data-table-count role="status"></span>';
   const box = table.closest('.table-wrap');
   (data ? box : table).before(tools);
   const count = tools.querySelector('[data-table-count]');
@@ -69,8 +70,6 @@ function enhanceTable(table, data) {
     }
   }
   draw();
-  // A screen reader hears the new count, not all the rows again.
-  if (box) box.setAttribute('aria-live', 'off');
   tools.querySelector('input').addEventListener('input', event => {
     query = event.target.value.toLowerCase();
     draw();
@@ -191,6 +190,7 @@ export function showOutdated(pane) {
     note.className = 'result-note';
     note.dataset.outdated = '';
     pane.result.prepend(note);
+    say(pane.outdated, 1200);
   }
   if (note.textContent !== pane.outdated) note.textContent = pane.outdated;
 }
@@ -324,7 +324,7 @@ const TREE_STEP = 250;
 // The markup of a JSON value as nested lists. Long lists and deep levels end in a button, and `more` receives what is
 // behind each of them.
 function tree(value, more, name = 'Root', depth = 0, path = '$') {
-  const key = `<b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b><button type="button" class="copy-path" data-path="${esc(path)}" aria-label="Copy the path ${esc(path)}" title="Copy JSONPath"></button>`;
+  const key = `<b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b><button type="button" class="copy-path" data-path="${esc(path)}" aria-label="Copy the path ${esc(path)}" title="Copy the path ${esc(path)}"></button>`;
   if (value instanceof Date) value = dateText(value);
   if (!isNested(value)) return `<div>${key} ${esc(stringifyJSON(value) ?? 'null')}</div>`;
   // As in the copied JSON: a key without a value is left out, and in a list it is null.

@@ -69,7 +69,7 @@ export const checks = [
       await page.keyboard.press('Enter');
       await page.waitForTimeout(200);
       assert.equal(page.url(), address);
-      assert.equal((await focused(page)).id, 'main');
+      assert.deepEqual([(await focused(page)).tag, (await focused(page)).text], ['H1', 'Word Counter']);
       assert.equal(await page.locator('#tool-form [name="input"]').inputValue(), 'one two three');
       await page.keyboard.press('Tab');
       assert.equal((await focused(page)).inMain, true);
@@ -227,7 +227,7 @@ export const checks = [
   })),
   {
     tool: 'home',
-    name: 'LK-736 each page has its own title, and after a page change the focus is at its start',
+    name: 'LK-736 each page has its own title, and after a page change the focus is on it, so that screen readers name the page',
     async run({ open }) {
       const session = await open(store({ favorites: ['json-formatter'], preferences: { theme: 'dark', collections: { 'My <b>set</b>': ['json-formatter'] } } }));
       const page = await visit(session, '#/', '.hero');
@@ -236,7 +236,7 @@ export const checks = [
         await go(page, hash);
         assert.equal(await page.title(), title + ' · LocalKit', hash);
         assert.equal(await page.locator('.breadcrumb span').innerText(), title, hash);
-        assert.equal((await focused(page)).id, 'main', hash);
+        assert.deepEqual([(await focused(page)).tag, (await focused(page)).inMain, (await focused(page)).text], ['H1', true, title], hash);
         assert.ok((await accessible(session)).some((node) => node.role === 'main' && node.name === title), hash);
       }
       await page.focus('.primary a[href="#/favorites"]');
@@ -254,7 +254,7 @@ export const checks = [
       const session = await open();
       const page = await visit(session, '#/', '.hero');
       await go(page, '#/browse');
-      assert.equal((await focused(page)).id, 'main');
+      assert.equal((await focused(page)).tag, 'H1');
       await page.evaluate(() => { const box = document.createElement('textarea'); box.id = 'outside'; document.body.append(box); box.focus(); });
       await page.keyboard.type('one ');
       await go(page, '#/privacy');
@@ -381,7 +381,7 @@ export const checks = [
       await page.focus('.sidebar a[href="#/favorites"]');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.title.startsWith('Favorites'));
-      assert.deepEqual([await page.locator('.shell.nav-open').count(), (await focused(page)).id], [0, 'main']);
+      assert.deepEqual([await page.locator('.shell.nav-open').count(), (await focused(page)).text], [0, 'Favorites']);
       await page.focus('.menu-toggle');
       await page.keyboard.press('Enter');
       await page.focus('.sidebar a[href="#/favorites"]');
@@ -611,7 +611,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const page = await visit(session, '#/recipes', '[data-recipe-load]');
-      const press = async (selector) => { await page.focus(selector); await page.keyboard.press('Enter'); await page.waitForTimeout(150); return page.evaluate(() => ({ ...document.activeElement.dataset, id: document.activeElement.id })); };
+      const press = async (selector) => { await page.focus(selector); await page.keyboard.press('Enter'); await page.waitForTimeout(150); return page.evaluate(() => ({ ...document.activeElement.dataset, tag: document.activeElement.tagName })); };
       const steps = () => page.locator('[data-step-tool]').evaluateAll((all) => all.map((node) => node.value));
       assert.ok('recipeDraftName' in await press('[data-recipe-load]'), 'Edit leads to the builder');
       const before = await steps();
@@ -627,7 +627,7 @@ export const checks = [
       await page.fill('[data-recipe-draft-name]', 'Mine');
       assert.ok('recipeSave' in await press('[data-recipe-save]'));
       const left = await steps();
-      assert.equal((await press('[data-recipe-delete]')).id, 'main', 'no other recipe is left to delete');
+      assert.equal((await press('[data-recipe-delete]')).tag, 'H1', 'no other recipe is left to delete');
       assert.equal(await page.locator('[data-recipe-delete]').count(), 0);
       assert.deepEqual(await steps(), left, 'the builder keeps its steps');
     },
@@ -1014,7 +1014,7 @@ export const checks = [
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => /Your Files is empty now/.test(document.querySelector('#notice')?.textContent));
         assert.deepEqual([await page.locator('.library-row').count(), await stored(page, 'your-files')], [0, []]);
-        assert.equal((await focused(page)).id, 'main');
+        assert.equal((await focused(page)).tag, 'H1');
         await page.keyboard.press('Shift+Tab');
         assert.deepEqual([(await focused(page)).inMain, (await focused(page)).inMenu], [false, false], 'the focus started again at the top');
       }
