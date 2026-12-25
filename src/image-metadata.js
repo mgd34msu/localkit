@@ -312,15 +312,51 @@ function xmpTIFF(xmp) {
   out.set(xmp, 26);
   return out;
 }
-// exifr passes over a block whose beginning is damaged, and stops without a word where the blocks no longer follow each other.
+const sizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4]; // Bytes of one value, by the number of its type
+// Tells whether the content of an EXIF block contradicts itself, which exifr passes over: the first directory or the one with the camera
+// data or the position leads out of the block or is empty, values lie outside of the block, or the number of entries is too small.
+// `placed` says that the position was read.
+function isDamaged(bytes, placed) {
+  const order = ascii(bytes, 0, 2), little = order === 'II', view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (bytes.length < 8 || !little && order !== 'MM') return true;
+  // The entries of a directory as { tag: [type, count, position of the value] }, or null
+  const directory = start => {
+    const count = start >= 8 && start + 2 <= bytes.length ? view.getUint16(start, little) : 0, entries = {};
+    if (!count || start + 2 + count * 12 > bytes.length) return null;
+    for (let at = start + 2; at < start + 2 + count * 12; at += 12) {
+      const type = view.getUint16(at + 2, little), values = view.getUint32(at + 4, little), size = sizes[type] * values;
+      const place = size > 4 ? view.getUint32(at + 8, little) : at + 8;
+      if (!sizes[type] || size > 4 && (place < 8 || place + size > bytes.length)) return null;
+      entries[view.getUint16(at, little)] = [type, values, place];
+    }
+    return entries;
+  };
+  const start = view.getUint32(4, little), main = directory(start);
+  if (!main) return true;
+  // Behind the last entry stands where the preview picture begins. One more entry there gives a number that no block can have.
+  const end = start + 2 + view.getUint16(start, little) * 12;
+  if (end + 4 <= bytes.length && view.getUint32(end, little) >= Math.max(65536, bytes.length)) return true;
+  const [camera, position] = [0x8769, 0x8825].map(tag => main[tag] && directory(main[tag][0] === 3 ? view.getUint16(main[tag][2], little) : view.getUint32(main[tag][2], little)));
+  if (camera === null || position === null) return true;
+  // A side such as N, or a number for the latitude or longitude, without a position that can be used. Cameras write 0/0 and no side
+  // as long as they do not know where they are.
+  const isStated = tag => position[tag]?.[0] === 2 && /[NSEW]/i.test(ascii(bytes, position[tag][2], position[tag][2] + 1));
+  const isNumber = tag => [5, 10].includes(position[tag]?.[0]) && view.getUint32(position[tag][2] + 4, little) > 0;
+  return Boolean(position && !placed && (isStated(1) || isStated(3) || isNumber(2) || isNumber(4)));
+}
+// exifr passes over a block whose name or beginning is damaged, and stops without a word where the blocks no longer follow each other.
 // Returns 'block' for metadata of a JPEG that cannot be read, 'file' when the blocks cannot be followed to the picture data of a
-// JPEG or to the end of a PNG or WebP file, or ''.
-function damageIn(bytes, webp) {
+// JPEG or to the end of a PNG or WebP file, or ''. Calls found() with the first EXIF block of a JPEG or PNG.
+function damageIn(bytes, webp, found) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   if (webp) {
     const limit = view.getUint32(4, true) + 8;
     let at = 12;
-    while (at + 8 <= Math.min(limit, bytes.length) && /^[ -~]{4}$/.test(ascii(bytes, at, at + 4))) { const length = view.getUint32(at + 4, true); at += 8 + length + (length & 1); }
+    while (at + 8 <= Math.min(limit, bytes.length) && /^[ -~]{4}$/.test(ascii(bytes, at, at + 4))) {
+      const length = view.getUint32(at + 4, true), type = ascii(bytes, at, at + 4);
+      if (type !== 'EXIF' && !keepWebP.has(type) && startsTIFF(bytes, at + 8)) return 'block';
+      at += 8 + length + (length & 1);
+    }
     return at < limit || limit > bytes.length + 1 || at > bytes.length + 1 ? 'file' : '';
   }
   if (pngHeader.every((byte, index) => byte === bytes[index])) {
@@ -328,16 +364,19 @@ function damageIn(bytes, webp) {
       const type = ascii(bytes, at + 4, at + 8), end = at + 12 + view.getUint32(at);
       if (!/^[A-Za-z]{4}$/.test(type) || end > bytes.length) break;
       if (type === 'IEND') return '';
+      if (type === 'eXIf') found(bytes.subarray(at + 8, end - 4));
+      else if (!keepPNG.has(type) && startsTIFF(bytes, at + 8)) return 'block';
       at = end;
     }
     return 'file';
   }
   if (bytes[0] !== 255 || bytes[1] !== 216) return '';
-  for (let at = 2; at < bytes.length;) {
+  for (let at = 2, behindExif = false; at < bytes.length;) {
     const start = at;
     while (at < bytes.length && bytes[at] !== 255) at++;
-    // Viewers skip bytes between two blocks. Zeros and a few others are filling, more can be a block that lost its beginning.
-    if (at - start >= 10 && bytes.subarray(start, at).some(Boolean)) return 'block';
+    // Viewers skip bytes between two blocks. Zeros and a few others are filling, more can be a block that lost its beginning. Behind an
+    // EXIF block they are the rest of it, when its length is wrong.
+    if ((behindExif || at - start >= 10) && bytes.subarray(start, at).some(Boolean)) return 'block';
     while (bytes[at] === 255) at++;
     const marker = bytes[at++];
     if (marker === 0xda || marker === 0xd9) return '';
@@ -347,17 +386,38 @@ function damageIn(bytes, webp) {
     if (length < 2 || at + length > bytes.length) return marker === 0xe1 ? 'block' : 'file';
     // The block begins with the name of its kind: "Exif" and two zeros, the address of XMP, or a word of another program.
     if (marker === 0xe1 && (!/^[A-Za-z]{3}/.test(name) || /^Exif(?!\0\0)/i.test(name))) return 'block';
+    behindExif = marker === 0xe1 && name === 'Exif\0\0';
+    // Only EXIF data begins in this way behind a name of six letters, so its name or kind was changed.
+    if (!behindExif && marker >= 0xe0 && marker <= 0xef && length > 16 && startsTIFF(bytes, at + 8)) return 'block';
+    if (behindExif) found(bytes.subarray(at + 8, at + length));
     at += length;
   }
   return 'file';
 }
 const pngFacts = new Set(['ImageWidth', 'ImageHeight', 'BitDepth', 'ColorType', 'Compression', 'Filter', 'Interlace', 'ProfileName']);
 
+// exifr makes a Date of the date of a photo, in the time zone of this computer. An hour that the clock skips here in spring would become
+// another one, and an empty date the year 1899. So the text is kept as it stands in the file, as 2024-03-10 02:30:00, and an empty one left out.
+const dateTags = ['ModifyDate', 'DateTimeOriginal', 'CreateDate'];
+function readDates(found, asText) {
+  for (const tag of dateTags) {
+    if (typeof found[tag] !== 'string') continue;
+    const value = found[tag].trim(), [, year, month, day, time = ''] = /^(\d{4})[:/.-](\d\d)[:/.-](\d\d)(?!\d)(.*)$/s.exec(value) || [];
+    if (!/[1-9]/.test(value)) delete found[tag];
+    else if (asText) found[tag] = year ? `${year}-${month}-${day}${time}` : value;
+    else {
+      const [hours = 0, minutes = 0, seconds = 0] = time.match(/\d+/g) || [], date = new Date(year, month - 1, day, hours, minutes, seconds);
+      if (date.getMonth() === month - 1) found[tag] = date; else delete found[tag];
+    }
+  }
+}
+
 // Returns { metadata, note }. `metadata` holds the tags by name, or is null. `note` says in plain words when
 // nothing was found, when the format cannot be read, or when a block or the file is damaged.
-export async function readImageMetadata(file, options = { tiff: true, exif: true, gps: true, xmp: true, iptc: true }) {
-  const exifr = await import('exifr');
-  const parse = exifr.parse || exifr.default.parse;
+// The dates of a photo are texts with the option `dates: 'text'`, and Date objects without it.
+export async function readImageMetadata(file, { dates, ...options } = { tiff: true, exif: true, gps: true, xmp: true, iptc: true, dates: 'text' }) {
+  const module = await import('exifr'), exifr = module.parse ? module : module.default, { parse } = exifr;
+  for (const [block, tags] of [['ifd0', [0x0132]], ['exif', [0x9003, 0x9004]]]) for (const tag of tags) exifr.tagRevivers.get(block).set(tag, value => value);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const webp = ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP';
   const heif = ascii(bytes, 4, 8) === 'ftyp';
@@ -367,6 +427,7 @@ export async function readImageMetadata(file, options = { tiff: true, exif: true
     try {
       const { errors, ApplicationNotes, ...found } = await parse(part, options) || {};
       failed ||= Boolean(errors);
+      readDates(found, dates === 'text');
       return found;
     } catch (error) {
       if (part === bytes && /unknown file format/i.test(error.message)) unknown = true;
@@ -374,15 +435,16 @@ export async function readImageMetadata(file, options = { tiff: true, exif: true
       return null;
     }
   };
-  let metadata;
+  let metadata, block;
   if (webp || heif) {
     const { EXIF, XMP, unread, unlisted } = webp ? webpBlocks(bytes) : heifBlocks(bytes);
     failed = Boolean(unread);
     unknown = Boolean(unlisted && !EXIF && !XMP);
     metadata = { ...options.xmp && await read(XMP && xmpTIFF(XMP)), ...await read(EXIF) };
+    block = EXIF;
   } else metadata = await read(bytes);
-  const damage = damageIn(bytes, webp);
-  if (damage === 'block') failed = true;
+  const damage = damageIn(bytes, webp, exif => { block ??= exif; });
+  if (damage === 'block' || block && isDamaged(block, Math.abs(metadata?.latitude) <= 90 && Math.abs(metadata?.longitude) <= 180)) failed = true;
   else broken = Boolean(damage);
   if (!Object.keys(metadata || {}).length) metadata = null;
   const note = unknown ? 'Metadata in this kind of file cannot be read here, so the file may still contain some.'

@@ -1,5 +1,5 @@
 // Security tools through the page: what Secret Scanner and Metadata Scrubber leave in a text or file, photos with damaged
-// metadata, and the IV in the text of AES Cipher.
+// metadata, the date of a photo, and the IV in the text of AES Cipher.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,6 +39,56 @@ export const checks = [
     },
   },
   {
+    tool: 'secret-scanner',
+    name: 'the lines of a key in Base64 are hidden with every usual sign between them',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true }), lines = Buffer.from(pemBlock('PRIVATE KEY')).toString('base64').match(/.{1,64}/g);
+      for (const [start, join, end] of [['k = "', '"\n  + "', '";'], ["$k = '", "' .\n  '", "';"], ['k = "', '\\n" +\n  "', '";'], ['# ', '\n# ', '\nname: a'], ['> ', '\n> ', '\nname: a'], ['', ' \n', '\nname: a'], ['KEY=', ' ', '\nNAME=a']]) {
+        const { text, stats } = await runTool('secret-scanner', { mode: 'Text', input: start + lines.join(join) + end });
+        assert.equal(text.trim(), `${start}[REDACTED Private key]${end}`, join);
+        assert.equal(stats.Findings, '1');
+      }
+    },
+  },
+  {
+    tool: 'secret-scanner',
+    name: 'a single login of curl is found however it is written, and the user of a docker command is none',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true });
+      for (const [input, clean] of [
+        ['RUN ["curl","-u","bob:second22","https://x"]', 'RUN ["curl","-u","bob:#","https://x"]'], ['{"scripts":{"ping":"curl -u \\"bob:second22\\" https://x"}}', '{"scripts":{"ping":"curl -u \\"bob:#\\" https://x"}}'],
+        ['curl -u \\\n  bob:second22 https://x', 'curl -u \\\n  bob:# https://x'], ["curl -X POST -d '{\n  \"a\": 1\n}' -u bob:second22 https://x", "curl -X POST -d '{\n  \"a\": 1\n}' -u bob:# https://x"],
+        ['curl -u bob:"second 22" https://x', 'curl -u bob:"#" https://x'],
+      ]) assert.equal((await runTool('secret-scanner', { mode: 'Text', input })).text.replace(/\[REDACTED [^\]]*\]/g, '#').trim(), clean);
+      const { stats } = await runTool('secret-scanner', { mode: 'Text', input: 'docker run --name curl-test \\\n  -u 1000:1000 \\\n  nginx' });
+      assert.equal(stats.Findings, '0');
+    },
+  },
+  {
+    tool: 'metadata-scrubber',
+    name: 'the author of an article thread that only a link or a part without its name leads to is removed and named',
+    async run({ open }) {
+      const paths = [];
+      for (const kind of ['link', 'part']) {
+        const document = await PDFDocument.create(), { context } = document, page = document.addPage([200, 200]), [first, second] = [context.register(context.obj({})), context.register(context.obj({}))];
+        delete context.trailerInfo.Info;
+        const thread = context.register(context.obj({ Type: 'Thread', F: first, I: { Title: PDFString.of('Leading story'), Author: PDFString.of('Ada Lovelace') } }));
+        context.assign(first, context.obj({ Type: 'Bead', T: thread, N: second, V: second }));
+        context.assign(second, context.obj({ Type: 'Bead', N: first, V: first, P: page.ref, R: [0, 0, 9, 9] }));
+        if (kind === 'part') page.node.set(PDFName.of('B'), context.obj([second]));
+        else page.node.set(PDFName.of('Annots'), context.obj([{ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], A: { S: 'Thread', D: thread } }]));
+        paths.push(join(folder, `thread-${kind}.pdf`));
+        writeFileSync(paths.at(-1), await document.save({ useObjectStreams: false }));
+      }
+      const { runTool } = await open({ plainHttp: true });
+      for (const path of paths) {
+        const { table, files } = await runTool('metadata-scrubber', { files: path });
+        assert.match(JSON.stringify(table), /titles and authors of article threads/, path);
+        assert.doesNotMatch(Buffer.from(files[0].bytes).toString('latin1'), /Lovelace|Leading/, path);
+      }
+    },
+  },
+  {
     tool: 'metadata-scrubber',
     name: 'the author of an article thread that only a page refers to is removed and named',
     async run({ open }) {
@@ -69,13 +119,48 @@ export const checks = [
     },
   },
   {
+    tool: 'gps-map-plot',
+    name: 'a photo whose EXIF part contradicts itself is named and counted as not readable',
+    async run({ open }) {
+      const photo = gpsJpeg(59.9139, 10.7522), at = photo.indexOf('Exif'), hurt = (change) => { const copy = Buffer.from(photo); change(copy); return copy; };
+      const paths = Object.entries({
+        'good.jpg': photo, 'pointer.jpg': hurt((bytes) => bytes.writeUInt32BE(5000, at + 24)), 'zeros.jpg': hurt((bytes) => bytes.fill(0, at + 30, at + 134)), 'short.jpg': hurt((bytes) => bytes.writeUInt16BE(photo.readUInt16BE(at - 2) - 1, at - 2)),
+      }).map(([name, bytes]) => { writeFileSync(join(folder, name), bytes); return join(folder, name); });
+      const { runTool } = await open({ plainHttp: true }), { stats, content } = await runTool('gps-map-plot', { files: paths });
+      assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['4', '1', '3']);
+      assert.match(content, /The metadata of 3 photos could not be read, so they may still hold a position: pointer\.jpg, zeros\.jpg, short\.jpg/);
+      for (const id of ['exif-viewer', 'image-metadata']) {
+        assert.match((await runTool(id, { files: paths[3] })).content, /metadata block that could not be read/, id);
+        assert.doesNotMatch((await runTool(id, { files: paths[0] })).content, /could not be read/, id);
+      }
+    },
+  },
+  {
+    tool: 'exif-viewer',
+    name: 'the date of a photo is shown as it stands in the file, also in the hour that the clock skips, and an empty one not at all',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true, context: { timezoneId: 'America/Chicago' } });
+      const photo = (name, date) => {
+        const exif = Buffer.concat([Buffer.from('Exif\0\0MM\0*\0\0\0\x08\0\x02', 'latin1'), Buffer.from('010f000200000004', 'hex'), Buffer.from('Cam\0'), Buffer.from('013200020000001400000026', 'hex'), Buffer.alloc(4), Buffer.from(`${date}\0`)]), size = Buffer.alloc(2);
+        size.writeUInt16BE(exif.length + 2);
+        writeFileSync(join(folder, name), Buffer.concat([pixel.subarray(0, 2), Buffer.from([255, 0xe1]), size, exif, pixel.subarray(2)]));
+        return join(folder, name);
+      };
+      assert.match((await runTool('exif-viewer', { files: photo('march.jpg', '2024:03:10 02:30:00') })).tree, /ModifyDate "2024-03-10 02:30:00"/);
+      const { tree, content } = await runTool('exif-viewer', { files: photo('empty.jpg', '0000:00:00 00:00:00') });
+      assert.match(tree, /Make "Cam"/);
+      assert.doesNotMatch(content, /1899|ModifyDate/);
+    },
+  },
+  {
     tool: 'aes-cipher',
-    name: 'a cut line with the IV in the text is named',
+    name: 'a cut line with the IV in the text is named, and what stands behind a complete one does not matter',
     async run({ open }) {
       const key = '00112233445566778899aabbccddeeff', { runTool } = await open({ plainHttp: true });
       const { text } = await runTool('aes-cipher', { mode: 'Encrypt GCM', key, iv: '', input: 'Meet me at the park' }), decrypt = (input) => runTool('aes-cipher', { mode: 'Decrypt GCM', key, iv: '', input });
       assert.equal((await decrypt(text)).text.trim(), 'Meet me at the park');
       for (const left of ['', ' 123', ' 12345678']) assert.match((await decrypt(text.replace(/(IV \(hex\):).*/, `$1${left}`))).error, /The IV in the text (?:is not|may not be) complete\. Copy the line that begins with/, left);
+      for (const [left, right] of [['', ','], ['', ' (keep this)'], ['', '\u200b'], ['\n', '']]) assert.equal((await decrypt(text.replace(/(IV \(hex\):) (.*)/, (all, label, value) => `${label} ${left}${value}${right}`))).text?.trim(), 'Meet me at the park', left + right);
     },
   },
 ];

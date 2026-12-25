@@ -1,12 +1,12 @@
 // Security tools: private keys in Base64 however they are cut into lines, logins of curl, article threads in a PDF, pictures in
-// documents, the IV in the text of AES Cipher, and photos with damaged metadata.
+// documents, the IV in the text of AES Cipher, photos with damaged metadata, and the dates of photos.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { readImageMetadata } from '../../src/image-metadata.js';
 import { tools } from '../../src/tools/security.js';
 import { findSecrets } from '../../src/shared/secrets.js';
-import { gpsJpeg, pixel as tinyJpeg, samples, unzip, zip } from '../verification/metadata-samples.mjs';
+import { gpsExif, gpsJpeg, pixel as tinyJpeg, samples, unzip, zip } from '../verification/metadata-samples.mjs';
 import { processorTime } from './processor-time.mjs';
 
 const run = (id, values) => tools[id].run({ files: [], ...values }, { progress() {} });
@@ -28,6 +28,23 @@ test('Secret Scanner hides a private key in Base64 whatever the length of its li
       assert.equal(await redacted(`k = '${lines.join("' +\n  '")}';\nnext()`), "k = '<KEY>';\nnext()", name);
     }
   }
+});
+test('Secret Scanner hides a private key in Base64 with other signs between its lines', async () => {
+  for (const length of [160, 700]) {
+    const key = base64(pemOf('PRIVATE KEY', length));
+    for (const width of [16, 20, 32, 53, 64, 76]) {
+      const lines = cut(key, width);
+      for (const [start, join, end] of [
+        ['k = "', '"\n  + "', '";\nnext()'], ["$k = '", "' .\n  '", "';\nnext()"], ["$k = '", "'\n  . '", "';\nnext()"], ['k = "', '\\n" +\n  "', '";\nnext()'], ['k = "', '\\n"\n  "', '";\nnext()'], ['k = [\n  "', '\\n",\n  "', '"\n];'], ['k = "', '" & _\n  "', '"\nnext'],
+        ['# ', '\n# ', '\n# more\nname: a'], ['  // ', '\n  // ', '\nname: a'], ['> ', '\n> ', '\n> Cheese\nword'], ['> > ', '\n> > ', '\nword'], ['', ' \n', '\nname: a'], ['k: |\n  ', '  \r\n  ', '\r\nname: a'],
+        ['KEY=', ' ', '\nNAME=a'], ['echo ', ' ', ' | base64 -d'], ['', ' ', ' was the key'],
+      ]) assert.equal(await redacted(start + lines.join(join) + end), `${start}<KEY>${end}`, `${length}, ${width}, ${JSON.stringify(join)}`);
+    }
+  }
+  // + and / are letters of Base64 too. A line that begins with them keeps them.
+  const text = '-----BEGIN PRIVATE KEY-----\n' + 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'.repeat(20) + '-----END PRIVATE KEY-----\n', lines = cut(base64(text.replaceAll('ANBgkqhkiG', '>'.repeat(10)).replaceAll('BAQEFAAS', '?'.repeat(8))), 41);
+  for (const sign of ['+', '/']) assert.ok(lines.some((line) => line.startsWith(sign)), sign);
+  assert.equal(await redacted(`${lines.join('\n')}\nname: a`), '<KEY>\nname: a');
 });
 test('Secret Scanner hides a private key that was turned into Base64 in parts', async () => {
   const pem = pemOf('PRIVATE KEY');
@@ -81,9 +98,31 @@ test('Secret Scanner finds the logins of a curl command however it is written', 
   ]) assert.equal(await redacted(input), clean);
   for (const input of ['curl https://x\nsort -u ada:geheim77', 'curl https://x | sort -u ada:geheim77', 'curl -u "$NAME:$PASSWORD" https://x', 'curl --user-agent ada:geheim77 x', 'curl -xu ada:geheim77 x']) assert.equal(await redacted(input), input);
 });
+test('Secret Scanner finds a single login of a curl command in lists, JSON, over several lines and with quotation marks', async () => {
+  for (const [input, clean] of [
+    ['RUN ["curl","-u","bob:second22","https://x"]', 'RUN ["curl","-u","bob:#","https://x"]'],
+    ['["curl",\r\n  "https://x/?a=1&b=2",\r\n  "-u",\r\n  "bob:second22"\r\n]', '["curl",\r\n  "https://x/?a=1&b=2",\r\n  "-u",\r\n  "bob:#"\r\n]'],
+    ['{"scripts":{"ping":"curl -u \\"bob:second22\\" https://x"}}', '{"scripts":{"ping":"curl -u \\"bob:#\\" https://x"}}'],
+    ['{"ping":"curl \\"https://x/?a=1&b=2\\" -u \\"bob:se\\\\\\"co nd\\" -H \\"a\\""}', '{"ping":"curl \\"https://x/?a=1&b=2\\" -u \\"bob:#\\" -H \\"a\\""}'],
+    ['{"ping":"sh -c \\"curl -u bob:second22\\""}', '{"ping":"sh -c \\"curl -u bob:#\\""}'],
+    ['curl -u \\\n  bob:second22 https://x', 'curl -u \\\n  bob:# https://x'], ['curl --user \\\r\n  "bob:second 22" x', 'curl --user \\\r\n  "bob:#" x'],
+    ["curl -X POST -d '{\n  \"a\": 1\n}' -u bob:second22 https://x", "curl -X POST -d '{\n  \"a\": 1\n}' -u bob:# https://x"], ['curl -d "{\n \\"a\\": 1\n}" \\\n -u bob:second22 x', 'curl -d "{\n \\"a\\": 1\n}" \\\n -u bob:# x'],
+    ['curl -u bob:"second 22" https://x', 'curl -u bob:"#" https://x'], ["curl -u bob:'second 22' https://x", "curl -u bob:'#' https://x"], ['{"p":"curl -u bob:\\"second 22\\" x"}', '{"p":"curl -u bob:\\"#\\" x"}'],
+    ['curl -u bob:second\\ 22 \\\n x', 'curl -u bob:# \\\n x'], ['curl x -H "$(curl y \\\n -u bob:second22)" z', 'curl x -H "$(curl y \\\n -u bob:#" z'],
+    // docker names a user and a group with -u, up to the name of the image. Behind it the options belong to curl.
+    ['docker run --name curl-test --rm -it -u 1000:1000 curlimages/curl:8 -u bob:second22 https://x', 'docker run --name curl-test --rm -it -u 1000:1000 curlimages/curl:8 -u bob:# https://x'],
+    ['docker exec -u 1000:1000 web curl -u bob:second22 x', 'docker exec -u 1000:1000 web curl -u bob:# x'], ['docker ps; curl -u bob:second22 x', 'docker ps; curl -u bob:# x'], ['docker run --entrypoint curl tools -u bob:second22 x', 'docker run --entrypoint curl tools -u bob:# x'],
+  ]) assert.equal(await redacted(input), clean);
+  for (const input of [
+    'docker run --name curl-test \\\n  -u 1000:1000 \\\n  nginx', 'docker run --name curl-test -u 1000:1000 nginx', 'docker run --rm \\\n  -v "$PWD/curl:/work" \\\n  --user 1000:1000 \\\n  alpine', 'podman run -p80:80 --name=curl -u node:staff nginx',
+    'docker compose -f curl.yml run --rm --user 1000:1000 web', '["docker","run","--name","curl-test","-u","1000:1000","nginx"]', "curl isn't here\nit's sort -u ada:geheim77", "curl -d '\nsort -u ada:geheim77\n' x", 'curl -u bob:"$PASS" x', 'curl -u "bob:" -H "a: b"',
+  ]) assert.equal(await redacted(input), input);
+  const [{ preview }] = findSecrets('{"ping":"curl -u \\"bob:second22\\" https://x"}');
+  assert.equal(preview, 'curl -u \\"bob: …');
+});
 test('keys in Base64 and logins of curl are searched in even time', () => {
   const start = 'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCg==', time = (text) => { const before = processorTime(); findSecrets(text); return processorTime() - before; };
-  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd']) {
+  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd', `${start} `, `${start}\\n"\n + "`, `${start}\n# `, 'curl -u a:bcd ', "curl ' -u a:bcd ", '"curl",\n"-u",\n"a:bcd",\n', 'docker run -u a:bcd curl ', 'curl -u "a:\\x']) {
     let few = 20000;
     while (time(unit.repeat(few / unit.length)) < 20) few *= 2;
     const short = Math.min(...Array.from({ length: 3 }, () => time(unit.repeat(few / unit.length)))), long = time(unit.repeat(few * 8 / unit.length));
@@ -114,6 +153,30 @@ test('Metadata Scrubber finds article threads that only the pages refer to, and 
   const [xmp, , without, others] = await scrub((document, page, bead) => link(document.context.register(document.context.obj({ F: bead, Metadata: document.context.register(document.context.stream('<x>Ada Lovelace</x>')) })), page, bead, document));
   assert.equal(xmp, 'Removed: XMP metadata');
   assert.doesNotMatch(without + others, /Lovelace|Metadata/);
+
+  const thread = (document, bead) => document.context.register(document.context.obj({ F: bead, I: { Title: PDFString.of('Leading story'), Author: PDFString.of('Ada Lovelace') } }));
+  const action = (page, context, entries) => page.node.set(PDFName.of('Annots'), context.obj([{ Subtype: 'Link', Rect: [0, 0, 9, 9], A: { S: 'Thread', ...entries } }]));
+  for (const [name, change] of Object.entries({
+    // Only the first part has to name its thread. The page shows the second or third one.
+    'a part without a thread': (document, page, bead) => {
+      const { context } = document, [second, third] = [context.register(context.obj({})), context.register(context.obj({}))];
+      context.assign(bead, context.obj({ T: thread(document, bead), N: second }));
+      context.assign(second, context.obj({ N: third }));
+      context.assign(third, context.obj({ N: bead }));
+      page.node.set(PDFName.of('B'), context.obj([second]));
+    },
+    'a link': (document, page, bead) => { const item = thread(document, bead); document.context.assign(bead, document.context.obj({ T: item, N: bead })); action(page, document.context, { D: item }); },
+    'a link to a part': (document, page, bead) => { document.context.assign(bead, document.context.obj({ T: thread(document, bead), N: bead })); action(page, document.context, { D: 0, B: bead }); },
+    'a link with the title': (document, page, bead) => { const item = thread(document, bead); document.context.assign(bead, document.context.obj({ T: item, N: bead })); document.catalog.set(PDFName.of('Threads'), document.context.obj([item])); action(page, document.context, { D: PDFString.of('Leading story') }); },
+  })) {
+    const [removed, left, , objects] = await scrub(change);
+    assert.equal(removed, 'Removed: names of authors and reviewers; titles and authors of article threads', name);
+    assert.equal(left, '', name);
+    assert.doesNotMatch(objects, /Leading story|Lovelace/, name);
+    if (name.startsWith('a link')) assert.match(objects, name.endsWith('part') ? /\/B \d+ 0 R/ : /\/D \d+ 0 R/, name);
+  }
+  // Parts that lead in a circle without a thread, and entries that are no parts
+  assert.equal((await scrub((document, page, bead) => { document.context.assign(bead, document.context.obj({ N: bead })); page.node.set(PDFName.of('B'), document.context.obj([bead, 5, null])); action(page, document.context, { D: 3 }); }))[0], 'No metadata found');
 });
 
 test('Metadata Scrubber reads SVG pictures with many open comments, tags and quotes in even time', async () => {
@@ -136,6 +199,10 @@ test('AES Cipher names the IV in the text when its line was cut, whatever is lef
     assert.equal((await decrypt(mode, cut(` ${iv.match(/../g).join(':')}  \r`))).text, 'Meet me at the park');
     for (const left of ['', ' ', ' \r', ' 123', ' zz', ` ${iv.slice(0, -1)}`, ` ${iv.slice(0, 8)}…`]) await assert.rejects(decrypt(mode, cut(left)), /^Error: The IV in the text is not complete\. Copy the line/, `${mode} ${left}`);
     for (const size of [4, 16, 22]) await assert.rejects(decrypt(mode, cut(` ${iv.slice(0, size)}`)), /The IV in the text (?:is not|may not be) complete\. Copy the line/, `${mode} ${size}`);
+    // What stands behind a complete IV does not matter, and it may stand on the next line.
+    for (const left of [` ${iv},`, ` ${iv}.`, ` ${iv} (keep this)`, ` ${iv}<br>`, ` ${iv}\u200b`, ` ${iv}  Key bits: 128`, ` ${iv} added by Ada`, ` ${iv}…`, ` ${iv} 128 bits`, ` 0x${iv}`, ` **${iv}**`, ` ${iv.match(/../g).join(' ')}, in pairs`, ` ${iv.match(/../g).join(' ')} added`, `\n${iv}`, ` \r\n  ${iv} \r`]) assert.equal((await decrypt(mode, cut(left))).text, 'Meet me at the park', `${mode} ${left}`);
+    // The encrypted text or the next line is no IV.
+    for (const left of ['\nbad', '\nKey: ab', `\n${'a'.repeat(5000)}z`, ` ${'a'.repeat(5000)}z`, `\n${iv} and ${iv}`, '\n\nABCDEF0123456789ABCDEF0123456789']) await assert.rejects(decrypt(mode, cut(left)), /^Error: The IV in the text is not complete\./, `${mode} ${left}`);
     // The field counts more than the text.
     assert.equal((await decrypt(mode, cut(' 123'), iv)).text, 'Meet me at the park');
   }
@@ -173,4 +240,66 @@ test('a photo with a damaged beginning, block or end does not pass for one witho
   const body = Buffer.concat([Buffer.from('WEBP'), part('VP8 ', Buffer.alloc(31))]), webp = part('RIFF', body);
   assert.match(await note(webp), none);
   for (const bytes of [webp.subarray(0, 30), set(webp, 17, [1]), set(webp, 12, [0]), set(webp, 5, [1])]) assert.match(await note(bytes), unread);
+});
+
+test('a photo whose EXIF block contradicts itself does not pass for one without a position', async () => {
+  const read = async (bytes) => readImageMetadata(new Blob([bytes])), note = async (bytes) => (await read(bytes)).note || '';
+  const none = /^No EXIF, GPS, XMP or IPTC data was found/, unread = /could not be read, so it may contain more/, exif = gpsExif(59.9139, 10.7522);
+  const jpeg = (data, behind = []) => { const size = Buffer.alloc(2); size.writeUInt16BE(data.length + 8); return Buffer.concat([tinyJpeg.subarray(0, 2), Buffer.from([255, 0xe1]), size, Buffer.from('Exif\0\0'), data, Buffer.from(behind), tinyJpeg.subarray(2)]); };
+  const chunk = (type, data) => { const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, data, Buffer.alloc(4)]); };
+  const png = (data, type = 'eXIf') => Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk(type, data), chunk('IDAT', Buffer.alloc(30)), chunk('IEND', Buffer.alloc(0))]);
+  const part = (type, data) => { const head = Buffer.alloc(8); head.write(type, 0, 'latin1'); head.writeUInt32LE(data.length, 4); return Buffer.concat([head, data, Buffer.alloc(data.length & 1)]); };
+  const webp = (data, type = 'EXIF') => part('RIFF', Buffer.concat([Buffer.from('WEBP'), part('VP8 ', Buffer.alloc(30)), part(type, data)]));
+  const changed = (change) => { const copy = Buffer.from(exif); return change(copy) || copy; };
+  const damaged = {
+    'first directory behind the end': changed((data) => { data.writeUInt32BE(900, 4); }), 'first directory empty': changed((data) => { data[9] = 0; }),
+    'position behind the end': changed((data) => { data.writeUInt32BE(5000, 18); }), 'position empty': changed((data) => { data.fill(0, 24); }), 'too few entries': changed((data) => { data[27] = 2; }),
+    'values behind the end': changed((data) => { data.writeUInt32BE(5000, 48); }), 'numbers gone': changed((data) => { data.fill(0, 80); }), 'cut in the values': changed((data) => data.subarray(0, 120)), 'latitude of 200': changed((data) => { data.writeUInt32BE(200, 80); }),
+  };
+  for (const [kind, make] of Object.entries({ jpeg, png, webp })) {
+    const { metadata, note: about } = await read(make(exif));
+    assert.deepEqual([metadata.latitude, metadata.longitude, about], [59.9139, 10.7522, undefined], kind);
+    for (const [name, data] of Object.entries(damaged)) assert.match(await note(make(data)), unread, `${kind}: ${name}`);
+  }
+  for (const bytes of [png(exif, 'eXIg'), webp(exif, 'EXIG')]) assert.match(await note(bytes), unread);
+  const photo = jpeg(exif), at = photo.indexOf('Exif');
+  for (let less = 1; less < 10; less++) { const short = Buffer.from(photo); short.writeUInt16BE(photo.readUInt16BE(at - 2) - less, at - 2); assert.match(await note(short), unread, `length ${less} too small`); }
+  assert.match(await note(jpeg(exif, [1, 2, 3])), unread);
+  assert.match(await note(Buffer.concat([photo.subarray(0, at), Buffer.from('Ezif'), photo.subarray(at + 4)])), unread);
+
+  // No damage: filling behind the block, a camera that does not know where it is, only the version of the position, and a preview that was cut off
+  assert.equal(await note(jpeg(exif, [0, 0, 0])), '');
+  assert.equal(await note(jpeg(changed((data) => { data.fill(0, 36, 40); data.fill(0, 60, 64); data.fill(0, 80); }))), '');
+  const version = Buffer.from('4d4d002a00000008000188250004000000010000001a00000000000100000001000000040203000000000000', 'hex');
+  assert.equal(await note(jpeg(version)), '');
+  assert.equal(await note(jpeg(changed((data) => { data.writeUInt32BE(5000, 22); }))), '');
+  assert.match(await note(tinyJpeg), none);
+});
+
+test('the date of a photo is given as it stands in the file, whatever the time zone of the computer', async () => {
+  const photo = (date, model = 'TestCam\0') => {
+    const data = Buffer.alloc(74), text = Buffer.from(`${date}\0`.padEnd(20, '\0'));
+    data.write('MM\0*\0\0\0\x08\0\x03', 0, 'latin1');
+    for (const [i, [tag, type, count, value]] of [[0x0110, 2, 8, 50], [0x0132, 2, 20, 54], [0x8769, 4, 1, 0]].entries()) { data.writeUInt16BE(tag, 10 + i * 12); data.writeUInt16BE(type, 12 + i * 12); data.writeUInt32BE(count, 14 + i * 12); data.writeUInt32BE(value, 18 + i * 12); }
+    // The EXIF directory with DateTimeOriginal stands behind the texts.
+    const camera = Buffer.alloc(18), all = Buffer.concat([data.subarray(0, 50), Buffer.from(model), text, camera]);
+    all.writeUInt32BE(58, 30); all.writeUInt32BE(78, 42);
+    all.writeUInt16BE(1, 78); all.writeUInt16BE(0x9003, 80); all.writeUInt16BE(2, 82); all.writeUInt32BE(20, 84); all.writeUInt32BE(58, 88);
+    const size = Buffer.alloc(2);
+    size.writeUInt16BE(all.length + 8);
+    return new Blob([tinyJpeg.subarray(0, 2), Buffer.from([255, 0xe1]), size, 'Exif\0\0', all, tinyJpeg.subarray(2)]);
+  };
+  const zone = process.env.TZ;
+  try {
+    for (const name of ['America/Chicago', 'UTC', 'Asia/Tokyo']) {
+      process.env.TZ = name;
+      const dates = async (date, ...options) => { const { metadata, note } = await readImageMetadata(photo(date), ...options); assert.equal(note, undefined); assert.equal(metadata.Model, 'TestCam'); return [metadata.ModifyDate, metadata.DateTimeOriginal]; };
+      // In Chicago the clock goes from 2:00 to 3:00 in this night.
+      for (const [stated, shown] of [['2024:03:10 02:30:00', '2024-03-10 02:30:00'], ['2024-03-10 02:30:00', '2024-03-10 02:30:00'], ['0000:00:00 00:00:00', undefined], [' '.repeat(19), undefined], ['    :  :     :  :  ', undefined], ['', undefined], ['2024:00:00 00:00:00', '2024-00-00 00:00:00'], ['spring 2024', 'spring 2024']]) assert.deepEqual(await dates(stated), [shown, shown], `${name}, ${stated}`);
+      // Without the option, for EXIF Date Renamer: Date objects, and nothing for a date that does not exist.
+      const [date] = await dates('2024:07:14 18:22:05', { tiff: true, exif: true });
+      assert.equal(date.getTime(), new Date(2024, 6, 14, 18, 22, 5).getTime());
+      for (const stated of ['0000:00:00 00:00:00', ' '.repeat(19), '2024:00:00 00:00:00', 'spring 2024']) assert.deepEqual(await dates(stated, { tiff: true, exif: true }), [undefined, undefined], stated);
+    }
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
 });

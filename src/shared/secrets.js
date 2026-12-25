@@ -44,8 +44,10 @@ function findKeys(text) {
   }
   return found;
 }
-// Programs break such text into lines, also with a sign between them: \ in a command, \n in JSON, "…" + in a program.
-const rowBreak = String.raw`(?:(?:["'][ \t]*(?:[+,\\][ \t]*)?|\\)?\r?\n[ \t]*["']?|(?:\\r)?\\n)`;
+// Programs break such text into lines, also with a sign between them: \ in a command, \n in JSON, "…" + in a program, where the sign can
+// also begin the next line and \n can stand in each text. Lines may begin like a comment or a quoted mail, and echo $KEY prints a space
+// for each line end. + and / are letters of Base64 as well, so in front of a line they are signs only with a quotation mark or space.
+const rowBreak = String.raw`(?:(?:(?:\\r)?\\n)?(?:["'][ \t]*(?:(?:[+,.\\]|&(?:[ \t]*_)?)[ \t]*)?|\\|[ \t]+)?\r?\n[ \t]*(?:[+.&][ \t]*(?=["'])|(?:(?:[#>;*]|--)[ \t]*)+|\/\/[ \t]+)?["']?|(?:\\r)?\\n| )`;
 const nextRow = new RegExp(String.raw`(${rowBreak})([A-Za-z\d+/=]{40,}|[A-Za-z\d+/]+={0,2}|={1,2})(?=(["',\\]|[ \t]*\r?(?:\n|$))?)`, 'y');
 // "-----BEGIN " in Base64 has three forms, by the number of characters in front of it. A line may end inside of it.
 const keyInBase64 = new RegExp(`(?=${['LS0tLS1CRUdJT', 'LS0tQkVHSU4g', 'LS0tLUJFR0lO'].map(begin => [...begin].join(`${rowBreak}?`)).join('|')})[A-Za-z\\d+/=]+`, 'g');
@@ -77,7 +79,7 @@ function wrappedKey(text, start, first, from) {
     nextRow.lastIndex = at;
     const next = nextRow.exec(text);
     if (!next || next[2].startsWith('LS0tLS1CRUdJT') || isLast && !next[2].startsWith('LS0tLS1FTkQg')) break;
-    const [, between, row, isLine] = next, indent = /\n([ \t]*)/.exec(between)?.[1] ?? '', stop = nextRow.lastIndex;
+    const [, between, row, mark] = next, isLine = mark ?? (between === ' ' && text[nextRow.lastIndex] === ' ' ? ' ' : undefined), indent = /\n([ \t]*)/.exec(between)?.[1] ?? '', stop = nextRow.lastIndex;
     if (rest !== undefined) {
       // Behind the END line, the end of the line itself belongs to the key, and other text only when another block follows.
       const before = rest.length, wasKey = isKey, isWhole = row.length >= 40 || isLine !== undefined;
@@ -173,18 +175,71 @@ function isPort(text, index, secret) {
 const VERBS = '(?:(?:set|enable|disable|protect|require|take|expect|define|specifie|need|make|add|turn|change|configure|control|accept|allow|provide|give|read|store|contain|override|replace|secure|work|mean|let|ask|force|prevent|doe|ha)s|is|was|can|will|must|should|may|to|for|with|and|or|in|on|options?|flag|argument|parameter|setting|directive|command|value)';
 const inSentence = `(?!${VERBS}(?:[.,;:!?]?[ \\t]+["'(]?[\\p{L}\\d]|[.,;:!?)]*[ \\t]*\\r?$))`;
 const sentence = new RegExp(`^(?!${inSentence})`, 'iu');
-// curl -u name:password, also as -sSu, in a list of texts such as ["curl", "-u", "name:password"], and with spaces inside of quotation marks
-const curlOption = '(?:-[#0-46aBfgGiIjJklLMnNOpqRsSvVZ]{0,10}[uU]|--user|--proxy-user)';
-const curlLogin = between => new RegExp(String.raw`(?<=\s["']?)${curlOption}(?<=(?<command>\bcurl)\b${between}\s["']?${curlOption})(?:["'],)?\s{0,5}["']?[^\s:"']{1,200}:`
-  + String.raw`(?<secret>(?<="[^\s:"']{1,200}:)(?:\\.|[^"\\\n]){3,}(?=")|(?<='[^\s:"']{1,200}:)[^'\n]{3,}(?=')|[^\s"']{3,})`, 'gd');
+// curl -u name:password, also as -sSu, in a list of texts such as ["curl","-u","name:password"], on the next line behind a \, inside of
+// JSON, where a quotation mark is \", and with spaces when all of it or the password alone stands in quotation marks
+const curlName = String.raw`[^\s:"']{1,200}:`, inText = String.raw`(?:\\\\\\"|\\(?!")[^\n]|[^"\\\n])`;
+const curlLogin = new RegExp(String.raw`(?=-)(?<=\s\\?["']?|,\\?["'])(?:-[#0-46aBfgGiIjJklLMnNOpqRsSvVZ]{0,10}[uU]|--user|--proxy-user)(?:\\?["'],?)?\s{0,40}(?:\\\r?\n\s{0,80})?\\?["']?${curlName}`
+  + String.raw`(?<secret>(?<=(?<!\\)"${curlName})(?:\\.|[^"\\\n]){3,2000}(?=")|(?<=\\"${curlName})${inText}{3,2000}(?=\\")|(?<='${curlName})[^'\n]{3,}(?=')`
+  + String.raw`|(?<!["']${curlName})(?:"(?:\\.|[^"\\\n]){1,2000}"|\\"${inText}{1,2000}\\"|'[^'\n]+')|(?=(?:[^\s"'\\]|\\[^\r\n"']){3})[^\s"'\\]*(?:\\[^\r\n"'][^\s"'\\]*)*)`, 'gd');
+// The parts of a command: a text in quotation marks, also over several lines when a space or sign stands in front of it, a \ with the
+// character or line end behind it, a line end in a list of texts, and everything else as far as the command goes
+const commandPart = /(?<plain>[^\n|;&"'\\]+)|\\"[^"\n]*\\"|"[^"\\\n]*(?:\\[^][^"\\\n]*){0,5000}"|'[^'\n]*'|(?<=[\s=$(])(?:"[^"\\]*(?:\\[^][^"\\]*){0,5000}"|'[^']*')|\\(?:\r\n|[^])|(?<=["'],[ \t\r]*)\n(?=\s*["'])/y;
+// The first place in a sorted list with a value of at least this size
+function placeOf(list, value) {
+  let low = 0, high = list.length;
+  while (low < high) { const middle = low + high >> 1; if (list[middle] < value) low = middle + 1; else high = middle; }
+  return low;
+}
+// Finds the logins that belong to a curl command, as [match, position of the word curl]. A command goes on behind an address with & in
+// quotation marks and on the lines behind a \, for 2,000 characters and texts in quotation marks. In a text that is cut off, a quotation
+// mark can stand alone, so within a line the next 300 characters belong to it whatever stands in quotation marks.
+function findCurlLogins(text) {
+  const logins = [...text.matchAll(curlLogin)], starts = logins.map(login => login.index), owners = new Map(), read = new Set();
+  const curls = logins.length ? Array.from(text.matchAll(/\bcurl\b/g), match => match.index) : [];
+  for (const start of curls) {
+    if (start > starts.at(-1)) break;
+    const near = /^[^\n|;&]{0,301}/.exec(text.slice(start + 4, start + 305))[0].length;
+    for (let i = placeOf(starts, start); starts[i] <= start + near + 6; i++) owners.set(i, start);
+    // Another curl in the same command, whose parts are known
+    if (read.has(start)) continue;
+    const isList = /["']/.test(text[start + 4] ?? '') && /^\s*,/.test(text.slice(start + 5, start + 10));
+    commandPart.lastIndex = start + 4 + isList;
+    for (let last = start, spent = 0, at = commandPart.lastIndex, part; part = commandPart.exec(text); at = commandPart.lastIndex) {
+      const end = commandPart.lastIndex, { plain } = part.groups, canHold = plain || isList || part[0].startsWith('\\"');
+      let next = placeOf(curls, at);
+      if (canHold) for (let i = placeOf(starts, at); starts[i] < end + 3; i++) {
+        while (curls[next] < starts[i] && curls[next] < end) { last = curls[next++]; spent = at - last; }
+        if (spent + starts[i] - at <= 2000 && !(owners.get(i) > last)) owners.set(i, last);
+      }
+      if (canHold) for (; curls[next] < end; next++) { last = curls[next]; spent = at - last; }
+      if (canHold) for (let i = placeOf(curls, at); curls[i] < end; i++) read.add(curls[i]);
+      spent += plain ? end - at : 1;
+    }
+  }
+  return [...owners].filter(([i]) => !isDockerUser(text, starts[i])).map(([i, start]) => [logins[i], start]);
+}
+// docker run --name curl-test -u 1000:1000 nginx: up to the name of the image or container the options belong to docker, where -u names a
+// user and a group.
+const dockerFlags = /^(?:-[ditPqT]|-[^-].+|--(?:rm|init|privileged|read-only|detach|interactive|tty|publish-all|quiet|no-healthcheck|oom-kill-disable|sig-proxy|build|no-deps|service-ports|use-aliases|no-TTY|remove-orphans|replace|rmi)|--.*=.*)$/;
+function isDockerUser(text, at) {
+  const before = text.slice(Math.max(0, at - 2000), at), from = [...before.matchAll(/\b(?:docker|podman|nerdctl)(?:-compose)?(?=[\s"'])/g)].at(-1)?.index;
+  if (from === undefined) return false;
+  const words = before.slice(from).replace(/\\\r?\n|["'],\s*["']/g, ' ').match(/(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\,])+|\n/g) ?? [];
+  if (words.some(word => /[\n|;&]/.test(word.replace(/"[^"]*"|'[^']*'|\\./g, '')))) return false; // Another command
+  const run = words.findIndex(word => /^["']?(?:run|exec|create)["']?$/.test(word));
+  if (run < 0) return false;
+  for (let i = run + 1; i < words.length; i++) {
+    const word = words[i].replace(/^["']|["']$/g, '');
+    if (!word.startsWith('-')) return !words.slice(i).some(other => /\bcurl\b/.test(other)) && !words.some(other => /^["']?--entrypoint(?:=|["']?$)/.test(other));
+    if (!dockerFlags.test(word)) i++;
+  }
+  return true;
+}
 const others = [
   ['Authorization header', /\bauthorization["']?\s{0,5}[:=]\s{0,5}["']?(?:bearer|basic|token|digest|apikey)\s{1,5}(?<secret>[^\s"'`,;<>]{8,})/gid, 'High', value => !/^(?:my|your|the|some|access)?[-_]?(?:access[-_]?)?(?:token|jwt|key)$/i.test(value) && !/^your/i.test(value)],
   ['Password assignment', /\bmysql(?:dump|admin|import)?\b[^\n|;&]{0,200}?[ "',]-p(?<secret>[^\s'",]{3,}|'[^'\n]+'|"[^"\n]+")/gd, 'Medium'],
   ['Password assignment', /\bsshpass\s{1,5}-p\s{0,5}(?<secret>'[^'\n]+'|"[^"\n]+"|[^\s'"]+)/gd, 'Medium'],
   ['Password assignment', /\b(?:docker|podman)\s{1,5}login\b[^\n|;&]{0,200}? -p\s{0,5}(?<secret>[^\s'"]{3,}|'[^'\n]+'|"[^"\n]+")/gd, 'Medium'],
-  // Each login of the command, also behind an address with & in quotation marks and on the lines behind a \. In a text that is cut off,
-  // a quotation mark can stand alone, so the first rule does not look at them.
-  ...[String.raw`[^\n|;&]{0,300}`, String.raw`(?:[^\n|;&"'\\]|\\(?:\r\n|[^])|"[^"\n]*"|'[^'\n]*'){0,2000}`].map(between => ['Password assignment', curlLogin(between), 'Medium']),
   // Configuration files of Redis and LDAP: the value stands behind a space. "requirepass is not compatible with" is a sentence.
   ['Password assignment', /^[ \t]*(?:#[ \t]*)?(?:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+|bindpw|rootpw)[ \t]+(?<secret>"[^"\n]+"|'[^'\n]+'|[^\s"']+)(?=[ \t]*\r?$)/gimd, 'Medium'],
   ['Password assignment', new RegExp(`(?:--|\\bconfig["']?,?[ \\t]+["']?set["']?,?[ \\t]+["']?)(?:requirepass|masterauth)["']?(?:,[ \\t]*|[ \\t]+)${inSentence}(?<secret>"[^"\\n]+"|'[^'\\n]+'|[^\\s"',]+)`, 'gimdu'), 'Medium'],
@@ -485,13 +540,16 @@ export function findSecrets(text) {
   for (const login of logins) for (const { 0: whole, 1: address, 2: secret, index } of text.matchAll(login)) {
     if (!isPort(text, index, secret) && !isVariable(secret.slice(0, -1)) && !isMask(secret.slice(0, -1))) all.push({ start: index, end: index + whole.length, type: 'Connection string password', severity: 'High', preview: address + '…@' });
   }
-  for (const [type, pattern, severity, accept] of others) for (const match of text.matchAll(pattern)) {
+  const addValue = (type, severity, match, accept, command = match.index) => {
     let [start, end] = match.indices.groups.secret, value = match.groups.secret;
-    if (/^(["']).*\1$/.test(value)) { value = value.slice(1, -1); start++; end--; }
-    if (isMask(value) || isVariable(value) || accept && !accept(value) || /^\$[A-Za-z_]\w*$/.test(value)) continue;
+    const mark = /^(\\?["']).*\1$/.exec(value)?.[1].length;
+    if (mark) { value = value.slice(mark, -mark); start += mark; end -= mark; }
+    if (isMask(value) || isVariable(value) || accept && !accept(value) || /^\$[A-Za-z_]\w*$/.test(value)) return;
     if (accept) end -= value.length - value.replace(/[.,;:)]+$/, '').length;
-    all.push({ start, end, type, severity, lead: [match.indices.groups.command?.[0] ?? match.index, start] });
-  }
+    all.push({ start, end, type, severity, lead: [command, start] });
+  };
+  for (const [type, pattern, severity, accept] of others) for (const match of text.matchAll(pattern)) addValue(type, severity, match, accept);
+  for (const [match, command] of findCurlLogins(text)) addValue('Password assignment', 'Medium', match, null, command);
   for (const range of findAssignments(text)) all.push({ ...range, type: 'Password assignment', severity: 'Medium' });
 
   // The same value may stand elsewhere without a name in front of it.
@@ -518,7 +576,8 @@ export function findSecrets(text) {
   // For a password in a command, the preview is the command in front of it, without the other values that were found there.
   return found.map(({ lead, ...item }) => (lead ? { ...item, preview: hideFound(text, found, lead).trim().replace(/\s+/g, ' ').slice(0, 40) + ' …' } : item));
 }
-function hideFound(text, found, [from, to]) {
+function hideFound(text, found, [from, end]) {
+  const to = Math.min(end, from + 1000); // Only the first words are shown.
   let low = 0, high = found.length;
   while (low < high) { const middle = low + high >> 1; if (found[middle].end <= from) low = middle + 1; else high = middle; }
   let shown = '', at = from;

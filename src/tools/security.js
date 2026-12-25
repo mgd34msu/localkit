@@ -1150,6 +1150,15 @@ const parseAesKey = value => {
   if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
+// The IV behind "IV (hex):", or alone on the line below it, or null when it is cut. Other text may stand behind a complete one: "00 11 … ff, keep".
+function statedIv(line, below = '') {
+  const digits = /^[^\p{L}\d]*((?:(?:0x)?[\da-f]+(?![\p{L}\d_])[\s:-]*)+)(.*)/iu, other = /[\p{L}\d]/u, next = other.test(line) ? null : digits.exec(below);
+  const [, found = '', behind = ''] = digits.exec(line) || next && !other.test(next[2]) && next || [];
+  const [first = '', ...more] = found.replace(/0x/gi, '').split(/[\s:-]+/).filter(Boolean);
+  // A longer group behind the pairs of an IV is a word or another number, and one group with all digits needs no other.
+  const end = more.findIndex(group => group.length > first.length), hex = first.length >= 24 ? first : first + more.slice(0, end < 0 ? undefined : end).join('');
+  return !hex || hex.length % 2 || hex.length < 24 && /^\s*(?:…|\.\.)/.test(behind) ? null : fromHex(hex);
+}
 tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES key wrap. Keys are hex or base64 (16, 24, or 32 bytes).', [
   asSecret(text('input', 'Text (or base64 ciphertext / hex key when wrapping)', 'Meet me at the park')),
   choice('mode', 'Mode', ['Encrypt CBC', 'Decrypt CBC', 'Encrypt GCM', 'Decrypt GCM', 'Encrypt CTR', 'Decrypt CTR', 'Wrap key', 'Unwrap key']),
@@ -1175,10 +1184,10 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
     return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
   }
   // The text of an earlier run names its IV. Only for decrypting: the same key and IV must not be used for a second text.
-  const ivLine = !ivBytes && payload.match(/IV \(hex\):(.*)/), ivCut = 'The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.';
+  const ivLine = !ivBytes && /IV \(hex\):(.*)(?:(?:\r\n?|\n)(.*))?/.exec(payload), ivCut = 'The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.';
   if (ivLine) {
-    try { ivBytes = fromHex(ivLine[1]); } catch { /* Said in the next line. */ }
-    if (!ivBytes?.length || !gcm && ivBytes.length < 16) throw new Error(ivCut);
+    ivBytes = statedIv(ivLine[1], ivLine[2]);
+    if (!ivBytes || !gcm && ivBytes.length < 16) throw new Error(ivCut);
   }
   if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
   const body = payload.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');

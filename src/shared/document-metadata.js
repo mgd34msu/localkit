@@ -425,9 +425,21 @@ export async function cleanPdf(bytes, unlock, { keepDrawing = false } = {}) {
     removed.add('digital signature, because it is valid only for the original file');
     left.add('signature fields');
   }
-  // The threads stand in a list, and their parts on the pages refer to them as well.
-  const threads = new Set((read(catalog, 'Threads')?.asArray?.() || []).map(item => context.lookup(item)));
-  for (const page of document.getPages()) for (const item of read(page.node, 'B')?.asArray?.() || []) threads.add(read(context.lookup(item), 'T'));
+  // The threads stand in a list. Links and the parts on the pages refer to them as well, but only the first part has to name its thread,
+  // so the parts are followed from one to the next. A link can also name a thread by its title, which is taken out: it gets the thread itself.
+  const listed = read(catalog, 'Threads')?.asArray?.() || [], threads = new Set(listed.map(item => context.lookup(item))), parts = new Set();
+  const follow = (object, thread) => {
+    for (let part = context.lookup(object); part instanceof PDFDict && !parts.has(part); part = read(part, 'N')) { parts.add(part); threads.add(read(part, 'T')); }
+    if (thread) threads.add(thread);
+  };
+  for (const page of document.getPages()) for (const item of read(page.node, 'B')?.asArray?.() || []) follow(item);
+  await eachDictionary(document, dict => {
+    if (read(dict, 'S') !== key('Thread')) return;
+    const target = read(dict, 'D'), title = plain(target);
+    const thread = title && !dict.has(key('F')) && listed.find(item => plain(read(read(context.lookup(item), 'I'), 'Title')) === title);
+    if (thread) dict.set(key('D'), thread);
+    follow(dict.get(key('B')), target);
+  });
   for (const thread of threads) {
     if (!(thread instanceof PDFDict)) continue;
     if (thread.has(key('I'))) {
