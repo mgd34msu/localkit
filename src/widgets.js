@@ -1,6 +1,6 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { canvasWorks, drawFiltered, drawSmooth } from './shared/canvas.js';
-import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
+import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, needTrack, openChapters, playableDuration, tracksOf, videoArgs, wavCodec } from './shared/media.js';
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay, solidOnWhite } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
@@ -14,7 +14,8 @@ import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue 
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
 import { simulateVision, VISION } from './shared/color-vision.js';
@@ -174,6 +175,12 @@ function showRows(list, rows) {
   const buttons = [...list.querySelectorAll('button')];
   (buttons[place] || buttons.at(-1))?.focus({ preventScroll: true });
 }
+// What the buttons of a row call their entry for screen readers: one line of a text of any length.
+function shortName(text) {
+  const line = String(text ?? '').slice(0, 400).replace(/\s+/g, ' ').trim(), signs = characters(line);
+  return signs.length > 60 ? signs.slice(0, 60).join('') + '…' : line;
+}
+const rowName = text => esc(shortName(text));
 // The list without the entry that a row shows, wherever another tab has moved it, or undefined when it is gone.
 function withoutEntry(list, entry, index) {
   const text = JSON.stringify(entry), same = other => JSON.stringify(other) === text;
@@ -383,13 +390,13 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
   }
   if (['webcam-recorder', 'voice-recorder', 'screen-recorder', 'webcam-photo'].includes(widget)) return mountRecorder(host, widget, app);
   if (widget === 'world-clock') {
-    const zones = Intl.supportedValuesOf('timeZone');
-    host.innerHTML = '<div class="widget-panel"><label>Time zone <select aria-label="Time zone"><option value="UTC">UTC</option></select></label><div class="clock-face"></div><p></p></div>';
+    host.innerHTML = '<div class="widget-panel"><label>Time zone <select aria-label="Time zone"></select></label><div class="clock-face"></div><p></p></div>';
     const select = host.querySelector('select');
     const add = zone => select.add(new Option(zone.replaceAll('_', ' '), zone));
-    zones.filter(zone => zone !== 'UTC').forEach(add);
-    // Browsers list each zone under one name only and know more.
-    const choose = zone => {
+    zoneNames().forEach(add);
+    // Browsers list each zone under one name only and know more. Version 1.1.0 stored names that are older than those in the list.
+    const choose = name => {
+      const zone = currentZone(name);
       try { new Intl.DateTimeFormat('en', { timeZone: zone }); } catch { return false; }
       select.value = zone;
       if (!select.value) { add(zone); select.value = zone; }
@@ -725,10 +732,10 @@ function mountScratchpad(host) {
   return () => { soon.close(); endWatch(); unsaved.close(); };
 }
 function mountWhiteboard(host) {
-  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" aria-label="Drawing board" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. The board is kept in this browser and stays in sync across open tabs.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" role="img" aria-label="Drawing board" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. The board is kept in this browser and stays in sync across open tabs.</p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
-  const undoButton = host.querySelector('[data-undo]');
+  const undoButton = host.querySelector('[data-undo]'), noRedo = document.createElement('button'); // the board has Undo only
   const picture = () => canvas.toDataURL('image/png');
   const wipe = () => { ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
   const copy = () => { const same = canvasOf(canvas.width, canvas.height); same.getContext('2d').drawImage(canvas, 0, 0); return same; };
@@ -742,7 +749,7 @@ function mountWhiteboard(host) {
     for (const point of points.slice(from)) ctx.lineTo(...point);
     ctx.stroke();
   }
-  const history = createHistory({ capture: copy, restore: paint, limit: 25, onChange: ({ canUndo }) => { undoButton.disabled = !canUndo; } });
+  const history = createHistory({ capture: copy, restore: paint, limit: 25, onChange: ({ canUndo }) => showUndoButtons(undoButton, noRedo, { canUndo, canRedo: false }) });
   wipe();
   history.reset();
 
@@ -848,6 +855,8 @@ function mountWhiteboard(host) {
   canvas.addEventListener('pointercancel', lift);
   canvas.addEventListener('lostpointercapture', lift);
   undoButton.addEventListener('click', () => whenLoaded(() => {
+    // The button can still be pressed while it keeps the focus.
+    if (!history.canUndo) return;
     settle();
     history.undo();
     tell({ image: picture() });
@@ -935,6 +944,7 @@ function mountBarcodeScanner(host) {
     li.innerHTML = '<code></code> <small></small> <button type="button" class="text-button">Copy</button>';
     li.querySelector('code').textContent = raw;
     li.querySelector('small').textContent = format;
+    li.querySelector('button').setAttribute('aria-label', 'Copy ' + shortName(raw));
     li.querySelector('button').addEventListener('click', () => copyAndSay(raw, text => { status.textContent = text; }));
     list.prepend(li);
     status.textContent = `Detected ${seen.size} code${seen.size === 1 ? '' : 's'}`;
@@ -1135,7 +1145,7 @@ function mountSecureNotes(host) {
       if (form.kept && !cache.notes.some(note => note.draft === form.id) && !unsaved()) fill(null);
       form.kept = cache.notes.some(note => note.draft === form.id);
       shown = cache.notes.filter(note => note.draft !== form.id);
-      showRows(list, shown.map((note, index) => `<div class="snippet-row"><strong>${esc(note.title)}</strong>${note.draft ? ' <small>not added yet</small>' : ''}<p>${esc(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>');
+      showRows(list, shown.map((note, index) => `<div class="snippet-row"><strong>${esc(note.title)}</strong>${note.draft ? ' <small>not added yet</small>' : ''}<p>${esc(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}" aria-label="Copy ${rowName(note.title)}">Copy</button> <button type="button" class="text-button" data-del="${index}" aria-label="Delete ${rowName(note.title)}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>');
     };
     // The vault is gone, but the note that is being written stays readable.
     form.end = message => {
@@ -1258,7 +1268,7 @@ function mountClipboardManager(host) {
   let shown = [];
   function render() {
     shown = load(key, []);
-    showRows(list, shown.map((entry, index) => `<div class="snippet-row">${entry.image ? `<img src="${esc(entry.image)}" alt="Clipboard image" style="max-width:100%;border-radius:8px">` : `<p>${esc(entry.text)}</p>`}<span><button type="button" class="text-button" data-copy="${index}">Copy${entry.image ? ' image' : ''}</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>');
+    showRows(list, shown.map((entry, index) => `<div class="snippet-row">${entry.image ? `<img src="${esc(entry.image)}" alt="Clipboard image" style="max-width:100%;border-radius:8px">` : `<p>${esc(entry.text)}</p>`}<span><button type="button" class="text-button" data-copy="${index}" aria-label="Copy ${entry.image ? `image ${index + 1}` : rowName(entry.text)}">Copy${entry.image ? ' image' : ''}</button> <button type="button" class="text-button" data-del="${index}" aria-label="Delete ${entry.image ? `image ${index + 1}` : rowName(entry.text)}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>');
   }
   host.querySelector('[data-capture]').addEventListener('click', async () => {
     try {
@@ -1303,7 +1313,7 @@ function mountSnippets(host) {
   let shown = [];
   const render = () => {
     shown = load(key, []);
-    showRows(list, shown.map((snippet, index) => `<div class="snippet-row"><strong>${esc(snippet.name)}</strong><p>${esc(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>');
+    showRows(list, shown.map((snippet, index) => `<div class="snippet-row"><strong>${esc(snippet.name)}</strong><p>${esc(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}" aria-label="Copy ${rowName(snippet.name)}">Copy</button> <button type="button" class="text-button" data-del="${index}" aria-label="Delete ${rowName(snippet.name)}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>');
   };
   addOnEnter(host.querySelector('[data-add]'), [name], [body]);
   host.querySelector('[data-add]').addEventListener('click', () => {
@@ -1348,7 +1358,7 @@ function mountHabitTracker(host) {
     shown = data.list || [];
     showRows(list, shown.map((habit, index) => {
       const done = ticksOf(data, habit.id);
-      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${esc(habit.name)}, ${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}">Delete</button></div>`;
+      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${esc(habit.name)}, ${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}" aria-label="Delete ${rowName(habit.name)}">Delete</button></div>`;
     }).join('') || '<p class="muted">No habits yet.</p>');
   };
   // The page can stay open over midnight.
@@ -1409,7 +1419,7 @@ function mountBudgetTracker(host) {
     const hidden = Math.max(0, shown.length - newest);
     older.hidden = !hidden;
     older.textContent = all ? `Show only the newest ${newest}` : `Show ${hidden} older ${hidden === 1 ? 'entry' : 'entries'}`;
-    showRows(list, shown.slice(0, all ? undefined : newest).map(({ entry }, index) => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${money(cents(entry.amount))}</span> <strong>${esc(entry.label)}</strong> <small>${esc(entry.date)}</small> <button type="button" class="text-button" data-del="${index}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>');
+    showRows(list, shown.slice(0, all ? undefined : newest).map(({ entry }, index) => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${money(cents(entry.amount))}</span> <strong>${esc(entry.label)}</strong> <small>${esc(entry.date)}</small> <button type="button" class="text-button" data-del="${index}" aria-label="Delete ${rowName(entry.label)}, ${esc(entry.date)}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>');
   };
   older.addEventListener('click', () => { all = !all; render(); });
   addOnEnter(host.querySelector('[data-add]'), [label, amount]);
@@ -1803,6 +1813,7 @@ function mountCountdownBoard(host) {
       text.textContent = textOf(item);
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'button secondary-button'; remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + shortName(item.name));
       remove.addEventListener('click', () => {
         kept(changeStored('countdowns', [], stored => withoutEntry(stored, item, index)), 'The countdown was not removed.');
       });
@@ -1927,7 +1938,7 @@ function mountTrimWidget(host, kind) {
   const audio = kind === 'audio';
   host.innerHTML = `<div class="widget-panel">
     <div class="widget-controls"><label style="max-width:100%">Media file <input type="file" data-file accept="${audio ? SOUNDS : VIDEOS}" style="width:auto;max-width:100%"></label></div>
-    ${audio ? '<canvas data-wave width="900" height="120" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px"></canvas>' : '<video data-preview controls playsinline style="width:100%;max-height:300px;background:#000"></video>'}
+    ${audio ? '<canvas data-wave width="900" height="120" role="img" aria-label="Waveform of the sound with the chosen part" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px"></canvas>' : '<video data-preview controls playsinline style="width:100%;max-height:300px;background:#000"></video>'}
     ${audio ? '<audio data-preview controls style="width:100%"></audio>' : ''}
     <div class="widget-controls">
       <label style="flex:1 1 260px">Start <input type="range" data-start min="0" max="1" step="0.01" value="0" disabled style="width:100%"> <span data-start-label>0.0s</span></label>
@@ -2065,28 +2076,38 @@ function mountTrimWidget(host, kind) {
     if ([startTime, endTime].includes(document.activeElement)) document.activeElement.blur();
     exporting = true;
     showControls();
-    const source = file, before = result.changes, from = start, length = end - start, name = file.name.replace(/\.[^.]+$/, '') + '-trim';
+    const source = file, before = result.changes, from = start, length = end - start, toEnd = end >= duration, name = file.name.replace(/\.[^.]+$/, '') + '-trim';
     status.textContent = 'Encoding the trim…';
     controller = new AbortController();
     stopButton.hidden = false;
-    let left = 0;
+    let exported = length;
+    const notes = [];
     try {
       const output = await engineTask([source], async job => {
+        const finish = async (made, type) => {
+          const bytes = await job.result(made, { [kind]: true });
+          // Browsers may find the end of a file that breaks off by themselves. Up to there the length counts that it states.
+          const broken = await job.brokenOff(undefined, made, toEnd ? undefined : length);
+          if (broken) { notes.unshift(broken); exported = await job.duration(kind, made); }
+          return download(name + made.slice(made.lastIndexOf('.')), bytes, type);
+        };
+        const info = await job.probe(), track = needTrack(info, kind), part = ['-ss', from.toFixed(6), '-t', length.toFixed(6)];
         if (audio) {
-          await job.exec(['-i', job.names[0], '-ss', from.toFixed(6), '-t', length.toFixed(6), '-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', 'trimmed.wav'], { seconds: length });
-          return download(name + '.wav', await job.result('trimmed.wav', { audio: true }), 'audio/wav');
+          await job.exec(['-i', job.names[0], ...part, '-map', '0:a:0', '-vn', '-c:a', wavCodec([track]), 'trimmed.wav'], { seconds: length });
+          return finish('trimmed.wav', 'audio/wav');
         }
-        const info = await job.probe();
-        needTrack(info, 'video');
-        const { video: pictures, audio: sound } = tracksOf(info);
+        const { video: pictures, audio: sound } = tracksOf(info), chapters = chaptersOf(info);
         const covers = await coverArgs(job, info, 'MP4', { first: pictures.length, start: from });
-        left = covers.lost;
-        await job.exec(['-i', job.names[0], ...covers.inputs, '-ss', from.toFixed(6), '-t', length.toFixed(6), ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
-        return download(name + '.mp4', await job.result('trimmed.mp4', { video: true }), 'video/mp4');
+        if (covers.lost) notes.push('The cover picture was left out, because MP4 cannot hold it.');
+        const opened = openChapters('MP4', chapters, from, length);
+        const marks = opened.note ? await chapterArgs(job, opened.chapters, 1 + covers.inputs.filter(value => value === '-i').length) : { inputs: [], args: [] };
+        if (opened.note) notes.push(opened.note);
+        await job.exec(['-i', job.names[0], ...covers.inputs, ...marks.inputs, ...part, ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...marks.args, ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
+        return finish('trimmed.mp4', 'video/mp4');
       }, { signal: controller.signal, progress: text => { if (before === result.changes) status.textContent = text; } });
       if (before !== result.changes) throw new Error('Stopped.');
       result.show(output.blob, output.name);
-      status.textContent = `Trim exported (${trimClock(length)}).` + (left ? ' The cover picture was left out, because MP4 cannot hold it.' : '');
+      status.textContent = [`Trim exported (${trimClock(exported)}).`, ...notes].join(' ');
     } catch (error) {
       // After another file was chosen, the line tells about that one.
       if (file === source) status.textContent = before === result.changes ? error.message : 'The export was stopped, because the selection was changed. Export it again.';
@@ -2417,7 +2438,7 @@ function mountSerialConsole(host) {
   return () => { closed = true; stop(); void disconnect(); };
 }
 function mountBubbleLevel(host) {
-  host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" aria-label="Bubble level"></canvas><div class="widget-controls" style="justify-content:center"><button type="button" class="button secondary-button" data-allow hidden>Allow motion access</button></div><p role="status"></p></div>`;
+  host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" role="img" aria-label="Bubble level"></canvas><div class="widget-controls" style="justify-content:center"><button type="button" class="button secondary-button" data-allow hidden>Allow motion access</button></div><p role="status"></p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const status = host.querySelector('[role=status]');
@@ -3160,7 +3181,7 @@ function mountSubscriptions(host) {
     const items = load(key, []);
     const yearly = items.reduce((sum, item) => sum + yearlyCost(item), 0);
     status.textContent = `${items.length} ${items.length === 1 ? 'subscription' : 'subscriptions'} · about ${(yearly / 12).toFixed(2)} per month (${yearly.toFixed(2)} per year).`;
-    showRows(listEl, items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join(''));
+    showRows(listEl, items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}" aria-label="Remove ${rowName(item.name)}">Remove</button></li>`).join(''));
     listEl.querySelectorAll('[data-remove]').forEach((button, i) => button.addEventListener('click', () => {
       if (!changeStored(key, [], stored => withoutEntry(stored, items[i], i))) status.textContent = 'The subscription was not removed. ' + saveProblem();
     }));
@@ -3362,7 +3383,7 @@ function mountColorblind(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Image <input type="file" accept="${PICTURES}"></label>
     <label>Vision <select data-vision aria-label="Vision">${['Normal', ...Object.keys(VISION)].map(name => `<option>${name}</option>`).join('')}</select></label>
-    <div class="simulate-pair"><canvas data-original aria-label="Original image"></canvas><canvas data-simulated aria-label="Simulated image"></canvas></div>
+    <div class="simulate-pair"><canvas data-original role="img" aria-label="Original image"></canvas><canvas data-simulated role="img" aria-label="Simulated image"></canvas></div>
     <p role="status">Upload an image to simulate color-vision deficiency.</p></div>`;
   const original = host.querySelector('[data-original]');
   const simulated = host.querySelector('[data-simulated]');
@@ -3458,7 +3479,7 @@ function mountGifEditor(host) {
         </section>
       </aside>
       <div class="gif-main-col">
-        <div class="gif-stage"><canvas data-preview width="320" height="240" aria-label="GIF animation preview"></canvas></div>
+        <div class="gif-stage"><canvas data-preview width="320" height="240" role="img" aria-label="GIF animation preview"></canvas></div>
         <h4 class="gif-frames-title">Frames</h4>
         <div class="filmstrip" role="list" aria-label="GIF frames"></div>
       </div>
@@ -3497,10 +3518,20 @@ function mountGifEditor(host) {
   // frames the panels come first, because Open GIF is there. The elements themselves are moved, so Tab goes the same way.
   const narrow = matchMedia('(max-width: 900px)'), options = host.querySelector('.gif-options'), animation = host.querySelector('.gif-main-col');
   const arrange = () => {
-    const first = narrow.matches && frames.length ? animation : options, { activeElement } = document;
+    const [first, last] = narrow.matches && frames.length ? [animation, options] : [options, animation], { scrollLeft } = filmstrip;
     if (!first.previousElementSibling) return;
-    first.parentElement.prepend(first);
-    if (first.contains(activeElement)) activeElement.focus({ preventScroll: true });
+    // The part with the focus stays in the page. Outside of it a field would lose the focus, and in some browsers what was typed.
+    if (first.contains(document.activeElement)) first.parentElement.append(last); else first.parentElement.prepend(first);
+    filmstrip.scrollLeft = scrollLeft;
+  };
+  // Brings the animation of an opened file into view with the Play button above it. Browsers would hold the panels still
+  // on the screen, which have just moved below it.
+  const showAnimation = () => {
+    if (!narrow.matches) return;
+    const { style } = options.parentElement;
+    style.overflowAnchor = 'none';
+    requestAnimationFrame(() => requestAnimationFrame(() => { style.overflowAnchor = ''; }));
+    for (const part of [preview.parentElement, playButton]) part.scrollIntoView({ block: 'nearest' });
   };
   narrow.addEventListener('change', arrange);
   let round = 0; // how often the animation has started again
@@ -3722,6 +3753,7 @@ function mountGifEditor(host) {
       renderFilmstrip();
       rewind();
       drawFrame(0);
+      showAnimation();
       startPlay();
       if (opened.cut) addNote('The file ends too early, so frames may be missing.');
       autosave.flush();
@@ -3735,7 +3767,7 @@ function mountGifEditor(host) {
   const addPictures = async (files, own) => {
     if (own !== gifs) return;
     stopPlay();
-    const failed = [], remarks = [];
+    const failed = [], remarks = [], none = !frames.length;
     for (const file of files) {
       status.textContent = `Opening ${file.name}…`;
       let bitmap;
@@ -3753,7 +3785,7 @@ function mountGifEditor(host) {
       } finally { bitmap?.close(); }
     }
     renderFilmstrip();
-    if (frames.length) { rewind(); startPlay(); }
+    if (frames.length) { rewind(); startPlay(); if (none) showAnimation(); }
     if (remarks.length) addNote(remarks.slice(0, 3).join(' '));
     const more = failed.length - 5;
     if (failed.length) addNote(`Could not add ${failed.slice(0, 5).map(({ name }) => name).join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${failed.length === 1 ? failed[0].reason : 'These files may be damaged, or their format cannot be opened here.'}`);

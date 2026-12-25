@@ -1,6 +1,10 @@
-// Tools with a panel of their own: easing curve, flexbox and grid, calendar, GIF Editor on a phone, download of a trim.
+// Tools with a panel of their own: easing curve, flexbox and grid, calendar, GIF Editor on a phone, trims, World Clock,
+// Whiteboard, names for screen readers.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gifFile } from '../gif-samples.mjs';
 
 const widget = '#tool-widget';
@@ -12,6 +16,34 @@ const noteCopies = () => { addEventListener('copy', (event) => { window.copied =
 const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
 const gif = (width, height, count) => ({ name: 'moving.gif', mimeType: 'image/gif', buffer: Buffer.from(gifFile({ width, height, loop: 0, frames: Array.from({ length: count }, (_, i) => ({ fill: () => i % 5 })) })) });
 const media = (...args) => execFileSync('ffmpeg', ['-v', 'error', ...args, 'pipe:1'], { maxBuffer: 2 ** 26 });
+// Opens a file in a Trim Studio, types the times and exports. Returns the status line and the bytes.
+async function trim(open, tool, file, [start, end] = []) {
+  const session = await open(), page = await session.openTool(tool);
+  await page.locator('[data-file]').setInputFiles(file);
+  await says(page, /^Loaded /);
+  if (start !== undefined) await page.locator('[data-start-time]').fill(String(start));
+  if (end !== undefined) await page.locator('[data-end-time]').fill(String(end));
+  await page.locator('[data-export]').click();
+  const link = page.locator(widget + ' [data-output] a[download]');
+  await link.waitFor({ timeout: 120000 });
+  const bytes = Buffer.from(await link.evaluate(async (node) => {
+    const found = new Uint8Array(await (await fetch(node.href)).arrayBuffer());
+    let text = '';
+    for (let i = 0; i < found.length; i += 32768) text += String.fromCharCode(...found.subarray(i, i + 32768));
+    return btoa(text);
+  }), 'base64');
+  return { said: await page.locator(widget + ' [role=status]').textContent(), bytes, page };
+}
+const inFolder = async (use) => {
+  const folder = await mkdtemp(join(tmpdir(), 'localkit-widgets-'));
+  try { return await use(folder); } finally { await rm(folder, { recursive: true }); }
+};
+const probe = (path, ...args) => JSON.parse(execFileSync('ffprobe', ['-v', 'error', ...args, '-of', 'json', path]));
+// Buttons of the page that have the same name as another one, such as three times "Delete"
+const sameNames = (page) => page.evaluate(() => {
+  const names = [...document.querySelectorAll('#tool-widget button')].filter((button) => button.checkVisibility()).map((button) => button.getAttribute('aria-label') || button.textContent.trim());
+  return names.filter((name, i) => names.indexOf(name) !== i);
+});
 
 export const checks = [
   {
@@ -172,4 +204,215 @@ export const checks = [
       assert.ok(beside <= 0, `The page is ${beside} px too wide`);
     },
   })),
+  {
+    tool: 'world-clock',
+    name: 'zones have their present names, also those of the device and those that version 1.1.0 stored',
+    async run({ open }) {
+      const session = await open({ context: { timezoneId: 'Asia/Calcutta' } }), page = await session.openTool('world-clock');
+      const select = page.locator(widget + ' select');
+      const zones = await select.locator('option').evaluateAll((options) => options.map((option) => option.value));
+      for (const name of ['Asia/Kolkata', 'Europe/Kyiv', 'America/Nuuk', 'Africa/Asmara']) assert.ok(zones.includes(name), name + ' is missing');
+      for (const name of ['Asia/Calcutta', 'Europe/Kiev', 'America/Godthab', 'Africa/Asmera']) assert.ok(!zones.includes(name), name + ' is still there');
+      assert.equal(zones[0], 'UTC');
+      assert.equal(new Set(zones).size, zones.length);
+      assert.equal(await select.inputValue(), 'Asia/Kolkata');
+      for (const [stored, shown] of [['Europe/Kiev', 'Europe/Kyiv'], ['Asia/Katmandu', 'Asia/Kathmandu'], ['Asia/Tokyo', 'Asia/Tokyo'], ['US/Pacific', 'America/Los_Angeles']]) {
+        await page.evaluate((zone) => localStorage.setItem('localkit:widget:world-clock', JSON.stringify(zone)), stored);
+        await page.reload();
+        await page.waitForFunction(() => /^\d\d:/.test(document.querySelector('.clock-face')?.textContent));
+        assert.equal(await select.inputValue(), shown);
+        assert.equal(await select.locator('option').count(), zones.length);
+        const [clock, right] = await page.evaluate((timeZone) => [document.querySelector('.clock-face').textContent.slice(0, 5), new Date().toLocaleTimeString('en-GB', { timeZone }).slice(0, 5)], stored);
+        assert.equal(clock, right);
+      }
+    },
+  },
+  {
+    tool: 'whiteboard',
+    name: 'Undo keeps the focus when nothing is left to undo',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('whiteboard');
+      const undo = page.locator('[data-undo]'), board = page.getByRole('img', { name: 'Drawing board' });
+      const state = () => undo.evaluate((button) => [button === document.activeElement, button.getAttribute('aria-disabled'), button.disabled]);
+      const line = async (top) => {
+        const { x, y } = await board.boundingBox();
+        await page.mouse.move(x + 20, y + top); await page.mouse.down(); await page.mouse.move(x + 200, y + top, { steps: 3 }); await page.mouse.up();
+      };
+      const picture = () => board.evaluate((canvas) => canvas.toDataURL());
+      const empty = await picture();
+      await line(30);
+      await page.waitForFunction(() => !document.querySelector('[data-undo]').disabled);
+      await undo.focus();
+      assert.equal(await undo.evaluate((button) => getComputedStyle(button).opacity), '1');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('[data-undo]').getAttribute('aria-disabled') === 'true');
+      assert.deepEqual(await state(), [true, 'true', false]);
+      assert.equal(await undo.evaluate((button) => getComputedStyle(button).opacity), '0.55');
+      assert.equal(await picture(), empty);
+      // Pressed again it does nothing, here and in other tabs.
+      await page.evaluate(() => { window.told = 0; new BroadcastChannel('localkit-whiteboard').onmessage = () => { window.told++; }; });
+      await page.keyboard.press('Enter');
+      await line(60);
+      await page.waitForFunction(() => window.told > 0);
+      assert.equal(await page.evaluate(() => window.told), 1);
+      assert.equal(await undo.evaluate((button) => button.disabled || button.hasAttribute('aria-disabled')), false);
+      await undo.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('[data-undo]').getAttribute('aria-disabled') === 'true');
+      assert.equal(await picture(), empty);
+      // Tab goes on to the next button, and Undo is off then.
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Clear');
+      assert.deepEqual(await state(), [false, null, true]);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'habit-tracker',
+    name: 'the buttons of a row name their entry, in every tool with such a list',
+    async run({ open }) {
+      const session = await open(), long = 'A long text\nof many lines '.repeat(5000), at = '2031-01-01T10:00:00.000Z';
+      let page = await session.openTool('habit-tracker');
+      for (const [tool, stored, wanted] of [
+        ['habit-tracker', { habits: { list: [{ id: 'h1', name: 'Read "more"' }, { id: 'h2', name: 'Run' }], checks: {} } }, ['Delete Read "more"', 'Delete Run']],
+        ['snippets', { snippets: [{ name: 'Greeting', body: 'Hello' }, { name: '<b>Bye</b>', body: 'x' }] }, ['Copy Greeting', 'Delete Greeting', 'Copy <b>Bye</b>', 'Delete <b>Bye</b>']],
+        ['clipboard-manager', { 'clipboard-history': [{ text: 'one' }, { text: long }, { image: 'data:image/png;base64,AA==' }] }, ['Copy one', 'Delete one', 'Delete A long text of many lines A long text of many lines A long t…', 'Copy image 3', 'Delete image 3']],
+        ['budget-tracker', { budget: [['Food', '2026-01-01'], ['Food', '2026-01-02']].map(([label, date], id) => ({ id, label, amount: 3, kind: 'out', date })) }, ['Delete Food, 2026-01-01', 'Delete Food, 2026-01-02']],
+        ['subscriptions-tracker', { 'widget:subscriptions': ['Music', 'News'].map((name) => ({ name, cost: 1, periodsPerYear: 12, label: 'month' })) }, ['Remove Music', 'Remove News']],
+        ['countdown-board', { countdowns: ['Trip', 'Party'].map((name) => ({ name, at })) }, ['Remove Trip', 'Remove Party']],
+      ]) {
+        await page.evaluate((entries) => { for (const [key, value] of Object.entries(entries)) localStorage.setItem('localkit:' + key, JSON.stringify(value)); }, stored);
+        page = await session.openTool(tool);
+        for (const name of wanted) assert.equal(await page.getByRole('button', { name, exact: true }).count(), 1, `${tool}: no button "${name}"`);
+        assert.deepEqual(await sameNames(page), [], tool);
+      }
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'audio-trim-widget',
+    name: 'the waveform is a picture with a name, and the trim keeps the bits of the recording',
+    timeout: 240000,
+    async run({ open }) {
+      await inFolder(async (folder) => {
+        for (const [codec, raw] of [['pcm_s24le', 's24le'], ['pcm_f32le', 'f32le'], ['pcm_s16le', 's16le']]) {
+          const path = join(folder, codec + '.wav'), out = join(folder, codec + '-trim.wav');
+          execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=3:sample_rate=48000', '-af', 'volume=.0123', '-c:a', codec, path]);
+          const { said, bytes, page } = await trim(open, 'audio-trim-widget', path, [1, 2]);
+          assert.equal(await page.getByRole('img', { name: 'Waveform of the sound with the chosen part' }).count(), 1);
+          assert.equal(said, 'Trim exported (1.0s).');
+          await writeFile(out, bytes);
+          assert.equal(probe(out, '-show_streams').streams[0].codec_name, codec);
+          // The samples are those of the recording, bit for bit.
+          const samples = (file, ...part) => execFileSync('ffmpeg', ['-v', 'error', '-i', file, ...part, '-f', raw, 'pipe:1'], { maxBuffer: 2 ** 26 });
+          assert.ok(samples(out).equals(samples(path, '-ss', '1', '-t', '1')), codec + ': other samples');
+        }
+      });
+    },
+  },
+  {
+    tool: 'video-trim-widget',
+    name: 'a first chapter that starts later keeps its place in the trim',
+    timeout: 240000,
+    async run({ open }) {
+      await inFolder(async (folder) => {
+        const chapters = [[1000, 3000, 'One = 1'], [3000, 6000, 'Two']].map(([from, to, title]) => `[CHAPTER]\nTIMEBASE=1/1000\nSTART=${from}\nEND=${to}\ntitle=${title.replace('=', '\\=')}\n`).join('');
+        await writeFile(join(folder, 'chapters.txt'), ';FFMETADATA1\n' + chapters);
+        execFileSync('magick', ['-size', '60x60', 'xc:red', join(folder, 'cover.png')]);
+        const picture = ['-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=10:duration=6', '-f', 'lavfi', '-i', 'sine=d=6', '-i', join(folder, 'chapters.txt')], codecs = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '10', '-c:a', 'aac'];
+        const plain = join(folder, 'plain.mkv'), covered = join(folder, 'covered.mkv');
+        execFileSync('ffmpeg', ['-v', 'error', ...picture, '-map_metadata', '2', ...codecs, plain]);
+        execFileSync('ffmpeg', ['-v', 'error', '-i', plain, '-map', '0', '-c', 'copy', '-attach', join(folder, 'cover.png'), '-metadata:s:t', 'mimetype=image/png', covered]);
+        const added = ' MP4 files show their first chapter from the beginning, so a chapter "Start" was added in front of the others.';
+        for (const [file, times, note, wanted] of [
+          [plain, [.5, 4], added, [['Start', 0, .5], ['One = 1', .5, 2.5], ['Two', 2.5, 3.5]]],
+          [covered, [.5, 4], added, [['Start', 0, .5], ['One = 1', .5, 2.5], ['Two', 2.5, 3.5]]],
+          [plain, [1.5, 4], '', [['One = 1', 0, 1.5], ['Two', 1.5, 2.5]]],
+        ]) {
+          const { said, bytes } = await trim(open, 'video-trim-widget', file, times), out = join(folder, 'trim.mp4');
+          assert.equal(said, `Trim exported (${(times[1] - times[0]).toFixed(1)}s).${note}`);
+          await writeFile(out, bytes);
+          const { chapters: found, streams } = probe(out, '-show_chapters', '-show_streams');
+          assert.deepEqual(found.map(({ tags }) => tags.title), wanted.map(([title]) => title), file);
+          // The sound of these files begins two hundredths of a second before the picture.
+          found.forEach(({ start_time, end_time }, i) => [start_time, end_time].forEach((time, k) => assert.ok(Math.abs(time - wanted[i][k + 1]) < .03, `${file}, ${wanted[i]}: ${start_time} to ${end_time}`)));
+          assert.equal(streams.filter((stream) => stream.disposition.attached_pic).length, Number(file === covered));
+        }
+      });
+    },
+  },
+  ...[['video-trim-widget', 'mkv', ['-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=10', '-f', 'lavfi', '-i', 'sine=d=10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '10', '-c:a', 'aac'], 'picture and sound end'],
+    ['audio-trim-widget', 'wav', ['-f', 'lavfi', '-i', 'sine=d=10', '-c:a', 'pcm_s16le'], 'sound ends']].map(([tool, ending, args, what]) => ({
+    tool,
+    name: 'a file that breaks off early is named, unless the selection lies in front of that',
+    timeout: 240000,
+    async run({ open }) {
+      await inFolder(async (folder) => {
+        const whole = join(folder, 'whole.' + ending), broken = join(folder, 'broken.' + ending);
+        execFileSync('ffmpeg', ['-v', 'error', ...args, whole]);
+        const bytes = await readFile(whole);
+        await writeFile(broken, bytes.subarray(0, Math.round(bytes.length * .4)));
+        const late = await trim(open, tool, broken, [1]);
+        const [, length, end] = late.said.match(new RegExp(`^Trim exported \\(([\\d.]+)s\\)\\. This file breaks off early: it states a length of 10(?:\\.\\d+)? s, but its ${what} after ([\\d.]+) s\\. The rest is missing\\.$`)) || assert.fail(late.said);
+        assert.ok(end > 2 && end < 6 && Math.abs(end - 1 - length) < .3, late.said);
+        await writeFile(join(folder, 'out'), late.bytes);
+        assert.ok(Math.abs(probe(join(folder, 'out'), '-show_format').format.duration - length) < .1, late.said);
+        assert.equal((await trim(open, tool, broken, [.5, 1.5])).said, 'Trim exported (1.0s).');
+        assert.match((await trim(open, tool, whole, [6])).said, /^Trim exported \(4\.0\d?s\)\.$/);
+      });
+    },
+  })),
+  {
+    tool: 'gif-editor',
+    name: 'opening a GIF on a scrolled page brings the animation into view with its Play button',
+    async run({ open }) {
+      for (const [width, height, down] of [[390, 844, 100], [390, 844, 300], [390, 844, 5000], [844, 390, 0], [844, 390, 200]]) {
+        const session = await open({ viewport: { width, height } }), page = await session.openTool('gif-editor');
+        const look = async (count, room = 0) => {
+          await page.waitForFunction((wanted) => document.querySelectorAll('.frame-card').length === wanted, count);
+          // The browser moves a scrolled page while it draws the next pictures.
+          await page.evaluate(async () => { for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame); });
+          const [play, stage, bar] = await page.evaluate(() => ['[data-playpause]', '[data-preview]', '.topbar'].map((selector) => { const { top, bottom } = document.querySelector(selector).getBoundingClientRect(); return { top, bottom }; }));
+          const where = `${width} × ${height}, scrolled by ${down}: Play from ${play.top} to ${play.bottom}, the animation from ${stage.top} to ${stage.bottom}`;
+          assert.ok(play.top >= bar.bottom && stage.top > play.top && stage.bottom <= height + room, where);
+          assert.equal(await page.evaluate(() => document.querySelector('.gif-studio-layout').style.overflowAnchor), '');
+        };
+        await page.evaluate((y) => scrollTo(0, y), down);
+        await page.locator('[data-gif-file]').setInputFiles(gif(320, 180, 20));
+        await look(20);
+        // Another one, chosen from the panels, which are below the animation now
+        await page.locator('[data-upload-gif]').scrollIntoViewIfNeeded();
+        await page.locator('[data-gif-file]').setInputFiles(gif(320, 180, 7));
+        // The line that offers the first one takes room above it. On a phone held sideways the last lines of the animation are cut off then.
+        await page.locator('.earlier-projects').waitFor();
+        await look(7, height < 400 ? 40 : 0);
+        assert.deepEqual(errors(session), []);
+      }
+    },
+  },
+  {
+    tool: 'gif-editor',
+    name: 'a number that is being typed counts when the page is turned, and its field stays in the page',
+    async run({ open }) {
+      for (const [from, to, selector, typed, wanted] of [[1024, 768, '[data-delay="0"]', '500', /^8 frames · 60×40 · 1\.2s loop$/], [768, 1024, '[data-delay="0"]', '500', /^8 frames · 60×40 · 1\.2s loop$/], [768, 1024, '[data-loop-count]', '1', null], [1024, 768, '[data-loop-count]', '1', null]]) {
+        const session = await open({ viewport: { width: from, height: 900 } }), page = await session.openTool('gif-editor'), field = page.locator(selector);
+        await page.locator('[data-gif-file]').setInputFiles(gif(60, 40, 8));
+        await says(page, /^8 frames/);
+        await field.click();
+        // Firefox and Safari forget what was typed in a field that leaves the page. In Chromium it can only be seen that it left.
+        await field.evaluate((node) => { window.moved = 0; for (const type of ['focusin', 'focusout']) node.addEventListener(type, () => { window.moved++; }); });
+        await page.keyboard.press('Control+a');
+        await page.keyboard.type(typed);
+        const before = await page.evaluate(() => document.querySelector('.gif-studio-layout').firstElementChild.className);
+        await page.setViewportSize({ width: to, height: 900 });
+        await page.waitForFunction((first) => document.querySelector('.gif-studio-layout').firstElementChild.className !== first, before);
+        assert.equal(await page.evaluate(() => window.moved), 0, `${selector} left the page at ${from} to ${to}`);
+        assert.equal(await field.evaluate((node) => node === document.activeElement), true);
+        await page.keyboard.press('Tab');
+        if (wanted) await says(page, wanted);
+        else await page.waitForFunction(() => document.querySelector('[data-playpause]').textContent === 'Play');
+        assert.equal(await field.inputValue(), typed);
+      }
+    },
+  },
 ];

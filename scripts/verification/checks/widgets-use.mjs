@@ -55,6 +55,8 @@ export const checks = [
       await goTo(page, '#/tool/word-counter');
       await says(page, /^Countdown Timer goes on and rings/, '#notice');
       await says(page, /^Countdown Timer: time’s up\.$/, '#notice');
+      // On a busy computer the sound comes a little later than the message.
+      await page.waitForFunction(() => window.tones.some(({ at }) => at < window.audio.currentTime));
       assert.equal((await tones(page)).length, 1, 'It rings once');
       await goTo(page, '#/tool/timer');
       await says(page, /^Time’s up\.$/);

@@ -1,5 +1,7 @@
 /* Tools with a panel of their own: board, calendar, games, players. */
 .widget-panel canvas { max-width: 100%; height: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+/* Undo with nothing left to undo, while it keeps the focus */
+.widget-panel .button[aria-disabled=true] { opacity: .55; cursor: default; }
 .emoji-grid { display: flex; flex-wrap: wrap; gap: 4px; max-height: 320px; overflow: auto; }
 .emoji-grid button { font-size: 1.35rem; line-height: 1; padding: 6px; background: none; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
 .emoji-grid button:hover { border-color: var(--border); }
