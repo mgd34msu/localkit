@@ -29,6 +29,14 @@ test('A field that a tab with version 1.1.0 has changed keeps that value, and wh
   assert.deepEqual(unsure.entries.map(({ id }) => id).sort(), ['a', 'b', 'c']);
   assert.deepEqual([unsure.entries.find(({ id }) => id === 'b')].map(({ password, notes }) => [password, notes]), [['mine', 'Password from another tab: new']]);
 });
+test('A vault that a tab with version 1.1.0 has emptied takes no entry away that this tab never knew', () => {
+  const first = withSeen(vaultOf(entry('a')), 't', 1), now = withSeen({ ...first, entries: [entry('c'), ...first.entries] }, 't', 2);
+  const emptied = stored => read(byOld(stored, old => ({ ...old, entries: [] })));
+  // Both texts are the same, whether the tab has read "a" alone or "a" and "c", so nothing says which entries it means.
+  assert.deepEqual(emptied(first), emptied({ ...now, entries: [entry('a'), entry('c')] }));
+  const joined = mergeVaults(startOfOldTab(emptied(first), [first, now]), emptied(first), now);
+  assert.deepEqual(joined.entries.map(({ id }) => id), ['c', 'a']);
+});
 test('With several tabs of version 1.1.0 no entry is lost and no value of a field', () => {
   let state = 5;
   const random = count => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % count; };

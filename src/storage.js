@@ -136,18 +136,19 @@ export function storeImported(name, text) {
   const { profile, name: key } = splitKey(name);
   if (profile === profileName) resetHere(key, text);
 }
-// Throws when the values, [[full key, text or null]], do not fit. Nothing is replaced, so the other tabs notice nothing. Browsers
-// count one or two bytes for a character, and the smaller sum is tried, so that nothing is refused that fits.
-export function checkRoom(values) {
-  const bytes = text => text.length * (/[^\0-\xff]/.test(text) ? 2 : 1), name = 'localkit-room';
+// Throws when the values, [[full key, text or null]], do not fit. Nothing is replaced, so the other tabs notice nothing. Some
+// browsers count characters, others one or two bytes for each. The smaller sum is tried, so that nothing is refused that fits.
+// With `isSure` it is the larger one, so that what passes does fit.
+export function checkRoom(values, isSure = false) {
+  const bytes = text => text.length * (/[^\0-\xff]/.test(text) ? 2 : 1), probe = 'localkit-room';
   let characters = 0, size = 0;
   for (const [key, text] of values) {
-    const old = localStorage.getItem(key), [now, before] = [text, old].map(value => value === null ? '' : key + value);
-    characters += now.length - before.length;
-    size += bytes(now) - bytes(before);
+    const count = (value, measure) => value === null ? 0 : measure(key) + measure(value), old = localStorage.getItem(key), length = value => value.length;
+    characters += count(text, length) - count(old, length);
+    size += count(text, bytes) - count(old, bytes);
   }
-  const more = Math.min(characters, size) - name.length;
-  if (more > 0) try { localStorage.setItem(name, 'x'.repeat(more)); } finally { localStorage.removeItem(name); }
+  const more = isSure ? Math.max(characters, size) : Math.min(characters, size), name = probe.slice(0, Math.max(0, more));
+  if (name) try { localStorage.setItem(name, 'x'.repeat(more - name.length)); } finally { localStorage.removeItem(name); }
 }
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {

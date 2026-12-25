@@ -1481,6 +1481,32 @@ export const checks = [
     },
   },
   {
+    tool: 'settings',
+    name: 'an import into a full storage takes drafts that fit, and one that does not fit leaves all of them, also in other scripts',
+    async run({ open }) {
+      const text = (letter, length) => JSON.stringify({ input: letter.repeat(length) });
+      // Chromium and Firefox count characters, WebKit bytes.
+      for (const [rows, fitsCharacters, fitsBytes] of [
+        [[['m', 300, 'b', 300]], true, true],
+        [[['m', 1500, 'б', 150], ['д', 1000, 'b', 2350]], true, true],
+        [[['m', 1500, 'б', 150], ['д', 1000, 'b', 2400]], false, true],
+        [[['m', 1500, 'б', 1000], ['д', 400, 'b', 850]], true, false],
+      ]) {
+        const session = await open({ plainHttp: true }), page = await openPage(session, 'settings');
+        const keys = ['word-counter', 'csv-studio'].slice(0, rows.length).map((tool) => 'localkit:draft:' + tool);
+        const before = Object.fromEntries(rows.map(([letter, length], i) => [keys[i], text(letter, length)])), next = Object.fromEntries(rows.map(([, , letter, length], i) => [keys[i], text(letter, length)]));
+        await page.evaluate((values) => { for (const key in values) localStorage.setItem(key, values[key]); }, before);
+        await page.evaluate(() => localStorage.setItem('probe', 'x'.repeat(50)));
+        await fillStorage(page);
+        const fits = await page.evaluate(() => { try { localStorage.setItem('probe', 'б'.repeat(50)); return true; } catch { return false; } }) ? fitsCharacters : fitsBytes;
+        await importProfile(session, Buffer.from(JSON.stringify(next)));
+        await toast(page, fits ? /^Profile imported/ : /not have enough space for this backup\. Nothing was imported/);
+        const now = await page.evaluate((names) => Object.fromEntries(names.map((key) => [key, localStorage.getItem(key).trimEnd()])), keys);
+        assert.deepEqual(now, fits ? next : before);
+      }
+    },
+  },
+  {
     tool: 'text-suite',
     name: 'LK-286 text typed just before a profile switch stays in its own profile',
     async run({ open }) {
@@ -1583,8 +1609,34 @@ export const checks = [
       assert.deepEqual((await stored(settings, key)).map(({ name }) => name), ['mine']);
       assert.match(await list.locator('#tool-widget').innerText(), /mine/);
       assert.equal(JSON.parse(await vault.evaluate(() => localStorage.getItem('localkit:vault-suite-blob'))).salt, JSON.parse(before).salt);
-      assert.ok(await vault.isVisible('[data-vault-layout]'), 'the Vault was locked');
+      assert.ok(await vault.isVisible('[data-vault-layout]'), 'the Vault was locked: ' + await vault.locator('#tool-widget').innerText());
       assert.equal(await stored(settings, 'scratchpad'), null);
+    },
+  })),
+  ...[true, false].map((isBack) => ({
+    tool: 'vault-suite',
+    name: isBack ? 'the open Vault stays open when an import in another tab has put the stored vault back' : 'the open Vault closes when an import in another tab has replaced the stored vault',
+    async run({ open }) {
+      const session = await open(), other = await open(), key = 'localkit:vault-suite-blob';
+      const theirs = await (await createVault(other, 'another password')).evaluate((name) => localStorage.getItem(name), key);
+      const vault = await createVault(session), settings = await session.context.newPage();
+      await settings.goto(session.origin + '/healthz');
+      // The old text arrives just after the page has worked out the key for the imported one.
+      await vault.evaluate(([name, isBack]) => {
+        const old = localStorage.getItem(name), { deriveBits } = SubtleCrypto.prototype;
+        SubtleCrypto.prototype.deriveBits = async function (...values) {
+          const bits = await deriveBits.apply(this, values);
+          window.derived = true;
+          if (isBack) setTimeout(() => localStorage.setItem(name, old + ' '), 20);
+          return bits;
+        };
+      }, [key, isBack]);
+      await settings.evaluate(([name, text]) => localStorage.setItem(name, text + ' '), [key, theirs]);
+      await vault.waitForFunction(() => window.derived);
+      if (isBack) {
+        await wait(1500);
+        assert.ok(await vault.isVisible('[data-vault-layout]'), 'the Vault was locked');
+      } else await vault.waitForFunction(() => /another master password now/.test(document.querySelector('#tool-widget').innerText) && !document.querySelector('[data-vault-layout]')?.checkVisibility());
     },
   })),
   {

@@ -507,7 +507,14 @@ export function mountVaultSuite(host) {
   const endWatch = watchStored(STORED, async () => {
     if (storing) return;
     if (!vault) { showVaultState(); return; }
-    const own = keys, result = takeOver(), problem = typeof result === 'string' ? result : await result;
+    const own = keys, result = takeOver();
+    let problem = typeof result === 'string' ? result : await result;
+    // An import that finds no room puts the old vault back at once, but the message about that can come after the first one
+    // was worked off, so look again before the vault closes.
+    if (keys === own && problem === REPLACED && !hasChanges()) {
+      await new Promise(done => { setTimeout(done, 200); });
+      if (keys === own) problem = await takeOver();
+    }
     if (keys !== own) return;
     if (problem && !hasChanges()) lockNow(problem === ERASED ? problem : problem === REPLACED ? problem + ' Unlock it with its own master password.' : 'Another tab has changed the vault. ' + problem);
     else if (problem || hasChanges()) await persistAndSay();

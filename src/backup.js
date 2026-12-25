@@ -259,13 +259,20 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
   // The marks for the other tabs take room as well. When only they do not fit, the values are stored without them.
   const marked = map => {
     const texts = [...map].map(([key, value]) => [key, withMark(key, value)]);
-    try { checkRoom(texts); return texts; } catch { return [...map]; }
+    try { checkRoom(texts, true); return texts; } catch { return [...map]; }
   };
   // Writes over the old values, because an open tab takes a key that is gone for erased. What gets shorter comes first, so
-  // that this never needs more room than the old values or the new ones.
+  // that this never needs more room than the old values or the new ones. Not every browser counts by characters, so what has
+  // no room yet is tried again as long as others find theirs. Returns the error of what is left, or null.
   const writeValues = (texts, store) => {
     const growth = ([key, value]) => (value?.length || 0) - (localStorage.getItem(key)?.length || 0);
-    for (const [[key, value]] of texts.map(entry => [entry, growth(entry)]).sort((a, b) => a[1] - b[1])) store(key, value);
+    let left = texts.map(entry => [entry, growth(entry)]).sort((a, b) => a[1] - b[1]).map(([entry]) => entry), before, problem;
+    do {
+      before = left.length;
+      problem = null;
+      left = left.filter(([key, value]) => { try { store(key, value); return false; } catch (error) { problem = error; return true; } });
+    } while (left.length && left.length < before);
+    return problem;
   };
   try {
     checkRoom(values);
@@ -275,11 +282,12 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
       await cachedFile('put', name, blob);
     }
     // Only what this import has replaced is put back, as it was at that moment.
-    writeValues(marked(values), (key, value) => { const old = localStorage.getItem(key); storeImported(key, value); oldValues.set(key, old); });
+    const problem = writeValues(marked(values), (key, value) => { const old = localStorage.getItem(key); storeImported(key, value); oldValues.set(key, old); });
+    if (problem) throw problem;
   } catch (error) {
     // For the other tabs an old value counts like an imported one. They would take it for a change that has overwritten the
-    // import otherwise. If one of them has no room, because another tab has used it meanwhile, the others are put back.
-    writeValues(marked(oldValues), (key, value) => { try { storeImported(key, value); } catch { /* the imported value stays */ } });
+    // import otherwise. When another tab has used the room for the marks meanwhile, they are put back without them.
+    if (writeValues(marked(oldValues), storeImported)) writeValues([...oldValues], storeImported);
     for (const [name, old] of oldFiles) await (old ? cachedFile('put', name, old) : cachedFile('delete', name)).catch(() => {});
     throw new Error(isStorageFull(error) ? 'Browser storage does not have enough space for this backup. Nothing was imported.' : 'This browser could not store the backup. Nothing was imported.');
   }

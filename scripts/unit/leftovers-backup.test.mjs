@@ -9,13 +9,14 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// localStorage with room for so many characters. `gone` collects the keys that were removed, `most` is the most that was used.
-const stored = {}, state = { room: Infinity, gone: [], most: 0, refused: null };
-const used = () => Object.entries(stored).reduce((sum, [key, text]) => sum + key.length + text.length, 0);
+// localStorage with room for so many characters, or as many bytes with `inBytes`, as some browsers count. `gone` collects the keys that were removed, `most` is the most that was used.
+const stored = {}, state = { room: Infinity, gone: [], most: 0, refused: null, inBytes: false };
+const sizeOf = (text) => text.length * (state.inBytes && /[^\0-\xff]/.test(text) ? 2 : 1);
+const used = () => Object.entries(stored).reduce((sum, [key, text]) => sum + sizeOf(key) + sizeOf(text), 0);
 globalThis.localStorage = Object.defineProperties(stored, {
   getItem: { value: (key) => (Object.hasOwn(stored, key) ? stored[key] : null) },
   setItem: { configurable: true, value: (key, value) => {
-    const now = used() - (Object.hasOwn(stored, key) ? key.length + stored[key].length : 0) + key.length + String(value).length;
+    const now = used() - (Object.hasOwn(stored, key) ? sizeOf(key) + sizeOf(stored[key]) : 0) + sizeOf(key) + sizeOf(String(value));
     if (now > state.room || key === state.refused) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
     stored[key] = String(value);
     state.most = Math.max(state.most, now);
@@ -67,7 +68,7 @@ const { droppedFolders } = await import('../../src/shared/folders.js');
 const { cannotLoad, loadProblem, ofEngine } = await import('../../src/shared/loading.js');
 const { guessPassword } = await import('../../src/shared/password-guesses.js');
 const { rateTyped } = await import('../../src/shared/passwords.js');
-const fill = (values) => { for (const key of Object.keys(stored)) delete stored[key]; Object.assign(state, { room: Infinity, gone: [], most: 0, refused: null }); for (const [key, value] of Object.entries(values)) stored['localkit:' + key] = value; };
+const fill = (values) => { for (const key of Object.keys(stored)) delete stored[key]; Object.assign(state, { room: Infinity, gone: [], most: 0, refused: null, inBytes: false }); for (const [key, value] of Object.entries(values)) stored['localkit:' + key] = value; };
 
 test('a backup names every damaged value that it leaves out, with its profile', async () => {
   fill({ vault: '{"broken', 'vault-suite-blob': '{"v":1}', snippets: '42', scratchpad: '"fine"', 'p:work:kanban': '[]', 'p:work:autosave-image2': '7', 'draft:json-formatter': '"x"', profiles: '{', favorites: 'null' });
@@ -131,12 +132,49 @@ test('an import into a full storage goes without the marks for other tabs, and a
     const held = { ...stored };
     Object.assign(state, { room: used() + free, refused: null });
     const { setItem } = localStorage;
-    let failed = false;
-    // One value is refused when the import writes it, and taken again afterwards.
-    Object.defineProperty(stored, 'setItem', { configurable: true, value: (key, value) => { if (!failed && key === 'localkit:' + refused) { failed = true; throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); } setItem(key, value); } });
+    // One value is refused when the import writes it, and its old one is taken.
+    Object.defineProperty(stored, 'setItem', { configurable: true, value: (key, value) => { if (key === 'localkit:' + refused && value.includes('back')) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); setItem(key, value); } });
     try { await assert.rejects(restoreBackup(next), /not have enough space.*Nothing was imported/); } finally { Object.defineProperty(stored, 'setItem', { configurable: true, value: setItem }); }
     assert.deepEqual(bare(), held, `${refused}, ${free} characters free`);
   }
+});
+
+test('an import into a full storage takes what fits and else leaves every value, also with other scripts, one draft or less room meanwhile', async () => {
+  const text = (letter, length) => JSON.stringify({ input: letter.repeat(length) }), bare = () => Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, value.trimEnd()]));
+  const cases = [
+    [['m', 300, 'b', 300]],
+    [['m', 1500, 'б', 150], ['д', 1000, 'b', 2400]],
+    [['m', 1500, 'б', 150], ['д', 1000, 'b', 2350]],
+    [['д', 800, 'b', 1000], ['m', 1000, 'б', 700]],
+    [['m', 1500, 'б', 1000], ['д', 400, 'b', 850]],
+    [['д', 800, 'b', 1000], ['m', 1000, 'б', 900]],
+    [['д', 500, 'b', 900], ['m', 900, 'б', 600], ['д', 300, 'b', 200], ['m', 200, 'б', 250]],
+  ];
+  const outcomes = new Set();
+  for (const inBytes of [false, true]) for (const rows of cases) for (const free of [0, 5, 8, 13, 20, 60]) {
+    const before = Object.fromEntries(rows.map(([letter, length], i) => ['draft:tool-' + i, text(letter, length)])), next = Object.fromEntries(rows.map(([, , letter, length], i) => ['localkit:draft:tool-' + i, text(letter, length)]));
+    const where = `${JSON.stringify(rows)}, ${free} ${inBytes ? 'bytes' : 'characters'} free`;
+    fill(before);
+    state.inBytes = inBytes;
+    const held = { ...stored }, now = used(), fits = Object.entries(next).reduce((sum, [key, value]) => sum + sizeOf(key) + sizeOf(value), 0) <= now + free;
+    outcomes.add(fits);
+    state.room = now + free;
+    if (fits) await restoreBackup(next); else await assert.rejects(restoreBackup(next), /not have enough space.*Nothing was imported/, where);
+    assert.deepEqual(bare(), fits ? next : held, where);
+  }
+  assert.equal(outcomes.size, 2);
+  // Another tab uses the room for the marks while the old values are put back.
+  const before = { 'draft:a': text('m', 400), 'draft:b': text('m', 300), 'draft:c': text('m', 200) }, { setItem } = localStorage;
+  fill(before);
+  const held = { ...stored };
+  state.room = used() + 100;
+  Object.defineProperty(stored, 'setItem', { configurable: true, value: (key, value) => {
+    if (key === 'localkit:draft:c' && value.includes('b')) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
+    if (key.startsWith('localkit:') && value.includes('mm')) state.room = Object.values(held).join('').length + Object.keys(held).join('').length;
+    setItem(key, value);
+  } });
+  try { await assert.rejects(restoreBackup({ 'localkit:draft:a': text('b', 300), 'localkit:draft:b': text('b', 380), 'localkit:draft:c': text('b', 210) }), /not have enough space.*Nothing was imported/); } finally { Object.defineProperty(stored, 'setItem', { configurable: true, value: setItem }); }
+  assert.deepEqual(bare(), held);
 });
 
 test('a browser that takes no Blob stores the bytes, and both forms can be read', async () => {
