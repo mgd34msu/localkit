@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { marked } from 'marked';
 import * as lib from 'pdf-lib';
 import prettier from 'prettier';
+import { entryValue, readItemList } from '../../src/shared/invoice.js';
 import { pdfText } from '../../src/shared/pdf-text.js';
 import { htmlToMarkdown, markdownTable } from '../../src/shared/render.js';
 import { addLinks, linkTarget, styledFace, textStyles, withoutMarks } from '../../src/shared/text-styles.js';
@@ -221,4 +222,21 @@ test('u-text 21 bars stand below each other beside characters of two columns', a
   assert.match(table, /^\| 東京 \| capital   \|$/m);
   const theirs = await prettier.format(table, { parser: 'markdown' });
   assert.deepEqual(table.split('\n').map((line) => line.match(/^\| \S+ *\|/)[0]), theirs.trim().split('\n').map((line) => line.match(/^\| \S+ *\|/)[0]));
+});
+
+test('hours are read like the quantity in the item list of an invoice', async () => {
+  for (const [typed, expected] of [['1,500', '1500'], ['1,500.5', '1500.5'], ['1.500', '1.500'], ['7,5', '7.5'], ['7.5', '7.5'], ['25', '25']]) {
+    const [{ quantity }] = await readItemList(`Work,"${typed}",80`);
+    assert.deepEqual([entryValue(typed, { label: 'Hours', quantity: true }), quantity].map(Number), [Number(expected), Number(expected)], typed);
+  }
+});
+
+test('a link that ends with backslashes stays a link in marked text', async () => {
+  for (const [tag, mark] of [['b', '**'], ['em', '_'], ['del', '~~']]) for (const [end, written] of [['\\', '\\\\'], ['\\\\', '\\\\\\\\']]) {
+    const markdown = await htmlToMarkdown(`<p>Open <${tag}><a href="https://e.com/d">C:${end}</a></${tag}></p>`);
+    assert.equal(markdown, `Open ${mark}[C:${written}](https://e.com/d)${mark}`);
+    assert.ok((await marked.parse(markdown)).includes(`<a href="https://e.com/d">C:${end}</a>`), markdown);
+  }
+  // A bracket of the text itself, also behind a backslash, does not end a link.
+  assert.equal(await htmlToMarkdown('<p><b>a](b) c\\](d)</b></p>'), '**a\\]\\(b) c\\\\\\]\\(d)**');
 });

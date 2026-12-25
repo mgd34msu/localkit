@@ -12,6 +12,20 @@ import { displayWidth } from './words.js';
 const inert = html => new DOMParser().parseFromString(html, 'text/html');
 const name = node => node.localName?.toLowerCase();
 
+// The body of a page, for readers that leave out what only browsers without scripts show. A page is read without scripts here,
+// and the text of a <noscript> element in its head then is the start of its body. So these elements are taken out, and
+// `leftOut` is called with the content of each. Comments, scripts, styles and text boxes keep theirs.
+const NOSCRIPT = /<!--[^]*?(?:-->|$)|<(script|style|title|textarea)\b[^]*?(?:<\/\1\s*>|$)|<noscript\b[^>]*>([^]*?)(?:<\/noscript\s*>|$)/gi;
+export function readPage(markup, leftOut) {
+  const page = inert(markup);
+  if (!page.head.querySelector('noscript')) return page.body;
+  return inert(markup.replace(NOSCRIPT, (part, name, inside) => {
+    if (inside === undefined) return part;
+    leftOut?.(inert(inside).body);
+    return '';
+  })).body;
+}
+
 // GitHub's rule for heading links: lower case, drop everything except letters, marks, digits,
 // "_" and "-", turn each space into "-", and add "-1", "-2" and so on to repeated headings.
 export function headingIds() {
@@ -260,7 +274,7 @@ const BLOCK_NAMES = new Set(BLOCKS.split(', '));
 
 // The text a reader sees: blocks on their own lines, paragraphs apart, tabs between table cells, no code from scripts or styles.
 export function readableText(source) {
-  const root = typeof source === 'string' ? inert(source).body : source;
+  const root = typeof source === 'string' ? readPage(source) : source;
   const page = name(root) === 'body', loose = page && !root.querySelector(BLOCKS + ', br, td, th');
   // No part is empty. Joining them only at the end keeps long documents fast.
   const parts = [], last = () => parts.at(-1)?.at(-1) ?? '';

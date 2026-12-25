@@ -16,8 +16,8 @@ let numberWordLists, roman, wordLeftOut, wordMarker;
 const needWordLists = async () => { ({ numberWordLists, roman, wordLeftOut, wordMarker } = await import('../shared/word-lists.js')); };
 let csvTable, currencyDigits, documentBlocks, ENTRIES, entryValue, moneyText, moneyUnits, plainMoney, readItemList;
 const needInvoice = async () => { ({ csvTable, currencyDigits, documentBlocks, ENTRIES, entryValue, moneyText, moneyUnits, plainMoney, readItemList } = await import('../shared/invoice.js')); };
-let showMarkdown;
-const needRender = async () => { ({ showMarkdown } = await import('../shared/render.js')); };
+let readPage, showMarkdown;
+const needRender = async () => { ({ readPage, showMarkdown } = await import('../shared/render.js')); };
 let openZip;
 const needZip = async () => { ({ openZip } = await import('../shared/zip.js')); };
 
@@ -693,19 +693,7 @@ const blocksText = blocks => blocks.map(block => block.type === 'image' ? null
 // `spaces` keeps tabs and repeated spaces, which are visible in a Word document but not in a page.
 // `left` counts what the document does not get: pictures that are only linked, those of them without a description, hidden parts,
 // and links to other files. Its `targets` are the links to places in the document. `styles` marks the formatting inside the paragraphs.
-const htmlBlocks = (markup, options) => blocksIn(blankInvisible(readPage(markup, options.left), options.left), options, {});
-// A page is read without scripts here. The text of a <noscript> element in its head then is the start of its body, so these
-// elements are taken out. Comments, scripts, styles and text boxes keep theirs.
-const NOSCRIPT = /<!--[^]*?(?:-->|$)|<(script|style|title|textarea)\b[^]*?(?:<\/\1\s*>|$)|<noscript\b[^>]*>([^]*?)(?:<\/noscript\s*>|$)/gi;
-function readPage(markup, left) {
-  const parse = text => new DOMParser().parseFromString(text, 'text/html'), page = parse(markup);
-  if (!page.head.querySelector('noscript')) return page.body;
-  return parse(markup.replace(NOSCRIPT, (part, name, inside) => {
-    if (inside === undefined) return part;
-    if (holdsMore(parse(inside).body)) left.hidden++;
-    return '';
-  })).body;
-}
+const htmlBlocks = (markup, options) => blocksIn(blankInvisible(readPage(markup, part => { if (holdsMore(part)) options.left.hidden++; }), options.left), options, {});
 function blocksIn(root, options, look) {
   const { spaces = false, left, styles } = options, all = [];
   // Links find a block by the names that stand before or in it.

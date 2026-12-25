@@ -188,4 +188,30 @@ export const checks = [
       assert.match(text, /\[LocalKit Guide\]\(#localkitguide\)\n.*\[One \*two\* three `a  b`\]/);
     },
   },
+  {
+    tool: 'strip-html-tags',
+    name: 'the text for browsers without scripts is left out, wherever it stands in the page',
+    async run({ open }) {
+      const session = await open(), note = '<noscript>Please turn on <b>JavaScript</b>.</noscript>';
+      const textOf = async (input) => (await session.runTool('strip-html-tags', { input })).text.trim();
+      const page = (head, body) => `<!doctype html><html><head><title>Shop</title>${head}</head><body>${body}</body></html>`;
+      for (const input of [page(note, '<p>Text</p>'), page('', note + '<p>Text</p>'), note + '<p>Text</p>', page(note + '<style>p{}</style>' + note, `<p>Text</p>${note}`)]) assert.equal(await textOf(input), 'Text', input);
+      assert.equal(await textOf(page('<script>const text = "<noscript>";</script>' + note, '<p>&lt;noscript&gt; is an element.</p><!-- <noscript> --><p>More</p>')), '<noscript> is an element.\n\nMore');
+      // Text outside of every element keeps its lines.
+      assert.equal(await textOf(note + 'one\ntwo'), 'one\ntwo');
+    },
+  },
+  {
+    tool: 'document-suite',
+    name: 'the 0.00 of rows that nobody has filled in does not say how the other prices are written',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('document-suite');
+      const type = async (field, text) => { await page.click(field); await page.keyboard.press('Control+a'); await page.keyboard.type(text); };
+      await page.selectOption('[data-currency]', 'EUR');
+      await page.click('[data-add-item]'); await page.click('[data-add-item]');
+      await type('[data-item-price="0"]', '7,25'); await type('[data-item-price="1"]', '1.500');
+      assert.deepEqual(await page.locator('[data-item-amount]').evaluateAll((all) => all.map((node) => node.firstChild.textContent.trim())), ['€7.25', '€1,500.00', '€0.00']);
+      assert.doesNotMatch(await page.getAttribute('[data-item-price="1"]', 'title') || '', /two ways/);
+    },
+  },
 ];
