@@ -23,21 +23,21 @@ export async function openZip(file, { kind = '' } = {}) {
     // The older ZIP encryption lets one wrong password in 256 pass, and the data then looks damaged.
     return `${name} could not be read: ${reason(error) || (entry.encrypted ? 'the password is wrong or the data is damaged' : damage(error))}.`;
   };
+  const name = file.name ? `"${file.name}"` : 'This file', head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  // The container of the older Office formats, which Office programs also use for documents with a password. A chart in it can be a ZIP archive of
+  // its own, which must not be taken for the document.
+  if (kind && [0xd0, 0xcf, 0x11, 0xe0].every((value, i) => head[i] === value)) throw new Error(`${name} has a password or is in an older Office format. Open it in your Office program and save a copy in the current format without a password.`);
   const reader = new zip.ZipReader(new zip.BlobReader(file), { filenameValidation: 'tolerant' });
   const close = () => reader.close();
   try { return { entries: await reader.getEntries(), reason, damage, problem, close }; }
   catch (error) {
     await close();
-    const name = file.name ? `"${file.name}"` : 'This file', { message } = error;
-    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    const { message } = error;
     const isZip = head[0] === 0x50 && head[1] === 0x4b && head[2] < 9 && head[3] === head[2] + 1;
-    // Office programs put documents with a password into the container of the older formats.
-    const office = kind && head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0;
     const cut = isZip && (message === zip.ERR_EOCDR_NOT_FOUND || file.size < 22);
     throw Object.assign(new Error(
       message === zip.ERR_SPLIT_ZIP_FILE ? `${name} is one part of a ZIP archive that was split into several files. Join the parts first.`
         : cut ? `${name} is ${kind ? '' : 'a ZIP archive that is '}cut off: the list of ${kind ? 'its parts' : 'files'} at its end is missing.`
-        : office ? `${name} has a password or is in an older Office format. Open it in your Office program and save a copy in the current format without a password.`
         : message === zip.ERR_EOCDR_NOT_FOUND || file.size < 22 ? `${name} is not ${kind || 'a ZIP archive'}.`
         : message === zip.ERR_ENCRYPTED_CENTRAL_DIRECTORY ? `The list of files in ${name} is encrypted, which cannot be read here.`
         : message === zip.ERR_AMBIGUOUS_ARCHIVE ? `${name} holds other data around the ZIP archive or more than one list of files, so it is not clear which files belong to it.`

@@ -645,8 +645,14 @@ tools['encoding-detector'] = tool('Find out whether a text file is UTF-8, UTF-16
   const found = decodeText(bytes);
   return { stats: { Encoding: found.certain ? found.label : found.label + ' (likely)', 'Byte order mark': found.bom ? found.label : 'None', 'Valid UTF-8': isUtf8(bytes) ? 'Yes' : 'No', Bytes: bytes.length }, text: found.text.slice(0, 400).toWellFormed(), note: encodingNote(found) };
 });
+// Other line ends would damage a picture or an archive. Text of any encoding is text, and so is an empty file.
+async function isTextFile(file) {
+  const { readTypes } = await import('../shared/file-routing.js');
+  return !file.size || (await readTypes(file)).includes('txt');
+}
 tools['eol-fixer'] = tool('Set the line endings of a text file to LF, CRLF or CR and trim trailing spaces.', [files('.txt,.md,.js,.ts,.py,.rb,.sh,.csv,.json,.yaml,.yml,.xml,.html,.css', false, 'Choose a text file'), choice('eol', 'Line endings', ['LF', 'CRLF', 'CR']), toggle('trim', 'Trim trailing whitespace', true), toggle('finalNewline', 'End with a single newline', true)], async ({ files: chosen, eol, trim, finalNewline }) => {
   const file = requireFile(chosen, 'text file');
+  if (!await isTextFile(file)) throw new Error(`${file.name} is not a text file.`);
   const { rewriteLines } = await import('../shared/decode.js');
   const { bytes } = rewriteLines(await bytesOf(file), { ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
   return { files: [download(file.name, bytes, 'text/plain')] };
@@ -779,13 +785,16 @@ tools['line-ending-converter'] = tool('Convert line endings to LF, CRLF, or CR a
   requireFile(files, 'file');
   const { rewriteLines } = await import('../shared/decode.js');
   const ending = { LF: '\n', CRLF: '\r\n', CR: '\r' }[target];
-  const rows = [], outputs = [];
+  const rows = [], outputs = [], others = [];
   for (const file of files) {
+    if (!await isTextFile(file)) { others.push(relativePath(file)); continue; }
     const { bytes, lf, crlf, cr } = rewriteLines(await bytesOf(file), { ending });
     rows.push([relativePath(file), lf, crlf, cr]);
     outputs.push(download(namesOnly(relativePath(file)) || 'file', bytes, 'text/plain'));
   }
-  return { stats: { Files: files.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs };
+  const notText = others.length ? `${nameList(others)} ${others.length === 1 ? 'is not a text file' : 'are not text files'}` : '';
+  if (!rows.length) throw new Error(notText + '.');
+  return { stats: { Files: rows.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs, note: notText && `${notText} and ${others.length === 1 ? 'was' : 'were'} left out.` };
 });
 tools['mojibake-fixer'] = tool('Repair text with broken characters such as "Ã©" instead of "é" (UTF-8 read in a wrong encoding).', [text('input', 'Mangled text', 'caf\u00c3\u00a9 \u00e2\u0080\u0094 d\u00c3\u00a9j\u00c3\u00a0vu')], async ({ input }) => {
   const { repairMojibake } = await import('../shared/decode.js');
@@ -819,18 +828,21 @@ tools['filename-sanitizer'] = tool('Remove characters from file names that Windo
   const names = uniqueNames(wanted, { ignoreCase: true });
   return { stats: { Files: files.length, Changed: files.filter((file, i) => relativePath(file) !== names[i]).length }, ...await renamedFiles(files, wanted, names, 'Sanitized', 'sanitized-names') };
 });
+const captureTime = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:\D+(\d\d)\D(\d\d)(?:\D(\d\d))?)?/;
 tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename template, delivered as a ZIP.', [{ ...files('image/*,.heic,.heif', true, 'Choose photos'), folders: true }, field('template', 'Name template ({date}, {name} and {ext})', '{date}_{name}'), choice('fallback', 'Missing date', ['Use file date', 'Keep original name'])], async ({ files, template, fallback }, { progress } = {}) => {
   requireFile(files, 'photo');
   const { readImageMetadata } = await import('../image-metadata.js');
   const wanted = [], undated = [];
   for (const [index, file] of files.entries()) {
     progress?.(`Reading photo ${index + 1} of ${files.length}…`);
+    // The time as the camera wrote it. As a Date it would move by an hour where the clock of this computer skips one in spring.
     const { metadata: meta } = await readImageMetadata(file, { tiff: true, exif: true });
-    const taken = [meta?.DateTimeOriginal, meta?.CreateDate, meta?.ModifyDate].find(date => date instanceof Date && !Number.isNaN(date.getTime()));
+    const taken = [meta?.DateTimeOriginal, meta?.CreateDate, meta?.ModifyDate].map(date => captureTime.exec(date)).find(Boolean);
     if (!taken) undated.push(relativePath(file));
-    const date = taken || (fallback === 'Use file date' ? new Date(file.lastModified) : null);
-    if (!date && template.includes('{date}')) { wanted.push(namesOnly(relativePath(file)) || 'photo'); continue; }
-    const stamp = date ? `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}_${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}${String(date.getSeconds()).padStart(2, '0')}` : '';
+    const date = !taken && fallback === 'Use file date' ? new Date(file.lastModified) : null;
+    if (!taken && !date && template.includes('{date}')) { wanted.push(namesOnly(relativePath(file)) || 'photo'); continue; }
+    const [year, ...others] = taken ? taken.slice(1) : date ? [date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds()] : [];
+    const [month, day, hour, minute, second] = others.map(part => String(part ?? 0).padStart(2, '0')), stamp = year ? `${year}${month}${day}_${hour}${minute}${second}` : '';
     const { folder, stem, extension } = splitName(relativePath(file));
     const parts = { date: stamp, name: stem, ext: extension.slice(1) };
     const complete = Boolean(extension) && template.replaceAll('{ext}', () => parts.ext).toLowerCase().endsWith(extension.toLowerCase());

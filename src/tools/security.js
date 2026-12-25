@@ -347,10 +347,12 @@ tools['pem-der-converter'] = tool('Convert PEM blocks to DER bytes, or DER bytes
     if (mode === 'PEM to DER') throw new Error(`No PEM blocks were found in ${file ? file.name : 'the input'}.`);
     if (blocks.length) throw new Error('This text is already PEM. Set the direction to "PEM to DER", or enter the DER bytes as hexadecimal digits.');
     if (file?.size === 0) throw new Error(`${file.name} is empty.`);
-    if (file && opened.isText && !/^[\s\da-fx:-]+$/i.test(opened.text)) throw new Error(`${file.name} is a text file without complete PEM blocks or hexadecimal digits.`);
   }
+  const readDigits = () => {
+    try { return fromHex(opened.text); } catch (error) { throw file ? new Error(`${file.name} is a text file without complete PEM blocks or hexadecimal digits.`) : error; }
+  };
   // Any other binary file is taken as DER data and gets the label from the form.
-  const bytes = opened.bytes || (file && !opened.isText ? await bytesOf(file) : fromHex(opened.text));
+  const bytes = opened.bytes || (file && !opened.isText ? await bytesOf(file) : readDigits());
   if (!bytes.length) throw new Error('Enter the DER bytes as hexadecimal digits, or open a file.');
   const typed = (label.trim() || 'CERTIFICATE').toUpperCase(), found = derLabel(bytes);
   if (found === 'PKCS12') throw new Error('These bytes are a PKCS#12 file (.p12 or .pfx), which has no PEM form.');
@@ -1144,10 +1146,12 @@ tools['legacy-hashes'] = tool('Non-cryptographic checksums: FNV-1 / FNV-1a (32 a
 const parseAesKey = value => {
   const raw = String(value || '').trim();
   if (!raw) throw new Error('Enter a key: 16, 24, or 32 bytes as hex or base64.');
-  const hex = raw.replace(/^0x/i, '');
-  if (/^[0-9a-f]+$/i.test(hex) && [32, 48, 64].includes(hex.length)) return fromHex(hex);
-  const bytes = readBase64(raw, 'The key is neither valid hex nor valid base64.');
-  if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
+  // Hex may have spaces or colons between the bytes, or be the list of a program: 0x00, 0x11. Digits alone with another length can be base64.
+  let hex = null;
+  try { hex = fromHex(raw); } catch { /* It is no hex. */ }
+  const fits = bytes => [16, 24, 32].includes(bytes.length);
+  const bytes = hex && (fits(hex) || /^0x|[\s:,\\]/i.test(raw)) ? hex : readBase64(raw, 'The key is neither valid hex nor valid base64.');
+  if (!fits(bytes)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
 // The IV behind "IV (hex):", or on the next line with letters or digits, as { values, below }, or null when it is cut. `least` is the

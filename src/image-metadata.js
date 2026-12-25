@@ -405,23 +405,17 @@ const pngFacts = new Set(['ImageWidth', 'ImageHeight', 'BitDepth', 'ColorType', 
 // exifr makes a Date of the date of a photo, in the time zone of this computer. An hour that the clock skips here in spring would become
 // another one, and an empty date the year 1899. So the text is kept as it stands in the file, as 2024-03-10 02:30:00, and an empty one left out.
 const dateTags = ['ModifyDate', 'DateTimeOriginal', 'CreateDate'];
-function readDates(found, asText) {
+function readDates(found) {
   for (const tag of dateTags) {
     if (typeof found[tag] !== 'string') continue;
     const value = found[tag].trim(), [, year, month, day, time = ''] = /^(\d{4})[:/.-](\d\d)[:/.-](\d\d)(?!\d)(.*)$/s.exec(value) || [];
-    if (!/[1-9]/.test(value)) delete found[tag];
-    else if (asText) found[tag] = year ? `${year}-${month}-${day}${time}` : value;
-    else {
-      const [hours = 0, minutes = 0, seconds = 0] = time.match(/\d+/g) || [], date = new Date(year, month - 1, day, hours, minutes, seconds);
-      if (date.getMonth() === month - 1) found[tag] = date; else delete found[tag];
-    }
+    if (/[1-9]/.test(value)) found[tag] = year ? `${year}-${month}-${day}${time}` : value; else delete found[tag];
   }
 }
 
 // Returns { metadata, note }. `metadata` holds the tags by name, or is null. `note` says in plain words when
 // nothing was found, when the format cannot be read, or when a block or the file is damaged.
-// The dates of a photo are texts with the option `dates: 'text'`, and Date objects without it.
-export async function readImageMetadata(file, { dates, ...options } = { tiff: true, exif: true, gps: true, xmp: true, iptc: true, dates: 'text' }) {
+export async function readImageMetadata(file, options = { tiff: true, exif: true, gps: true, xmp: true, iptc: true }) {
   const module = await import('exifr'), exifr = module.parse ? module : module.default, { parse } = exifr;
   for (const [block, tags] of [['ifd0', [0x0132]], ['exif', [0x9003, 0x9004]]]) for (const tag of tags) exifr.tagRevivers.get(block).set(tag, value => value);
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -433,7 +427,9 @@ export async function readImageMetadata(file, { dates, ...options } = { tiff: tr
     try {
       const { errors, ApplicationNotes, ...found } = await parse(part, options) || {};
       failed ||= Boolean(errors);
-      readDates(found, dates === 'text');
+      // Some cameras fill a field that they do not set with blanks.
+      for (const tag of Object.keys(found)) if (found[tag] === undefined) delete found[tag];
+      readDates(found);
       return found;
     } catch (error) {
       if (part === bytes && /unknown file format/i.test(error.message)) unknown = true;

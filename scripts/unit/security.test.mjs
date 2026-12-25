@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { readImageMetadata } from '../../src/image-metadata.js';
+import { tools as files } from '../../src/tools/files.js';
 import { tools } from '../../src/tools/security.js';
 import { findSecrets } from '../../src/shared/secrets.js';
 import { gpsExif, gpsJpeg, pixel as tinyJpeg, samples, unzip, zip } from '../verification/metadata-samples.mjs';
@@ -150,10 +151,12 @@ test('keys in Base64 and logins of curl are searched in even time', () => {
     let few = 20000;
     while (time(unit.repeat(few / unit.length)) < 20) few *= 2;
     const short = Math.min(...Array.from({ length: 3 }, () => time(unit.repeat(few / unit.length))));
-    // Other programs can slow down a single run, so a long time is measured again.
+    // Other programs can slow down a single run, so a long time is measured again. Longer texts also cost more memory: up to 14 times the time of an
+    // eighth on a quiet computer, up to 30 times on a busy one. When the time grows with the square of the length, it is 64 times.
+    const limit = 40 * Math.max(short, 5);
     let long = Infinity;
-    for (let tries = 0; tries < 3 && long >= 24 * Math.max(short, 5); tries++) long = Math.min(long, time(unit.repeat(few * 8 / unit.length)));
-    assert.ok(long < 24 * Math.max(short, 5), `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
+    for (let tries = 0; tries < 4 && long >= limit; tries++) long = Math.min(long, time(unit.repeat(few * 8 / unit.length)));
+    assert.ok(long < limit, `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
   }
   // Spaces between a quotation mark and the end of the line: 7,600 ms when each number of them was tried.
   assert.ok(time(`${start.slice(0, -4)}"${' '.repeat(100000)}x`) < 1000);
@@ -340,13 +343,19 @@ test('the date of a photo is given as it stands in the file, whatever the time z
   try {
     for (const name of ['America/Chicago', 'UTC', 'Asia/Tokyo']) {
       process.env.TZ = name;
-      const dates = async (date, ...options) => { const { metadata, note } = await readImageMetadata(photo(date), ...options); assert.equal(note, undefined); assert.equal(metadata.Model, 'TestCam'); return [metadata.ModifyDate, metadata.DateTimeOriginal]; };
+      const dates = async (date) => {
+        const { metadata, note } = await readImageMetadata(photo(date));
+        assert.equal(note, undefined);
+        assert.equal(metadata.Model, 'TestCam');
+        // Blanks are no entry at all, so that no name stands there without a value.
+        assert.ok(Object.values(metadata).every((value) => value !== undefined), date);
+        return [metadata.ModifyDate, metadata.DateTimeOriginal];
+      };
       // In Chicago the clock goes from 2:00 to 3:00 in this night.
       for (const [stated, shown] of [['2024:03:10 02:30:00', '2024-03-10 02:30:00'], ['2024-03-10 02:30:00', '2024-03-10 02:30:00'], ['0000:00:00 00:00:00', undefined], [' '.repeat(19), undefined], ['    :  :     :  :  ', undefined], ['', undefined], ['2024:00:00 00:00:00', '2024-00-00 00:00:00'], ['spring 2024', 'spring 2024']]) assert.deepEqual(await dates(stated), [shown, shown], `${name}, ${stated}`);
-      // Without the option, for EXIF Date Renamer: Date objects, and nothing for a date that does not exist.
-      const [date] = await dates('2024:07:14 18:22:05', { tiff: true, exif: true });
-      assert.equal(date.getTime(), new Date(2024, 6, 14, 18, 22, 5).getTime());
-      for (const stated of ['0000:00:00 00:00:00', ' '.repeat(19), '2024:00:00 00:00:00', 'spring 2024']) assert.deepEqual(await dates(stated, { tiff: true, exif: true }), [undefined, undefined], stated);
+      // EXIF Date Renamer writes the time of the camera into the name. A date that does not exist is none.
+      const named = async (date) => { const { table, files: [first] } = await files['exif-date-renamer'].run({ files: [new File([await photo(date).arrayBuffer()], 'a.jpg')], template: '{date}_{name}', fallback: 'Keep original name' }, { progress() {} }); return table ? table.rows[0].at(-1) : first.name; };
+      for (const [stated, shown] of [['2024:03:10 02:30:00', '20240310_023000_a.jpg'], ['2024:07:14 18:22:05', '20240714_182205_a.jpg'], ['2024:07:14', '20240714_000000_a.jpg'], ['0000:00:00 00:00:00', 'a.jpg'], [' '.repeat(19), 'a.jpg'], ['2024:00:00 00:00:00', 'a.jpg'], ['spring 2024', 'a.jpg']]) assert.equal(await named(stated), shown, `${name}, ${stated}`);
     }
   } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
 });

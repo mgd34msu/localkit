@@ -10,8 +10,8 @@ let braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, sh
 const needQuote = async () => { ({ braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } = await import('../shared/quote.js')); };
 let lintDockerfile, runsDownload;
 const needDockerfile = async () => { ({ lintDockerfile, runsDownload } = await import('../shared/dockerfile.js')); };
-let checkVolume, composeFile, composePort, dockerCommand, dockerOptions, installFiles, readDockerRun, readImage, readPublished;
-const needDocker = async () => { ({ checkVolume, composeFile, composePort, dockerCommand, dockerOptions, installFiles, readDockerRun, readImage, readPublished } = await import('../shared/docker.js')); };
+let composeFile, composePort, dockerCommand, dockerOptions, installFiles, readDockerRun, readImage, readPublished, readVolume;
+const needDocker = async () => { ({ composeFile, composePort, dockerCommand, dockerOptions, installFiles, readDockerRun, readImage, readPublished, readVolume } = await import('../shared/docker.js')); };
 let checkNginx;
 const needNginx = async () => { ({ checkNginx } = await import('../shared/nginx.js')); };
 let readAuthorizedKey, resolveSshConfig;
@@ -66,7 +66,7 @@ function runWords({ name, image, pull, ports, volumes, env, restart, network, ex
   if (pull) words.push('--pull', 'always');
   if (name?.trim()) words.push('--name', name.trim());
   for (const port of readPublished(ports || '')) words.push('-p', port);
-  for (const volume of listed(volumes)) { checkVolume(volume); words.push('-v', pathWord(volume)); }
+  for (const volume of listed(volumes)) words.push('-v', readVolume(volume));
   for (const entry of listed(env)) {
     if (entry[0] === '=') throw new Error(`"${entry}" in Environment has no name before the =. Write it as KEY=value.`);
     words.push('-e', entry);

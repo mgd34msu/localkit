@@ -77,6 +77,9 @@ test('LK-130 line breaks after DER data are left out in every tool', async () =>
 });
 
 test('LK-130 DER to PEM without any bytes gives an error instead of an empty block', async () => {
+  // DER bytes as digits or as the list of a program, typed and in a text file
+  for (const digits of ['30 03 02 01 05', '0x30, 0x03, 0x02, 0x01, 0x05', '\\x30\\x03\\x02\\x01\\x05', '{ 0x30, 0x03,\n  0x02, 0x01, 0x05 };']) for (const values of [{ input: digits }, { files: chosen('a.txt', digits) }]) assert.match((await run('pem-der-converter', { mode: 'DER to PEM', label: 'X', ...values })).text, /\nMAMCAQU=\n/, digits);
+  await assert.rejects(run('pem-der-converter', { mode: 'DER to PEM', label: 'X', files: chosen('notes.txt', 'nothing here') }), /notes\.txt is a text file without complete PEM blocks or hexadecimal digits/);
   for (const input of ['', ' \r\n\n', '0x']) await assert.rejects(run('pem-der-converter', { mode: 'DER to PEM', label: 'CERTIFICATE', input }), /Enter the DER bytes as hexadecimal digits, or open a file/);
   await assert.rejects(run('pem-der-converter', { mode: 'DER to PEM', label: 'CERTIFICATE', files: chosen('empty.der', '') }), /empty\.der is empty/);
 });

@@ -25,6 +25,18 @@ const six = Array.from({ length: 6 }, (_, i) => ({ name: `f${i}.txt`, data: new 
 const sixTar = Buffer.concat(writeTar(six)), STEP = 512 + 3072;
 const complete = (count) => six.slice(0, count).map(({ name, data }) => [name, Buffer.from(data).toString()]);
 
+test('the tools for line ends leave a file alone that is not text, because it would be damaged', async () => {
+  const png = named('photo.png', Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')), text = named('a.txt', 'a \r\nb'), wide = named('w.txt', Buffer.from('\ufeffa\r\nb', 'utf16le')), empty = named('empty.txt', '');
+  await assert.rejects(run('eol-fixer', { files: png }), /^Error: photo\.png is not a text file\.$/);
+  assert.deepEqual(await contents(await run('eol-fixer', { files: text })), [['a.txt', 'a\nb\n']]);
+  assert.equal((await run('eol-fixer', { files: empty })).files[0].name, 'empty.txt');
+  await assert.rejects(run('line-ending-converter', { files: png }), /^Error: photo\.png is not a text file\.$/);
+  await assert.rejects(run('line-ending-converter', { files: [png, png] }), /are not text files\.$/);
+  const { stats, table, files, note } = await run('line-ending-converter', { files: [png, text, wide, empty] });
+  assert.deepEqual([stats.Files, table.rows.map(([name]) => name), files.map(({ name }) => name), note], [3, ['a.txt', 'w.txt', 'empty.txt'], ['a.txt', 'w.txt', 'empty.txt'], 'photo.png is not a text file and was left out.']);
+  assert.equal(Buffer.from(await files[1].blob.arrayBuffer()).toString('utf16le'), '\ufeffa\nb');
+});
+
 test('a TAR that is cut off offers the complete files and names the first incomplete one', async () => {
   const note = /cut off: "f2\.txt" should have 2800 bytes, but only 1320 are there\. Only the files before that place are listed/;
   for (const [id, values] of [['tar-browser', (files) => ({ files })], ['tar-tool', (archiveFile) => ({ mode: 'Browse', archiveFile })], ['7z-browser', (files) => ({ files })]]) {

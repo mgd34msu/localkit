@@ -132,7 +132,7 @@
   "colorblind-simulator": { "words": ["color blindness", "colour blind", "protanopia", "deuteranopia", "tritanopia", "achromatopsia", "red green", "daltonism", "accessibility", "side by side"], "takes": ["image"], "formerly": ["Colorblind Simulator"] },
   "colorize-image": { "words": ["tint", "single color", "color overlay", "recolor", "color wash", "monochrome tint", "cyanotype", "change color"], "makes": ["png"] },
   "commission-calculator": { "words": ["sales bonus", "realtor", "real estate agent", "broker fee", "percentage of sales", "base pay", "salesperson"] },
-  "common-ports-reference": { "words": ["port numbers", "tcp", "udp", "port list", "which port", "ssh port", "default ports", "443", "8080", "3306", "22"] },
+  "common-ports-reference": { "words": ["port numbers", "tcp", "udp", "port list", "which port", "ssh port", "default ports", "well-known ports", "rdp port", "smtp port", "ftp port", "mqtt port", "443", "8080", "3306", "3389", "1883", "22"] },
   "compose-analyzer": { "words": ["docker", "docker-compose", "yaml", "containers", "stack", "lint", "check compose", "exposed ports", "restart policy"] },
   "compose-generator": { "words": ["docker", "docker-compose", "yaml", "container", "stack", "portainer", "service definition"], "makes": ["yaml", "sh"] },
   "compound-interest": { "words": ["savings growth", "investment growth", "interest on interest", "future value", "retirement savings", "bank interest", "money growth", "apy"] },

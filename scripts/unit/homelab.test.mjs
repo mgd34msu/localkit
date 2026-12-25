@@ -234,6 +234,30 @@ test('u-homelab 7 compose.yaml names the container as run.sh does', async () => 
   }
 });
 
+test('variables such as $TAG and ${PORT:-8080} in Image, Ports and Volumes stay variables, in the command and in the Compose file', async () => {
+  const builds = async (values) => {
+    const { files, note = '' } = await run('compose-generator', { name: 'web', image: 'nginx', ports: '', volumes: '', env: '', ...values }), { web } = parse(files[0].text ?? await files[0].blob.text()).services;
+    return [[web.image, ...web.ports ?? [], ...web.volumes ?? []].join(' '), (await files[1].blob.text()).trim().replace('docker run -d --name web ', ''), note];
+  };
+  for (const [values, compose, command] of [
+    [{ image: 'nginx:${TAG:-1.27}', ports: '${PORT:-8080}:80' }, 'nginx:${TAG:-1.27} ${PORT:-8080}:80', '-p "${PORT:-8080}":80 nginx:"${TAG:-1.27}"'],
+    [{ ports: '$PORT:80, ${P:-9}080:80/${PROTO:-tcp}\n${IP:-127.0.0.1}:443:443' }, 'nginx ${PORT}:80 ${P:-9}080:80/${PROTO:-tcp} ${IP:-127.0.0.1}:443:443', '-p "$PORT":80 -p "${P:-9}"080:80/"${PROTO:-tcp}" -p "${IP:-127.0.0.1}":443:443 nginx'],
+    [{ ports: 'published=${PORT:-8080},target=80' }, 'nginx ${PORT:-8080}:80', '-p "${PORT:-8080}":80 nginx'], [{ image: '${REG:-ghcr.io}/team/app${TAG:+:$TAG}' }, '${REG:-ghcr.io}/team/app${TAG:+:$TAG}', '"${REG:-ghcr.io}"/team/app"${TAG:+:$TAG}"'],
+    [{ image: 'nginx@sha256:${SHA}' }, 'nginx@sha256:${SHA}', 'nginx@sha256:"${SHA}"'], [{ image: 'registry:${PORT}/app:${A:-${B:-1}}' }, 'registry:${PORT}/app:${A:-${B:-1}}', 'registry:"${PORT}"/app:"${A:-${B:-1}}"'],
+    [{ volumes: '${DATA:-./data}:/data:${MODE:-ro}\n/srv/$USER/x:/b\ndata-${ENV}:/c' }, 'nginx ${DATA:-./data}:/data:${MODE:-ro} /srv/${USER}/x:/b data-${ENV}:/c', '-v "${DATA:-./data}":/data:"${MODE:-ro}" -v /srv/"$USER"/x:/b -v data-"${ENV}":/c nginx'],
+  ]) {
+    const [inCompose, inCommand, note] = await builds(values);
+    assert.deepEqual([inCompose, inCommand], [compose, command]);
+    assert.match(note, /^Compose reads \$.* from the environment or from a file named \.env next to the Compose file\.$/);
+  }
+  // $ in the middle of a folder name is part of it.
+  assert.deepEqual(await builds({ volumes: '/a/price$list:/d' }), ['nginx /a/price$$list:/d', "-v '/a/price$list:/d' nginx", 'A $ in a value is written as $$ in the Compose file, which Compose turns back into one $.']);
+  for (const [values, message] of [
+    [{ image: 'nginx:${TAG' }, /^"nginx:\$\{TAG" in Image is not the name of an image/], [{ image: '${REG}/Team/App:${Tag}' }, /because it has capital letters\. Write \$\{REG\}\/team\/app:\$\{Tag\}\.$/], [{ image: 'nginx:$(date)' }, /is not the name of an image/],
+    [{ ports: '80a${X}:80' }, /: 80a\$\{X\} is not a number\.$/], [{ ports: '${PORT:-8080}:' }, /^"\$\{PORT:-8080\}:" in Ports is not a port to publish: it has no port of the container/], [{ ports: '8080:${A},8080:${B}' }, /the port of the host is used by 8080:\$\{A\} already/], [{ volumes: '${DATA}:data' }, /^"\$\{DATA\}:data" in Volumes needs a path/],
+  ]) await assert.rejects(run('compose-generator', { name: 'web', image: 'nginx', ports: '', volumes: '', env: '', ...values }), ({ message: said }) => message.test(said), JSON.stringify(values));
+});
+
 // --- UFW Builder ---
 test('u-homelab 8 several ports without a protocol are refused', async () => {
   for (const rules of ['22/tcp\n8000:8010', '22/tcp\n80,443']) await assert.rejects(run('ufw-builder', { rules }), /Line 2: ufw needs a protocol for several ports\. Write \S+\/tcp or \S+\/udp\./);

@@ -1,7 +1,7 @@
 // Reading docker run commands and writing the matching Compose file. Used by Docker Run Builder,
 // Compose Generator, Compose Analyzer and Docker Run to Compose. At the end are the CMD and COPY lines of
 // Dockerfile Generator. No page access.
-import { composeQuote, composeText, readCommand, shellOnly, shellParts, shellQuote, typed, yamlQuote } from './quote.js';
+import { composeQuote, composeText, pathWord, readCommand, shellOnly, shellParts, shellQuote, takeVariables, typed, yamlQuote } from './quote.js';
 import { valueText } from './numbers.js';
 import { readIPv4, readIPv6 } from './readers.js';
 
@@ -194,28 +194,33 @@ function mountEntry(value) {
 // The parts of an image name: [host[:port]/]path[:tag][@digest], where only the host may have capital letters.
 const imagePart = '[a-z\\d]+(?:(?:\\.|_{1,2}|-+)[a-z\\d]+)*', imageHost = '(?:[A-Za-z\\d](?:[A-Za-z\\d.-]*[A-Za-z\\d])?|\\[[\\da-fA-F:]+\\])(?::\\d+)?';
 const imageName = new RegExp(`^(?:${imageHost}/)?${imagePart}(?:/${imagePart})*(?::\\w[\\w.-]{0,127})?(?:@[A-Za-z][A-Za-z\\d]*(?:[-_+.][A-Za-z][A-Za-z\\d]*)*:[\\da-fA-F]{32,})?$`);
-/** The typed name of an image, or an error that says what docker does not accept in it. */
+// In the fields Image, Ports and Volumes, variables such as $TAG and ${PORT:-8080} are filled in by the shell and by Compose. takeVariables() writes
+// one of these characters for each while the value is checked.
+const variable = /[\uFDD2-\uFDEF]/;
+// A digit fits everywhere in a name where a variable can stand. Of a digest, only what stands behind sha256: may be one, or all of it.
+const isImage = text => imageName.test(text.replace(/@(?:[a-z\d]+:)?[\uFDD2-\uFDEF]$/i, '').replace(/[\uFDD2-\uFDEF]/g, '1'));
+/** The typed name of an image as a word for shellQuote() and composeQuote(), or an error that says what docker does not accept in it. */
 export function readImage(value) {
-  const name = value.trim(), fail = why => new Error(`"${name}" in Image is not the name of an image${why}.`);
-  if (imageName.test(name)) return name;
+  const { text: name, restore } = takeVariables(value.trim()), fail = why => new Error(typed(restore(`"${name}" in Image is not the name of an image${why}.`)));
+  if (isImage(name)) return restore(name);
   if (name[0] === '-') throw fail(', but looks like an option. Enter options under Extra arguments');
   if (/\s/.test(name)) throw fail(', because it has a blank in it');
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(name)) throw fail(`. Leave out ${name.match(/^[^:]+:\/\//)[0]}`);
   const [, host = '', path] = /^((?:[^/]*[.:][^/]*|localhost)\/)?([^]*)$/.exec(name), lower = path.replace(/^[^:@]*/, part => part.toLowerCase());
-  if (lower !== path && imageName.test(host + lower)) throw fail(`, because it has capital letters. Write ${host}${lower}`);
+  if (lower !== path && isImage(host + lower)) throw fail(`, because it has capital letters. Write ${host}${lower}`);
   throw fail('. Write it as nginx, nginx:1.27 or registry.example.com/team/app:1.0');
 }
 /**
- * The typed ports as docker run -p takes them, from lines or a list with commas, as [ip:][host port:]container port[/protocol].
- * Fails with the entry that docker does not accept.
+ * The typed ports as docker run -p takes them, from lines or a list with commas, as [ip:][host port:]container port[/protocol],
+ * as words for shellQuote() and composeQuote(). Fails with the entry that docker does not accept.
  */
 export function readPublished(value) {
   const found = [];
   for (const typedLine of value.split('\n')) {
     // The long form of docker, such as published=8080,target=80, has commas of its own.
     const entries = /(?:^|,)\s*(?:target|published)\s*=/.test(typedLine) ? [typedLine.trim()] : typedLine.split(/[\s,]+/);
-    for (const entry of entries.filter(Boolean)) {
-      const fail = why => new Error(`"${entry}" in Ports is not a port to publish: ${why}.`);
+    for (const { text: entry, restore } of entries.filter(Boolean).map(text => takeVariables(text))) {
+      const fail = why => new Error(typed(restore(`"${entry}" in Ports is not a port to publish: ${why}.`)));
       let written = entry;
       if (entry.includes('=')) {
         const { target, published = '', protocol = '', ...others } = Object.fromEntries(entry.split(',').map(part => part.split('=').map(text => text.trim())));
@@ -225,44 +230,49 @@ export function readPublished(value) {
       }
       const [, ip, host, container, protocol = 'tcp'] = /^(?:(?:(\[[^\]]*\]|[^:[\]]*):)?([^:]*):)?([^:/]*)(?:\/([^/]*))?$/.exec(written) || [];
       if (container === undefined) throw fail('write it as host:container, such as 8080:80 or 127.0.0.1:8080:80');
+      // The first and the last port, or null when a variable stands for one.
       const range = (text, least, what) => {
+        if (variable.test(text) && /^[\d\uFDD2-\uFDEF-]+$/.test(text)) return null;
         const [first, last = first] = /^\d+(?:-\d+)?$/.test(text) ? text.split('-').map(Number) : [];
         if (first === undefined) throw fail(text ? `${text} is not a number` : `it has no ${what}`);
         if ([first, last].some(port => port < least || port > 65535)) throw fail(`${text} is not from ${least} to 65535`);
         if (last < first) throw fail(`${text} runs backwards`);
         return [first, last];
       };
-      const inside = range(container, 1, 'port of the container'), outside = host ? range(host, 0, 'port of the host') : null;
-      if (outside && inside[1] > inside[0] && outside[1] - outside[0] !== inside[1] - inside[0]) throw fail('both ranges need the same length');
-      if (!/^(?:tcp|udp|sctp)$/i.test(protocol)) throw fail(protocol ? `${protocol} is not a protocol. Use tcp, udp or sctp` : 'there is no protocol after the /');
-      if (ip) try { if (ip[0] === '[') readIPv6(ip.slice(1, -1)); else readIPv4(ip); } catch (error) { throw fail(error.message.replace(/\.$/, '')); }
+      const inside = range(container, 1, 'port of the container'), outside = host ? range(host, 0, 'port of the host') : null, several = inside && inside[1] > inside[0];
+      if (outside && several && outside[1] - outside[0] !== inside[1] - inside[0]) throw fail('both ranges need the same length');
+      if (!/^(?:tcp|udp|sctp)$/i.test(protocol) && !variable.test(protocol)) throw fail(protocol ? `${protocol} is not a protocol. Use tcp, udp or sctp` : 'there is no protocol after the /');
+      if (ip && !variable.test(ip)) try { if (ip[0] === '[') readIPv6(ip.slice(1, -1)); else readIPv4(ip); } catch (error) { throw fail(error.message.replace(/\.$/, '')); }
       // Only one container port can be reached at a port of the host. For a single port, docker picks a free one of a range.
-      const taken = outside && outside[0] && (outside[1] === outside[0] || inside[1] > inside[0]) && found.find(other => other.outside && other.outside[0] <= outside[1] && other.outside[1] >= outside[0] && other.protocol === protocol.toLowerCase()
-        && (other.ip === ip || !other.ip || !ip || [other.ip, ip].some(address => /^(?:0\.0\.0\.0|\[::\])$/.test(address)) && other.ip[0] === '[' === (ip[0] === '[')) && other.written !== written);
-      if (taken) throw fail(`the port of the host is used by ${taken.written} already`);
-      found.push({ written, ip, outside: outside?.[0] && (outside[1] === outside[0] || inside[1] > inside[0]) ? outside : null, protocol: protocol.toLowerCase() });
+      const fixed = outside?.[0] && (outside[1] === outside[0] || several) ? outside : null, word = restore(written);
+      const taken = fixed && found.find(other => other.fixed && other.fixed[0] <= fixed[1] && other.fixed[1] >= fixed[0] && other.protocol === protocol.toLowerCase()
+        && (other.ip === ip || !other.ip || !ip || [other.ip, ip].some(address => /^(?:0\.0\.0\.0|\[::\])$/.test(address)) && other.ip[0] === '[' === (ip[0] === '[')) && other.word !== word);
+      if (taken) throw fail(`the port of the host is used by ${typed(taken.word)} already`);
+      found.push({ word, ip, fixed, protocol: protocol.toLowerCase() });
     }
   }
-  return found.map(({ written }) => written);
+  return found.map(({ word }) => word);
 }
-/** A typed volume of docker run -v, or an error that says what docker does not accept in it. */
-export function checkVolume(value) {
-  const fail = why => new Error(`"${value}" in Volumes ${why}.`);
+/** A typed volume of docker run -v as a word for shellQuote() and composeQuote(), or an error that says what docker does not accept in it. */
+export function readVolume(typedValue) {
+  const { text: value, restore } = takeVariables(typedValue, { inPath: true }), word = restore(pathWord(value));
+  const fail = why => new Error(typed(restore(`"${value}" in Volumes ${why}.`)));
   // C:\data and C:/data are folders of Windows, and x:/data is a volume with the name x.
   const drive = /^[A-Za-z]:(?:\\|\/(?=[^:]*:(?:[\\/]|[A-Za-z]:[\\/])))/.exec(value)?.[0] ?? '', inner = text => /^[A-Za-z]:[\\/]/.test(text);
   const parts = value.slice(drive.length).split(':');
   parts[0] = drive + parts[0];
   // A container of Windows has drives as well.
   for (let i = 1; i < parts.length - 1; i++) if (inner(`${parts[i]}:${parts[i + 1]}`)) parts.splice(i, 2, `${parts[i]}:${parts[i + 1]}`);
-  const absolute = text => text[0] === '/' || inner(text);
-  if (parts.length === 1) { if (!absolute(parts[0])) throw fail('has no path in the container. Write it as folder:/path or name:/path'); return; }
+  const absolute = text => text[0] === '/' || variable.test(text[0]) || inner(text);
+  if (parts.length === 1) { if (!absolute(parts[0])) throw fail('has no path in the container. Write it as folder:/path or name:/path'); return word; }
   const [source, target, mode, ...more] = parts;
   if (more.length) throw fail('has too many parts. Write it as folder:/path or folder:/path:ro');
   if (!source) throw fail('has nothing before the colon. Write the folder or the name of a volume there');
   if (!absolute(target)) throw fail(`needs a path in the container that starts with /, not "${target}"`);
   if (/^\/+$/.test(target)) throw fail('would replace the root folder of the container. Choose a folder in it, such as /data');
-  if (mode !== undefined && !mode.split(',').every(option => /^(?:ro|rw|z|Z|nocopy|copy|U|exec|noexec|(?:r?shared|r?slave|r?private)|cached|delegated|consistent)$/.test(option))) throw fail(`ends in "${mode}", which is no option of a volume. Use ro for a volume that cannot be written to`);
-  if (!drive && !/^(?:[/~.$`\\]|[A-Za-z\d][\w.-]+$)/.test(source)) throw fail(`starts with "${source}", which is no volume name${source.length < 2 ? ', because that needs two characters or more' : ''}. For a folder write ./${source}`);
+  if (mode !== undefined && !mode.split(',').every(option => variable.test(option) || /^(?:ro|rw|z|Z|nocopy|copy|U|exec|noexec|(?:r?shared|r?slave|r?private)|cached|delegated|consistent)$/.test(option))) throw fail(`ends in "${mode}", which is no option of a volume. Use ro for a volume that cannot be written to`);
+  if (!drive && !/^(?:[/~.$`\\\uFDD2-\uFDEF]|[A-Za-z\d][\w.\uFDD2-\uFDEF-]+$)/.test(source)) throw fail(`starts with "${source}", which is no volume name${source.length < 2 ? ', because that needs two characters or more' : ''}. For a folder write ./${source}`);
+  return word;
 }
 
 /**

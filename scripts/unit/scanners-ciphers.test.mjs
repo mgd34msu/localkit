@@ -69,6 +69,15 @@ test('LK-649 AES key wrap gives the values of RFC 3394', async () => {
   await assert.rejects(run('aes-cipher', { mode: 'Unwrap key', key: key24, input: '1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5' }), /Wrong key/);
 });
 
+test('an AES key in hex may have blanks, colons or 0x between its bytes', async () => {
+  const pairs = '00112233445566778899aabbccddeeff'.match(/../g), values = { mode: 'Encrypt CBC', iv: '000102030405060708090a0b0c0d0e0f', input: 'hi' };
+  // openssl enc -aes-128-cbc -K 00112233445566778899aabbccddeeff -iv 000102030405060708090a0b0c0d0e0f -base64
+  for (const key of ['', ' ', ':', '-', ', 0x', '\\x'].map((between) => `${{ ', 0x': '0x', '\\x': '\\x' }[between] ?? ''}${pairs.join(between)}`)) assert.match(await textOf('aes-cipher', { ...values, key }), /Key bits: 128\n\nRtbZ3BztgKzjT\+mIVIdCNg==$/, key);
+  assert.match(await textOf('aes-cipher', { ...values, key: Buffer.from(pairs.join(''), 'hex').toString('base64') }), /RtbZ3BztgKzjT\+mIVIdCNg==$/);
+  await assert.rejects(run('aes-cipher', { ...values, key: pairs.slice(1).join(' ') }), /Key is 15 bytes; AES needs 16, 24, or 32 bytes/);
+  await assert.rejects(run('aes-cipher', { ...values, key: 'a key?!' }), /neither valid hex nor valid base64/);
+});
+
 test('LK-648 AES with keys of 16, 24 and 32 bytes gives the same data as Node', async () => {
   for (const key of [key24.slice(0, 32), key24, key24 + key24.slice(0, 16)]) for (const mode of ['CBC', 'CTR', 'GCM']) {
     const iv = (mode === 'GCM' ? 'a1'.repeat(12) : 'a1'.repeat(16)), input = 'Meet me at the park, Zoë';

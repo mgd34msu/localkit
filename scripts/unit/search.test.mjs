@@ -174,7 +174,7 @@ const FIRST = `
   zip-tool: unzip file | extract zip | unzip
   # homelab
   battery-runtime-calculator: battery life
-  common-ports-reference: port 443 | open ports list
+  common-ports-reference: port 443 | open ports list | rdp port | mqtt port | port 3389
   compose-generator: docker compose generator
   dig-parser: dns records
   dockerfile-generator: dockerfile

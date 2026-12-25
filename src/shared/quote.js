@@ -223,6 +223,22 @@ export function pathWord(value, { globs } = {}) {
   const start = /^(?:~[\w.-]*(?:\/|$)|(?:\$HOME|\$PWD|\$\{HOME\}|\$\{PWD\}|\$\(pwd\)|`pwd`)(?=[/:]|$))/.exec(value)?.[0] || '', rest = value.slice(start.length);
   return (start && live(start.replace('`pwd`', '$(pwd)'))) + (globs ? rest.replace(new RegExp(globs, 'g'), live) : rest);
 }
+/**
+ * Takes the variables that a shell and Compose both fill in, $NAME and ${NAME:-text}, out of a typed value, so that the rest can be checked:
+ * `text` has one of the characters \uFDD2 to \uFDEF in the place of each. restore() puts them back, as parts that shellQuote() and composeQuote()
+ * keep working. With `inPath`, $NAME counts only between two slashes or colons, because $ can be part of a folder name.
+ */
+export function takeVariables(value, { inPath = false } = {}) {
+  const found = [], isEdge = char => !char || ':/\\'.includes(char);
+  let text = '';
+  for (let i = 0; i < value.length;) {
+    let part = null;
+    if (value[i] === '$' && found.length < 30) try { part = shellPart(value, i); } catch { /* Without its closing bracket it is no variable. */ }
+    const isName = part && /^\$\w+$/.test(part.text) && (!inPath || isEdge(value[i - 1]) && isEdge(value[part.end]));
+    if (isName || part && composeVariable.test(part.text)) { text += String.fromCharCode(0xfdd2 + found.push(part.text) - 1); i = part.end; } else text += value[i++];
+  }
+  return { text, restore: part => part.replace(/[\uFDD2-\uFDEF]/g, char => live(found[char.charCodeAt(0) - 0xfdd2] ?? '')) };
+}
 const quotes = `(?:"(?:[^"\\\\]|\\\\[^])*"|'[^']*')`;
 const allQuoted = new RegExp(`^${quotes}(?:\\s+${quotes})*$`), partQuoted = new RegExp(`(?:^|[/:])${quotes}(?=[/*?[{]|$)|\\\\[\\s'"()&;$<>|*?[]`);
 /**

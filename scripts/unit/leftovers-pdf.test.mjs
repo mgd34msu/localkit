@@ -10,6 +10,7 @@ import { assemblePdf, openPdf, pdfSource } from '../../src/shared/pdf-pages.js';
 import { svgText } from '../../src/shared/svg.js';
 import { explainTeXError, missingNote, texSources } from '../../src/shared/tex.js';
 import { openZip } from '../../src/shared/zip.js';
+import { zipFile } from '../verification/file-samples.mjs';
 import { numberedPages, pdfFile, textPdf } from '../verification/pdf-samples.mjs';
 
 // One page whose contents give their length through object 6. `where` is the object that holds it.
@@ -89,6 +90,10 @@ test('documents that are ZIP files inside say what is wrong with a file of anoth
   const old = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(600)]);
   assert.match(await said(old, { kind }), /has a password or is in an older Office format/);
   assert.equal(await said(old), '"book.epub" is not a ZIP archive.');
+  // A chart in such a document can be a ZIP archive of its own.
+  const chart = Buffer.concat([old, zipFile([['Series1.txt', '1 3']])]);
+  assert.equal(await said(chart), '');
+  assert.match(await said(chart, { kind }), /has a password or is in an older Office format/);
 });
 
 test('a damaged place in a LaTeX file is called that', async () => {
