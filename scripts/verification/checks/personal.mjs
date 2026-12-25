@@ -16,6 +16,12 @@ export const checks = [
     const cards = await session.runTool('pii-scanner', { input: '44 7700 943363 68049\n\n9123 4552 07700 905129 10115 Berlin', redact: true });
     assert.equal(cards.text, '[CARD]\n\n[CARD] 10115 Berlin');
   }),
+  check('pii-scanner', 'hides two phone numbers of different countries side by side, and finds no address in a dump', async (session) => {
+    const lines = { '0170-1475692 11 90718-6874': '[PHONE] [PHONE]', '089 003895-0  365 831 5893': '[PHONE]  [PHONE]', '89,00 - 20 38 73 56 - 815': '89,00 - [PHONE] - 815', '065 006 27 67 - 090-5541-3185': '[PHONE] - [PHONE]', '0049 30 1234 0171 1234567': '[PHONE]' };
+    const dump = '00000050  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|';
+    const { text } = await session.runTool('pii-scanner', { input: [...Object.keys(lines), dump].join('\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n'), [...Object.values(lines), dump]);
+  }),
   check('pii-scanner', 'hides the same account numbers as Text Redactor', async (session) => {
     const wanted = accounts.map((line) => line.replace(/[A-Z]{2}.*/, '#')).join('\n');
     assert.equal((await session.runTool('pii-scanner', { input: accounts.join('\n'), redact: true })).text, wanted.replaceAll('#', '[IBAN]'));

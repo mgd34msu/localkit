@@ -70,6 +70,38 @@ test('two groups of four digits are a phone number as in Hong Kong, but not besi
   assert.equal(scan(table), table);
 });
 
+test('two phone numbers of different countries side by side are hidden whole', () => {
+  const lines = {
+    'Tel: 917 123 8053 912 34 228': 'Tel: [card]', 'Tel. 011 1234-3335 - 55 1234 5321 x': 'Tel. [phone] - [phone] x', '918,00 - 9 1234 8257 - 718,81': '918,00 - [phone] - 718,81',
+    '+44 20 7299 2180 11 91443-8431': '[phone] [phone]', '+33 6 58 80 52 69 11 96952-8731': '[phone] [phone]', '0170-1475692 11 90718-6874': '[phone] [phone]', '089 966502-0 11 90911-2526': '[phone] [phone]',
+    '090-9740-7618 11 96913-6686': '[phone] [phone]', '089 818827-0 009 625 92 20': '[phone] [phone]', '014 259 52 00 0 532 635 04 72': '[phone] [phone]', '070-001 12 14 0 532 852 86 65': '[phone] [phone]',
+    '0170 0064208 424 499 8164': '[phone] [phone]', '06 84 00 82 19 972-571-6182': '[phone] [phone]', '065 006 27 67 - 090-5541-3185': '[phone] - [phone]', '089 008182-0 - 709 362 1305': '[phone] - [phone]',
+    '8 (969) 008-25-57 - 096 302 31 38': '[phone] - [phone]', '0 532 344 24 00 - 456 794 9092': '[phone] - [phone]', '138 0064 9335 - 089/454817': '[phone] - [phone]', '497 551 8300 11 94669-4311': '[card]', '612 752 7278 138 6714 1143': '[card]',
+  };
+  for (const [line, wanted] of Object.entries(lines)) both(line, wanted);
+  // PII Scanner divides these rows in another way than Text Redactor. No digit of a phone number stays in either.
+  const own = { '089 003895-0  365 831 5893': '[phone]  [phone]', '089 696899-0 767 845 8091': '[phone]-[phone]', '74,00 - 20 38 73 56 - 815': '74,00 - [phone] - 815', '0049 30 1234 0171 1234567': '[phone]', '0043 1 58892 0171 1234567': '[phone]', '06 12 95 31 80 2.17.53': '[phone] 2.17.53' };
+  for (const [line, wanted] of Object.entries(own)) assert.equal(scan(line), wanted, line);
+  // What is no number of a person stays beside one.
+  for (const [line, wanted] of Object.entries({ '415.555.0132 200 5120': '[phone] 200 5120', '0049 30 1234567 10115 Berlin': '[phone] 10115 Berlin', '0049 151 1234 0850 75001 Paris': '[phone] 75001 Paris', '4111 1111 11111111 12/27': '[card] 12/27', '74,00 - 8080 - 815': '74,00 - 8080 - 815', '1 - 483.787.01': '1 - 483.787.01' })) assert.equal(scan(line), wanted, line);
+});
+test('a row number, date or phone number in front of a number dialled with 00 opens none of its digits', () => {
+  const numbers = ['0033 6 12 34 56 78', '00 33 6 12 34 56 78', '0049 30 1234567', '00 49 30 1234567', '0049 171 - 2143062', '0044 20 7946 0958', '0090 532 123 45 67', '007 916 123 45 67', '00351 912 345 678'];
+  for (const number of numbers) for (const front of ['', '3 ', '08 ', '17. ', '2024-01-05 ', '0171 1234567 ', '+49 171 1234567 ']) for (const back of ['', ' 10115 Berlin', ' - 0171 1234567']) {
+    const line = front + number + back, open = scan(line).replace(front.trim(), '').replace(' 10115 Berlin', '');
+    assert.doesNotMatch(open, /\d/, line);
+  }
+});
+test('the characters behind the rows of a dump are no mail addresses, a real one is', () => {
+  const row = '00000050  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|';
+  assert.equal(scan(row), row);
+  assert.equal(scan(`${row}\n`.repeat(3)), `${row}\n`.repeat(3));
+  // "Ask ada@example.org" as hexdump -C writes it
+  const hex = [...'ada@example.org.'].map((char) => char.charCodeAt(0).toString(16));
+  assert.match(scan(`00000060  ${hex.slice(0, 8).join(' ')}  ${hex.slice(8).join(' ')}  |ada@example.org.|`), /\|\[Email\]\.\|$/);
+  assert.equal(scan('Write to ada@example..org today'), 'Write to [Email] today');
+});
+
 test('both tools hide the same account numbers', () => {
   const accounts = ['DE 89 3704 0044 0532 0130 00', 'DE89  3704  0044  0532  0130  00', 'DE12 3456 7890 1234 5678 90', 'DE89370400440532013000', 'de89370400440532013000', 'GB29-NWBK-6016-1331-9268-19',
     'SN08 SN01 0015 2000 0485 0000 3035', 'SN08SN0100152000048500003035', 'SN 08 SN01 0015 2000 0485 0000 3035', 'DZ58 0002 1000 0111 3000 0005 70', 'MA64 0115 1900 0001 2050 0053 4921', 'MA64  0115  1900  0001  2050  0053  4921'];
@@ -98,18 +130,20 @@ test('names are found in the letter case of Turkish, Greek and German', () => {
   assert.equal(redact('Alinin, Kalİ, ΝΙΚΟΣΑ, Alo, Aki', { names: ['Ali', 'Νίκος'] }), 'Alinin, Kalİ, ΝΙΚΟΣΑ, Alo, Aki');
 });
 
-test('long tables, lists and texts with many names take no longer than before', () => {
+test('the time for long tables, lists and texts with many names grows with their length and not with its square', () => {
   let state = 7;
   const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
   const make = (row, size) => { let text = ''; while (text.length < size) text += row(); return text; };
   const rows = {
     'pairs of four digits': () => `${1000 + random(9000)} ${1000 + random(9000)}\n`, 'a list': () => `${2000 + random(7000)} ${1000 + random(9000)}, `,
     accounts: () => `DE${10 + random(90)} ${1000 + random(9000)} ${1000 + random(9000)} ${1000 + random(9000)} ${1000 + random(9000)} ${10 + random(90)}\n`, letters: () => 'aa11 ',
+    'numbers with 00 in one row': () => `0049 30 1${100 + random(900)} 0171 ${1000000 + random(9000000)} `, 'numbers with 00 inside': () => `0170 006${1000 + random(9000)} 424 ${100 + random(900)} ${1000 + random(9000)}\n`,
+    'pairs side by side': () => `0170-${1000000 + random(9000000)} 11 9${1000 + random(9000)}-${1000 + random(9000)}\n`, 'rows of a dump': () => `000000${10 + random(90)}  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|\n`,
   };
   for (const [name, row] of Object.entries(rows)) {
-    const text = `Tel: ${make(row, 320000)}`, time = (size) => processorTime(() => { findPersonalData(text.slice(0, size)); redact(text.slice(0, size), { names: ['Işık', 'Νίκος'] }); });
-    time(40000);
-    const short = Math.max(20, time(40000)), long = time(320000);
+    const text = `Tel: ${make(row, 128000)}`, time = (size) => { const start = processorTime(); findPersonalData(text.slice(0, size)); redact(text.slice(0, size), { names: ['Işık', 'Νίκος'] }); return processorTime() - start; };
+    time(16000);
+    const short = Math.max(20, time(16000)), long = time(128000);
     assert.ok(long < short * 24, `${name}: ${Math.round(short)} ms and ${Math.round(long)} ms`);
   }
 });
