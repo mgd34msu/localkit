@@ -975,6 +975,7 @@ export function mountVideoStudio(host) {
     { keys: 'H', label: 'Hand', run: () => setVideoTool('hand') },
     { keys: 'C', label: 'Crop', run: () => setVideoTool('crop') },
     { keys: 'T', label: 'Text', run: () => setVideoTool('text') },
+    { keys: ['Left', 'Right'], label: 'Select another clip, on a card of the timeline' },
     { keys: ['Shift+Left', 'Shift+Right'], label: 'Move the clip, on a card of the timeline' },
     { keys: 'Delete', label: 'Remove the clip, on a card of the timeline' },
     ...undoKeys(undo, redo),

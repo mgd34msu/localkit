@@ -87,5 +87,18 @@ export const withEntry = (vault, id, values) => ({ ...vault, entries: vault.entr
 export const withSeen = (vault, tab, count) => ({ ...vault, seen: Object.fromEntries([...Object.entries(vault.seen || {}).filter(([id]) => id !== tab), [tab, count]].slice(-50)) });
 // Adds the steps [{ count, from, to }] of `tab` that the vault does not hold yet.
 export const withSteps = (vault, tab, steps) => steps.filter(({ count }) => !(vault.seen?.[tab] >= count)).reduce((now, { from, to }) => mergeVaults(from, now, to), vault);
+// A step without the entries, files and keys that it leaves alone, except those in front of new ones, which give them their
+// place. withSteps() does the same with it.
+export const onlyChanges = ({ count, from, to }) => {
+  const lists = { from: { ...from }, to: { ...to } };
+  for (const name of Object.keys(FIELDS)) {
+    const old = new Map(from[name].map(item => [item.id, item])), next = new Map(to[name].map(item => [item.id, item]));
+    const wanted = new Set([...old.keys(), ...next.keys()].filter(id => !sameState(old.get(id), next.get(id))));
+    to[name].forEach(({ id }, index) => { if (index && !old.has(id)) wanted.add(to[name][index - 1].id); });
+    lists.from[name] = from[name].filter(({ id }) => wanted.has(id));
+    lists.to[name] = to[name].filter(({ id }) => wanted.has(id));
+  }
+  return { count, ...lists };
+};
 // Whether two vaults hold the same, no matter which tab has stored it.
 export const sameVault = (a, b) => sameState({ ...a, seen: null }, { ...b, seen: null });

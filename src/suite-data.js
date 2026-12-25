@@ -6,7 +6,7 @@ import { readDelimited, readSeparated, withoutOuterBlanks, writeDelimited } from
 import { loadProblem, pageBuild } from './shared/loading.js';
 import { extent, meanNumbers, sumNumbers } from './shared/numbers.js';
 import { markdownTable } from './shared/render.js';
-import { nameInQuery, previewText, resultTexts, sheetColumns } from './shared/sheet-sql.js';
+import { nameInQuery, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
 import { excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
@@ -742,11 +742,13 @@ export function mountDataStudio(host) {
   });
   gridHead.addEventListener('paste', event => {
     const block = event.target.dataset.header && copiedBlock(event.clipboardData);
-    if (!block || extent(block.map(line => line.length))[1] < 2) return;
-    const c = Number(event.target.dataset.header);
+    if (!block) return;
+    const field = event.target, c = Number(field.dataset.header), { value, selectionStart, selectionEnd } = field;
+    // One cell goes into the text of the header, and more of them take the place of the header and of the cells below.
+    const cells = block.length > 1 || block[0].length > 1 ? block : [[value.slice(0, selectionStart) + block[0][0] + value.slice(selectionEnd)]];
     event.preventDefault();
     storeTyping();
-    pasteBlock(-1, c, block);
+    pasteBlock(-1, c, cells);
     gridHead.querySelector(`[data-header="${c}"]`).focus();
     typingStored();
   });
@@ -1032,9 +1034,9 @@ export function mountDataStudio(host) {
       else replaceTable('Run SQL', { headers: names, rows: texts.length ? texts : [Array(names.length).fill('')] }, `SQL returned ${texts.length} rows. Grid updated (Undo restores).${cut}`);
     } catch (error) {
       if (run.signal.aborted) { say('The query was stopped.'); return; }
-      const message = loadProblem(error, pageBuild().leftOut) || explain(String(error.message || error));
-      print(message);
-      say('SQL failed: ' + (message.length > 160 ? message.slice(0, 160) + '…' : message));
+      const message = loadProblem(error, pageBuild().leftOut) || explain(String(error.message || error)), hint = textHint(message, columns);
+      print(hint ? `${hint}\n\n${message}` : message);
+      say('SQL failed: ' + (hint ? hint : message.length > 160 ? message.slice(0, 160) + '…' : message));
     } finally {
       sqlRun = null;
       button.textContent = 'Run SQL';
@@ -1128,7 +1130,9 @@ export function mountDataStudio(host) {
     const blank = sheet.rows.filter(row => row.every(cell => cell === '')).length;
     return [`Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.`, blank && `${blank === 1 ? '1 row is' : blank + ' rows are'} blank.`, ...notes].filter(Boolean).join(' ');
   };
-  let closed = false, separated = null; // the CSV or TSV file opened last, with its sheet
+  // The CSV or TSV file opened last. `read` has the rows and headers of each way in which it was split, because Undo and
+  // Redo bring the same ones back.
+  let closed = false, separated = null;
   const loadXlsx = async (file, bytes) => {
     const { sheets: found, uncomputed } = await readWorkbook(bytes);
     if (closed) return;
@@ -1152,7 +1156,7 @@ export function mountDataStudio(host) {
       }
       const [sheet, notes] = separatedSheet({ file, text, note });
       addSheets([sheet], loadedText(file, sheet, notes));
-      separated = { file, text, note, headers, rows };
+      separated = { file, text, note, read: new WeakMap([[rows, headers]]) };
     } catch (error) {
       if (!closed) say('Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + error.message : ''));
     }
@@ -1162,13 +1166,13 @@ export function mountDataStudio(host) {
   $('[data-separator]').addEventListener('change', () => {
     storeTyping();
     syncSheet();
-    const at = separated ? sheets.findIndex(sheet => sheet.rows === separated.rows && sheet.headers === separated.headers) : -1;
+    const at = separated ? sheets.findIndex(sheet => separated.read.get(sheet.rows) === sheet.headers) : -1;
     if (at < 0) { say('The next CSV or TSV file is read with this separator.'); return; }
     const before = place(), [sheet, notes] = separatedSheet(separated);
     sheets = sheets.with(at, { ...whole(sheet), name: sheets[at].name });
     openSheet(at);
     commit('Change separator', before);
-    separated = { ...separated, headers, rows };
+    separated.read.set(rows, headers);
     say(loadedText(separated.file, sheet, notes));
   });
   const TEMPLATES = {

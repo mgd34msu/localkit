@@ -6,12 +6,12 @@
 // Every change is stored at once, joined with what other tabs have stored (shared/vault-data.js). The key is ready while the
 // vault is open, so storing needs no waiting and also works while the page closes or locks.
 import { saveSoon } from './autosave.js';
-import { changeStored, load, saveProblem, saveText, sealer, watchStored } from './storage.js';
+import { changeStored, load, saveProblem, saveText, sealer, VAULT_LEFT, watchStored } from './storage.js';
 import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecurePage, requireWebCrypto, webCrypto } from './shared/crypto.js';
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
 import { askBeforeLeaving } from './shared/recordings.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
-import { mergeVaults, NotAVault, readVault, sameVault, withEntry, withSeen, withSteps } from './shared/vault-data.js';
+import { mergeVaults, NotAVault, onlyChanges, readVault, sameVault, withEntry, withSeen, withSteps } from './shared/vault-data.js';
 import { fromBase64, localDateTime, toBase64 } from './tools/schema.js';
 
 const STORED = 'vault-suite-blob';
@@ -264,7 +264,8 @@ export function mountVaultSuite(host) {
   // The dialogs cover the status line, so an open dialog shows the message too.
   const say = text => { status.textContent = text; $$('[data-dialog-note]').forEach(note => { note.textContent = text; }); };
   // Changes a text or a part of the page only when it is different, so that a selection in it stays.
-  const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  // A new text node anywhere in the page would also cut a run of typing for the browser's own undo.
+  const put = (node, text) => { if (node.firstChild) { if (node.textContent !== text) node.firstChild.data = text; } else if (text) node.textContent = text; };
   const filled = new WeakMap();
   const fill = (node, html) => { if (filled.get(node) !== html) { node.innerHTML = html; filled.set(node, html); } };
   const links = fileLinks();
@@ -275,7 +276,8 @@ export function mountVaultSuite(host) {
   let storing = false, held = false; // held: `unsaved` belongs to the open vault
   // This tab, and what it has stored since the vault was unlocked: [{ count, from, to }], the vault before and after each
   // of its own changes. `base` is the stored vault with all of them, also when another tab has just stored one without.
-  let tab = '', steps = [], base = null;
+  // `earlier` is { tab, count } of what this tab had stored before it was locked or reloaded, when that is added once more.
+  let tab = '', steps = [], base = null, earlier = null;
   let active = 0; // time of the last activity
   let ticker = null;
   let selectedEntryId = null;
@@ -308,7 +310,7 @@ export function mountVaultSuite(host) {
     // When two tabs store in the same moment, one vault replaces the other, and a tab with version 1.1.0 always stores only
     // its own. Then this tab adds once more what is missing. After an import (`line` is new) nothing is missing, and because
     // a backup can hold numbers of this tab, it counts from the start under a new name.
-    if (sealed.line && sealed.line !== known.line) { steps = []; tab = uid(); }
+    if (sealed.line && sealed.line !== known.line) { steps = []; earlier = null; tab = uid(); }
     const next = withSteps(theirs, tab, steps), joined = mergeVaults(base, next, vault);
     base = next;
     key = keys.get(sealed.salt);
@@ -321,11 +323,11 @@ export function mountVaultSuite(host) {
     }
     return '';
   }
-  const allSteps = () => sameVault(base, vault) ? steps : [...steps, { count: (steps.at(-1)?.count || 0) + 1, from: base, to: vault }];
+  const allSteps = () => sameVault(base, vault) ? steps : [...steps, { count: (steps.at(-1)?.count || 0) + 1, from: base, to: vault, time: Date.now() }];
   // Writes the open vault, encrypted by `made`, or `ready` when it is encrypted already. Returns '' or what is wrong.
   function write(made, ready) {
     // changeStored() can run this once more within the next seconds, when another tab stores in the same moment.
-    const all = allSteps(), job = { tab, count: all.at(-1)?.count || 0, from: known.vault, steps: all, data: known.data, line: known.line, keys, made, ready };
+    const all = allSteps(), job = { tab, earlier, count: all.at(-1)?.count || 0, from: known.vault, steps: all, data: known.data, line: known.line, keys, made, ready };
     setTimeout(() => { for (const name of Object.keys(job)) delete job[name]; }, 6000);
     storing = true;
     const stored = changeStored(STORED, null, sealed => {
@@ -336,6 +338,7 @@ export function mountVaultSuite(host) {
       if (job.stored && holds(newest, job.tab, job.count)) return undefined;
       let joined = withSteps(newest, job.tab, job.steps), result;
       if (!holds(newest, job.tab, job.count) || sealed.salt !== job.made.salt) {
+        if (job.earlier) joined = withSeen(joined, job.earlier.tab, job.earlier.count);
         joined = withSeen(joined, job.tab, job.count);
         result = { ...(newest === job.from && job.ready) || job.made.seal(JSON.stringify(joined)), ...(sealed.line && { line: sealed.line }) };
       }
@@ -372,11 +375,11 @@ export function mountVaultSuite(host) {
     return store();
   }
   let size = 0, failed = false;
-  // Reports success only when the vault was stored.
-  async function persistAndSay(text) {
+  // Reports success only when the vault was stored. `first` goes in front of a problem.
+  async function persistAndSay(text, first = '') {
     const result = size > LARGE && webCrypto() ? storeAside() : store(), problem = typeof result === 'string' ? result : await result;
     if (!vault) return problem;
-    if (problem) say(problem + (unsaved ? KEPT + (problem === ERASED || problem === REPLACED ? ' to keep them.' : ', or free up space in Settings under Browser storage.') : ''));
+    if (problem) say(first + problem + (unsaved ? KEPT + (problem === ERASED || problem === REPLACED ? ' to keep them.' : ', or free up space in Settings under Browser storage.') : ''));
     else if (text || failed) say(text || 'Your changes are stored.');
     failed = Boolean(problem);
     return problem;
@@ -386,6 +389,20 @@ export function mountVaultSuite(host) {
   function storeNow() {
     typed.flush();
     if (hasChanges()) store();
+    // When another tab stores in the same moment, one vault replaces the other. A page that is gone cannot add its changes
+    // once more, so the next unlocking in this tab does, from { time, line, salt, sealed }.
+    const last = vault ? steps.filter(({ time }) => time > Date.now() - 5000).map(onlyChanges) : [];
+    if (last.length) try { sessionStorage.setItem(VAULT_LEFT, JSON.stringify({ time: Date.now(), line: known.line, salt: key.salt, sealed: key.seal(JSON.stringify({ tab, last })) })); } catch { /* no room */ }
+  }
+  // The changes that got lost while this tab closed the vault, as { mine, earlier }. After an hour nobody expects them.
+  function takeLeft(sealed, stored, opener) {
+    try {
+      const left = JSON.parse(sessionStorage.getItem(VAULT_LEFT));
+      sessionStorage.removeItem(VAULT_LEFT);
+      if (!left || left.time < Date.now() - 3600000 || left.salt !== sealed.salt || left.line !== sealed.line) return {};
+      const { tab: own, last } = JSON.parse(opener.open(left.sealed)), { count } = last.at(-1), mine = withSteps(stored, own, last);
+      return holds(stored, own, count) || sameVault(mine, stored) ? {} : { mine, earlier: { tab: own, count } };
+    } catch { return {}; }
   }
   const onHidden = () => { if (document.visibilityState === 'hidden') storeNow(); };
   document.addEventListener('visibilitychange', onHidden);
@@ -427,10 +444,10 @@ export function mountVaultSuite(host) {
   // ---- Locking and unlocking
   function syncSummary() {
     const sel = vault?.entries.find(e => e.id === selectedEntryId);
-    $('[data-vault-summary]').textContent = vault
+    put($('[data-vault-summary]'), vault
       ? `${vault.label || 'Vault'} · ${vault.entries.length} entries · ${vault.files.length} files · ${vault.keys.length} keys${sel ? ` · selected: ${sel.title}` : ''}`
-      : 'Locked';
-    $('[data-backup-name]').textContent = `Backup file: ${backupName()}`;
+      : 'Locked');
+    put($('[data-backup-name]'), `Backup file: ${backupName()}`);
   }
   const backupName = () => `${slug(vault?.label || '')}.json`;
   const bumpActivity = () => { active = Date.now(); };
@@ -442,7 +459,7 @@ export function mountVaultSuite(host) {
   };
   // Leaves nothing of the vault in the page: no texts, no passwords, no codes.
   function closeVault() {
-    vault = known = base = master = keys = key = null;
+    vault = known = base = master = keys = key = earlier = null;
     held = failed = false;
     steps = [];
     selectedEntryId = null;
@@ -478,8 +495,9 @@ export function mountVaultSuite(host) {
         <button type="button" class="button secondary-button" data-earlier-get="${time}">Download</button>
         <button type="button" class="button secondary-button" data-earlier-del="${time}">Delete</button></div>`).join('')}</div>` : '');
   }
-  function openVault({ sealed, current, mine, made, ring, password }) {
+  function openVault({ sealed, current, mine, earlier: before = null, made, ring, password }) {
     closeVault();
+    earlier = before;
     vault = mine || current;
     known = { data: sealed?.data, line: storedVault()?.line, vault: current };
     base = current;
@@ -512,13 +530,14 @@ export function mountVaultSuite(host) {
       if (!ring.has(payload.salt)) ring.set(payload.salt, await sealer(password, payload.salt));
       return readVault(ring.get(payload.salt).open(payload));
     };
-    let current, mine, from, problem;
+    let current, mine, from, problem, before;
     if (waiting) try { mine = await read(waiting.mine); from = await read(waiting.from); } catch (error) { mine = from = null; problem = error; }
     if (sealed) try { current = await read(sealed); } catch (error) { problem = error; }
     if (closed || vault) return;
     if (!current && !mine) { say(whyClosed(problem)); return; }
     if (mine && current) mine = mergeVaults(from, current, mine);
-    openVault({ sealed: current && sealed, current: current || from, mine, made: ring.get((current ? sealed : waiting.mine).salt), ring, password });
+    else if (current && !waiting) ({ mine, earlier: before } = takeLeft(sealed, current, ring.get(sealed.salt)));
+    openVault({ sealed: current && sealed, current: current || from, mine, earlier: before, made: ring.get((current ? sealed : waiting.mine).salt), ring, password });
     const text = status.textContent;
     // Stores what waited here, and takes over what another tab has stored in the meantime.
     if (mine || storedVault()?.data !== known.data) await persistAndSay(text);
@@ -817,7 +836,7 @@ export function mountVaultSuite(host) {
     undoStack = undoStack.filter(step => step.from.files.includes(added) === step.to.files.includes(added));
     renderFiles();
     syncSummary();
-    await persistAndSay(`${file.name} was not added. ${why}`);
+    await persistAndSay(`${file.name} was not added. ${why}`, `${file.name} was not added. `);
   });
 
   // ---- Keys

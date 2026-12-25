@@ -699,6 +699,12 @@ export function mountAudioStudio(host, app) {
     channels.forEach((data, i) => sound.copyToChannel(data, i));
     return sound;
   };
+  // One channel, or two that are the same, as version 1.1.0 stored such a file.
+  const isMono = sound => {
+    const [left, right] = channelsOf(sound);
+    for (let i = 0; right && i < left.length; i++) if (left[i] !== right[i]) return false;
+    return sound.numberOfChannels < 3;
+  };
   // The whole mix and its peak. The level is applied afterwards, so that it can change while the mix plays.
   const renderMix = async () => {
     const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(totalLength() * SR - 0.01)), SR);
@@ -732,9 +738,23 @@ export function mountAudioStudio(host, app) {
         if (type === 'peaking') filter.Q.value = 0.9;
         chain.push(filter);
       }
-      const pan = ctx.createStereoPanner();
-      pan.pan.value = t.pan;
-      [...chain, pan, ctx.destination].reduce((from, to) => from.connect(to));
+      const last = chain.reduce((from, to) => from.connect(to));
+      if (t.pan && isMono(src.buffer)) {
+        // The panner would add one side to the other, which makes the same sound on both up to twice as loud.
+        const sides = ctx.createChannelMerger(2);
+        [t.pan, -t.pan].forEach((away, i) => {
+          const side = ctx.createGain();
+          side.channelCount = 1;
+          side.channelCountMode = 'explicit';
+          side.gain.value = away > 0 ? Math.cos(away * Math.PI / 2) : 1;
+          last.connect(side).connect(sides, 0, i);
+        });
+        sides.connect(ctx.destination);
+      } else {
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = t.pan;
+        last.connect(pan).connect(ctx.destination);
+      }
       src.start(t0, t.reverse ? t.buffer.duration - t.trimEnd : t.trimStart, segDur);
     }
     const buffer = await ctx.startRendering();
@@ -757,9 +777,10 @@ export function mountAudioStudio(host, app) {
     if (document.activeElement === rest) use.focus({ preventScroll: true });
     rest.disabled = true;
   };
-  const stopPlayback = () => {
+  // Says so only where the line still tells that the mix plays, and nothing else that has happened since.
+  const stopPlayback = (why = 'Stopped.') => {
     playRun++;
-    if (preparing) say('Stopped.');
+    if (preparing || playing?.said === status.textContent) say(why);
     preparing = false;
     if (playing) {
       try { playing.source.stop(); } catch { /* already stopped */ }
@@ -802,11 +823,12 @@ export function mountAudioStudio(host, app) {
         $('[data-playback-time]').textContent = `${fmtT(pos)} / ${fmtT(mix.buffer.duration)}`;
         playing.raf = requestAnimationFrame(tick);
       };
-      source.onended = () => { if (playing?.source === source) stopPlayback(); };
+      source.onended = () => { if (playing?.source === source) stopPlayback('The mix has ended.'); };
       source.start();
-      playing = { source, gain, mix, raf: requestAnimationFrame(tick) };
+      const said = `Playing mix (${fmtT(mix.buffer.duration)}).${levelNote(mix)}`;
+      playing = { source, gain, mix, said, raf: requestAnimationFrame(tick) };
       preparing = false;
-      say(`Playing mix (${fmtT(mix.buffer.duration)}).${levelNote(mix)}`);
+      say(said);
     } catch (error) {
       if (own !== playRun) return;
       preparing = false;
@@ -815,7 +837,7 @@ export function mountAudioStudio(host, app) {
     }
   };
   $('[data-play]').addEventListener('click', startPlayback);
-  $('[data-stop]').addEventListener('click', stopPlayback);
+  $('[data-stop]').addEventListener('click', () => stopPlayback());
   let controller = null;
   const exportStop = $('[data-export-stop]');
   exportStop.addEventListener('click', () => controller?.abort());

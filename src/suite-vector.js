@@ -585,10 +585,16 @@ export function mountVectorStudio(host) {
     }
     sctx.restore();
   };
+  // The first points of a shape cannot be seen in a copy, which nobody could finish either.
+  const isTooEarly = el => {
+    if (el !== shapingEl() || !isUnfinished(el)) return false;
+    say(`Add more points first. ${el.type === 'polygon' ? 'A polygon needs three' : 'A path needs two'}.`);
+    return true;
+  };
   const duplicateElement = id => {
     endDrag();
     const el = byId(id ?? selectedId);
-    if (!el) return;
+    if (!el || isTooEarly(el)) return;
     const by = Math.min(12, board.w / 10, board.h / 10), { svgId, ...copy } = moved(el, by, by);
     copy.id = ++elSeq;
     copy.name = el.name + ' copy';
@@ -657,8 +663,10 @@ export function mountVectorStudio(host) {
       if (el.id === selectedId) $('[data-props] .dock-sub').textContent = input.value;
     }));
   };
+  // Without a width there is no outline, whatever its color.
+  const hasPaint = (el, key) => isSeen(el[key]) && (key !== 'stroke' || el.strokeW > 0);
   const paintControls = (el, key, label) => `<label>${label} <input type="color" data-pr-${key} value="${esc(hexColor(isSeen(el[key]) ? el[key] : el[key + 'Before'] ?? '#000000'))}"></label>
-      <label class="switch"><input type="checkbox" data-pr-no-${key} ${isSeen(el[key]) ? '' : 'checked'}><span></span> No ${label.toLowerCase()}</label>`;
+      <label class="switch"><input type="checkbox" data-pr-no-${key} ${hasPaint(el, key) ? '' : 'checked'}><span></span> No ${label.toLowerCase()}</label>`;
   const renderProps = () => {
     const box = $('[data-props]');
     const el = selected();
@@ -708,7 +716,7 @@ export function mountVectorStudio(host) {
       box.querySelector(`[data-pr-no-${key}]`).checked = !isSeen(value);
     };
     // The color from before, which can be one that the color field cannot hold, such as currentColor.
-    const colorOf = key => byId(el.id)?.[key + 'Before'] ?? box.querySelector(`[data-pr-${key}]`).value;
+    const colorOf = key => { const now = byId(el.id); return isSeen(now?.[key]) ? now[key] : now?.[key + 'Before'] ?? box.querySelector(`[data-pr-${key}]`).value; };
     for (const key of ['fill', 'stroke']) {
       on(`[data-pr-${key}]`, e => paint(key, e.target.value));
       on(`[data-pr-no-${key}]`, e => paint(key, e.target.checked ? 'none' : colorOf(key)));
@@ -717,6 +725,7 @@ export function mountVectorStudio(host) {
       const strokeW = Math.max(0, Number(e.target.value) || 0);
       set({ strokeW });
       if (strokeW && !isSeen(byId(el.id)?.stroke)) paint('stroke', colorOf('stroke'));
+      box.querySelector('[data-pr-no-stroke]').checked = !strokeW;
     });
     on('[data-pr-opacity]', e => { box.querySelector('[data-pr-opacity-value]').textContent = e.target.value + '%'; set({ opacity: Number(e.target.value) / 100 }); });
     on('[data-pr-text]', e => set({ str: e.target.value }));
@@ -760,7 +769,7 @@ export function mountVectorStudio(host) {
   const convertSelected = () => {
     endDrag();
     const el = selected();
-    if (!el) return;
+    if (!el || isTooEarly(el)) return;
     const conv = toPath(el);
     if (!conv) { say('This element cannot convert to a path.'); return; }
     elements[elements.indexOf(el)] = conv;
@@ -929,6 +938,8 @@ export function mountVectorStudio(host) {
       if (isPen) drag = { mode: 'curve', label: 'Start path', id, index: 0 };
       else history.commit('Start polygon');
     }
+    // The Pen shows them when its drag ends.
+    if (!isPen) { renderElements(); renderProps(); }
     isDoubled = Boolean(el);
   };
   let isDoubled = false; // whether the last press added a further point, which a double-click takes back

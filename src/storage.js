@@ -97,7 +97,10 @@ export function saveText(key, text, quiet = false) {
 }
 // After an import or after erasing: the other tabs read all values again. A page also gets its own messages.
 export const pageId = Math.random();
-export function announceChange() { try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
+// In sessionStorage: what the Vault keeps for the next unlocking in this tab. It belongs to the values from before.
+export const VAULT_LEFT = 'localkit-vault-left';
+const dropLeft = () => { try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ } };
+export function announceChange() { dropLeft(); try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
@@ -171,6 +174,7 @@ function checkChanges(key) {
   settling.set(key, setTimeout(repairChanges, SETTLED, key));
 }
 channel?.addEventListener('message', ({ data }) => {
+  if (data?.key === '*') dropLeft();
   if (!data?.to || data.profile !== profileName) return;
   addRecent(knownSteps, data.key, { from: data.from, to: data.to, other: true });
   checkChanges(data.key);

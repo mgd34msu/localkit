@@ -3,7 +3,7 @@ import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, pb
 import test from 'node:test';
 import { makePassword, makePhrase, rate, rateTyped } from '../../src/shared/passwords.js';
 import { ed25519Keys, ed25519Sign, ed25519Verify } from '../../src/shared/crypto.js';
-import { mergeVaults, NotAVault, readVault, sameVault, withEntry, withSeen, withSteps } from '../../src/shared/vault-data.js';
+import { mergeVaults, NotAVault, onlyChanges, readVault, sameVault, withEntry, withSeen, withSteps } from '../../src/shared/vault-data.js';
 
 // An open channel would keep Node running.
 globalThis.BroadcastChannel = undefined;
@@ -209,4 +209,14 @@ test('LK-089 a tab adds again exactly those of its steps that a stored vault doe
   }
   // Version 1.1.0 does not know `seen` and stores what it had when it was unlocked.
   assert.equal(withSteps(vaultOf([entry('bank', { username: 'step 0' })]), 'a', steps).entries[0].username, 'step 4');
+});
+test('a step with only its changes does the same as the whole step', () => {
+  const many = (...titles) => vaultOf(titles.map((title) => entry(title)));
+  const from = many('a', 'b', 'c', 'd'), later = withEntry(many('a', 'b', 'c', 'd', 'theirs'), 'd', { url: 'https://d' });
+  const changed = withEntry(from, 'b', { username: 'ada' });
+  for (const to of [changed, many('a', 'b', 'd'), many('a', 'b', 'c', 'd', 'e'), many('e', 'a', 'b', 'c', 'd'), { ...from, label: 'Home' }, { ...changed, files: [{ id: 'f', name: 'f', type: '', data: 'QQ==' }] }]) {
+    const step = { count: 1, from, to }, small = onlyChanges(step);
+    assert.ok(small.from.entries.length <= 1 && small.to.entries.length <= 2);
+    for (const now of [from, later]) assert.deepEqual(withSteps(now, 'a', [small]), withSteps(now, 'a', [step]));
+  }
 });

@@ -51,6 +51,28 @@ export function sheetColumns(headers, valuesOf, shown) {
   });
 }
 
+/**
+ * What to write instead when DuckDB refuses a query because it treats numbers, dates or truth values as text, or ''.
+ * Its message points with ^ at the function or operator in a line of the query.
+ */
+export function textHint(message, columns) {
+  const [, call, types] = /No function matches the given name and argument types '(.+?)\((.*)\)'[^]*VARCHAR/.exec(message) || [], [, compared] = /Could not convert string '(.*?)' to /.exec(message) || [];
+  const [, lead, line, spaces] = /^(LINE \d+: )(.*)\n( *)\^/m.exec(message) || [];
+  if (call === undefined && compared === undefined || line === undefined) return '';
+  const at = spaces.length - lead.length, found = [];
+  for (const column of columns) if (column.type.sql !== 'VARCHAR' && (!types || types.split(', ').includes(column.type.sql))) {
+    const name = column.name.replace(/\W/g, '\\$&');
+    for (const { index } of line.matchAll(new RegExp(`(?<![\\w"'])${name}(?![\\w"'])|"${name.replaceAll('\\"', '""')}"`, 'gi'))) found.push({ column, index });
+  }
+  // A function stands in front of its column, and an operator mostly behind it.
+  const isBehind = /^\w/.test(call ?? ''), away = ({ index }) => (index > at) === isBehind ? Math.abs(index - at) : 1e6 + Math.abs(index - at);
+  const [nearest] = found.sort((a, b) => away(a) - away(b));
+  if (!nearest) return '';
+  const name = nameInQuery(nearest.column.name), has = `${name} has ${nearest.column.words}.`;
+  if (compared === '') return `${has} To find empty cells write ${name} IS NULL.`;
+  return `${has} ${call ? 'For text functions' : 'To compare it with text'} write CAST(${name} AS VARCHAR).`;
+}
+
 // A value that a query returned, as a text for a cell. Numbers have 15 digits, decimals and whole numbers all of theirs.
 const cellText = (value, other) => value === null || value === undefined ? '' : typeof value === 'number' ? showValue(value) : other(value);
 /**

@@ -129,6 +129,10 @@ export function makeDialog(element, { closer, first, onClose } = {}) {
   return { open, close, get isOpen() { return Boolean(leave); } };
 }
 
+// The menu button that has the focus again after a choice with the mouse. Nobody has gone there with the keyboard, so the
+// shortcuts of the Studio go first there.
+let rested = null;
+
 // Runs a menu bar made of `.menu` parts, each a [data-menu] button followed by a hidden `.menu-list`.
 // A menu closes with Escape, a press anywhere else or a choice, which calls `choose` with the
 // button's data-menu-action. Arrow keys move through the bar and the menus.
@@ -148,6 +152,7 @@ export function bindMenus(bar, choose) {
   }
   function open(head, at) {
     close();
+    rested = null;
     current = head;
     listOf(head).hidden = false;
     head.setAttribute('aria-expanded', 'true');
@@ -160,8 +165,9 @@ export function bindMenus(bar, choose) {
     const head = event.target.closest('[data-menu]');
     if (head) { if (current === head) close(); else open(head); return; }
     const item = event.target.closest('[data-menu-action]');
-    if (item) { close(); choose(item.dataset.menuAction, item); }
+    if (item) { const opened = current; close(); rested = event.detail && document.activeElement === opened ? opened : null; choose(item.dataset.menuAction, item); }
   });
+  bar.addEventListener('focusout', () => { rested = null; });
   bar.addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     const head = event.target.closest('[data-menu]') || (current && listOf(current).contains(event.target) ? current : null);
@@ -214,7 +220,7 @@ const TEXT_INPUTS = /^(?:text|search|url|tel|email|password|number|date|month|we
 // Whether the control needs this key itself: typing, choosing from a list, moving a slider, pressing a button.
 export function controlUsesKey(control, event) {
   const node = control?.closest?.('input, textarea, select, button, a[href], summary, audio, video, [contenteditable], [role=button], [role=tab], [role=option], [role=menuitem], [role=slider]');
-  if (!node) return false;
+  if (!node || node === rested) return false;
   if (node.isContentEditable || node.matches('textarea') || (node.matches('input') && TEXT_INPUTS.test(node.type))) return true;
   if (event.ctrlKey || event.metaKey || event.altKey) return false;
   const arrows = /^(?:Arrow|Home|End|Page)/.test(event.key);
