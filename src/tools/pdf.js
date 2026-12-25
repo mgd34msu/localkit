@@ -20,6 +20,10 @@ let isRtf, readRtf;
 const needRtf = async () => { ({ isRtf, readRtf } = await import('../shared/rtf.js')); };
 let blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote;
 const needTextBlocks = async () => { ({ blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote } = await import('../shared/text-blocks.js')); };
+let textStyles, withoutMarks;
+const needTextStyles = async () => { ({ textStyles, withoutMarks } = await import('../shared/text-styles.js')); };
+let contentFormat, pictureFormat;
+const needPictures = async () => { ({ contentFormat, pictureFormat } = await import('../shared/pictures.js')); };
 let embedPicture, pictureForPDF, pictureKind;
 const needPdfImage = async () => { ({ embedPicture, pictureForPDF, pictureKind } = await import('../shared/pdf-image.js')); };
 let assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData;
@@ -126,20 +130,39 @@ async function documentText(document, indices, signal) {
   for (const index of indices) { signal?.throwIfAborted(); output.push(await getText(document, index)); }
   return output;
 }
+// What stands on top of a page: 'fields' of a form, or 'notes' such as a comment, a stamp or a line that was drawn on it.
+// A digital signature that nobody sees is a field without a size.
+async function onTop(document, page) {
+  const seen = (await (await document.getPage(page)).getAnnotations()).filter(({ rect }) => rect[2] > rect[0] && rect[3] > rect[1]);
+  const kinds = new Set(seen.map(({ subtype }) => (subtype === 'Widget' ? 'fields' : ['Link', 'Popup'].includes(subtype) ? '' : 'notes')));
+  return ['fields', 'notes'].find(kind => kinds.has(kind));
+}
 // Tells which pages show something but have no text to read. texts: [page number, text]; `name` where there are several files.
 async function noTextNote(document, texts, name = '') {
   await needPdfReading();
-  const empty = texts.filter(([, text]) => !text).map(([page]) => page), all = empty.length === texts.length, drawn = [];
+  const empty = texts.filter(([, text]) => !text).map(([page]) => page), all = empty.length === texts.length, found = { drawn: [], fields: [], notes: [] };
   // A blank page is no scan. A file that only pdf.js can read does not tell.
   const origin = empty.length && await origins.get(document)?.().catch(() => null);
-  for (const page of empty) if (!origin || await isDrawn(origin, page - 1).catch(() => true)) drawn.push(page);
-  const one = (all ? texts : drawn).length === 1, list = name ? `${onPages(drawn).slice(3)} of ${name}` : onPages(drawn).slice(3), sentence = text => text[0].toUpperCase() + text.slice(1);
-  if (all && empty.length) {
-    const start = `${sentence(one ? `page ${empty[0]}${name && ` of ${name}`}` : name || 'this PDF')} has no selectable text`;
-    return !drawn.length ? `${start}. ${one ? 'It is' : 'All pages are'} blank.` : `${start}. ${one ? 'It is probably a picture, such as a scan' : 'The pages are probably pictures, such as scans'}. OCR Studio can read ${one ? 'it' : 'them'}.`;
+  let filled = '';
+  for (const page of empty) {
+    const over = await onTop(document, page).catch(() => ''), drawn = !origin || await isDrawn(origin, page - 1).catch(() => true);
+    if (drawn || over) found[drawn ? 'drawn' : over].push(page);
+    if (drawn && over === 'fields') filled = ' PDF Form Inspector lists the form fields with their values.';
   }
-  if (!drawn.length) return '';
-  return `${sentence(drawn.length > 10 ? `${drawn.length} of the ${texts.length} pages${name && ` of ${name}`}` : list)} ${one ? 'has' : 'have'} no selectable text. If ${one ? 'it is a picture, such as a scan, OCR Studio can read it' : 'they are pictures, such as scans, OCR Studio can read them'}.`;
+  const sentence = text => text[0].toUpperCase() + text.slice(1), kinds = Object.entries(found).filter(([, pages]) => pages.length);
+  const about = {
+    fields: one => `What ${one ? 'it shows' : 'they show'} stands in form fields. PDF Form Inspector lists them with their values.`,
+    notes: one => `What ${one ? 'it shows' : 'they show'} was put on ${one ? 'it' : 'them'} later, such as a comment, a stamp or a drawing. OCR Studio can read text in ${one ? 'it' : 'them'}.`,
+  };
+  if (all && empty.length && kinds.length < 2) {
+    const one = texts.length === 1, start = `${sentence(one ? `page ${empty[0]}${name && ` of ${name}`}` : name || 'this PDF')} has no selectable text.`, [[kind] = []] = kinds;
+    if (!kind) return `${start} ${one ? 'It is' : 'All pages are'} blank.`;
+    return `${start} ${kind === 'drawn' ? `${one ? 'It is probably a picture, such as a scan' : 'The pages are probably pictures, such as scans'}. OCR Studio can read ${one ? 'it' : 'them'}.` : about[kind](true)}${filled}`;
+  }
+  return kinds.map(([kind, pages]) => {
+    const one = pages.length === 1, list = `${onPages(pages).slice(3)}${name && ` of ${name}`}`;
+    return `${sentence(pages.length > 10 ? `${pages.length} of the ${texts.length} pages${name && ` of ${name}`}` : list)} ${one ? 'has' : 'have'} no selectable text. ${kind === 'drawn' ? `If ${one ? 'it is a picture, such as a scan, OCR Studio can read it' : 'they are pictures, such as scans, OCR Studio can read them'}.` : about[kind](one)}`;
+  }).join(' ') + filled;
 }
 // The texts of all pages of a file and what noTextNote() says about them, for a comparison
 async function comparedText(view, name, signal) {
@@ -187,10 +210,10 @@ async function pictureView(file, password) {
 }
 // A JPEG goes into a PDF as it is, and photos in other formats become one. As PNG they would need ten times the room.
 async function embedImage(document, file) {
-  await needPdfImage();
+  await Promise.all([needPdfImage(), needPictures()]);
   const start = new Uint8Array(await file.slice(0, 16).arrayBuffer());
   if (pictureKind(start) === 'image/jpeg') return embedPicture(document, await pictureForPDF(file, file.name));
-  const photo = /\.hei[cf]$/i.test(file.name || '') || /^image\/hei[cf]$/.test(file.type) || String.fromCharCode(...start.subarray(8)) === 'WEBPVP8 ';
+  const photo = (await contentFormat(file) || pictureFormat(file)) === 'HEIC' || String.fromCharCode(...start.subarray(8)) === 'WEBPVP8 ';
   const source = await imageOf(file);
   try {
     const data = await (await imageBlob(imageCanvas(source), photo ? 'JPEG' : 'PNG', 92)).arrayBuffer();
@@ -602,7 +625,9 @@ for (const [id, description] of Object.entries(pdfTextTools)) tools[id] = tool(d
     const chunks = await documentText(document, indices, signal);
     const output = chunks.join('\n\n'), note = await noTextNote(document, chunks.map((text, i) => [indices[i] + 1, text]));
     const stats = { Pages: indices.length, Words: countWords(output) };
-    if (id === 'pdf-word-counter' || !output.trim()) return { stats, ...(note ? { note } : {}) };
+    if (id === 'pdf-word-counter') return { stats, ...(note ? { note } : {}) };
+    // An empty text, so that a next tool does not take the statistics for it.
+    if (!output.trim()) return { stats, text: '', ...(note ? { note } : {}) };
     const format = id === 'pdf-to-html' ? 'html' : 'txt';
     const exported = format === 'html' ? '<!doctype html><meta charset="utf-8"><title>PDF text</title>' + chunks.map((value, i) => `<section><h2>Page ${indices[i] + 1}</h2><pre>${escape(value)}</pre></section>`).join('\n') : output;
     return { stats, text: exported, files: [download(safeName(file) + '.' + format, exported, format === 'html' ? 'text/html' : 'text/plain')], ...(note ? { note } : {}) };
@@ -1165,7 +1190,7 @@ tools['pdf-form-filler'] = tool('Fill the form fields of a PDF from "name=value"
   const doc = await loadPDF(file, key, signal);
   const pdfLib = await lib();
   const fields = doc.getForm().getFields();
-  if (!fields.length) return { stats: { Fields: 0 }, text: 'This PDF has no AcroForm fields to fill.' };
+  if (!fields.length) return { stats: { Fields: 0 }, text: '', note: 'This PDF has no AcroForm fields to fill.' };
   const names = fields.map(entry => entry.getName()).sort((a, b) => b.length - a.length);
   // What stands behind the equals sign, if the line begins with this name.
   const valueOf = (line, name) => (name && line.startsWith(name) ? line.slice(name.length).match(/^\s*=(.*)$/s)?.[1] : undefined);
@@ -1415,17 +1440,19 @@ tools['crop-marks'] = tool('Add printer crop marks around each page. The sheet g
   return savePDF(doc, basename(file.name) + '-cropmarks', null, `The sheets are ${(grown / mm).toFixed(0)} mm wider and higher than the pages, to make room for the marks. Print them at 100% and cut along the marks.`);
 });
 
-// Text or a PDF from the blocks that readOdt() or readRtf() found.
-async function documentResult(file, { blocks, stats = {}, note, preview }, { mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, signal) {
+// Text or a PDF from the blocks that readOdt() or readRtf() found, with the textStyles() that has marked them for a PDF.
+async function documentResult(file, { blocks, stats = {}, note, preview, styles, struck, links }, { mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, signal) {
   const name = basename(file.name), notes = [note];
   const result = { stats: { ...stats, Words: blocksWords(blocks) } };
   if (mode === 'PDF') {
-    const title = (docTitle || '').trim(), header = (headerText || '').trim();
+    const [title, header, heading, watermark, footer] = [docTitle, headerText, name, watermarkText, footerText].map(text => withoutMarks(text || '').trim());
+    if (links) notes.push(`${links === 1 ? '1 link to another file is' : links + ' links to other files are'} ordinary text in the PDF.`);
     const bytes = await documentPDF([
-      { type: 'heading', text: title || name, size: 20 }, ...(header ? [{ type: 'muted', text: header }] : []), ...blocksForPDF(blocks),
-    ], { paper: 'A4', title: title || name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { paper: 'A4' }), warn: message => notes.push(message), signal });
+      { type: 'heading', text: title || heading, size: 20 }, ...(header ? [{ type: 'muted', text: header }] : []), ...blocksForPDF(blocks),
+    ], { paper: 'A4', title: title || heading, styles, brand: await brandFrom({ logoImage, watermarkImage, watermarkText: watermark, watermarkOpacity, footerText: footer, accent }, { paper: 'A4' }), warn: message => notes.push(message), signal });
     result.files = [download(name + '.pdf', bytes, 'application/pdf')];
   } else {
+    if (struck) notes.push('Some text is struck through in the file. Here it stands like all other text. The mode PDF shows the lines.');
     const text = blocksText(blocks);
     Object.assign(result, { text, files: [download(name + '.txt', text, 'text/plain')], ...(preview ? { html: blocksMarkup(blocks) } : {}) });
   }
@@ -1433,7 +1460,7 @@ async function documentResult(file, { blocks, stats = {}, note, preview }, { mod
   return said ? { ...result, note: said } : result;
 }
 tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [files('.odt', false, 'Choose an .odt file'), choice('mode', 'Mode', ['Text and preview', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
-  await Promise.all([needOdt(), needTextBlocks(), needZip()]);
+  await Promise.all([needOdt(), needTextBlocks(), needTextStyles(), needZip()]);
   const file = requireFile(files, 'ODT file');
   const zip = await openZip(file, { kind: 'an ODT file' }), { entries } = zip, { TextWriter } = await import('@zip.js/zip.js');
   const parts = {};
@@ -1448,19 +1475,19 @@ tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [
       else if (name === 'content') throw new Error('The ODT content.xml could not be parsed.');
     }
   } finally { await zip.close(); }
-  const { blocks, paragraphs, ...counts } = readOdt(parts.content, parts.styles);
+  const styles = options.mode === 'PDF' ? textStyles() : undefined, { blocks, paragraphs, ...counts } = readOdt(parts.content, parts.styles, styles);
   if (!blocks.length) throw new Error('No readable text was found in this ODT file.');
-  return documentResult(file, { blocks, stats: { Paragraphs: paragraphs }, note: leftOutNote(counts), preview: true }, options, signal);
+  return documentResult(file, { ...counts, blocks, styles, stats: { Paragraphs: paragraphs }, note: leftOutNote(counts), preview: true }, options, signal);
 });
 tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rtf', false, 'Choose an RTF file'), choice('mode', 'Mode', ['Text', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
-  await Promise.all([needRtf(), needTextBlocks()]);
+  await Promise.all([needRtf(), needTextBlocks(), needTextStyles()]);
   const file = requireFile(files, 'RTF file');
   const bytes = await bytesOf(file);
   if (!isRtf(bytes)) throw new Error('This file does not start with {\\rtf. It may not be an RTF file.');
-  const { blocks, unread, ...counts } = readRtf(bytes);
+  const styles = options.mode === 'PDF' ? textStyles() : undefined, { blocks, unread, ...counts } = readRtf(bytes, styles);
   if (!blocks.length) throw new Error('No readable text was found in this RTF file.');
   const note = [leftOutNote(counts), unread.length && `Some letters may be wrong, because this browser cannot read the character set ${unread.join(', ')} of this file.`].filter(Boolean).join(' ');
-  return documentResult(file, { blocks, note }, options, signal);
+  return documentResult(file, { ...counts, blocks, styles, note }, options, signal);
 });
 tools['epub-builder'] = tool('Make an EPUB 3 e-book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
   await needPdfImage();
@@ -1486,10 +1513,15 @@ function chapterBody(raw) {
 // only where no author is named. A second title is mostly a subtitle or the name of a series.
 function bookNames(packageFile) {
   const named = name => [...packageFile.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', name)].filter(node => node.textContent.trim());
-  const said = (node, property) => (node.id && [...packageFile.getElementsByTagNameNS('*', 'meta')].find(meta => meta.getAttribute('refines') === '#' + node.id && meta.getAttribute('property') === property)?.textContent.trim()) || '';
+  const all = (node, property) => (node.id ? [...packageFile.getElementsByTagNameNS('*', 'meta')].filter(meta => meta.getAttribute('refines') === '#' + node.id && meta.getAttribute('property') === property).map(meta => meta.textContent.trim()) : []);
   const words = node => node.textContent.replace(/\s+/g, ' ').trim();
-  const titles = named('title'), people = named('creator'), role = node => node.getAttribute('opf:role') || node.getAttributeNS('http://www.idpf.org/2007/opf', 'role') || said(node, 'role') || 'aut';
-  const authors = people.filter(node => role(node) === 'aut'), title = titles.find(node => said(node, 'title-type') === 'main') || titles[0];
+  const titles = named('title'), people = named('creator');
+  // One person can have several roles.
+  const isAuthor = node => {
+    const roles = [node.getAttribute('opf:role') || node.getAttributeNS('http://www.idpf.org/2007/opf', 'role'), ...all(node, 'role')].filter(Boolean);
+    return !roles.length || roles.some(role => role.trim().toLowerCase() === 'aut');
+  };
+  const authors = people.filter(isAuthor), title = titles.find(node => all(node, 'title-type')[0] === 'main') || titles[0];
   return { title: title ? words(title) : '', authors: [...new Set((authors.length ? authors : people).map(words))].join(', ') };
 }
 tools['epub-reader'] = tool('Read an EPUB e-book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {

@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { statedTexts } from '../../src/shared/pdf-erase.js';
+import { readOdt } from '../../src/shared/odt.js';
 import { checkEnd, isCutOff } from '../../src/shared/pdf-open.js';
 import { openPdf } from '../../src/shared/pdf-pages.js';
 import { hasLetters, pageStrings, readPage, usualLetters } from '../../src/shared/pdf-reading.js';
-import { textPdf } from '../verification/pdf-samples.mjs';
+import { readRtf } from '../../src/shared/rtf.js';
+import { blocksForPDF, blocksMarkup, blocksText, blocksWords } from '../../src/shared/text-blocks.js';
+import { textStyles } from '../../src/shared/text-styles.js';
+import { pdfFile, textPdf } from '../verification/pdf-samples.mjs';
 import { scriptLines, scriptsText, stated, writtenPdf } from '../verification/pdf-script-samples.mjs';
 
 async function read(bytes, look) {
@@ -68,4 +73,91 @@ test('a PDF without its end is known as such', () => {
   checkEnd(cut, whole.slice(0, whole.length - 60));
   checkEnd(cut, new Uint8Array(3));
   assert.deepEqual([isCutOff(file), isCutOff(cut)], [false, true]);
+});
+
+test('a PDF for fast web view, or one that was changed later, has an end in its middle too', () => {
+  const cut = (bytes) => { const file = {}; checkEnd(file, new Uint8Array(bytes)); return isCutOff(file); };
+  const objects = { 1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 300 200] >>', 3: '<< /Type /Page /Parent 2 0 R >>', 4: `<< /Linearized 1 /More (${'x'.repeat(6000)}) >>` };
+  const whole = pdfFile(objects), fast = pdfFile(objects, '/Root 1 0 R', { fastView: true });
+  assert.deepEqual([cut(whole), cut(fast)], [false, false]);
+  for (const share of [.3, .6, .95, .999]) assert.equal(cut(fast.subarray(0, Math.floor(fast.length * share))), true, `${share} of the file`);
+  const changed = Buffer.concat([whole, Buffer.from('5 0 obj\n(new)\nendobj\nxref\n0 1\n0000000000 65535 f \n')]);
+  assert.equal(cut(changed), true);
+  assert.equal(cut(Buffer.concat([changed, Buffer.from('trailer\n<< >>\nstartxref\r\n120\r\n%%EOF')])), false);
+  // The number or the last mark is missing.
+  for (const gone of [6, 7, 9]) assert.equal(cut(whole.subarray(0, whole.length - gone)), true, `without the last ${gone} bytes`);
+  // Bytes that a server or a disk has added are no part of the file.
+  for (const more of [Buffer.alloc(9000), Buffer.from('<!-- served in 12 ms -->\n'.repeat(400))]) assert.equal(cut(Buffer.concat([whole, more])), false);
+  // The file ends exactly behind its first page.
+  const front = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Linearized 1 /L 90000 >>\nendobj\ntrailer\n<< >>\nstartxref\n0\n%%EOF\n');
+  assert.equal(cut(front), true);
+});
+
+// Texts as [text, style] with only the settings that are on.
+const shown = (styles, text) => styles.split(text).map(({ text, style }) => [text, Object.fromEntries(Object.entries(style).filter(([, value]) => value))]);
+const rtf = (source, styles) => readRtf(Buffer.from(`{\\rtf1\\ansi ${source}}`, 'latin1'), styles);
+const plainText = (blocks) => blocksText(blocks).trim();
+
+test('RTF for a PDF: struck-out, raised, bold and linked text is marked, and counts and plain texts stay the same', () => {
+  const source = String.raw`The price is {\strike 100} 80 Euro, x{\super 2}, H{\sub 2}O, {\b bold \i both\b0  one}{\ul line}{\uldb two}{\ulnone none}{\striked1 gone}{\b\plain not}.\par`;
+  const styles = textStyles(), { blocks, struck } = rtf(source, styles), [{ text }] = blocks;
+  const word = (part) => shown(styles, text).find(([own]) => own.includes(part))[1];
+  assert.deepEqual([word('100'), word('80 Euro'), word('bold'), word('both'), word('one'), word('gone'), word('not')], [{ strike: true }, {}, { bold: true }, { bold: true, italic: true }, { italic: true }, { strike: true }, {}]);
+  assert.deepEqual(shown(styles, text).filter(([, { rise }]) => rise).map(([own, style]) => [own, style.rise]), [['2', 'super'], ['2', 'sub']]);
+  assert.deepEqual([word('line'), word('two'), word('none')], [{ underline: true }, { underline: true }, {}]);
+  assert.equal(struck, 2);
+  const plain = rtf(source).blocks;
+  assert.equal(plain[0].text, 'The price is 100 80 Euro, x2, H2O, bold both onelinetwononegonenot.');
+  for (const what of [blocksText, blocksWords, blocksMarkup]) assert.deepEqual(what(blocks), what(plain));
+});
+
+test('RTF for a PDF: raised letters as LibreOffice writes them, initials, characters in two parts, tabs, cells and footnotes', () => {
+  const read = (source) => { const styles = textStyles(), { blocks } = rtf(source, styles); return blocks.map(({ text, rows }) => (rows ? rows.map((row) => row.map(({ text }) => shown(styles, text))) : shown(styles, text))); };
+  const strike = { strike: true }, sup = { rise: 'super' };
+  assert.deepEqual(read(String.raw`\pard\plain x{{\*\updnprop8000}\up8 2} H{{\*\updnprop8000}\dn2 2}{\up0 O}\par`), [[['x', {}], ['2', sup], [' H', {}], ['2', { rise: 'sub' }], ['O', {}]]]);
+  assert.deepEqual(read(String.raw`\pard\dropcapli3\dropcapt1\dn9 T\par\pard\plain his\par`), [[['T', {}]], [['his', {}]]]);
+  assert.deepEqual(read(String.raw`{\strike \u-10179?\u-8704?e\u769?}\'e9\par`), [[['😀e\u0301', strike], ['é', {}]]]);
+  assert.deepEqual(read(String.raw`a\tab{\strike b\tab c}\par`), [[['a\t', {}], ['b\tc', strike]]]);
+  assert.deepEqual(read(String.raw`\trowd\cellx1000\cellx2000\intbl Tea\cell{\strike 5} 4\cell\row\pard end\par`), [[[[['Tea', {}]], [['5', strike], [' 4', {}]]]], [['end', {}]]]);
+  assert.deepEqual(read(String.raw`One{\super {\footnote small {\b print}}}\par`), [[['One', {}], ['[1]', sup]], [['[1] small ', {}], ['print', { bold: true }]]]);
+  // Word and LibreOffice show letters without a setting that only their style has. The bold of Arabic letters has its own word.
+  assert.deepEqual(read(String.raw`{\stylesheet{\s1\b\strike S;}{\*\cs2\i C;}}\pard\plain\s1 a {\cs2 b}\par\pard\plain\rtlch\ab x \ltrch y\par`), [[['a b', {}]], [['x', { bold: true }], [' y', {}]]]);
+});
+
+test('RTF for a PDF: links to addresses and places are kept, and links to other files are counted', () => {
+  const styles = textStyles(), link = (code, text) => String.raw`{\field{\*\fldinst{ ${code} }{\*\datafield 00}}{\fldrslt{\cs1\ul ${text}}}}`;
+  const { blocks, links } = rtf(String.raw`${link('HYPERLINK "https://example.com/a?b=1" \\\\o "A tip"', 'shop')} ${link('HYPERLINK "https://example.com/" \\\\l "part"', 'part')} ${link('HYPERLINK  \\\\l "_Toc1"', 'below')} ${link('HYPERLINK "#later"', 'later')} ${link('HYPERLINK "C:\\\\\\\\dir\\\\\\\\other.doc"', 'file')} ${link('PAGEREF _Toc1 \\\\h', '7')}\par
+{\*\bkmkstart _Toc1}{\*\bkmkend _Toc1}\par\outlinelevel0 Head\par\pard\trowd\cellx1000\intbl{\*\bkmkstart later}Cell{\*\bkmkend later}\cell\row\pard`, styles);
+  assert.deepEqual(shown(styles, blocks[0].text).filter(([text]) => text.trim()).map(([text, { link }]) => [text.trim(), link]),
+    [['shop', 'https://example.com/a?b=1'], ['part', 'https://example.com/#part'], ['below', '#_Toc1'], ['later', '#later'], ['file 7', undefined]]);
+  assert.equal(links, 1);
+  assert.deepEqual(blocksForPDF(blocks).map(({ type, ids }) => [type, ids]), [[undefined, undefined], ['heading', ['_Toc1']], ['table', ['later']]]);
+  assert.deepEqual(rtf(String.raw`{\*\bkmkstart b}Text{\*\bkmkend b}\par`).blocks, [{ text: 'Text' }]);
+});
+
+const { DOMParser } = createRequire(createRequire(import.meta.url).resolve('mammoth'))('@xmldom/xmldom');
+const names = [...['office', 'text', 'table', 'style', 'draw'].map((name) => [name, name]), ['svg', 'svg-compatible'], ['fo', 'xsl-fo-compatible']].map(([name, space]) => `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${space}:1.0"`).join(' ');
+test('ODT for a PDF: the formatting of styles, the styles they are based on, and links are marked', () => {
+  const style = (name, look, parent = '', family = 'text') => `<style:style style:name="${name}" style:family="${family}" style:parent-style-name="${parent}"><style:text-properties ${look}/></style:style>`;
+  const looks = [style('S', 'style:text-line-through-style="solid" style:text-line-through-type="single"'), style('S2', '', 'S'), style('Off', 'style:text-line-through-style="none" fo:font-weight="normal"'), style('B', 'fo:font-weight="bold"', '', 'paragraph'),
+    style('I', 'fo:font-style="italic" style:text-underline-style="solid"'), style('Up', 'style:text-position="super 58%"'), style('Down', 'style:text-position="-33% 58%"'), style('Flat', 'style:text-position="0% 100%"')].join('');
+  const span = (name, text) => `<text:span text:style-name="${name}">${text}</text:span>`, link = (href, text) => `<text:a xlink:href="${href}">${text}</text:a>`;
+  const body = `<text:p>Price ${span('S2', `100<text:s/>${span('Off', 'x')}`)} 80${span('Up', '2')}${span('Down', '3')}${span('Flat', '4')}</text:p><text:p text:style-name="B">all ${span('Off', 'not')} ${span('I', 'more')}</text:p>
+<text:p>${link('https://example.com/?a=1', 'shop')} ${link('#later', 'below')} ${link('../other.odt', 'file')}<text:note><text:note-body><text:p>small ${span('S', 'print')}</text:p></text:note-body></text:note></text:p>
+<table:table><table:table-row><table:table-cell><text:p><text:bookmark-start text:name="later"/>${span('S', '5')} 4</text:p></table:table-cell></table:table-row></table:table>`;
+  const document = new DOMParser().parseFromString(`<office:document-content ${names} xmlns:xlink="http://www.w3.org/1999/xlink"><office:automatic-styles>${looks}</office:automatic-styles><office:body><office:text>${body}</office:text></office:body></office:document-content>`, 'text/xml');
+  const styles = textStyles(), { blocks, links, struck } = readOdt(document, undefined, styles), strike = { strike: true };
+  assert.deepEqual(blocks.filter(({ rows }) => !rows).map(({ text }) => shown(styles, text)), [
+    [['Price ', {}], ['100', strike], [' x 80', {}], ['2', { rise: 'super' }], ['3', { rise: 'sub' }], ['4', {}]],
+    [['all', { bold: true }], [' not ', {}], ['more', { bold: true, italic: true, underline: true }]],
+    [['shop', { link: 'https://example.com/?a=1' }], [' ', {}], ['below', { link: '#later' }], [' file', {}], ['[1]', { rise: 'super' }]],
+    [['[1] small ', {}], ['print', strike]],
+  ]);
+  const table = blocks.find(({ rows }) => rows);
+  assert.deepEqual([shown(styles, table.rows[0][0].text), table.ids, links, struck], [[['5', strike], [' 4', {}]], ['later'], 1, 3]);
+  const plain = readOdt(document);
+  assert.equal(plainText(blocks), plainText(plain.blocks));
+  assert.match(plainText(plain.blocks), /^Price 100 x 80234\n/);
+  assert.equal(blocksWords(blocks), blocksWords(plain.blocks));
+  assert.ok(plain.blocks.every((block) => !block.ids || block.rows));
 });

@@ -4,7 +4,9 @@
 //                                              level its depth from 0, indent the distance from the left edge in points
 //   { rows: [[{ text, span }]] }               a table. span is the number of columns a cell covers
 //
-// No page access.
+// Both can have `ids`, the names that links inside the document use for them. Only blocksForPDF() keeps the formatting of
+// texts that textStyles() of text-styles.js has marked. No page access.
+import { withoutMarks } from './text-styles.js';
 import { countWords } from './words.js';
 
 const isText = block => !block.rows;
@@ -38,10 +40,10 @@ export function blocksText(blocks) {
     out += text;
     before = block;
   }
-  return out.replace(/^\n+/, '') + '\n';
+  return withoutMarks(out).replace(/^\n+/, '') + '\n';
 }
 // The words themselves, without list numbers, for counting.
-export const blocksWords = blocks => countWords(blocks.map(block => (isText(block) ? block.text : block.rows.flat().map(({ text }) => text).join(' '))).join(' '));
+export const blocksWords = blocks => countWords(withoutMarks(blocks.map(block => (isText(block) ? block.text : block.rows.flat().map(({ text }) => text).join(' '))).join(' ')));
 
 // How far the items of every list are indented so that the longest marker fits, in points.
 function listIndents(blocks) {
@@ -62,14 +64,15 @@ const headingSize = level => Math.max(12, 20 - level * 2);
 export function blocksForPDF(blocks) {
   const indents = listIndents(blocks);
   return blocks.map(block => {
-    if (!isText(block)) return { type: 'table', headers: block.rows[0], rows: block.rows.slice(1) };
-    if (block.heading) return { type: 'heading', size: headingSize(block.heading), text: [block.marker, block.text.trim()].filter(Boolean).join(' ') };
+    const ids = block.ids ? { ids: block.ids } : {};
+    if (!isText(block)) return { type: 'table', headers: block.rows[0], rows: block.rows.slice(1), ...ids };
+    if (block.heading) return { type: 'heading', ...ids, size: headingSize(block.heading), text: [block.marker, block.text.trim()].filter(Boolean).join(' ') };
     const indent = Math.max(indents.get(block) || 0, block.indent || 0), text = trimmed(block.text);
-    return { text, ...(text.includes('\t') ? { tabs: true } : {}), ...(indent ? { indent } : {}), ...(block.marker ? { marker: block.marker } : {}) };
+    return { text, ...(text.includes('\t') ? { tabs: true } : {}), ...(indent ? { indent } : {}), ...(block.marker ? { marker: block.marker } : {}), ...ids };
   });
 }
 
-const escaped = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const escaped = text => withoutMarks(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 // A simple page for the preview.
 export function blocksMarkup(blocks) {
   const indents = listIndents(blocks);

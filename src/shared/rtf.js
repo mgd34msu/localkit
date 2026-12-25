@@ -1,12 +1,15 @@
 // Reads RTF files by the rules of the published format, version 1.9.1, as Word, LibreOffice, WordPad and TextEdit write them.
 //
-//   const { blocks, pictures, comments, deleted, hidden, unread } = readRtf(bytes);   // blocks as in text-blocks.js
+//   const { blocks, pictures, comments, deleted, hidden, struck, links, unread } = readRtf(bytes);   // blocks as in text-blocks.js
+//   const { blocks } = readRtf(bytes, textStyles());   // their texts are marked, see text-styles.js
 //
 // Text is stored as bytes in the character set of the current font, as \uN codes with a replacement for old programs, or as
 // words such as \rquote. Footnotes become [1] in the text and are listed at the end. Text boxes follow their paragraph.
-// `unread` lists character sets that cannot be read. No page access.
+// `unread` lists character sets that cannot be read, `struck` counts pieces of struck-out text, and `links` those links to
+// other files that have no address in a PDF. No page access.
 import { bytesToBinary, isUtf8 } from './decode.js';
 import { bulletChar, cellText, symbolChar, symbolFont, trimmed } from './text-blocks.js';
+import { linkTarget } from './text-styles.js';
 
 export const isRtf = bytes => /^(?:\xef\xbb\xbf)?\s*\{\s*\\rtf/.test(bytesToBinary(bytes.subarray(0, 200)));
 
@@ -35,24 +38,42 @@ const characters = {
 const signs = { '\\': '\\', '{': '{', '}': '}', '~': '\u00a0', _: '\u2011', '-': '\u00ad' };
 // Groups that hold settings, or text that belongs somewhere else than in the document. Groups that start with \* are left
 // out as well, unless they are read below.
-const skipped = new Set(`aftncn aftnsep aftnsepc annotation atnauthor atndate atnicn atnid atnparent atnref atntime atrfend atrfstart background bkmkend bkmkstart blipuid colorschememapping
+const skipped = new Set(`aftncn aftnsep aftnsepc annotation atnauthor atndate atnicn atnid atnparent atnref atntime atrfend atrfstart background bkmkend blipuid colorschememapping
   colortbl comment datafield datastore docvar falt filetbl fname fontemb fontfile footer footerf footerl footerr formfield ftncn ftnsep ftnsepc generator header headerf headerl headerr info
   latentstyles levelnumbers leveltext list listlevel listname listoverride listoverridetable listpicture liststylename listtable mathPr mmathPr mmathPict nextfile nonesttables nonshppict objalias
   objclass objdata objname objsect objtime oldcprops oldpprops oldsprops oldtprops panose passwordhash pgdsctbl picprop pn pnseclvl pntxta pntxtb private protusertbl revtbl rsidtbl rxe
   shprslt sn sp stylesheet sv tc template themedata txe userprops wgrffmtfilter windowcaption writereservation writereservhash xe xmlnstbl xmlopen xmlclose xmlattrname xmlattrvalue`.split(/\s+/));
-const read = new Set('cs do dptxbxtext fldinst footnote moMath moMathPara nesttableprops shpinst shppict ud'.split(' '));
+const read = new Set('bkmkstart cs do dptxbxtext fldinst footnote moMath moMathPara nesttableprops shpinst shppict ud'.split(' '));
 
-export function readRtf(bytes) {
+// The words for an underline: one line, two lines, a line below words only, dashes, waves and so on
+const underlines = 'ul uld uldash uldashd uldashdd uldb ulhwave ulldash ulth ulthd ulthdash ulthdashd ulthdashdd ulthldash ululdbwave ulw ulwave'.split(' ');
+// The settings of a run of letters. Styles do not count: programs repeat at the letters what their style says, and where
+// they do not, Word and LibreOffice show the letters without it.
+const unformatted = { bold: false, italic: false, rightBold: false, rightItalic: false, struck: false, twice: false, underline: false, rise: '', link: '' };
+// What the code of a link leads to: HYPERLINK "address" \l "place" \o "tip"
+function linkOf(code) {
+  const parts = /^\s*HYPERLINK\b([^]*)/i.exec(code);
+  if (!parts) return null;
+  let address = '', place = '';
+  for (const [, option, first, second, own, bare] of parts[1].matchAll(/\\([lotmnhs])(?:\s*"((?:[^"\\]|\\[^])*)"|\s+([^\s"\\]+))?|"((?:[^"\\]|\\[^])*)"|([^\s"\\]+)/gi)) {
+    if (!option) address ||= own ?? bare; else if (option.toLowerCase() === 'l') place = first ?? second ?? '';
+  }
+  const full = (address + (place && '#' + place)).replace(/\\([^])/g, '$1');
+  return { full, target: linkTarget(full) };
+}
+
+export function readRtf(bytes, marks) {
   const source = bytesToBinary(bytes);
   // Bytes above 127 that are not written as \'xx belong to the character set too, but some programs write UTF-8.
   const plainPage = /[\x80-\xff]/.test(source) && isUtf8(bytes) ? 65001 : 0;
   const fonts = new Map(), styles = new Map(), decoders = new Map(), unread = new Set(), notes = [];
-  const counts = { pictures: 0, comments: 0, deleted: 0, hidden: 0 };
+  const counts = { pictures: 0, comments: 0, deleted: 0, hidden: 0, struck: 0, links: 0 };
   let page = 1252, usualFont = 0, font, waiting = 0;
   // What a run of text belongs to: the document, a footnote or a text box.
-  const newContext = () => ({ blocks: [], text: '', marker: '', boxes: [], levels: [], table: [], edges: [] });
+  // `looks` holds the places in its text where another formatting begins, `ids` the names of the places that links lead to.
+  const newContext = () => ({ blocks: [], text: '', looks: [], ids: [], marker: '', boxes: [], levels: [], table: [], tableIds: [], edges: [] });
   const main = newContext();
-  let state = { uc: 1, font: 0, sink: 'text', context: main };
+  let state = { uc: 1, font: 0, sink: 'text', context: main, ...unformatted };
   const stack = [];
 
   // ---- Styles ----
@@ -75,6 +96,17 @@ export function readRtf(bytes) {
   const ofParagraph = what => fromStyle('s' + (state.style ?? 0), what);
   const isHidden = () => state.hidden ?? fromStyle('cs' + state.letters, 'hidden') ?? ofParagraph('hidden') ?? false;
 
+  // ---- Formatting ----
+  const known = new Map();
+  const lookOf = ({ bold, italic, rightBold, rightItalic, fromRight, struck, twice, underline, rise, dropped, link }) => {
+    // Word names the bold and italic of Arabic and Hebrew letters on their own.
+    const look = { bold: bold || (fromRight && rightBold), italic: italic || (fromRight && rightItalic), strike: struck || twice, underline, rise: dropped ? '' : rise, link };
+    const key = JSON.stringify(look);
+    if (!known.has(key)) known.set(key, look);
+    return known.get(key);
+  };
+  const marked = ({ text, looks }) => (!marks ? text : looks.map(({ at, look }, i) => marks.mark(text.slice(at, looks[i + 1]?.at), look)).join(''));
+
   // ---- Characters ----
   let held = [], heldPage = 0, half = false;
   const decode = (list, codePage) => {
@@ -92,10 +124,13 @@ export function readRtf(bytes) {
     if (sink === 'none') return;
     if (sink === 'font') { if (font) font.name += text; return; }
     if (sink === 'marker') { context.marker += text; return; }
+    if (sink === 'place') { context.ids[context.ids.length - 1] += text; return; }
     if (sink === 'field') { state.field.code += text; if (text.trim()) state.field.font ??= state.font; return; }
     for (let field = state.field; field; field = field.outer) field.shown = true;
     if (state.deleted) { counts.deleted++; return; }
     if (isHidden()) { if (text.trim()) counts.hidden++; return; }
+    if ((state.struck || state.twice) && text.trim()) counts.struck++;
+    if (marks) { const look = lookOf(state); if (context.looks.at(-1)?.look !== look) context.looks.push({ at: context.text.length, look }); }
     context.text += text;
   };
   const flush = () => {
@@ -113,7 +148,7 @@ export function readRtf(bytes) {
     else emit(symbolChar(kindOf(known) || 'symbol', code) || '\ufffd');
   };
   // Whether the letters of the current font are pictures. LibreOffice can name a text font for a bullet of Wingdings.
-  const pictorial = () => !['font', 'field'].includes(state.sink) && Boolean(kindOf(currentFont()) || (state.sink === 'marker' && currentFont()?.charset === 2));
+  const pictorial = () => !['font', 'field', 'place'].includes(state.sink) && Boolean(kindOf(currentFont()) || (state.sink === 'marker' && currentFont()?.charset === 2));
   const byte = (value, plain = false) => {
     if (state.skip) return;
     const known = currentFont();
@@ -147,18 +182,20 @@ export function readRtf(bytes) {
   const takeParagraph = () => {
     flush();
     const { context } = state;
-    const text = trimmed(context.text).trimEnd(), marker = context.marker.replace(/\s+/g, ' ').trim(), { boxes } = context;
-    Object.assign(context, { text: '', marker: '', boxes: [] });
+    const text = trimmed(marked(context)).trimEnd(), marker = context.marker.replace(/\s+/g, ' ').trim(), { boxes, ids } = context;
+    Object.assign(context, { text: '', looks: [], marker: '', boxes: [] });
     if (!text.trim()) return boxes;
+    context.ids = [];
     const heading = (state.outline ?? ofParagraph('outline') ?? -1) + 1, indent = Math.max(0, (state.left || 0) / 20);
     return [{
       text, ...(heading > 0 && heading < 10 ? { heading } : {}), ...(marker ? { marker } : {}),
-      ...(marker && !(heading > 0) ? { level: Math.min(8, state.depth || 0) } : {}), ...(indent ? { indent } : {}),
+      ...(marker && !(heading > 0) ? { level: Math.min(8, state.depth || 0) } : {}), ...(indent ? { indent } : {}), ...(marks && ids.length ? { ids } : {}),
     }, ...boxes];
   };
   const endCell = level => {
     const { context } = state, own = levelOf(context, level);
     own.parts.push(...takeParagraph());
+    context.tableIds.push(...own.parts.flatMap(({ ids = [] }) => ids));
     own.cells.push(cellText(own.parts));
     own.parts = [];
   };
@@ -186,8 +223,9 @@ export function readRtf(bytes) {
       });
       return out;
     }).filter(cells => cells.some(({ text }) => text));
-    context.table = [];
-    if (rows.length) context.blocks.push({ rows });
+    const ids = context.tableIds;
+    Object.assign(context, { table: [], tableIds: [] });
+    if (rows.length) context.blocks.push({ rows, ...(ids.length ? { ids } : {}) });
   };
   const endParagraph = () => {
     const { context } = state, level = tableLevel();
@@ -204,7 +242,7 @@ export function readRtf(bytes) {
     if (isHidden()) { counts.hidden++; state.skip = true; return; }
     if (kind === 'note') { notes.push([]); emit(`[${notes.length}]`); }
     flush();
-    Object.assign(state, { context: newContext(), opened: kind, note: notes.length - 1, sink: 'text', field: null, inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, letters: undefined, hidden: undefined });
+    Object.assign(state, { context: newContext(), opened: kind, note: notes.length - 1, sink: 'text', field: null, inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, letters: undefined, hidden: undefined, dropped: false, ...unformatted });
   };
   const closeGroup = () => {
     flush();
@@ -231,9 +269,17 @@ export function readRtf(bytes) {
       fonts.set(value, font = { name: '' });
     },
     fcharset: value => { if (font && state.sink === 'font') font.charset = value; }, cpg: value => { if (font && state.sink === 'font') font.page = value; },
-    plain: () => Object.assign(state, { font: usualFont, letters: undefined, hidden: undefined, deleted: false }),
+    plain: () => Object.assign(state, { font: usualFont, letters: undefined, hidden: undefined, deleted: false, ...unformatted, link: state.link }),
     v: value => { (state.sheet || state).hidden = value !== 0; }, deleted: value => { state.deleted = value !== 0; }, mvf: value => { state.deleted = value !== 0; },
-    pard: () => Object.assign(state, { inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined }),
+    pard: () => Object.assign(state, { inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, dropped: false }),
+    b: value => { state.bold = value !== 0; }, ab: value => { state.rightBold = value !== 0; }, i: value => { state.italic = value !== 0; }, ai: value => { state.rightItalic = value !== 0; },
+    rtlch: () => { state.fromRight = true; }, ltrch: () => { state.fromRight = false; },
+    strike: value => { state.struck = value !== 0; }, striked: value => { state.twice = value !== 0; },
+    ...Object.fromEntries(underlines.map(name => [name, value => { state.underline = value !== 0; }])), ulnone: () => { state.underline = false; },
+    super: value => { state.rise = value === 0 ? '' : 'super'; }, sub: value => { state.rise = value === 0 ? '' : 'sub'; }, nosupersub: () => { state.rise = ''; },
+    // Without a number both mean 3 points. LibreOffice writes raised and lowered letters in this way. An initial that covers
+    // several lines is lowered too, but it is no small letter.
+    up: value => { state.rise = value === 0 ? '' : 'super'; }, dn: value => { state.rise = value === 0 ? '' : 'sub'; }, dropcapli: () => { state.dropped = true; },
     s(value) { if (state.sheet) define('s', value); else state.style = value; }, cs(value) { if (state.sheet) define('cs', value); else state.letters = value; },
     sbasedon: value => { if (state.sheet) state.sheet.base = state.kind + value; },
     outlinelevel: value => { (state.sheet || state).outline = value; },
@@ -255,6 +301,13 @@ export function readRtf(bytes) {
     stylesheet: () => { state.sink = 'none'; define('s'); },
     listtext: () => { state.context.marker = ''; state.sink = 'marker'; }, pntext: () => { state.context.marker = ''; state.sink = 'marker'; },
     field: () => { state.field = { code: '', outer: state.field }; }, fldinst: () => { if (state.field) state.sink = 'field'; else state.skip = true; },
+    fldrslt() {
+      const link = state.field && linkOf(state.field.code);
+      if (!link) return;
+      if (!link.target && !link.full.startsWith('#')) counts.links++;
+      state.link = link.target;
+    },
+    bkmkstart: () => { if (marks) { state.context.ids.push(''); state.sink = 'place'; } else state.skip = true; },
     footnote: () => open('note'), shptxt: () => open('box'), dptxbxtext: () => open('box'),
     nesttableprops: () => { state.properties = true; },
     // The same text twice, the second time with all its characters. `whole` tells the group inside whether to read that text:
@@ -327,7 +380,7 @@ export function readRtf(bytes) {
   notes.forEach((blocks, i) => {
     const [first, ...rest] = blocks;
     if (first?.rows || !first) main.blocks.push({ text: `[${i + 1}]` }, ...blocks);
-    else main.blocks.push({ text: `[${i + 1}] ${first.text.trim()}` }, ...rest);
+    else main.blocks.push({ text: `[${i + 1}] ${first.text.trim()}`, ...(first.ids ? { ids: first.ids } : {}) }, ...rest);
   });
   return { blocks: main.blocks, ...counts, unread: [...unread] };
 

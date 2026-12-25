@@ -5,7 +5,7 @@
 //                                      fault in a file. pdf-lib and pdf.js open many damaged files that it does not.
 //   needsPassword(file, signal)        whether readers ask for a password before they show the file
 //   protectionOf(file)                 what openFile() had to take off: 'password', 'restrictions' or undefined
-//   checkEnd(file, bytes)              notes whether the end of the file is missing. openFile() does it itself.
+//   checkEnd(file, bytes)              notes if the end of the file is missing. openFile() does it itself.
 //   isCutOff(file)                     whether it is, so that parts of the file can be lost
 //
 // Every error that a password can solve has `password: true`. Every error that says something about the file has
@@ -72,13 +72,18 @@ export async function withPassword(password, action) {
   }
 }
 
-// The end of every whole PDF says with this word where its table of contents is.
+// The end of every whole PDF says with this word where its table of contents is. Other bytes can follow, such as a page that a
+// server has added. When objects follow, it is the end of an earlier part: of the first page in a file for fast web view,
+// where the number is 0, or of the file as it was before a later change.
 const lastWord = [...'startxref'].map(char => char.charCodeAt(0));
 const cutOff = new WeakSet();
 export const isCutOff = file => cutOff.has(file);
 export function checkEnd(file, bytes) {
-  for (let at = bytes.length - lastWord.length; at >= 0; at--) if (lastWord.every((code, i) => bytes[at + i] === code)) return;
-  cutOff.add(file);
+  let at = bytes.length;
+  do at = at > 0 ? bytes.lastIndexOf(lastWord[0], at - 1) : -1; while (at >= 0 && !lastWord.every((code, i) => bytes[at + i] === code));
+  const plain = (from, to) => String.fromCharCode(...bytes.subarray(from, to));
+  const end = at < 0 ? null : /^startxref[\s\0]*(\d+)[\s\0]*%%EOF([^]*)/.exec(plain(at, at + 4096));
+  if (!end || /\d\s+\d+\s+obj\b/.test(end[2]) || (!Number(end[1]) && /\/Linearized\b/.test(plain(0, 1024)))) cutOff.add(file);
 }
 const takenOff = new WeakMap();
 export const protectionOf = file => takenOff.get(file);

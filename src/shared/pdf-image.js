@@ -1,6 +1,7 @@
 // Pictures for the PDFs LocalKit writes. PDF files take PNG and JPEG, so every other picture the browser can show is
 // redrawn as PNG, and photos that carry a rotation tag are turned upright.
 import { drawSmooth, imageBlob } from './canvas.js';
+import { rememberNote } from './removed-notes.js';
 
 export function pictureKind(bytes) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
@@ -143,6 +144,12 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
     const image = new Image();
     image.src = url;
     await image.decode().catch(unreadable);
+    // Browsers show a JPEG as far as it goes. The tool says what is missing.
+    if (kind === 'image/jpeg' && !jpegEnds(bytes)) {
+      const { pictureNote, pictureOf } = await import('./pictures.js'), opened = await pictureOf(blob), note = pictureNote(opened);
+      opened.close();
+      if (note) rememberNote(blob, note);
+    }
     const width = image.naturalWidth || 300, height = image.naturalHeight || 150, longest = Math.max(width, height);
     const fitting = room ? Math.min(room[0] / width, room[1] / height) * PRINT_DPI / 72 : Infinity;
     if (vector) {

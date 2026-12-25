@@ -1,7 +1,10 @@
 // Text of PDFs in every script, scans, comparisons, ticks and fonts from LibreOffice, files without their end, and the title of
 // a book. Compared with Poppler, which reads the same files.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { PDFDocument, PDFName } from 'pdf-lib';
 import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
+import { heicSample } from '../heif-samples.mjs';
 import { pdfFile, textPdf } from '../pdf-samples.mjs';
 import { difference, render } from '../pdf-read.mjs';
 import { scriptLines, scriptsText } from '../pdf-script-samples.mjs';
@@ -41,7 +44,9 @@ export const checks = [
     async run({ open }) {
       const session = await open({ plainHttp: true });
       for (const tool of ['pdf-to-text', 'pdf-word-counter', 'pdf-to-html']) {
-        const { note, stats, files } = await run(session, tool, { files: scanned(null, null) });
+        const { note, stats, files, text } = await run(session, tool, { files: scanned(null, null) });
+        // The statistics are no text of the PDF that a next tool could use.
+        if (tool !== 'pdf-word-counter') assert.equal(text, '', tool);
         assert.equal(note, 'This PDF has no selectable text. The pages are probably pictures, such as scans. OCR Studio can read them.', tool);
         assert.deepEqual([stats, files], [{ Pages: '2', Words: '0' }, []]);
         assert.match((await run(session, tool, { files: scanned('Cover', null, 'End') })).note, /^Page 2 has no selectable text\. .*OCR Studio/);
@@ -165,7 +170,108 @@ export const checks = [
       assert.deepEqual([text, stats.Words], ['Märchen & <b>Mehr</b>\nJacob Grimm, Wilhelm Grimm\n\nOnce upon a time.\n', '4']);
       const newer = await book('<dc:title id="s">Series</dc:title><dc:title id="t">Main title</dc:title><meta refines="#t" property="title-type">main</meta><dc:creator id="c">Tr. Anslator</dc:creator><meta refines="#c" property="role">trl</meta><dc:creator>Ann Author</dc:creator>');
       assert.match((await run(session, 'epub-reader', { files: newer, mode: 'Export text' })).text, /^Main title\nAnn Author\n\nOnce/);
+      const roles = (id, name, ...list) => `<dc:creator id="${id}">${name}</dc:creator>${list.map((role) => `<meta refines="#${id}" property="role">${role}</meta>`).join('')}`;
+      const several = await book(roles('a', 'Ann Both', 'ill', 'aut') + roles('b', 'Bob', 'AUT') + roles('c', 'Tr. Anslator', 'trl'));
+      assert.match((await run(session, 'epub-reader', { files: several, mode: 'Export text' })).text, /^Ann Both, Bob\n\nOnce/);
       assert.equal((await run(session, 'epub-reader', { files: await book(''), mode: 'Export text' })).text, 'Once upon a time.\n');
+    },
+  },
+  {
+    tool: 'pdf-to-text', name: 'a scan gives no text to the next step of a recipe, and a PDF without form fields none either',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), { page } = session;
+      await page.goto(session.origin);
+      await page.evaluate(() => {
+        const step = (id) => ({ id, values: {}, kind: 'auto' }), stored = JSON.parse(localStorage.getItem('localkit:preferences') || '{}');
+        localStorage.setItem('localkit:preferences', JSON.stringify({ ...stored, recipes: [{ id: 'c1', title: 'Count a scan', text: 'x', glyph: 'cyan', icon: 'layers', steps: [step('pdf-to-text'), step('word-counter')] }] }));
+      });
+      await page.goto('about:blank');
+      await page.goto(session.origin + '/#/recipes');
+      await page.locator('#recipe-files').setInputFiles(scanned(null, null));
+      await page.locator('.recipe-row', { hasText: 'Count a scan' }).first().locator('[data-recipe-run]').click();
+      await page.waitForFunction(() => /^(?:Done|Failed|Stopped)/m.test(document.querySelector('#recipe-log')?.innerText || ''), null, { timeout: 60000 });
+      assert.match((await page.locator('#recipe-log').innerText()), /no selectable text/);
+      assert.match((await page.locator('#recipe-result').innerText()).replace(/\s+/g, ' '), /Words:? 0 Characters:? 0 /);
+      const { text, note } = await run(session, 'pdf-form-filler', { files: scanned('Cover') });
+      assert.deepEqual([text, note], ['', 'This PDF has no AcroForm fields to fill.']);
+    },
+  },
+  {
+    tool: 'pdf-to-text', name: 'a page whose text stands in form fields or in notes is not called blank',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const look = (words) => ['<< /Type /XObject /Subtype /Form /BBox [0 0 300 20] /Resources << /Font << /Helv 7 0 R >> >> >>', `BT /Helv 12 Tf 2 5 Td (${words}) Tj ET`];
+      const over = (more, rect = '20 100 320 120') => `<< /Type /Annot /DA (/Helv 12 Tf 0 g) /AP << /N 8 0 R >> /Rect [${rect}] /F 4 ${more} >>`;
+      const name = '/Subtype /Widget /FT /Tx /T (n) /V (Filled in name)';
+      const made = (annotation, content = '') => file('over.pdf', pdfFile({
+        1: `<< /Type /Catalog /Pages 2 0 R ${/Widget/.test(annotation) ? '/AcroForm << /Fields [20 0 R] /DR << /Font << /Helv 7 0 R >> >> /DA (/Helv 12 Tf 0 g) >>' : ''} >>`, 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 600 200] >>',
+        3: '<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R /Annots [20 0 R] >>', 4: ['<< >>', content], 7: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', 8: look('Filled in name'), 20: annotation,
+      }));
+      const field = made(over(name));
+      assert.match(execFileSync('pdftotext', ['-', '-'], { input: field.buffer }).toString(), /Filled in name/);
+      for (const [pdf, said] of [
+        [field, 'Page 1 has no selectable text. What it shows stands in form fields. PDF Form Inspector lists them with their values.'],
+        [made(over('/Subtype /FreeText /Contents (Filled in name)')), 'Page 1 has no selectable text. What it shows was put on it later, such as a comment, a stamp or a drawing. OCR Studio can read text in it.'],
+        [made(over(name), scan), 'Page 1 has no selectable text. It is probably a picture, such as a scan. OCR Studio can read it. PDF Form Inspector lists the form fields with their values.'],
+        // Nobody sees a link without a frame or a signature without a size.
+        [made(over('/Subtype /Link /Border [0 0 0]')), 'Page 1 has no selectable text. It is blank.'], [made(over('/Subtype /Widget /FT /Sig /T (s)', '0 0 0 0')), 'Page 1 has no selectable text. It is blank.'],
+      ]) assert.equal((await run(session, 'pdf-to-text', { files: pdf })).note, said);
+      assert.match((await run(session, 'pdf-form-inspector', { files: field })).text, /Filled in name/);
+    },
+  },
+  {
+    tool: 'pdf-page-counter', name: 'a PDF for fast web view without its end gets the note as well',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const whole = pdfFile(Object.fromEntries([[1, '<< /Type /Catalog /Pages 2 0 R >>'], [2, '<< /Type /Pages /Count 40 /Kids [' + Array.from({ length: 40 }, (_, i) => `${i + 3} 0 R`).join(' ') + '] /MediaBox [0 0 300 200] >>'], ...Array.from({ length: 40 }, (_, i) => [i + 3, `<< /Type /Page /Parent 2 0 R /Note (${'x'.repeat(200)}) >>`])]), '/Root 1 0 R', { fastView: true });
+      const cut = file('fast.pdf', whole.subarray(0, Math.floor(whole.length * .8)));
+      assert.match((await run(session, 'pdf-page-counter', { files: cut })).note, /^The end of “fast\.pdf” is missing\./);
+      assert.equal((await run(session, 'pdf-page-counter', { files: file('fast.pdf', whole) })).note, '');
+      assert.equal((await run(session, 'pdf-page-counter', { files: file('fast.pdf', Buffer.concat([whole, Buffer.alloc(5000)])) })).note, '');
+    },
+  },
+  {
+    tool: 'images-to-pdf', name: 'a JPEG without its end is named, also as the cover of a book and as a logo, and a photo is known by its content',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), whole = execFileSync('magick', ['-seed', '3', '-size', '600x400', 'plasma:tan-blue', '-quality', '90', 'jpg:-'], { maxBuffer: 1e8 });
+      const picture = (buffer) => file('photo.jpg', buffer, 'image/jpeg'), half = picture(whole.subarray(0, whole.length >> 1)), said = 'The file is cut off or damaged, so a part of the picture is missing.';
+      assert.equal((await run(session, 'images-to-pdf', { files: half })).note, said);
+      assert.equal((await run(session, 'images-to-pdf', { files: picture(whole) })).note, '');
+      assert.equal((await run(session, 'epub-builder', { cover: half })).note, said);
+      assert.match((await run(session, 'rtf-converter', { files: file('a.rtf', '{\\rtf1 Text\\par}', 'application/rtf'), mode: 'PDF', logoImage: half })).note, new RegExp(said));
+      // A photo goes into the PDF as JPEG and a drawing as PNG, whatever their names say.
+      const drawing = execFileSync('magick', ['-size', '80x60', 'xc:red', 'png:-']), stored = async (chosen) => /DCTDecode/.test(Buffer.from((await run(session, 'images-to-pdf', { files: chosen })).files[0].bytes).toString('latin1'));
+      assert.deepEqual([await stored(file('IMG_1.jpg', heicSample, 'image/jpeg')), await stored(file('photo.heic', heicSample, '')), await stored(file('photo.heic', drawing, 'image/heic'))], [true, true, false]);
+    },
+  },
+  {
+    tool: 'rtf-converter', name: 'PDFs from RTF and ODT show what is struck through, raised and bold, and their links work',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const source = (strike) => file('price.rtf', String.raw`{\rtf1\ansi The price is {\strike${strike} 100} 80 Euro, x{\super 2}, see {\field{\*\fldinst HYPERLINK "https://example.com/a"}{\fldrslt our shop}} or {\field{\*\fldinst HYPERLINK "other.rtf"}{\fldrslt this}}.\par}`, 'application/rtf');
+      const converted = async (strike) => run(session, 'rtf-converter', { files: source(strike), mode: 'PDF' });
+      const struck = await converted(''), plain = await converted(0);
+      assert.equal(struck.stats.Words, plain.stats.Words);
+      assert.equal(struck.note, '1 link to another file is ordinary text in the PDF.');
+      const text = (bytes) => execFileSync('pdftotext', ['-', '-'], { input: Buffer.from(bytes) }).toString();
+      assert.match(text(struck.files[0].bytes), /The price is 100 80 Euro, x\s*2\s*, see our shop or this\./);
+      // The only difference is a dark line across the number.
+      const [a, b] = [struck, plain].map(({ files }) => render(Buffer.from(files[0].bytes), 1)), rows = new Map();
+      for (let i = 0; i < a.pixels.length; i += 3) if (a.pixels[i] + 60 < b.pixels[i]) { const row = Math.floor(i / 3 / a.width); rows.set(row, (rows.get(row) || 0) + 1); }
+      assert.ok(rows.size >= 1 && rows.size <= 3 && Math.max(...rows.values()) >= 8, JSON.stringify([...rows]));
+      const addresses = async (bytes) => (await PDFDocument.load(bytes)).getPages().flatMap((page) => page.node.Annots()?.asArray().map((ref) => page.doc.context.lookup(ref).lookup(PDFName.of('A'))?.lookup(PDFName.of('URI')).decodeText()) || []);
+      assert.deepEqual(await addresses(struck.files[0].bytes), ['https://example.com/a']);
+      assert.match((await run(session, 'rtf-converter', { files: source(''), mode: 'Text' })).note, /^Some text is struck through in the file\./);
+      assert.equal((await run(session, 'rtf-converter', { files: source(0), mode: 'Text' })).note, '');
+
+      const writer = new ZipWriter(new Uint8ArrayWriter()), names = ['office', 'text', 'style'].map((name) => `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${name}:1.0"`).join(' ');
+      await writer.add('content.xml', new TextReader(`<office:document-content ${names} xmlns:xlink="http://www.w3.org/1999/xlink"><office:automatic-styles><style:style style:name="S" style:family="text"><style:text-properties style:text-line-through-style="solid"/></style:style></office:automatic-styles><office:body><office:text><text:p>Now <text:span text:style-name="S">100</text:span> 80 at <text:a xlink:href="https://example.com/b">our shop</text:a></text:p></office:text></office:body></office:document-content>`), { useWebWorkers: false });
+      const odt = file('price.odt', await writer.close(), 'application/vnd.oasis.opendocument.text'), made = await run(session, 'odt-studio', { files: odt, mode: 'PDF' });
+      assert.deepEqual(await addresses(made.files[0].bytes), ['https://example.com/b']);
+      assert.equal(made.stats.Words, '6');
+      const read = await run(session, 'odt-studio', { files: odt, mode: 'Text and preview' });
+      assert.equal(Buffer.from(read.files[0].bytes).toString(), 'Now 100 80 at our shop\n');
+      assert.match(read.note, /^Some text is struck through/);
     },
   },
 ];
