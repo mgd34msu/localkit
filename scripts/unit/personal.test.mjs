@@ -187,7 +187,7 @@ test('the end of a number dialled with 00 does not lie in the next number', () =
   scanAll({
     '0033 6 80 35 09 84 0177 066 6184': '[phone] [phone]', '0049 171 586 0204 0176 060 8537': '[phone] [phone]', '0044 7612 059 243 07927 336763': '[phone] [phone]', '0090 532 566 03 57 0090 532 960 45 41': '[phone] [phone]', '0049 30 502 59 05 0049 30 531 35 57': '[phone] [phone]',
     '0049 30 9486448 11 91189-4464': '[phone] [phone]', '0049 30 9486448 (11) 91189-4464': '[phone] [phone]', '0032 487 86 62 03 11 92297-0253': '[phone] [phone]', '0049 89 8757050 85 06 11 39': '[phone] [phone]', '0043 664 593 0860 612 730 402': '[phone] [phone]',
-    '2966 1387 / 0033 6 45 46 93 56': '[phone] / [phone]', '2966 1387 0033 6 45 46 93 56': '[phone] [phone]', '29 66 74 00 0033 6 63 36 90 76': '[phone] [phone]', '0531 019 00 53 620 38 68 96': '[phone] [phone]', '011 1234-4795-011 1234-6959': '[phone]',
+    '2966 1387 / 0033 6 45 46 93 56': '[phone] / [phone]', '2966 1387 0033 6 45 46 93 56': '[phone] [phone]', '29 66 74 00 0033 6 63 36 90 76': '[phone] [phone]', '0531 019 00 53 620 38 68 96': '[phone] [phone]', '011 1234-4795-011 1234-6959': '[phone]-[phone]',
     // What is no number stays.
     '0033 6 12 34 56 78 75001 Paris': '[phone] 75001 Paris', '0043 1 234567 1010 Wien': '[phone] Wien', '0039 383 004 9231 93731 Berlin': '[phone] 93731 Berlin', '0039 323 003 0327 - 1740': '[phone] - 1740', '0033 5 70 57 00 57 145 955': '[phone] 145 955',
   });
@@ -313,6 +313,53 @@ test('Egyptian numbers with 002 and numbers behind an extension are hidden to th
     '138 002 0100 892 7873': '138 [phone]', '030 002 0102 062 9305': '030 [phone]', '084 002 0109 087 8950': '084 [phone]', '01 002 01023731505': '01 [phone]', '065 006 27 67': '[phone]',
     '089 003895-0 365 831 5893': '[phone]-[phone]', '089 003712-0 415 831 5893': '[phone]-[phone]', '089 003895-0  365 831 5893': '[phone]  [phone]', '089 003895-0 0171 1234567': '[phone] [phone]',
   });
+});
+
+test('numbers behind the code of a country and a hyphen between spaces are hidden, as in Text Redactor', () => {
+  for (const line of ['33 - 6 12 34 56 78', '49 - 171 1234567', '49 - 30 09780890', '11 - 98765-4321', '44 - 20 7946 0958', '44 - 7700 900123', '34 - 612 345 678', '45 - 20 12 34 56', '86 - 138 0013 8000', '972 - 52 369 1939']) {
+    for (const word of ['', 'Tel ', 'Fax ', 'Contact: ', '2024-01-05 ']) both(word + line, `${word}[phone]`);
+  }
+  both('Tel 33 - 6 12 34 56 78, 33 - 6 98 76 54 32', 'Tel [phone], [phone]');
+  both('33 - 6 12 34 56 78\n33 - 6 98 76 54 32\n33 - 7 98 71 54 32', '[phone]\n[phone]\n[phone]');
+  for (const [line, front] of [['Room 44 - 20 7946 0958', 'Room 44 - '], ['Suite 11 - 98765-4321', 'Suite 11 - '], ['Row 33 - 6 12 34 56 78', 'Row 33 - '], ['04507 - 11 1234 9842', '04507 - '], ['04507 - 171 1234567', '04507 - '], ['Room 12 - 206 555-0147', 'Room 12 - '], ['1042 - 312 867-5309', '1042 - ']]) both(line, `${front}[phone]`);
+  // Scores, amounts, draws of a lottery and numbers of files
+  for (const line of ['Score 33 - 6 12 34 56 78', '33 - 100 200 300', '49 - 250 000 000', '94 - 2021-76701', '91,385 - 899.667.80', '20 - 30 40 50 60', '49 - 171 1234567 EUR', '30 - 5 12 23 34 45\n31 - 1 2 33 40 41\n32 - 3 4 5 16 17\n33 - 6 12 34 46 48\n34 - 1 7 9 22 31\n35 - 2 8 9 12 40']) assert.equal(scan(line), line);
+});
+
+test('Chinese numbers with an extension of four digits are hidden', () => {
+  for (const line of ['13800138000-1234', '13800138000-8001', 'Ada 13800138000-1234', 'Tel: 15912345678-1234', '电话 13800138000-1234']) both(line, line.replace(/\d{11}/, '[phone]'));
+  for (const line of ['order 13800138000-1234', 'id 13800138000-1234', '12800138000-1234', '13800138000']) assert.equal(scan(line), line);
+});
+
+test('011 is the area code of Buenos Aires in front of four digits and four', () => {
+  for (const area of ['011', '(011)']) for (const local of ['1234-2059', '1234 2059', '12342059']) for (const next of ['614 94 17 69', '614 941 769', '0171 1234567']) both(`Tel. ${area} ${local} ${next} x`, 'Tel. [phone] [phone] x');
+  for (const line of ['011 1 234 205 9614', '011 1-234-205-9614', '011 1234 205 9614', '011 44 20 7946 0958', '011 1234-2059-12']) both(line, '[phone]');
+});
+
+test('a number with the code of its country is hidden whole when the next cell begins with a digit', () => {
+  for (const number of ['254 712 345 678', '254 798 612 907', '86 138 0013 8000', '61 412 345 678']) for (const next of ['60601', '12', '7', 'x']) both(`Ada,$450,${number},${next}`, `Ada,$450,[phone],${next}`);
+  // The last group of these is the beginning of an amount.
+  scanAll({ '$91,283 9123 6436 271,86': '$91,283 [phone] 271,86' });
+});
+
+test('findPersonalData finds the same in a table as in its lines, when only some of them are read again', () => {
+  // Cards and account numbers are blanked out between the steps, and the words in front of a number may stand in the line above.
+  let state = 5;
+  const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
+  const lines = Array.from({ length: 600 }, () => ['4111 1111 1111 1111 0171 1234567', 'DE89 3704 0044 0532 0130 00 030 12345678', 'Ada (312) 555-0147, ada@example.org', '+49 171 1234567 5555 5555 5555 4444', 'Tel. 089/123456-0', '0033 6 12 34 56 78 4111 1111 1111 1111'][random(6)]);
+  const wanted = new Map(lines.map((line) => [line, scan(line)]));
+  assert.equal(scan(lines.join('\n')), lines.map((line) => wanted.get(line)).join('\n'));
+  // The same text again, after another one of the same length
+  assert.equal(scan(lines.toReversed().join('\n')), lines.toReversed().map((line) => wanted.get(line)).join('\n'));
+});
+
+test('tables of small numbers are read in a few seconds', () => {
+  let state = 5;
+  const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
+  const time = (row) => { let text = ''; while (text.length < 100000) text += `${row()}\n`; const start = processorTime(); findPersonalData(text); return processorTime() - start; };
+  // 1.7 and 0.9 seconds of processor time on a busy computer, 2.8 and 1.6 before the steps shared the phone numbers of the text
+  const pairs = time(() => Array.from({ length: 20 }, () => String(random(100)).padStart(2, '0')).join(' ')), numbers = time(() => Array.from({ length: 12 }, () => random(99999)).join(' '));
+  assert.ok(pairs < 8000 && numbers < 5000, `${Math.round(pairs)} ms and ${Math.round(numbers)} ms`);
 });
 
 test('headings with a word such as line, hours or room name phone numbers, those of counts do not', () => {

@@ -80,6 +80,15 @@ export const checks = [
     const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
     assert.deepEqual(text.split('\n\n'), Object.values(lines));
   }),
+  check('pii-scanner', 'LK-231 hides numbers behind the code of a country and a hyphen, Chinese ones with an extension, and whole numbers in cells', async (session) => {
+    const lines = {
+      '13800138000-1234': '[PHONE]-1234', 'Tel 33 - 6 12 34 56 78': 'Tel [PHONE]', 'Fax 33 - 6 12 34 56 78': 'Fax [PHONE]', '49 - 171 1234567': '[PHONE]', '11 - 98765-4321': '[PHONE]', '44 - 20 7946 0958': '[PHONE]', '04507 - 11 1234 9842': '04507 - [PHONE]',
+      'Room 44 - 20 7946 0958': 'Room 44 - [PHONE]', 'Suite 11 - 98765-4321': 'Suite 11 - [PHONE]', 'Tel. 011 1234-2059 614 94 17 69 x': 'Tel. [PHONE] [PHONE] x', 'Ada,$450,254 712 345 678,60601': 'Ada,$450,[PHONE],60601', 'Ada,$450,254 712 345 678,12': 'Ada,$450,[PHONE],12',
+      'Score 33 - 6 12 34 56 78': 'Score 33 - 6 12 34 56 78', '33 - 100 200 300': '33 - 100 200 300', 'order 13800138000-1234': 'order 13800138000-1234',
+    };
+    const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n'), Object.values(lines));
+  }),
   check('pii-scanner', 'hides the same account numbers as Text Redactor', async (session) => {
     const wanted = accounts.map((line) => line.replace(/[A-Z]{2}.*/, '#')).join('\n');
     assert.equal((await session.runTool('pii-scanner', { input: accounts.join('\n'), redact: true })).text, wanted.replaceAll('#', '[IBAN]'));
