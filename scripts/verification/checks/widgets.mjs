@@ -34,6 +34,11 @@ async function trim(open, tool, file, [start, end] = []) {
   }), 'base64');
   return { said: await page.locator(widget + ' [role=status]').textContent(), bytes, page };
 }
+// The element with the focus: its attribute that begins with "data-", or "page"
+const focusOn = (page) => page.evaluate(() => { const at = document.activeElement; return at === document.body ? 'page' : at.getAttributeNames().find((name) => name.startsWith('data-')) || at.className; });
+const hasFocus = (page, wanted) => page.waitForFunction((selector) => document.activeElement.matches(selector), wanted)
+  .catch(async () => assert.fail(`The focus is on ${await focusOn(page)}, not on ${wanted}`));
+const pressOn = async (page, selector) => { await page.locator(`${widget} ${selector}`).focus(); await page.keyboard.press('Enter'); };
 const inFolder = async (use) => {
   const folder = await mkdtemp(join(tmpdir(), 'localkit-widgets-'));
   try { return await use(folder); } finally { await rm(folder, { recursive: true }); }
@@ -413,6 +418,171 @@ export const checks = [
         else await page.waitForFunction(() => document.querySelector('[data-playpause]').textContent === 'Play');
         assert.equal(await field.inputValue(), typed);
       }
+    },
+  },
+  {
+    tool: 'gif-editor',
+    name: 'the frames stay where they are when the page is turned',
+    async run({ open }) {
+      // The part of the page with the focus is not moved, the other one is.
+      for (const [from, to, focus] of [[1024, 768, '[data-delay="15"]'], [768, 1024, '[data-delay="15"]'], [1024, 768, '[data-all-delay]'], [768, 1024, '[data-all-delay]']]) {
+        const session = await open({ viewport: { width: from, height: 900 } }), page = await session.openTool('gif-editor');
+        await page.locator('[data-gif-file]').setInputFiles(gif(100, 60, 20));
+        await says(page, /^20 frames/);
+        await page.locator('[data-delay="15"]').click();
+        await page.locator(focus).focus();
+        const look = () => page.evaluate(() => {
+          const strip = document.querySelector('.filmstrip').getBoundingClientRect(), field = document.querySelector('[data-delay="15"]').getBoundingClientRect();
+          return { scrolled: document.querySelector('.filmstrip').scrollLeft, inside: field.left >= strip.left && field.right <= strip.right };
+        });
+        const before = await look(), first = await page.evaluate(() => document.querySelector('.gif-studio-layout').firstElementChild.className);
+        assert.ok(before.scrolled > 500 && before.inside, JSON.stringify(before));
+        await page.setViewportSize({ width: to, height: 900 });
+        await page.waitForFunction((name) => document.querySelector('.gif-studio-layout').firstElementChild.className !== name, first);
+        assert.deepEqual(await look(), before, `${from} to ${to}, focus on ${focus}`);
+        assert.equal(await page.evaluate((wanted) => document.activeElement.matches(wanted), focus), true);
+      }
+    },
+  },
+  {
+    tool: 'easing-editor',
+    name: 'a message about a curve goes away when another one is shown',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), page = await session.openTool('easing-editor');
+      const status = page.locator(widget + ' [role=status]'), hint = await status.textContent();
+      const preset = (label) => page.locator('[data-preset]').selectOption({ label });
+      const drag = async (left, top) => {
+        const [x, y] = await page.locator('[data-value]').evaluateAll((fields) => fields.map((field) => Number(field.value)));
+        const box = await page.locator(widget + ' canvas').boundingBox(), to = (x, y) => page.mouse.move(box.x + (x / 560) * box.width, box.y + (y / 320) * box.height);
+        await to(40 + x * 480, 280 - y * 240);
+        await page.mouse.down();
+        await to(left, top);
+        await page.mouse.up();
+      };
+      const changes = [['the preset ease-in', () => preset('ease-in')], ['a drag', () => drag(200, 100)], ['the preset linear', () => preset('linear')], ['another drag', () => drag(260, 200)], ['a typed number', () => page.locator('[data-value="0"]').fill('.9')]];
+      for (const [name, change] of changes) for (const [message, make] of [
+        [/^The handles stay between 0 and 1\.$/, async () => { await page.locator('[data-value="3"]').fill('2'); await page.keyboard.press('Tab'); }],
+        [/^Copied\.$/, () => page.locator('[data-copy]').click()],
+      ]) {
+        await make();
+        await says(page, message);
+        const before = await code(page);
+        await change();
+        assert.notEqual(await code(page), before, name);
+        assert.equal(await status.textContent(), hint, `${name} after ${message}`);
+        await preset('ease');
+      }
+    },
+  },
+  {
+    tool: 'piano-keyboard',
+    name: '"Copied." goes away when the recorded notes go on',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), page = await session.openTool('piano-keyboard');
+      const key = (name) => page.locator('[data-keys]').getByRole('button', { name, exact: true }).click();
+      await page.locator('[data-record]').click();
+      await key('C4');
+      await page.locator('[data-copy]').click();
+      await says(page, /^Copied\.$/);
+      await key('E4');
+      assert.equal(await page.locator('[data-seq]').textContent(), 'C4 E4');
+      assert.equal(await page.locator(widget + ' [role=status]').textContent(), 'Recording… play keys.');
+    },
+  },
+  ...[false, true].map((plainHttp) => ({
+    tool: 'secure-notes',
+    name: `the keyboard keeps its place while the vault is opened, changed and locked${plainHttp ? ', plain HTTP' : ''}`,
+    async run({ open }) {
+      const session = await open({ plainHttp }), page = await session.openTool('secure-notes');
+      const rows = (count) => page.waitForFunction((wanted) => document.querySelectorAll('.snippet-row').length === wanted, count);
+      await page.fill('[data-pass]', 'correct horse');
+      await pressOn(page, '[data-create]');
+      await hasFocus(page, '[data-title]');
+      for (const text of ['one', 'two']) { await page.fill('[data-body]', text); await pressOn(page, '[data-add]'); await rows(text === 'one' ? 1 : 2); await hasFocus(page, '[data-add]:not([aria-disabled])'); }
+      await pressOn(page, '[data-del="0"]');
+      await rows(1);
+      await hasFocus(page, '[data-del="0"]');
+      await page.keyboard.press('Enter');
+      await rows(0);
+      await hasFocus(page, '[data-list]');
+      // Locked with an empty form and with a half-typed note, which is stored first
+      for (const text of ['', 'half typed']) {
+        await page.fill('[data-body]', text);
+        await pressOn(page, '[data-lock]');
+        await page.waitForSelector('[data-unlock]');
+        await hasFocus(page, '[data-pass]');
+        await page.fill('[data-pass]', 'wrong horse');
+        await pressOn(page, '[data-unlock]');
+        await says(page, /^Wrong passphrase\.$/);
+        await hasFocus(page, '[data-pass]');
+        await page.fill('[data-pass]', 'correct horse');
+        await pressOn(page, '[data-unlock]');
+        await hasFocus(page, '[data-title]');
+        assert.equal(await page.inputValue('[data-body]'), text);
+      }
+      // Who has gone on to another part of the page stays there.
+      await page.fill('[data-body]', 'more');
+      assert.equal(await page.evaluate(() => {
+        document.querySelector('[data-lock]').click();
+        const other = [...document.querySelectorAll('.topbar :is(a, button, input)')].find((node) => node.checkVisibility());
+        other.focus();
+        window.other = other;
+        return document.querySelector('#tool-widget').textContent;
+      }), 'Locking the vault…');
+      await page.waitForSelector('[data-unlock]');
+      assert.equal(await page.evaluate(() => document.activeElement === window.other), true);
+      assert.deepEqual(errors(session), []);
+    },
+  })),
+  {
+    tool: 'voice-recorder',
+    name: 'the focus goes from Start to Stop and back, in every tool with such a pair',
+    timeout: 120000,
+    async run({ open }) {
+      const init = () => {
+        const port = { async open() { port.readable = new ReadableStream(); port.writable = new WritableStream(); }, async close() {} };
+        // The answer takes a moment, as from a person who is asked.
+        Object.defineProperty(navigator, 'serial', { value: { requestPort: () => new Promise((done) => setTimeout(done, 150, port)) }, configurable: true });
+      };
+      for (const [tool, start, stop] of [['voice-recorder', '[data-start]', '[data-stop]'], ['webcam-photo', '[data-start]', '[data-stop]'], ['barcode-scanner', '[data-start]', '[data-stop]']]) {
+        const session = await open(), page = await session.openTool(tool);
+        await page.locator(start).focus();
+        // Enter held down starts, and does not stop at once.
+        await page.keyboard.down('Enter');
+        await page.locator(stop + ':enabled').waitFor();
+        await hasFocus(page, stop);
+        for (let i = 0; i < 3; i++) await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter');
+        assert.equal(await page.locator(stop).isEnabled(), true, tool);
+        assert.equal(await page.locator(start).isEnabled(), false, tool);
+        if (tool === 'webcam-photo') await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth);
+        await page.keyboard.press('Enter');
+        await page.locator(start + ':enabled').waitFor();
+        await hasFocus(page, start);
+        assert.equal(await page.locator(stop).isEnabled(), false, tool);
+        assert.deepEqual(errors(session), []);
+      }
+      const session = await open({ init }), page = await session.openTool('serial-console');
+      for (const text of ['Disconnect', 'Connect']) {
+        await pressOn(page, '[data-connect]');
+        await page.waitForFunction((wanted) => document.querySelector('[data-connect]').textContent === wanted && !document.querySelector('[data-connect]').hasAttribute('aria-disabled'), text);
+        await hasFocus(page, '[data-connect]');
+      }
+    },
+  },
+  {
+    tool: 'audio-trim-widget',
+    name: 'the focus is on Stop during an export and on Export trim afterwards',
+    timeout: 120000,
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('audio-trim-widget');
+      await page.locator('[data-file]').setInputFiles({ name: 'tone.wav', mimeType: 'audio/wav', buffer: media('-f', 'lavfi', '-i', 'sine=duration=2:sample_rate=8000', '-f', 'wav') });
+      await says(page, /^Loaded /);
+      await page.evaluate(() => { window.passed = []; document.addEventListener('focusin', ({ target }) => window.passed.push(target.matches('[data-stop]') ? 'Stop' : target.matches('[data-export]') ? 'Export' : target.tagName)); });
+      await pressOn(page, '[data-export]');
+      await page.locator(widget + ' [data-output] a[download]').waitFor({ timeout: 90000 });
+      await hasFocus(page, '[data-export]:enabled');
+      assert.deepEqual(await page.evaluate(() => window.passed), ['Export', 'Stop', 'Export']);
     },
   },
 ];

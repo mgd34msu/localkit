@@ -172,8 +172,25 @@ function showRows(list, rows) {
   const place = [...list.querySelectorAll('button')].indexOf(document.activeElement);
   if (typeof rows === 'string') list.innerHTML = rows; else list.replaceChildren(...rows);
   if (place < 0) return;
-  const buttons = [...list.querySelectorAll('button')];
-  (buttons[place] || buttons.at(-1))?.focus({ preventScroll: true });
+  const buttons = [...list.querySelectorAll('button')], next = buttons[place] || buttons.at(-1);
+  if (!next) list.tabIndex = -1; // It says that nothing is left.
+  (next || list).focus({ preventScroll: true });
+}
+// While its work goes on, a button takes no clicks. It is not disabled, because the page would get the focus then, and a
+// keyboard or screen reader would begin at the top again. Returns what ends that.
+function holdButton(button) {
+  const ignore = event => event.stopImmediatePropagation();
+  button.setAttribute('aria-disabled', 'true');
+  button.addEventListener('click', ignore, true);
+  return () => { button.removeAttribute('aria-disabled'); button.removeEventListener('click', ignore, true); };
+}
+// Gives the focus of a button that is about to be disabled to the one that takes its place, such as Stop after Start.
+// Enter held down on the first one does not press the second.
+const ignoreHeld = event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
+function handOver(from, to) {
+  if (from !== document.activeElement) return;
+  to.addEventListener('keydown', ignoreHeld);
+  to.focus({ preventScroll: true });
 }
 // What the buttons of a row call their entry for screen readers: one line of a text of any length.
 function shortName(text) {
@@ -578,6 +595,7 @@ function mountRecorder(host, widget, app) {
     preview.srcObject = null;
     preview.hidden = true;
     start.disabled = false;
+    handOver(end, start);
     end.disabled = true;
   }
   async function show(blob, name) {
@@ -599,7 +617,7 @@ function mountRecorder(host, widget, app) {
   start.addEventListener('click', async () => {
     const devices = isSecureContext && navigator.mediaDevices;
     if (!devices || (screen && !devices.getDisplayMedia)) { status.textContent = whyUnavailable(screen ? 'This browser cannot record the screen.' : 'This browser cannot record.'); return; }
-    start.disabled = true;
+    const release = holdButton(start);
     try {
       const result = screen ? await devices.getDisplayMedia({ video: true, audio: true }) :
         await devices.getUserMedia({ video: camera, audio: !snapshot });
@@ -629,8 +647,10 @@ function mountRecorder(host, widget, app) {
         own.start(200);
       }
       end.disabled = false;
+      handOver(start, end);
+      start.disabled = true;
       status.textContent = snapshot ? 'Camera ready.' : 'Recording…';
-    } catch (error) { stop(); status.textContent = error.message; }
+    } catch (error) { stop(); status.textContent = error.message; } finally { release(); }
   });
   end.addEventListener('click', async () => {
     if (!snapshot) { stop(); return; }
@@ -955,8 +975,9 @@ function mountBarcodeScanner(host) {
     clearTimeout(next);
     video.srcObject = null;
     video.hidden = true;
-    stopButton.disabled = true;
     startButton.disabled = false;
+    handOver(stopButton, startButton);
+    stopButton.disabled = true;
   };
   const scanFrame = async own => {
     if (video.videoWidth) {
@@ -969,16 +990,18 @@ function mountBarcodeScanner(host) {
     if (stream === own) next = setTimeout(scanFrame, 120, own);
   };
   startButton.addEventListener('click', async () => {
-    startButton.disabled = true;
+    const release = holdButton(startButton);
     let media;
     try { media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
-    catch { startButton.disabled = false; status.textContent = whyUnavailable('Camera access was denied or unavailable.') + ' A still image works too.'; return; }
+    catch { status.textContent = whyUnavailable('Camera access was denied or unavailable.') + ' A still image works too.'; return; } finally { release(); }
     if (closed) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media;
     for (const track of media.getTracks()) track.addEventListener('ended', () => { if (stream === media) { stop(); status.textContent = 'The camera has stopped.'; } });
     video.srcObject = media;
     video.hidden = false;
     stopButton.disabled = false;
+    handOver(startButton, stopButton);
+    startButton.disabled = true;
     status.textContent = 'Point the camera at a QR or barcode.';
     void scanFrame(media);
   });
@@ -1060,14 +1083,17 @@ function mountSecureNotes(host) {
   async function lock(message) {
     if (form && !form.ended && unsaved()) {
       const own = form, panel = host.firstElementChild;
-      host.innerHTML = '<div class="widget-panel"><p role="status">Locking the vault…</p></div>';
+      const focused = host.contains(document.activeElement);
+      host.innerHTML = '<div class="widget-panel" tabindex="-1" style="outline:none"><p role="status">Locking the vault…</p></div>';
+      if (focused) host.firstElementChild.focus({ preventScroll: true }); // until the field for the passphrase is there
       const storing = leaving.then(keepTyped);
       leaving = storing;
       const problem = await storing;
       if (form !== own) return;
       if (problem) {
+        const kept = host.contains(document.activeElement);
         host.replaceChildren(panel);
-        host.querySelector('[data-lock]').focus();
+        if (kept) host.querySelector('[data-lock]').focus();
         if (!own.ended) host.querySelector('[role=status]').textContent = `The vault is still open, because the half-typed note could not be stored. ${problem} Copy or delete your text, then lock the vault.`;
         return;
       }
@@ -1091,7 +1117,7 @@ function mountSecureNotes(host) {
     host.querySelector('[data-create]')?.addEventListener('click', async event => {
       const value = host.querySelector('[data-pass]').value, own = view;
       if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
-      event.currentTarget.disabled = true;
+      holdButton(event.currentTarget);
       let taken = false, stored = false, problem = '';
       creating = true;
       try { stored = await changeStored('vault', null, async sealed => { taken = Boolean(sealed); return taken ? undefined : encryptText('[]', value); }); }
@@ -1103,7 +1129,7 @@ function mountSecureNotes(host) {
       else if (stored) await unlock(value);
       else showLocked('The vault was not created. ' + saveProblem());
     });
-    host.querySelector('[data-unlock]')?.addEventListener('click', event => { event.currentTarget.disabled = true; void unlock(host.querySelector('[data-pass]').value); });
+    host.querySelector('[data-unlock]')?.addEventListener('click', event => { holdButton(event.currentTarget); void unlock(host.querySelector('[data-pass]').value); });
     host.querySelector('[data-forget]')?.addEventListener('click', () => {
       if (!confirm('Delete the vault with all its notes? They cannot be recovered.')) return;
       const erased = save('vault', null);
@@ -1163,10 +1189,10 @@ function mountSecureNotes(host) {
     add.addEventListener('click', async () => {
       if (!body.value.trim()) { status.textContent = 'Write a note first.'; return; }
       const own = form, { id } = own, typed = own.typed(), note = { title: typed.title.trim() || 'Untitled', body: typed.body };
-      add.disabled = true;
+      const release = holdButton(add);
       const problem = await change(notes => [...notes.filter(other => other.draft !== id), note]);
       if (form !== own) return;
-      add.disabled = false;
+      release();
       if (problem) { status.textContent = 'The note was not added. ' + problem; return; }
       status.textContent = '';
       // What was typed while the note was being stored stays.
@@ -1180,7 +1206,7 @@ function mountSecureNotes(host) {
       if (copy) { void copyAndSay(shown[copy].body, text => { status.textContent = text; }); return; }
       if (!del) return;
       const own = form, note = shown[del], place = cache.notes.indexOf(note);
-      event.target.disabled = true;
+      holdButton(event.target);
       const problem = await change(notes => withoutEntry(notes, note, place));
       if (form !== own) return;
       own.show();
@@ -1537,6 +1563,7 @@ function mountEasingEditor(host) {
   const values = () => [((points[0] - 40) / 480).toFixed(2), ((280 - points[1]) / 240).toFixed(2), ((points[2] - 40) / 480).toFixed(2), ((280 - points[3]) / 240).toFixed(2)];
   // `typed` is the field that is being typed in. It keeps its text.
   const draw = typed => {
+    if (status.textContent !== hint) status.textContent = hint; // A message is about the curve before.
     ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = 'rgba(255,255,255,.14)'; ctx.lineWidth = 1;
     for (let x = 40; x <= 520; x += 48) { ctx.beginPath(); ctx.moveTo(x, 40); ctx.lineTo(x, 280); ctx.stroke(); }
@@ -1852,7 +1879,7 @@ function mountPiano(host) {
   const keysHost = host.querySelector('[data-keys]');
   const face = host.querySelector('[data-face]');
   const seq = host.querySelector('[data-seq]');
-  const status = host.querySelector('[role=status]');
+  const status = host.querySelector('[role=status]'), RECORDING = 'Recording… play keys.';
   let recording = false;
   const played = [];
   showFocused(keysHost);
@@ -1864,14 +1891,17 @@ function mountPiano(host) {
     button.addEventListener('click', () => {
       playTone(key.freq, 0.5);
       face.textContent = `${key.name} · ${Math.round(key.freq)} Hz`;
-      if (recording) { played.push(key.name); seq.textContent = played.join(' '); }
+      if (!recording) return;
+      played.push(key.name);
+      seq.textContent = played.join(' ');
+      if (status.textContent !== RECORDING) status.textContent = RECORDING; // no longer "Copied."
     });
     keysHost.append(button);
   }
   host.querySelector('[data-record]').addEventListener('click', event => {
     recording = !recording;
     event.currentTarget.textContent = recording ? 'Stop recording' : 'Record notes';
-    if (recording) { played.length = 0; seq.textContent = ''; status.textContent = 'Recording… play keys.'; }
+    if (recording) { played.length = 0; seq.textContent = ''; status.textContent = RECORDING; }
     else status.textContent = played.length ? 'Recorded ' + played.length + ' notes.' : 'Nothing recorded.';
   });
   host.querySelector('[data-copy]').addEventListener('click', async () => {
@@ -2075,11 +2105,12 @@ function mountTrimWidget(host, kind) {
     // A time that was just typed counts too, also when the button does not take the focus.
     if ([startTime, endTime].includes(document.activeElement)) document.activeElement.blur();
     exporting = true;
+    stopButton.hidden = false;
+    handOver(exportButton, stopButton);
     showControls();
     const source = file, before = result.changes, from = start, length = end - start, toEnd = end >= duration, name = file.name.replace(/\.[^.]+$/, '') + '-trim';
     status.textContent = 'Encoding the trim…';
     controller = new AbortController();
-    stopButton.hidden = false;
     let exported = length;
     const notes = [];
     try {
@@ -2390,7 +2421,7 @@ function mountSerialConsole(host) {
     const open = port;
     if (!open) return;
     leaving = true;
-    connectButton.disabled = true;
+    const release = holdButton(connectButton);
     try {
       await reader?.cancel().catch(() => {});
       await reading;
@@ -2400,13 +2431,13 @@ function mountSerialConsole(host) {
     say('Not connected.');
     port = null;
     leaving = false;
-    connectButton.disabled = false;
+    release();
     connectButton.textContent = 'Connect';
   }
   connectButton.addEventListener('click', async () => {
     if (port) { await disconnect(); return; }
     if (!navigator.serial) { append('\n' + whyUnavailable('Web Serial is not available in this browser.') + '\n'); return; }
-    connectButton.disabled = true;
+    const release = holdButton(connectButton);
     try {
       const chosen = await navigator.serial.requestPort();
       if (closed) return;
@@ -2420,7 +2451,7 @@ function mountSerialConsole(host) {
       // The device was unplugged.
       void reading.then(() => { if (port === chosen && !leaving) void disconnect(); });
     } catch (error) { append('\n' + (error.message || 'Connection failed') + '\n'); }
-    connectButton.disabled = false;
+    release();
   });
   send.addEventListener('keydown', async event => {
     if (event.key !== 'Enter' || event.isComposing) return;
