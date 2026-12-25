@@ -39,7 +39,12 @@ const formula = (change, input = {}, tolerance = 1.01) => ({
 const matrix = (...rows) => (rgb) => rows.map((row) => row.reduce((sum, factor, i) => sum + factor * rgb[i], 0));
 const grey = formula((rgb) => Array(3).fill(luma(rgb)));
 const invert = formula((rgb) => rgb.map((value) => 255 - value));
-const protanopia = formula(matrix([0.567, 0.433, 0], [0.558, 0.442, 0], [0, 0.242, 0.758]));
+// Machado, Oliveira and Fernandes 2009, severity 1.0, which counts in linear light
+const linear = (value) => (value <= 10.31475 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4);
+const encoded = (value) => 255 * (value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055);
+const machado = matrix([0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]);
+export const seenWithProtanopia = (rgb) => machado(rgb.map(linear)).map(encoded);
+const protanopia = formula(seenWithProtanopia);
 const edge = (value, i, x, y, colour) => value * 4 - colour(x - 1, y)[i] - colour(x + 1, y)[i] - colour(x, y - 1)[i] - colour(x, y + 1)[i];
 const between = (from, to) => (rgb) => from.map((value, i) => value + ((to[i] - value) * luma(rgb)) / 255);
 

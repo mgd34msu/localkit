@@ -83,6 +83,7 @@ const SHAPES = {
   'widget:subscriptions': listOf(object({ name: text, cost: number, periodsPerYear: number, label: text })),
   'widget:calendar-notes': each(text),
   'widget:days-until': object({}, { target: text, label: text }),
+  'widget:world-clock': text,
 };
 const sealed = object({ app: text, salt: text, iv: text, data: text });
 const IMPORTED = { vault: sealed, 'vault-suite-blob': sealed, 'vault-suite-earlier': listOf(object({ time: number, sealed })) };

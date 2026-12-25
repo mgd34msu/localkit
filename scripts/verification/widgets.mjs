@@ -8,16 +8,18 @@ import { exportedFile } from './browser.mjs';
 import { areas, near } from './compare.mjs';
 import { damagedFile } from './damage.mjs';
 import { BarcodeFormat, decodeCode } from './downloads.mjs';
+import { seenWithProtanopia } from './exact/images.mjs';
 import { imageDimensions, pixelData, pixelOf } from './images.mjs';
 import { pcm, pictures, sameFilm, verifyMedia } from './media.mjs';
 import { leave } from './studio.mjs';
 
 // Notes every tone with its frequency, and measures what reaches the loudspeaker.
 function listen() {
-  const heard = (window.heard = { tones: [], meters: [], players: [] });
+  const heard = (window.heard = { tones: [], times: [], meters: [], players: [] });
   const { start } = OscillatorNode.prototype;
   OscillatorNode.prototype.start = function (...args) {
     heard.tones.push(this.frequency.value);
+    heard.times.push(args[0]);
     return start.apply(this, args);
   };
   const { connect } = AudioNode.prototype;
@@ -143,17 +145,21 @@ const flows = {
     assert.equal(await t.text('.clock-face'), '00:00:00');
     assert.equal(await t.at('li').count(), 0);
   }),
-  metronome: timed(async (t) => {
-    await t.fill('input', '240');
-    assert.equal(await t.text('.clock-face'), '240 BPM');
-    await t.click('[data-start]');
-    await t.wait(2010);
-    // One at once, then four in every second
-    assert.equal((await t.tones()).length, 9);
-    await t.click('[data-pause]');
-    await t.wait(1000);
-    assert.equal((await t.tones()).length, 9, 'Silent after Pause');
-  }),
+  metronome: {
+    async run(t) {
+      await t.fill('input', '240');
+      assert.equal(await t.text('.clock-face'), '240 BPM');
+      await t.click('[data-start]');
+      // The beats are handed to the sound output in advance, four for every second.
+      const times = await t.page.evaluate(() => window.heard.times);
+      assert.ok(times.length > 8, `${times.length} beats`);
+      times.slice(1).forEach((time, i) => near(time - times[i], 0.25, 1e-6, 'Seconds between two beats'));
+      await t.click('[data-pause]');
+      const planned = (await t.tones()).length;
+      await t.page.waitForTimeout(1000);
+      assert.equal((await t.tones()).length, planned, 'Silent after Pause');
+    },
+  },
   'tap-tempo': timed(async (t) => {
     for (let i = 0; i < 5; i++) {
       await t.click('[data-start]');
@@ -243,7 +249,7 @@ const flows = {
       const board = async () => JSON.parse((await t.exported(() => t.click('[data-export]'))).bytes);
       assert.deepEqual(await board(), { todo: ['Try a card'], doing: [], done: ['Verify card'] });
       await t.reopen();
-      await t.click('[data-column-id=todo] .kanban-card button');
+      await t.click('[data-column-id=todo] .kanban-card [data-delete]');
       assert.deepEqual(await board(), { todo: [], doing: [], done: ['Verify card'] });
     },
   },
@@ -413,9 +419,11 @@ const flows = {
   },
   'noise-mixer': {
     async run(t) {
+      await t.slide('[data-channel=pink]', 0);
       await t.click('[data-toggle]');
       await t.page.waitForTimeout(150);
       assert.equal(await t.loudness(), 0, 'Every slider is at zero');
+      assert.equal(await t.text('[role=status]'), 'All four are at 0. Raise a slider to hear something.');
       await t.slide('[data-channel=white]', 50);
       // White noise between -1 and 1 has an RMS of 0.577. Half of the slider is a gain of 0.2.
       await eventually(async () => near(await t.loudness(), 0.115, 0.02, 'Loudness'));
@@ -738,7 +746,7 @@ const flows = {
       const [before, left, right] = [source, await t.picture('[data-original]'), await t.picture('[data-simulated]')].map(pixelData);
       for (const [x, y] of [[80, 50], [300, 170], [100, 185], [200, 20], [380, 250]]) {
         const [r, g, b] = pixelOf(before, 384, x, y);
-        const wanted = [0.567 * r + 0.433 * g, 0.558 * r + 0.442 * g, 0.242 * g + 0.758 * b];
+        const wanted = seenWithProtanopia([r, g, b]).map((value) => Math.max(0, Math.min(255, value)));
         assert.deepEqual(pixelOf(left, 384, x, y).slice(0, 3), [r, g, b]);
         pixelOf(right, 384, x, y).slice(0, 3).forEach((value, i) => near(value, wanted[i], 1.01, `Pixel ${x}, ${y}`));
       }

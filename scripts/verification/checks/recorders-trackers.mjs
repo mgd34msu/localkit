@@ -183,7 +183,7 @@ export const checks = [
       const page = await withData(session, 'camera-filters', { preferences: { keepResults: true } });
       await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth);
       await page.click('[data-capture]');
-      await until(() => kept(page), (files) => files.length === 1 && files[0].name === 'camera-photo.png', 'the photo is not in Your Files once');
+      await until(() => kept(page), (files) => files.length === 1 && /^camera-photo-[\dT-]+\.png$/.test(files[0].name), 'the photo is not in Your Files once');
     },
   },
   {

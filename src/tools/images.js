@@ -24,6 +24,8 @@ let breather;
 const needPdfText = async () => { ({ breather } = await import('../shared/pdf-text.js')); };
 let flattenLayers, psdNotes, readPsdFile;
 const needPsd = async () => { ({ flattenLayers, psdNotes, readPsdFile } = await import('../shared/psd.js')); };
+let simulateVision, VISION;
+const needVision = async () => { ({ simulateVision, VISION } = await import('../shared/color-vision.js')); };
 
 export const tools = {};
 const imageFiles = files('image/*,.heic,.heif,.avif,.svg,.ico');
@@ -211,11 +213,6 @@ function applyFilter(image, { filter, amount = 50, gamma, ink = '#7678ed', light
   // Outlines are found by comparing neighbours, so transparent pixels must not pass for black ones.
   if (['Emboss', 'Edges', 'Sketch'].includes(filter)) flattenPixels(original);
   const dark = rgb(ink), bright = rgb(light);
-  const matrix = {
-    Protanopia: [.567, .433, 0, .558, .442, 0, 0, .242, .758],
-    Deuteranopia: [.625, .375, 0, .7, .3, 0, 0, .3, .7],
-    Tritanopia: [.95, .05, 0, 0, .433, .567, 0, .475, .525],
-  }[filter];
   const random = steadyRandom();
   for (let i = 0; i < values.length; i += 4) {
     const [r, g, b] = original.subarray(i, i + 3);
@@ -256,10 +253,20 @@ function applyFilter(image, { filter, amount = 50, gamma, ink = '#7678ed', light
         });
         break;
       }
-      default: out = matrix ? Array.from({ length: 3 }, (_, c) => matrix[c * 3] * r + matrix[c * 3 + 1] * g + matrix[c * 3 + 2] * b) : [r, g, b];
+      default: out = [r, g, b];
     }
     for (let c = 0; c < 3; c++) values[i + c] = out[c];
   }
+  ctx.putImageData(pixels, 0, 0);
+  return canvas;
+}
+// The same with the names of color vision forms as filters
+async function filtered(image, values) {
+  await needVision();
+  if (!Object.hasOwn(VISION, values.filter)) return applyFilter(image, values);
+  const canvas = imageCanvas(image), ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  simulateVision(pixels.data, values.filter);
   ctx.putImageData(pixels, 0, 0);
   return canvas;
 }
@@ -376,7 +383,7 @@ imageTool('rounded-corners', 'Round image corners and preserve transparent edges
   ctx.beginPath(); ctx.roundRect(0, 0, canvas.width, canvas.height, radius); ctx.clip(); ctx.drawImage(image, 0, 0);
   return canvas;
 }, [number('radius', 'Radius (px)', 20, { min: 0 })]);
-for (const id of ['image-filters', 'image-effects']) imageTool(id, 'Apply filters and export a new image.', applyFilter, effects);
+for (const id of ['image-filters', 'image-effects']) imageTool(id, 'Apply filters and export a new image.', filtered, effects);
 for (const [id, filter] of Object.entries({
   'grayscale-image': 'Grayscale', 'sepia-filter': 'Sepia', 'invert-image': 'Invert',
   'duotone-generator': 'Duotone', 'posterize-image': 'Posterize', 'threshold-image': 'Threshold',
@@ -391,7 +398,7 @@ imageTool('gamma-correction', 'Brighten or darken the middle tones of a photo. B
     // Version 1.1.0 had a strength from 0 to 100, with 50 for no change.
     upgrade: ({ amount, ...rest }) => amount == null || 'gamma' in rest ? rest : { ...rest, gamma: Math.round(2 ** (amount / 50 - 1) * 1000) / 1000 },
   });
-for (const id of ['image-color-blindness', 'color-blindness-simulator']) imageTool(id, 'Approximate how a photo looks with different kinds of color vision.', applyFilter, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
+for (const id of ['image-color-blindness', 'color-blindness-simulator']) imageTool(id, 'Approximate how a photo looks with different kinds of color vision.', filtered, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
 function caption(image, { caption, position = 'Bottom', ink = '#ffffff', fontSize = 42, opacity = 100, background }) {
   const canvas = imageCanvas(image);
   const ctx = canvas.getContext('2d');
@@ -445,7 +452,7 @@ async function editPhoto(image, values) {
     drawFiltered(context, result, `brightness(${values.brightness}%) contrast(${values.contrast}%) saturate(${values.saturation}%)`);
     result = adjusted;
   }
-  if (values.filter !== 'None') result = applyFilter(result, values);
+  if (values.filter !== 'None') result = await filtered(result, values);
   const ctx = result.getContext('2d');
   ctx.save();
   ctx.globalAlpha = values.layerOpacity / 100;

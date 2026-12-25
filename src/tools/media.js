@@ -370,11 +370,32 @@ const length = dec('seconds', 'Duration (seconds)', 3, .01, 90);
 const frequency = dec('frequency', 'Frequency (Hz)', 440, 1, 20000);
 const volume = dec('volume', 'Volume (%)', 30, 1, 100);
 const sine = cycles => Math.sin(2 * Math.PI * cycles);
+// How strong each overtone of a waveform is. The tone itself has the number 1.
+const OVERTONES = {
+  Square: n => n % 2 ? 4 / (Math.PI * n) : 0,
+  Sawtooth: n => -2 / (Math.PI * n),
+  Triangle: n => n % 2 ? -8 / (Math.PI * n) ** 2 : 0,
+};
+// A tone as a function of the time in seconds. Overtones from half the sample rate on would be heard as false tones below, so
+// they are left out. That makes some peaks higher than 1: a tone that would be cut off at this volume is lowered.
+function toneOf(shape, frequency, rate, volume) {
+  const strength = OVERTONES[shape];
+  if (!strength) return t => sine(frequency * t);
+  const most = Math.ceil(rate / 2 / frequency) - 1;
+  // One turn of the wave in so many points that a straight line between two of them is exact enough
+  const size = Math.max(8192, 2 ** Math.ceil(Math.log2(most * 16)));
+  const cosines = new Float64Array(size), sines = new Float64Array(size);
+  for (let n = 1; n <= most; n++) cosines[size - n] = strength(n);
+  fft(cosines, sines);
+  const wave = shape === 'Triangle' ? cosines : sines; // The triangle begins at its lowest point, the others in the middle of a step.
+  const peak = volume * wave.reduce((most, value) => Math.max(most, Math.abs(value)), 0), level = peak > 1 ? 1 / peak : 1;
+  return t => {
+    const place = t * frequency % 1 * size, before = Math.floor(place), after = (before + 1) % size;
+    return level * (wave[before] + (wave[after] - wave[before]) * (place - before));
+  };
+}
 const kinds = {
-  'tone-generator': ['Generate a sine, square, sawtooth or triangle tone.', [frequency, choice('shape', 'Waveform', ['Sine', 'Square', 'Sawtooth', 'Triangle'])], ({ frequency, shape }) => t => {
-    const phase = t * frequency % 1;
-    return shape === 'Square' ? (phase < .5 ? 1 : -1) : shape === 'Sawtooth' ? 2 * phase - 1 : shape === 'Triangle' ? 1 - 4 * Math.abs(phase - .5) : sine(phase);
-  }],
+  'tone-generator': ['Generate a sine, square, sawtooth or triangle tone.', [frequency, choice('shape', 'Waveform', ['Sine', 'Square', 'Sawtooth', 'Triangle'])], ({ frequency, shape, volume }) => toneOf(shape, frequency, 44100, volume / 100)],
   'noise-generator': ['Generate white, pink or brown noise as a WAV file.', [choice('shape', 'Noise', ['White', 'Pink', 'Brown'])], ({ shape }) => {
     let a = 0, b = 0, c = 0;
     return () => {

@@ -137,7 +137,7 @@ const PARTS = {
 };
 // The rest of what a backup can lack.
 const MORE_PARTS = { vault: 'Secure Notes', 'vault-suite-blob': 'the Vault', 'vault-suite-earlier': 'earlier vaults', preferences: 'settings', 'your-files': 'the list of Your Files', recent: 'recent files', history: 'recent tools', usage: 'most used tools', 'recipe-draft': 'the recipe draft',
-  'clipboard-history': 'the clipboard history', 'result-gallery': 'results of an older version', 'widget:whiteboard': 'the whiteboard', 'widget:days-until': 'the days-until counter', 'widget:eyedropper': 'picked colors', 'widget:flashcards-known': 'which flashcards are known' };
+  'clipboard-history': 'the clipboard history', 'result-gallery': 'results of an older version', 'widget:whiteboard': 'the whiteboard', 'widget:days-until': 'the days-until counter', 'widget:world-clock': 'the zone of World Clock', 'widget:eyedropper': 'picked colors', 'widget:flashcards-known': 'which flashcards are known' };
 const partName = name => PARTS[name] || MORE_PARTS[name] || (studioOf(name) ? 'a Studio project' : name.startsWith('draft:') ? 'a draft' : `a value that this version does not know (“${name}”)`);
 const inProfile = (part, profile) => profile && profile !== 'main' ? `${part} (${profile})` : part;
 const PREFERENCES = { recipes: 'recipes', collections: 'collections', services: 'the services wall', dropRules: 'drop rules', watchRules: 'watch rules', defaultTools: 'default tools', pinnedTools: 'pinned tools' };

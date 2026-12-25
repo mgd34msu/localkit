@@ -17,9 +17,11 @@ import { channelsOf, waveform } from './shared/sound.js';
 import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
+import { simulateVision, VISION } from './shared/color-vision.js';
 import { tiltOf, voiceFor } from './shared/device.js';
 import { decodeText } from './shared/decode.js';
 import { inTurns } from './shared/turns.js';
+import { withLength } from './shared/webm-length.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
 // headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
@@ -121,6 +123,27 @@ function makeBell() {
         }
       }).catch(() => {}));
     },
+    // Rings at an even pace until cancel(). Counted on the clock of the sound output, because timers of a page come late and
+    // in whole milliseconds. While it rings, a new pace counts from the last beat.
+    beat(perMinute) {
+      attempt(() => {
+        const gap = 60 / perMinute, now = audio.currentTime, last = planned.findLast(({ at }) => at <= now);
+        const sounding = planned.filter(({ at }) => at <= now);
+        planned = planned.filter(({ at }) => at > now);
+        bell.cancel();
+        planned = sounding;
+        let next = last ? Math.max(last.at + gap, now) : now + .02;
+        const own = round;
+        const fill = () => {
+          if (own !== round || !audio) return;
+          const { currentTime } = audio;
+          planned = planned.filter(({ at }) => at > currentTime - 10);
+          if (next < currentTime) next += Math.ceil((currentTime - next) / gap) * gap;
+          for (; next < currentTime + 10; next += gap) planned.push({ at: next, oscillator: tone(next, 600, .11, fill) });
+        };
+        fill();
+      });
+    },
     cancel() {
       round++;
       for (const { oscillator } of planned) attempt(() => { oscillator.stop(); oscillator.disconnect(); });
@@ -156,6 +179,17 @@ function withoutEntry(list, entry, index) {
   const text = JSON.stringify(entry), same = other => JSON.stringify(other) === text;
   const at = index in list && same(list[index]) ? index : list.findIndex(same);
   return at < 0 ? undefined : list.toSpliced(at, 1);
+}
+// Enter in one of these fields presses the button that adds the entry. What is still empty then gets the focus: the first
+// field after an entry was added, or the one that has to be filled in.
+function addOnEnter(button, fields, others = []) {
+  for (const field of fields) field.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    button.click();
+    [...fields, ...others].find(({ value }) => !value.trim())?.focus();
+  });
 }
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 // Tells in a status line what could not be stored. That goes away with the next change that is stored; other messages stay.
@@ -229,6 +263,35 @@ function keepDraft(id, controls) {
       store();
     },
     close() { endWatch(); tabs?.close(); soon.close(); unsaved.close(); },
+  };
+}
+
+// ---- Timers that go on when the user opens another page
+
+// A timer that the user leaves keeps its panel and gets it back when its tool is opened again. `mount(panel, alarm)` fills
+// the panel and returns { running(), close() }. It calls alarm(text) when the time is up.
+const awayTimers = [];
+const TIMER_NAMES = { timer: 'Countdown Timer', 'countdown-timer': 'Countdown', 'pomodoro-timer': 'Pomodoro Timer', stopwatch: 'Stopwatch', 'interval-timer': 'Interval Timer', metronome: 'Metronome' };
+function mountTimer(host, app, widget, mount) {
+  const mine = awayTimers.filter(timer => timer.widget === widget), name = TIMER_NAMES[widget];
+  let timer = mine.find(({ running }) => running()) || mine.at(-1);
+  if (timer) awayTimers.splice(awayTimers.indexOf(timer), 1);
+  else {
+    const panel = document.createElement('div');
+    timer = { widget, panel };
+    Object.assign(timer, mount(panel, text => {
+      if (!awayTimers.includes(timer)) return;
+      app.say(`${name}: ${text}`, 60000);
+      setTimeout(() => { if (awayTimers.includes(timer)) timer.close(); }, 2000); // when it has rung
+    }));
+    askBeforeLeaving(timer.running);
+  }
+  host.replaceChildren(timer.panel);
+  return () => {
+    timer.panel.remove();
+    awayTimers.push(timer);
+    if (timer.running()) app.say(widget === 'stopwatch' ? 'The stopwatch goes on. Open it again to see the time.' : `${name} goes on and rings when the time is up. Open it again to stop it.`);
+    else timer.close();
   };
 }
 
@@ -323,16 +386,24 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     const zones = Intl.supportedValuesOf('timeZone');
     host.innerHTML = '<div class="widget-panel"><label>Time zone <select aria-label="Time zone"><option value="UTC">UTC</option></select></label><div class="clock-face"></div><p></p></div>';
     const select = host.querySelector('select');
-    for (const zone of zones) select.add(new Option(zone.replaceAll('_', ' '), zone));
-    select.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (!select.value) select.value = 'UTC';
+    const add = zone => select.add(new Option(zone.replaceAll('_', ' '), zone));
+    zones.filter(zone => zone !== 'UTC').forEach(add);
+    // Browsers list each zone under one name only and know more.
+    const choose = zone => {
+      try { new Intl.DateTimeFormat('en', { timeZone: zone }); } catch { return false; }
+      select.value = zone;
+      if (!select.value) { add(zone); select.value = zone; }
+      return true;
+    };
+    const key = 'widget:world-clock', chosen = load(key, '');
+    if (!(chosen && choose(chosen))) choose(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     const update = () => {
       const now = new Date();
       host.querySelector('.clock-face').textContent = now.toLocaleTimeString('en-GB', { timeZone: select.value });
       host.querySelector('p').textContent = now.toLocaleDateString(undefined, { timeZone: select.value, dateStyle: 'full' });
     };
     const interval = setInterval(update, 250);
-    select.addEventListener('change', update);
+    select.addEventListener('change', () => { save(key, select.value); update(); });
     update();
     return () => clearInterval(interval);
   }
@@ -397,6 +468,10 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     if (pendingFiles?.length) feedWidgetWithRetry(host, pendingFiles, cleanup?.restored);
     return cleanup;
   }
+  return mountTimer(host, app, widget, (host, alarm) => fillTimer(host, alarm, widget));
+}
+
+function fillTimer(host, alarm, widget) {
   let timer = null, start = 0, elapsed = 0, notified = false, amount = 0; // `amount` is the number of minutes or beats in use
   const countdown = widget !== 'stopwatch';
   const pomodoro = widget === 'pomodoro-timer';
@@ -416,21 +491,27 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     const delta = elapsed + (timer ? performance.now() - start : 0);
     const remaining = countdown ? amount * 60000 - delta : delta;
     bell.check();
-    face.textContent = input && !timer && !input.value ? '—' : ticks ? amount + ' BPM' : formatClock(remaining);
+    // The time that is left is rounded up, so that it reaches 0 when it is over. A millisecond is left to the rounding of numbers.
+    face.textContent = input && !timer && !input.value ? '—' : ticks ? amount + ' BPM' : formatClock(countdown ? Math.ceil((remaining - 1) / 1000) * 1000 : remaining);
     if (countdown && !ticks && remaining <= 0 && timer && !notified) {
       notified = true; elapsed += performance.now() - start; status.textContent = 'Time’s up.';
       // The planned tone is just beginning, so it must not be cancelled.
       clearInterval(timer); timer = null;
       setTimeout(bell.check, 300);
+      alarm('time’s up.');
     }
   }
   function reset(text) { stop(); elapsed = 0; notified = false; amount = Number(input?.value); status.textContent = text; update(); }
-  const beat = () => { clearInterval(timer); timer = setInterval(() => bell.ring(), 60000 / amount); bell.ring(); };
-  input?.addEventListener('input', () => { if (!timer) reset(''); });
-  // While it runs, a number counts when it is complete.
+  let typing = null;
+  const useTempo = () => { if (timer && Number(input.value) !== amount && input.checkValidity()) { amount = Number(input.value); update(); bell.beat(amount); } };
+  input?.addEventListener('input', () => {
+    clearTimeout(typing);
+    if (!timer) reset(''); else if (ticks) typing = setTimeout(useTempo, 500);
+  });
+  // While it runs, a number counts when it is complete. The metronome also takes it over after a short pause.
   input?.addEventListener('change', () => {
     if (!timer || Number(input.value) === amount || !input.reportValidity()) return;
-    if (ticks) { amount = Number(input.value); update(); beat(); } else reset('The time was changed. Press Start.');
+    if (ticks) useTempo(); else reset('The time was changed. Press Start.');
   });
   host.querySelector('[data-start]').addEventListener('click', () => {
     if (timer) return;
@@ -441,8 +522,8 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     bell.open();
     start = performance.now();
     amount = Number(input?.value);
-    if (ticks) beat(); else timer = setInterval(update, 100);
-    if (countdown && !ticks) bell.plan([{ in: amount * 60000 - elapsed, frequency: 880, length: .11 }], update);
+    timer = setInterval(update, 100);
+    if (ticks) bell.beat(amount); else if (countdown) bell.plan([{ in: amount * 60000 - elapsed, frequency: 880, length: .11 }], update);
     update();
   });
   host.querySelector('[data-pause]').addEventListener('click', () => {
@@ -462,7 +543,7 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     reset('Break ready.');
   });
   reset('');
-  return () => { stop(); bell.close(); };
+  return { running: () => Boolean(timer) && !ticks, close: () => { stop(); bell.close(); } };
 }
 
 function mountRecorder(host, widget, app) {
@@ -480,9 +561,9 @@ function mountRecorder(host, widget, app) {
   const preview = host.querySelector('video');
   const output = host.querySelector('[data-output]');
   const links = fileLinks();
-  let stream, recorder, made = 0, disposed = false;
+  let stream, recorder, made = 0, disposed = false, finishing = 0; // `finishing` counts recordings that are not shown yet
   const recording = () => recorder?.state === 'recording' || recorder?.state === 'paused';
-  const keeper = recordingKeeper(app, recording);
+  const keeper = recordingKeeper(app, () => recording() || finishing > 0);
   function stop() {
     if (recording()) recorder.stop();
     stream?.getTracks().forEach(track => track.stop());
@@ -525,12 +606,18 @@ function mountRecorder(host, widget, app) {
       });
       if (!snapshot) {
         const chunks = [], own = recorder = new MediaRecorder(stream);
+        let startedAt = 0;
+        own.onstart = () => { startedAt = performance.now(); };
         own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-        own.onstop = () => {
+        own.onstop = async () => {
           if (!chunks.length) { status.textContent = 'Nothing was recorded.'; return; }
           // The type is not known before the recording has started.
-          const type = own.mimeType || chunks[0].type;
-          void show(new Blob(chunks, { type }), recordingName(kind, type));
+          const type = own.mimeType || chunks[0].type, name = recordingName(kind, type), blob = new Blob(chunks, { type });
+          status.textContent = 'Finishing the recording…';
+          finishing++;
+          const whole = await withLength(blob, startedAt && performance.now() - startedAt).catch(() => blob);
+          finishing--;
+          void show(whole, name);
         };
         own.start(200);
       }
@@ -541,10 +628,14 @@ function mountRecorder(host, widget, app) {
   end.addEventListener('click', async () => {
     if (!snapshot) { stop(); return; }
     if (!preview.videoWidth) { status.textContent = 'Wait for the camera preview.'; return; }
-    const canvas = canvasOf(preview.videoWidth, preview.videoHeight);
-    canvas.getContext('2d').drawImage(preview, 0, 0);
-    stop();
-    void show(await imageBlob(canvas), recordingName(kind, 'image/png'));
+    const name = recordingName(kind, 'image/png');
+    try {
+      const canvas = canvasOf(preview.videoWidth, preview.videoHeight);
+      canvas.getContext('2d').drawImage(preview, 0, 0);
+      const blob = await imageBlob(canvas);
+      stop();
+      void show(blob, name);
+    } catch (error) { if (!disposed) status.textContent = 'The photo was not taken. ' + error.message; }
   });
   return () => {
     disposed = true;
@@ -560,7 +651,7 @@ const emojiData = [
   ['❤️', 'red heart love'], ['💔', 'broken heart'], ['💯', 'hundred points perfect'], ['🔥', 'fire hot lit'], ['⭐', 'star'], ['✨', 'sparkles'], ['💥', 'collision boom'], ['⚡', 'lightning zap'], ['💡', 'idea light bulb'], ['❄️', 'snowflake'], ['🌈', 'rainbow'], ['☀️', 'sun'], ['🌙', 'moon night'],
   ['🐶', 'dog puppy'], ['🐱', 'cat kitten'], ['🦊', 'fox'], ['🐼', 'panda'], ['🐸', 'frog'], ['🦄', 'unicorn'], ['🐙', 'octopus'], ['🦉', 'owl'], ['🐝', 'bee'], ['🦋', 'butterfly'],
   ['🍕', 'pizza'], ['🍔', 'burger'], ['🍺', 'beer'], ['☕', 'coffee tea'], ['🍩', 'donut'], ['🍎', 'apple fruit'], ['🍓', 'strawberry'], ['🥑', 'avocado'], ['🌮', 'taco'], ['🍦', 'ice cream'],
-  ['⚽', 'soccer football'], ['🏀', 'basketball'], ['🎮', 'games controller'], ['🎸', 'guitar music'], ['⚽', 'ball'], ['🎲', 'dice'], ['🎯', 'target'], ['🧩', 'puzzle'],
+  ['⚽', 'soccer football ball'], ['🏀', 'basketball'], ['🎮', 'games controller'], ['🎸', 'guitar music'], ['🎲', 'dice'], ['🎯', 'target'], ['🧩', 'puzzle'],
   ['🚗', 'car'], ['✈️', 'airplane travel'], ['🚀', 'rocket space'], ['🏠', 'house home'], ['🚲', 'bicycle bike'], ['⛵', 'sailboat'],
   ['📱', 'phone mobile'], ['💻', 'laptop computer'], ['⌚', 'watch smartwatch'], ['📷', 'camera photo'], ['🔑', 'key password'], ['💰', 'money bag'], ['🎁', 'gift present'], ['⏰', 'alarm clock time'], ['📚', 'books reading'], ['✏️', 'pencil write'], ['🔔', 'bell notification'], ['💬', 'chat bubble message'], ['🔍', 'magnifying search'], ['✅', 'check mark done'], ['❌', 'cross mark'], ['⚠️', 'warning'], ['ℹ️', 'info'],
   ['🌍', 'earth world globe'], ['🔒', 'lock locked secure'], ['🔓', 'unlocked open'], ['🛠️', 'tools hammer wrench'], ['📌', 'pin'], ['📎', 'paperclip attachment'], ['🧲', 'magnet'], ['💾', 'floppy save disk'],
@@ -769,7 +860,9 @@ function mountWhiteboard(host) {
     tell({ clear: true });
     soon.later();
   }));
-  host.querySelector('[data-download]').addEventListener('click', () => whenLoaded(async () => downloadFile(await imageBlob(canvas), 'whiteboard.png')));
+  host.querySelector('[data-download]').addEventListener('click', () => whenLoaded(async () => {
+    try { downloadFile(await imageBlob(canvas), 'whiteboard.png'); } catch (error) { host.querySelector('[role=status]').textContent = 'The board was not downloaded. ' + error.message; }
+  }));
   return () => {
     finish();
     soon.close();
@@ -984,6 +1077,7 @@ function mountSecureNotes(host) {
       : `<div class="widget-panel" data-empty><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${esc(message)}</p></div>`;
     host.querySelector('[data-pass]').value = typed;
     if (focused) host.querySelector('[data-pass]').focus();
+    addOnEnter(host.querySelector('[data-create], [data-unlock]'), [host.querySelector('[data-pass]')]);
     host.querySelector('[data-create]')?.addEventListener('click', async event => {
       const value = host.querySelector('[data-pass]').value, own = view;
       if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
@@ -1055,6 +1149,7 @@ function mountSecureNotes(host) {
     fill(left || cache.notes.find(note => note.draft));
     if (left) { form.stored = ''; unstored.delete('vault'); leaving = leaving.then(keepTyped); }
     form.show();
+    addOnEnter(add, [title], [body]);
     add.addEventListener('click', async () => {
       if (!body.value.trim()) { status.textContent = 'Write a note first.'; return; }
       const own = form, { id } = own, typed = own.typed(), note = { title: typed.title.trim() || 'Untitled', body: typed.body };
@@ -1210,6 +1305,7 @@ function mountSnippets(host) {
     shown = load(key, []);
     showRows(list, shown.map((snippet, index) => `<div class="snippet-row"><strong>${esc(snippet.name)}</strong><p>${esc(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>');
   };
+  addOnEnter(host.querySelector('[data-add]'), [name], [body]);
   host.querySelector('[data-add]').addEventListener('click', () => {
     const snippet = { name: name.value.trim(), body: body.value };
     if (!snippet.name || !snippet.body.trim()) { status.textContent = 'Enter a name and a text.'; return; }
@@ -1260,9 +1356,11 @@ function mountHabitTracker(host) {
   const timer = setInterval(newDay, 10000);
   document.addEventListener('visibilitychange', newDay);
   addEventListener('focus', newDay);
+  addOnEnter(host.querySelector('[data-add]'), [name]);
   host.querySelector('[data-add]').addEventListener('click', () => {
+    if (!name.value.trim()) { status.textContent = 'Enter a name for the habit.'; return; }
     const habit = { id: 'h' + newId(), name: name.value.trim() };
-    if (!habit.name || !change(data => ({ ...data, list: [...data.list, habit] }))) return;
+    if (!change(data => ({ ...data, list: [...data.list, habit] }))) return;
     name.value = '';
     draft.clear();
   });
@@ -1314,6 +1412,7 @@ function mountBudgetTracker(host) {
     showRows(list, shown.slice(0, all ? undefined : newest).map(({ entry }, index) => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${money(cents(entry.amount))}</span> <strong>${esc(entry.label)}</strong> <small>${esc(entry.date)}</small> <button type="button" class="text-button" data-del="${index}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>');
   };
   older.addEventListener('click', () => { all = !all; render(); });
+  addOnEnter(host.querySelector('[data-add]'), [label, amount]);
   host.querySelector('[data-add]').addEventListener('click', () => {
     const entry = { id: Date.now(), label: label.value.trim(), amount: cents(Number(amount.value)) / 100, kind: kind.value, date: localDate() };
     if (!entry.label || !Number.isFinite(entry.amount) || entry.amount <= 0) { status.textContent = 'Enter a label and an amount above 0.'; return; }
@@ -1334,20 +1433,19 @@ function mountBudgetTracker(host) {
   return () => { draft.close(); endWatch(); };
 }
 function mountNoiseMixer(host) {
-  host.innerHTML = `<div class="widget-panel"><div data-channels>${[['white', 'White noise'], ['pink', 'Pink noise'], ['brown', 'Brown noise'], ['rain', 'Rain']].map(([id, label]) => `<label class="noise-row">${label} <input type="range" data-channel="${id}" min="0" max="100" value="0"></label>`).join('')}</div><div class="widget-controls"><button type="button" class="button primary-button" data-toggle>Start</button></div><p role="status">Generated locally with Web Audio. No audio files.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><div data-channels>${[['white', 'White noise'], ['pink', 'Pink noise'], ['brown', 'Brown noise'], ['rain', 'Rain']].map(([id, label]) => `<label class="noise-row">${label} <input type="range" data-channel="${id}" min="0" max="100" value="${id === 'pink' ? 40 : 0}"></label>`).join('')}</div><div class="widget-controls"><button type="button" class="button primary-button" data-toggle>Start</button></div><p role="status">Generated locally with Web Audio. No audio files.</p></div>`;
   const toggle = host.querySelector('[data-toggle]');
   let ctx = null, nodes = [];
   const loudness = slider => Number(slider.value) / 100 * 0.4;
+  // Two seconds that are repeated. The noise goes on for a moment after its end, and this is blended into the start.
   const bufferFor = kind => {
-    const length = ctx.sampleRate * 2;
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
+    const length = ctx.sampleRate * 2, blend = Math.round(ctx.sampleRate / 10), noise = new Float32Array(length + blend);
     if (kind === 'brown') {
       let last = 0;
-      for (let i = 0; i < length; i++) { const white = Math.random() * 2 - 1; last = (last + 0.02 * white) / 1.02; data[i] = last * 3.5; }
+      for (let i = 0; i < noise.length; i++) { const white = Math.random() * 2 - 1; last = (last + 0.02 * white) / 1.02; noise[i] = last * 3.5; }
     } else if (kind === 'pink') {
       let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-      for (let i = 0; i < length; i++) {
+      for (let i = 0; i < noise.length; i++) {
         const white = Math.random() * 2 - 1;
         b0 = 0.99886 * b0 + white * 0.0555179;
         b1 = 0.99332 * b1 + white * 0.0750759;
@@ -1355,10 +1453,16 @@ function mountNoiseMixer(host) {
         b3 = 0.8665 * b3 + white * 0.3104856;
         b4 = 0.55 * b4 + white * 0.5329522;
         b5 = -0.7616 * b5 - white * 0.016898;
-        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+        noise[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
         b6 = white * 0.115926;
       }
-    } else for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+    } else for (let i = 0; i < noise.length; i++) noise[i] = Math.random() * 2 - 1;
+    for (let i = 0; i < blend; i++) {
+      const angle = i / blend * Math.PI / 2;
+      noise[i] = noise[i] * Math.sin(angle) + noise[length + i] * Math.cos(angle);
+    }
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    buffer.copyToChannel(noise.subarray(0, length), 0);
     return buffer;
   };
   const stop = () => {
@@ -1368,10 +1472,12 @@ function mountNoiseMixer(host) {
     ctx = null;
     toggle.textContent = 'Start';
   };
-  const sliders = host.querySelectorAll('[data-channel]');
-  sliders.forEach((slider, i) => slider.addEventListener('input', () => { if (nodes[i]) nodes[i].gain.gain.value = loudness(slider); }));
+  const sliders = [...host.querySelectorAll('[data-channel]')];
+  const status = host.querySelector('[role=status]'), about = status.textContent;
+  const say = () => { status.textContent = ctx && sliders.every(slider => Number(slider.value) === 0) ? 'All four are at 0. Raise a slider to hear something.' : about; };
+  sliders.forEach((slider, i) => slider.addEventListener('input', () => { if (nodes[i]) nodes[i].gain.gain.value = loudness(slider); say(); }));
   toggle.addEventListener('click', () => {
-    if (ctx) { stop(); return; }
+    if (ctx) { stop(); say(); return; }
     ctx = new AudioContext();
     sliders.forEach(slider => {
       const kind = slider.dataset.channel;
@@ -1394,6 +1500,7 @@ function mountNoiseMixer(host) {
       nodes.push({ source, gain });
     });
     toggle.textContent = 'Stop';
+    say();
   });
   return stop;
 }
@@ -1549,7 +1656,8 @@ function mountTapTempo(host) {
   host.querySelector('[data-reset]').addEventListener('click', () => { taps.clear(); face.textContent = '— BPM'; status.textContent = 'Reset.'; });
   return () => {};
 }
-function mountIntervalTimer(host) {
+function mountIntervalTimer(host, app) { return mountTimer(host, app, 'interval-timer', fillIntervalTimer); }
+function fillIntervalTimer(host, alarm) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
     <label>Work (s) <input type="number" data-work min="1" max="3600" step="any" value="20" style="width:80px"></label>
     <label>Rest (s) <input type="number" data-rest min="0" max="3600" step="any" value="10" style="width:80px"></label>
@@ -1602,6 +1710,7 @@ function mountIntervalTimer(host) {
       status.textContent = 'All rounds complete.';
       phase = 'done';
       pausedAt = 0;
+      alarm('all rounds complete.');
       return;
     }
     const round = Math.floor(elapsed / cycle) + 1;
@@ -1643,7 +1752,7 @@ function mountIntervalTimer(host) {
     stop();
   });
   query('[data-reset]').addEventListener('click', () => { stop(); pausedAt = 0; phase = null; face.textContent = 'Ready'; status.textContent = ''; });
-  return () => { stop(); bell.close(); };
+  return { running: () => Boolean(timer), close: () => { stop(); bell.close(); } };
 }
 function mountCountdownBoard(host) {
   // The same time of day a week from now
@@ -1680,6 +1789,7 @@ function mountCountdownBoard(host) {
     }));
     if (!items.length) status.textContent = empty; else if (status.textContent === empty) status.textContent = '';
   };
+  addOnEnter(host.querySelector('[data-start]'), [nameInput, whenInput]);
   host.querySelector('[data-start]').addEventListener('click', () => {
     const name = nameInput.value.trim() || 'Event';
     const when = whenInput.value;
@@ -1985,48 +2095,92 @@ function mountKanban(host) {
   const kept = storeTeller(status);
   let board = first;
   const change = (edit, failure) => kept(changeStored('kanban', first, stored => edit(withColumns(stored))), failure);
+  // Takes a card out of its column and puts it in front of the card that is at `place` now. Returns the board, or undefined
+  // when the card is gone.
+  const moved = (stored, { column, index, text }, to, place) => {
+    const cards = withoutEntry(stored[column], text, index);
+    if (!cards) return undefined;
+    const left = { ...stored, [column]: cards };
+    return { ...left, [to]: left[to].toSpliced(column === to && index < place ? place - 1 : place, 0, text) };
+  };
+  const labelOf = id => columns.find(([other]) => other === id)[1];
+  const move = (card, to, place) => {
+    if (!change(stored => moved(stored, card, to, place), 'The card was not moved.')) return null;
+    const now = card.column === to && card.index < place ? place - 1 : place;
+    status.textContent = `Card moved: ${labelOf(to)}, ${now + 1} of ${board[to].length}.`;
+    return host.querySelectorAll(`[data-column-id="${to}"] .kanban-card`)[now];
+  };
   const render = () => {
     board = withColumns(load('kanban', first));
-    for (const [id] of columns) {
+    columns.forEach(([id], at) => {
       const container = host.querySelector(`[data-column-id="${id}"] [data-cards]`);
       showRows(container, board[id].map((text, index) => {
         const card = document.createElement('div');
         card.className = 'kanban-card';
         card.draggable = true;
-        card.textContent = text;
+        card.innerHTML = '<span></span><button type="button" data-delete title="Delete card">×</button><div></div>';
+        card.firstChild.textContent = text;
         card.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', JSON.stringify({ column: id, index, text })));
-        const remove = document.createElement('button');
-        remove.type = 'button'; remove.textContent = '×'; remove.title = 'Delete card'; remove.setAttribute('aria-label', 'Delete card ' + text);
-        remove.style.cssText = 'float:right;background:none;border:none;color:inherit;cursor:pointer';
+        const remove = card.querySelector('[data-delete]');
+        remove.setAttribute('aria-label', 'Delete card ' + text);
         remove.addEventListener('click', () => change(stored => {
           const cards = withoutEntry(stored[id], text, index);
           return cards && { ...stored, [id]: cards };
         }, 'The card was not deleted.'));
-        card.append(remove);
+        const before = columns[at - 1]?.[0], after = columns[at + 1]?.[0];
+        for (const [name, sign, title, to, place] of [
+          ['before', '←', before && 'Move to ' + labelOf(before), before, before && board[before].length],
+          ['up', '↑', 'Move up', index > 0 && id, index - 1],
+          ['down', '↓', 'Move down', index < board[id].length - 1 && id, index + 2],
+          ['after', '→', after && 'Move to ' + labelOf(after), after, after && board[after].length],
+        ]) {
+          if (!title) continue;
+          const button = document.createElement('button');
+          button.type = 'button'; button.dataset.move = name; button.textContent = sign; button.title = title; button.disabled = !to;
+          button.setAttribute('aria-label', `${title}: ${text}`);
+          button.addEventListener('click', () => {
+            const there = move({ column: id, index, text }, to, place);
+            // The same button of the moved card, or the next one that can be used
+            (there?.querySelector(`[data-move=${name}]:enabled`) || there?.querySelector('[data-move]:enabled'))?.focus();
+          });
+          card.lastChild.append(button);
+        }
         return card;
       }));
-    }
+    });
   };
+  // Shows where a dragged card would land: above the first card whose middle is below the pointer.
+  const placeAt = (columnEl, y) => {
+    const cards = [...columnEl.querySelectorAll('.kanban-card')], place = cards.findIndex(card => { const { top, height } = card.getBoundingClientRect(); return y < top + height / 2; });
+    return place < 0 ? cards.length : place;
+  };
+  const clearMark = () => host.querySelectorAll('.drop-above, .drop-below').forEach(card => card.classList.remove('drop-above', 'drop-below'));
+  host.firstElementChild.addEventListener('dragend', clearMark);
   host.querySelectorAll('.kanban-col').forEach(columnEl => {
-    columnEl.addEventListener('dragover', event => event.preventDefault());
+    columnEl.addEventListener('dragover', event => {
+      event.preventDefault();
+      clearMark();
+      if (event.dataTransfer.types.includes('Files')) return;
+      const cards = columnEl.querySelectorAll('.kanban-card'), place = placeAt(columnEl, event.clientY);
+      if (place < cards.length) cards[place].classList.add('drop-above');
+      else (cards[place - 1] || columnEl.querySelector('h3')).classList.add('drop-below');
+    });
+    columnEl.addEventListener('dragleave', event => { if (!columnEl.contains(event.relatedTarget)) clearMark(); });
     columnEl.addEventListener('drop', event => {
+      clearMark();
       if (event.dataTransfer.files.length) return;
       event.preventDefault();
       try {
-        const { column, index, text } = JSON.parse(event.dataTransfer.getData('text/plain')), to = columnEl.dataset.columnId;
-        if (!columns.some(([id]) => id === column)) return;
-        change(stored => {
-          const cards = withoutEntry(stored[column], text, index);
-          if (!cards) return undefined;
-          const left = { ...stored, [column]: cards };
-          return { ...left, [to]: [...left[to], text] };
-        }, 'The card was not moved.');
+        const card = JSON.parse(event.dataTransfer.getData('text/plain'));
+        if (columns.some(([id]) => id === card.column)) move(card, columnEl.dataset.columnId, placeAt(columnEl, event.clientY));
       } catch { /* Ignore foreign drops. */ }
     });
   });
+  addOnEnter(host.querySelector('[data-start]'), [cardInput]);
   host.querySelector('[data-start]').addEventListener('click', () => {
     const text = cardInput.value.trim(), column = columnSelect.value;
-    if (!text || !change(stored => ({ ...stored, [column]: [...stored[column], text] }), 'The card was not added.')) return;
+    if (!text) { status.textContent = 'Enter the text of the card.'; return; }
+    if (!change(stored => ({ ...stored, [column]: [...stored[column], text] }), 'The card was not added.')) return;
     cardInput.value = '';
     draft.clear();
     status.textContent = 'Card added.';
@@ -2226,7 +2380,11 @@ function mountSerialConsole(host) {
     connectButton.disabled = false;
   });
   send.addEventListener('keydown', async event => {
-    if (event.key !== 'Enter' || !port?.writable || port.writable.locked) return;
+    if (event.key !== 'Enter' || event.isComposing) return;
+    if (!port) { say('Not sent. Connect a port first.'); return; }
+    if (!port.writable) { say('Not sent. The port takes no text.'); return; }
+    if (port.writable.locked) { say('Not sent. The text before is still on its way.'); return; }
+    say('Connected.');
     const text = send.value, writer = port.writable.getWriter();
     append('\n> ' + text + '\n'); // before the answer of the device
     try {
@@ -2311,6 +2469,15 @@ function mountCameraFilters(host, app) {
   select.addEventListener('change', () => { video.style.filter = filters[select.value]; status.textContent = 'Filter: ' + select.value; });
   const links = fileLinks();
   let photos = 0;
+  // Photos of the same second get a number.
+  const names = new Set();
+  const newName = () => {
+    const first = recordingName('camera-photo', 'image/png');
+    let name = first;
+    for (let i = 2; names.has(name); i++) name = first.replace('.png', `-${i}.png`);
+    names.add(name);
+    return name;
+  };
   const keeper = recordingKeeper(app);
   let stream = null, closed = false, gone = '';
   if (!navigator.mediaDevices) status.textContent = whyUnavailable('This browser gives no access to a camera.');
@@ -2327,17 +2494,20 @@ function mountCameraFilters(host, app) {
   }).catch(() => { status.textContent = 'Camera unavailable or permission denied. Photos can still be captured from an uploaded image on the photo tools.'; });
   host.querySelector('[data-capture]').addEventListener('click', async () => {
     if (gone || !video.videoWidth) { status.textContent = gone || 'No camera frame yet.'; return; }
-    const canvas = canvasOf(video.videoWidth, video.videoHeight);
-    const ctx = canvas.getContext('2d');
-    drawFiltered(ctx, video, filters[select.value]);
-    const filter = select.value, blob = await imageBlob(canvas);
-    if (closed) { await rescue(app, blob, 'camera-photo.png'); return; }
-    const link = links.link(blob, 'camera-photo.png', 'photo ' + (++photos));
-    link.textContent = 'Download camera-photo.png';
+    const filter = select.value, name = newName();
+    let blob;
+    try {
+      const canvas = canvasOf(video.videoWidth, video.videoHeight);
+      drawFiltered(canvas.getContext('2d'), video, filters[filter]);
+      blob = await imageBlob(canvas);
+    } catch (error) { if (!closed) status.textContent = 'The photo was not taken. ' + error.message; return; }
+    if (closed) { await rescue(app, blob, name); return; }
+    const link = links.link(blob, name, 'photo ' + (++photos));
+    link.textContent = 'Download ' + name;
     link.className = 'button primary-button';
     host.querySelector('.widget-controls').append(link);
     status.textContent = 'Captured with filter: ' + filter;
-    if (!await keeper.add(link, blob, 'camera-photo.png') && !closed && keeper.open(link)) status.textContent += '. The photo is not kept in Your Files.';
+    if (!await keeper.add(link, blob, name) && !closed && keeper.open(link)) status.textContent += '. The photo is not kept in Your Files.';
   });
   return () => { closed = true; keeper.leave(); stream?.getTracks().forEach(track => track.stop()); links.clear(); };
 }
@@ -2362,7 +2532,7 @@ function mountFlashcards(host) {
   const withMarks = (ids, changed = marks) => { const all = new Set(ids); for (const [id, mark] of changed) if (mark) all.add(id); else all.delete(id); return all; };
   let known = new Set(load('widget:flashcards-known', []));
   let deck = [], index = 0, flipped = false, failed = false;
-  const parse = () => deck = area.value.split('\n').map(line => line.split(/\s*=\s*|\t/).map(part => part.trim())).filter(parts => parts.length >= 2 && parts[0]).map(([term, ...rest]) => ({ term, def: rest.join(' = '), id: term }));
+  const parse = () => deck = area.value.split('\n').map(line => line.match(/^(.*?)[=\t](.*)$/s)?.slice(1).map(part => part.trim())).filter(parts => parts?.[0]).map(([term, def]) => ({ term, def, id: term }));
   const say = () => {
     const knownCount = deck.filter(c => known.has(c.id)).length;
     const problem = failed ? `The deck was not saved. ${saveProblem()} ` : marks.size ? `What you know was not saved. ${saveProblem()} ` : '';
@@ -2637,6 +2807,14 @@ function mountFakeTerminal(host) {
   let cwd = home;
   const history = [];
   let historyIndex = -1;
+  // The full path of a folder as it is typed: ~ is the home folder, .. the one above, . the same one.
+  const folder = typed => {
+    const parts = [];
+    for (const part of (/^~(\/|$)/.test(typed) ? home + typed.slice(1) : typed.startsWith('/') ? typed : `${cwd}/${typed}`).split('/')) {
+      if (part === '..') parts.pop(); else if (part && part !== '.') parts.push(part);
+    }
+    return '/' + parts.join('/');
+  };
   const print = text => { out.append(text + '\n'); out.scrollTop = out.scrollHeight; };
   print('LocalKit shell (simulated). Type "help" for commands.');
   const run = raw => {
@@ -2654,7 +2832,7 @@ function mountFakeTerminal(host) {
       case 'whoami': print('ada'); break;
       case 'pwd': print(cwd); break;
       case 'ls': print('documents  music  pictures  projects.txt'); break;
-      case 'cd': cwd = arg === '..' ? home : arg ? (arg.startsWith('/') ? arg : cwd + '/' + arg) : home; print(''); break;
+      case 'cd': cwd = folder(arg || '~'); print(''); break;
       case 'clear': out.textContent = ''; break;
       case 'about': print('A harmless fake terminal that runs entirely in this tab.'); break;
       case 'exit': print('There is no escape. (The tab stays open.)'); break;
@@ -2965,6 +3143,7 @@ function mountSubscriptions(host) {
       if (!changeStored(key, [], stored => withoutEntry(stored, items[i], i))) status.textContent = 'The subscription was not removed. ' + saveProblem();
     }));
   };
+  addOnEnter(host.querySelector('[data-add]'), [nameInput, costInput]);
   host.querySelector('[data-add]').addEventListener('click', () => {
     const name = nameInput.value.trim();
     const cost = Number(costInput.value);
@@ -2980,11 +3159,11 @@ function mountSubscriptions(host) {
   return () => { draft.close(); endWatch(); };
 }
 function mountCalendarPlanner(host) {
-  host.innerHTML = `<div class="widget-panel">
-    <div class="widget-controls"><button class="button secondary-button" data-prev-month>‹ Prev</button><strong data-title></strong><button class="button secondary-button" data-next-month>Next ›</button></div>
-    <div class="calendar-grid"></div>
-    <label>Note for <span data-chosen></span> <textarea rows="3" data-note></textarea></label>
-    <p role="status">Pick a day to add a note.</p></div>`;
+  host.innerHTML = `<div class="widget-panel calendar-planner">
+    <div><div class="widget-controls"><button class="button secondary-button" data-prev-month>‹ Prev</button><strong data-title></strong><button class="button secondary-button" data-next-month>Next ›</button></div>
+    <div class="calendar-grid"></div></div>
+    <div><label>Note for <span data-chosen></span> <textarea rows="3" data-note></textarea></label>
+    <p role="status">Pick a day to add a note.</p></div></div>`;
   const grid = host.querySelector('.calendar-grid');
   const title = host.querySelector('[data-title]');
   const noteArea = host.querySelector('[data-note]');
@@ -3157,20 +3336,9 @@ function mountBpmKey(host) {
   return () => { latest++; controller.abort(); };
 }
 function mountColorblind(host) {
-  const matrices = {
-    Normal: null,
-    Protanopia: [0.567, 0.433, 0, 0.558, 0.442, 0, 0, 0.242, 0.758],
-    Protanomaly: [0.817, 0.183, 0, 0.333, 0.667, 0, 0, 0.125, 0.875],
-    Deuteranopia: [0.625, 0.375, 0, 0.7, 0.3, 0, 0, 0.3, 0.7],
-    Deuteranomaly: [0.8, 0.2, 0, 0.258, 0.742, 0, 0, 0.142, 0.858],
-    Tritanopia: [0.95, 0.05, 0, 0, 0.433, 0.567, 0, 0.475, 0.525],
-    Tritanomaly: [0.967, 0.033, 0, 0, 0.733, 0.267, 0, 0.183, 0.817],
-    Achromatopsia: [0.299, 0.587, 0.114, 0.299, 0.587, 0.114, 0.299, 0.587, 0.114],
-    Achromatomaly: [0.618, 0.32, 0.062, 0.163, 0.775, 0.062, 0.163, 0.32, 0.516],
-  };
   host.innerHTML = `<div class="widget-panel">
     <label>Image <input type="file" accept="${PICTURES}"></label>
-    <label>Vision <select data-vision aria-label="Vision">${Object.keys(matrices).map(name => `<option>${name}</option>`).join('')}</select></label>
+    <label>Vision <select data-vision aria-label="Vision">${['Normal', ...Object.keys(VISION)].map(name => `<option>${name}</option>`).join('')}</select></label>
     <div class="simulate-pair"><canvas data-original aria-label="Original image"></canvas><canvas data-simulated aria-label="Simulated image"></canvas></div>
     <p role="status">Upload an image to simulate color-vision deficiency.</p></div>`;
   const original = host.querySelector('[data-original]');
@@ -3188,16 +3356,9 @@ function mountColorblind(host) {
     drawSmooth(octx, sourceImage, 0, 0, width, height);
     const sctx = simulated.getContext('2d', { willReadFrequently: true });
     drawSmooth(sctx, sourceImage, 0, 0, width, height);
-    const matrix = matrices[select.value];
-    if (matrix) {
+    if (select.value !== 'Normal') {
       const image = sctx.getImageData(0, 0, width, height);
-      const data = image.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        data[i] = Math.max(0, Math.min(255, Math.round(matrix[0] * r + matrix[1] * g + matrix[2] * b)));
-        data[i + 1] = Math.max(0, Math.min(255, Math.round(matrix[3] * r + matrix[4] * g + matrix[5] * b)));
-        data[i + 2] = Math.max(0, Math.min(255, Math.round(matrix[6] * r + matrix[7] * g + matrix[8] * b)));
-      }
+      simulateVision(image.data, select.value);
       sctx.putImageData(image, 0, 0);
     }
     status.textContent = 'Simulating: ' + select.value + (select.value === 'Normal' ? ' (unchanged)' : '');
