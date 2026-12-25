@@ -2,10 +2,10 @@ import { icon } from './icons.js';
 import { slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
-import { bindMenus, bindShortcuts, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { removedNote, svgText } from './shared/svg.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
-import { ellipsePoints, IDENTITY, mappedBox, mappedPoints, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
+import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
 // (with curve handles), and text; import existing SVGs element by element
@@ -62,8 +62,8 @@ export function mountVectorStudio(host) {
         <button type="button" class="button button-ghost" data-vector-tool="rect" aria-pressed="false" title="Rectangle (R)">${icon('rect', 20)}<span class="sr-only">Rect</span></button>
         <button type="button" class="button button-ghost" data-vector-tool="ellipse" aria-pressed="false" title="Ellipse (E)">${icon('ellipse', 20)}<span class="sr-only">Ellipse</span></button>
         <button type="button" class="button button-ghost" data-vector-tool="line" aria-pressed="false" title="Line (L)">${icon('line', 20)}<span class="sr-only">Line</span></button>
-        <button type="button" class="button button-ghost" data-vector-tool="polygon" aria-pressed="false" title="Polygon: click points, Enter finishes">${icon('polygon', 20)}<span class="sr-only">Polygon</span></button>
-        <button type="button" class="button button-ghost" data-vector-tool="pen" aria-pressed="false" title="Pen path (P): click adds a point, drag curves it">${icon('pen', 20)}<span class="sr-only">Pen</span></button>
+        <button type="button" class="button button-ghost" data-vector-tool="polygon" aria-pressed="false" title="Polygon: click the corners, then the first one or press Enter">${icon('polygon', 20)}<span class="sr-only">Polygon</span></button>
+        <button type="button" class="button button-ghost" data-vector-tool="pen" aria-pressed="false" title="Pen path (P): click for a corner, drag for a curve">${icon('pen', 20)}<span class="sr-only">Pen</span></button>
         <button type="button" class="button button-ghost" data-vector-tool="nodes" aria-pressed="false" title="Edit path nodes (N)">${icon('nodes', 20)}<span class="sr-only">Nodes</span></button>
         <button type="button" class="button button-ghost" data-vector-tool="text" aria-pressed="false" title="Text (T): click the artboard to place">${icon('text', 20)}<span class="sr-only">Text</span></button>
       </div>
@@ -76,8 +76,8 @@ export function mountVectorStudio(host) {
             <button type="button" class="button secondary-button" data-finish hidden>Finish shape (Enter)</button>
           </div>
           <div data-opt-vector="style">
-            <label>Fill <input type="color" data-fill value="#3b82f6"></label>
-            <label>Stroke <input type="color" data-stroke value="#ffffff"></label>
+            <label><span data-fill-name>Fill</span> <input type="color" data-fill value="#3b82f6"></label>
+            <div data-two-colors><label>Stroke <input type="color" data-stroke value="#ffffff"></label></div>
             <label>Stroke width <input type="number" data-stroke-w value="2" min="0" max="100"></label>
           </div>
           <div data-opt-vector="text" hidden>
@@ -174,22 +174,49 @@ export function mountVectorStudio(host) {
   let tool = 'select';
   let drag = null;
   let panDrag = null;
+  // The polygon or pen path that is being drawn: { id, out, back }. `out` is the handle with which the next curve of a pen
+  // path leaves its last point, and `back` the one with which a curve that closes the path arrives at the first.
   let shaping = null;
+  const ended = new Set(); // ids of the shapes whose drawing has ended
   let zoomFit = true, zoomScale = 1;
-  let past = [], future = [];
   const showBoard = () => { $('[data-board-w]').value = rounded(board.w); $('[data-board-h]').value = rounded(board.h); };
   const byId = id => elements.find(e => e.id === id);
   const selected = () => byId(selectedId);
   const replace = (el, next) => { const at = elements.indexOf(el); if (at >= 0) elements[at] = next; return next; };
   const change = (el, values) => replace(el, { ...el, ...values });
-  const snap = () => ({ elements: [...elements], selectedId, board: { ...board }, boardBg, extras });
+  // Two points make no polygon and one makes no path.
+  const isUnfinished = el => el.points.length < (el.type === 'polygon' ? 3 : 2);
+  // The elements without a shape that has only been begun.
+  const wholeOnes = () => { const el = shapingEl(); return el && isUnfinished(el) ? elements.filter(one => one !== el) : elements; };
+  // The undo steps share the elements that did not change, so a step weighs only what it adds.
+  const weighed = new WeakSet();
+  const weightOf = el => { if (weighed.has(el)) return 8; weighed.add(el); return 400 + (el.points?.length ?? 0) * 200; };
+  const snap = () => ({
+    elements: Object.assign([...elements], { historyBytes: elements.reduce((sum, el) => sum + weightOf(el), 0) }),
+    markup: [...new Set(elements.flatMap(el => el.rawInner ?? []))], shaping, selectedId, board: { ...board }, boardBg, extras,
+  });
+  // The elements of an undo step. The first points of a shape stay in the steps when its drawing ends, so that Redo can
+  // bring the others back, but nobody sees them.
+  const artOf = s => {
+    const begun = s.shaping && ended.has(s.shaping.id) ? s.elements.find(el => el.id === s.shaping.id) : null;
+    return begun && isUnfinished(begun) ? s.elements.filter(el => el !== begun) : s.elements;
+  };
+  // Which element is selected and whether a shape is still being drawn is no change of the artwork.
+  const isSameArt = (a, b) => {
+    const [one, other] = [artOf(a), artOf(b)];
+    return a.boardBg === b.boardBg && sameState(a.board, b.board) && sameState(a.extras, b.extras)
+      && one.length === other.length && one.every((el, i) => sameState(inPlace(el), inPlace(other[i])));
+  };
   const restoreSnap = s => {
-    elements = [...s.elements];
+    // Undo and redo go on with the shape that is being drawn, as long as its tool is chosen.
+    shaping = s.shaping ?? null;
+    if (shaping && TOOLS[s.elements.find(el => el.id === shaping.id)?.type] !== tool) ended.add(shaping.id);
+    if (shaping && ended.has(shaping.id)) shaping = null;
+    elements = artOf(s).map(inPlace);
     selectedId = s.selectedId;
     board = { ...s.board };
     boardBg = s.boardBg || 'dark';
     extras = s.extras || {};
-    shaping = null;
     drag = null;
     showBoard();
     $('[data-board-bg]').value = boardBg;
@@ -209,26 +236,42 @@ export function mountVectorStudio(host) {
     if (!isSeen(next.fill)) next.strokeW ||= 1;
     else if (el.type === 'text') next.strokeW = 0;
     if (el.type === 'text') next.weight = 700;
-    if (el.type === 'path') next.points = el.points.map((point, i) => i ? point : { x: point.x, y: point.y });
+    if (el.type === 'path') next.points = pointsFromOld(el);
     return next;
   };
-  // Puts the shapes that 1.1.0 kept as markup in place of their hidden elements, also in the undo steps, because the
-  // artwork can be edited meanwhile. What cannot be read stays hidden until the next visit tries again.
+  // It stored the first point of a pen path twice, and that of a closed path once more at the end. A path element without
+  // path data has no points.
+  const pointsFromOld = ({ points: [first, ...rest], closed }) => {
+    if (!first) return [];
+    const isFirst = point => point?.x === first.x && point.y === first.y, start = { x: first.x, y: first.y };
+    if (rest.length > 1 && isFirst(rest[0]) && !rest[0].c1) rest.shift();
+    while (closed && rest.length > 1 && isFirst(rest.at(-1)) && !start.c1) {
+      const { c1, c2 } = rest.at(-1);
+      if (c1 && c2) Object.assign(start, { c1, c2 });
+      else if (rest.length === 2) break;
+      rest.pop();
+    }
+    return [start, ...rest];
+  };
+  // Shapes that 1.1.0 kept as markup, as they were read, by their markup. inPlace() returns the element to show instead of
+  // a hidden one, also in the undo steps, because the artwork can be edited meanwhile. What cannot be read stays hidden
+  // until the next visit tries again.
+  let readShapes = new Map(), turned = new WeakMap();
+  const inPlace = el => {
+    if (!el.old || !readShapes.has(el.rawInner)) return el;
+    if (!turned.has(el)) {
+      const { element, box } = readShapes.get(el.rawInner);
+      // The user has moved it by what its box is away from where the browser reports it.
+      const isSame = box && Math.abs(el.bbox.w - box.w) <= box.w * 1e-4, by = key => isSame ? (el.bbox[key] ?? box[key]) - box[key] : 0;
+      turned.set(el, { ...moved(element, by('x'), by('y')), id: el.id, name: el.name, opacity: (element.opacity ?? 1) * (el.opacity ?? 1) });
+    }
+    return turned.get(el);
+  };
   const readOld = async () => {
-    const found = await readKept([...new Set(elements.filter(el => el.old).map(el => el.rawInner))], board, host), read = new Map();
-    if (!host.isConnected) return;
-    const inPlace = el => {
-      if (!el.old || !found.has(el.rawInner)) return el;
-      if (!read.has(el)) {
-        const { element, box } = found.get(el.rawInner);
-        // The user has moved it by what its box is away from where the browser reports it.
-        const isSame = box && Math.abs(el.bbox.w - box.w) <= box.w * 1e-4, by = key => isSame ? (el.bbox[key] ?? box[key]) - box[key] : 0;
-        read.set(el, { ...moved(element, by('x'), by('y')), id: el.id, name: el.name, opacity: (element.opacity ?? 1) * (el.opacity ?? 1) });
-      }
-      return read.get(el);
-    };
+    const own = readShapes, found = await readKept([...new Set(elements.filter(el => el.old).map(el => el.rawInner))], board, host);
+    if (!host.isConnected || own !== readShapes) return;
+    readShapes = found;
     elements = elements.map(inPlace);
-    for (const state of [beforeEdit, ...[...past, ...future].map(step => step.snap)]) if (state) state.elements = state.elements.map(inPlace);
     layers = null;
     if (!$('[data-element-list]').contains(document.activeElement)) renderElements();
     render();
@@ -236,7 +279,7 @@ export function mountVectorStudio(host) {
   let reading = null; // the promise of readOld() while it works
   const autosave = makeAutosaver('autosave-vector', {
     host, say,
-    capture: () => ({ version: 2, elements, selectedId, board: { ...board }, boardBg, extras, name: $('[data-export-name]').value }),
+    capture: () => ({ version: 2, elements: wholeOnes(), selectedId, board: { ...board }, boardBg, extras, name: $('[data-export-name]').value }),
     title: ({ elements: list, board: size, name }) => name && name !== 'vector-artwork' ? name : `${!list?.length ? 'Empty artboard' : list.length === 1 ? '1 element' : list.length + ' elements'}, ${rounded(size?.w ?? 800)} × ${rounded(size?.h ?? 600)}`,
     restore(state) {
       if (!Array.isArray(state.elements) || !state.board) return;
@@ -244,11 +287,11 @@ export function mountVectorStudio(host) {
       const unseen = state.version ? 0 : list.filter(el => el.type !== 'raw' && !isSeen(el.fill) && !isSeen(el.stroke)).length;
       const said = 'Restored your autosaved artwork.' + (unseen ? ` ${count(unseen, 'element has', 'elements have')} no fill and no stroke, so ${unseen === 1 ? 'it' : 'they'} cannot be seen. Version 1.1.0 painted ${unseen === 1 ? 'it' : 'them'} black.` : '');
       const waiting = list.filter(el => el.old).length, saidFirst = waiting ? `${said} Reading ${count(waiting, 'turned shape')}…` : said;
+      readShapes = new Map();
       restoreSnap({ ...state, elements: list });
       if (state.name) $('[data-export-name]').value = state.name;
       elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
-      past = [];
-      future = [];
+      history.reset();
       const own = reading = waiting ? readOld().then(() => {
         if (reading === own) reading = null;
         if ($('[data-still-reading]')) renderProps();
@@ -260,21 +303,26 @@ export function mountVectorStudio(host) {
       say(saidFirst);
     },
   });
-  const syncHistBtns = () => {};
-  const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
-  // Every finished change in the Properties panel is one undo step, also while the focus stays on the control.
-  let beforeEdit = null;
-  $('[data-props]').addEventListener('focusin', () => { beforeEdit = snap(); });
-  $('[data-props]').addEventListener('change', () => {
-    if (!beforeEdit) return;
-    past.push({ label: 'Edit properties', snap: beforeEdit });
-    if (past.length > 25) past.shift();
-    future = [];
-    syncHistBtns();
-    beforeEdit = snap();
-  });
-  const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); renderElements(); renderProps(); render(); say('Undo: ' + prev.label); };
-  const redo = () => { if (!future.length) return; const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); renderElements(); renderProps(); render(); say('Redo: ' + nxt.label); };
+  // One drag or one change of a property is one step, and what changes nothing is none.
+  const history = createHistory({ capture: snap, restore: restoreSnap, same: isSameArt });
+  const showAll = () => { renderElements(); renderProps(); render(); };
+  // The step before a change remembers what was selected, so that Undo selects it again.
+  const select = id => { selectedId = id; history.state.selectedId = id; };
+  const travel = isBack => {
+    endDrag();
+    const before = snap(), move = isBack ? history.undo : history.redo;
+    // Steps that look like what is there already are nothing to stop at.
+    do {
+      if (move()) continue;
+      select(before.selectedId);
+      say(`Nothing to ${isBack ? 'undo' : 'redo'}.`);
+      return;
+    } while (isSameArt(before, history.state));
+    showAll();
+    say(`${isBack ? 'Undo' : 'Redo'}: ${history.steps[history.index + (isBack ? 1 : 0)]}`);
+  };
+  const undo = () => travel(true);
+  const redo = () => travel(false);
   // Places of decimals for coordinates: small artboards such as those of icons need more.
   const places = () => Math.max(board.w, board.h) < 100 ? 4 : 3;
   const num = value => rounded(value, places());
@@ -315,8 +363,10 @@ export function mountVectorStudio(host) {
       if (el.type === 'text') {
         colorProbe ??= mkCanvas(1, 1).getContext('2d');
         setFont(colorProbe, el);
-        const w = colorProbe.measureText(el.str).width;
-        box = { x: el.x - (el.anchor === 'middle' ? w / 2 : el.anchor === 'end' ? w : 0), y: el.y - el.size, w, h: el.size * 1.2 };
+        const { width, actualBoundingBoxLeft: before, actualBoundingBoxRight: after, actualBoundingBoxAscent: up, actualBoundingBoxDescent: down } = colorProbe.measureText(el.str);
+        // The line of text, and what letters such as f, g and Å reach beyond it.
+        const left = Math.max(0, before), top = Math.max(el.size, up);
+        box = { x: el.x - (el.anchor === 'middle' ? width / 2 : el.anchor === 'end' ? width : 0) - left, y: el.y - top, w: left + Math.max(width, after), h: top + Math.max(el.size * .2, down) };
       } else box = pathBox(el.points, el.type === 'polygon' || el.closed);
       boxes.set(el, box);
     }
@@ -450,11 +500,14 @@ export function mountVectorStudio(host) {
     const bb = bboxOf(el);
     out.textContent = `${el.name} · ${bb ? `${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}` : ''}`;
   };
-  const syncZoomReadout = () => {
-    const pct = $('[data-zoom-pct]');
-    if (pct) pct.textContent = zoomFit ? 'Fit' : Math.round(zoomScale * 100) + '%';
-    const sl = $('[data-zoom-slider]');
-    if (sl && document.activeElement !== sl) sl.value = String(Math.round((zoomFit ? 1 : zoomScale) * 100));
+  const syncZoomReadout = viewScale => {
+    const percent = Math.round((zoomFit ? viewScale : zoomScale) * 100), slider = $('[data-zoom-slider]');
+    $('[data-zoom-pct]').textContent = zoomFit ? 'Fit' : percent + '%';
+    if (zoomFit) { // It can be far below or above the usual range, for a poster or an icon. The slider goes on from there.
+      slider.min = Math.max(1, Math.min(10, Math.floor(percent / 2)));
+      slider.max = Math.max(400, percent * 4);
+    }
+    if (zoomFit || document.activeElement !== slider) slider.value = percent;
   };
   const render = () => {
     const wrap = $('[data-stage-wrap]');
@@ -466,7 +519,7 @@ export function mountVectorStudio(host) {
     const drawScale = Math.min(viewScale, 16384 / board.w, 16384 / board.h, Math.sqrt(64000000 / (board.w * board.h)));
     stage.width = Math.max(1, Math.round(board.w * drawScale));
     stage.height = Math.max(1, Math.round(board.h * drawScale));
-    sctx.setTransform(drawScale, 0, 0, drawScale, 0, 0);
+    sctx.setTransform(stage.width / board.w, 0, 0, stage.height / board.h, 0, 0); // The artboard fills the rounded size.
     sctx.clearRect(0, 0, board.w, board.h);
     if (boardBg === 'white') {
       sctx.fillStyle = '#ffffff';
@@ -497,22 +550,32 @@ export function mountVectorStudio(host) {
       sctx.strokeRect(bb.x - 3 * pixel, bb.y - 3 * pixel, bb.w + 6 * pixel, bb.h + 6 * pixel);
       sctx.restore();
     }
-    if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel, pixel);
+    const drawing = shapingEl();
+    if (drawing) drawNodes(drawing.points, handlesOf(drawing.points, false).concat([[drawing.points.at(-1), shaping.out], [drawing.points[0], shaping.back]].filter(([, handle]) => handle)), pixel);
+    else if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel.points, handlesOf(sel.points, sel.closed), pixel);
     stage.style.width = Math.max(1, Math.round(displayW)) + 'px';
     stage.style.maxWidth = 'none'; // The style sheet limits canvases to the panel, which would undo any zoom above Fit.
     stage.style.height = 'auto';
-    syncZoomReadout();
+    syncZoomReadout(viewScale);
     syncSelectionReadout();
     autosave.schedule();
   };
-  const drawNodes = (el, pixel) => {
+  const drawNodes = (points, handles, pixel) => {
     sctx.save();
     sctx.lineWidth = pixel;
-    for (const p of el.points) {
-      if (p.c1) { sctx.strokeStyle = '#ff4fa3'; sctx.beginPath(); sctx.moveTo(p.x, p.y); sctx.lineTo(p.c1.x, p.c1.y); sctx.stroke(); }
-      if (p.c2) { sctx.strokeStyle = '#ff4fa3'; sctx.beginPath(); sctx.moveTo(p.x, p.y); sctx.lineTo(p.c2.x, p.c2.y); sctx.stroke(); }
+    sctx.strokeStyle = '#ff4fa3';
+    const isApart = (a, b, pixels) => Math.hypot(a.x - b.x, a.y - b.y) > pixels * pixel;
+    for (const [point, handle] of handles) {
+      if (!isApart(point, handle, 4)) continue; // The dot of the point covers it.
+      sctx.beginPath();
+      sctx.moveTo(point.x, point.y);
+      sctx.lineTo(handle.x, handle.y);
+      sctx.stroke();
     }
-    for (const p of el.points) {
+    let last = null;
+    for (const p of points) {
+      if (last && !isApart(p, last, .5)) continue;
+      last = p;
       sctx.fillStyle = '#d3f578';
       sctx.beginPath();
       sctx.arc(p.x, p.y, 4 * pixel, 0, Math.PI * 2);
@@ -523,29 +586,35 @@ export function mountVectorStudio(host) {
     sctx.restore();
   };
   const duplicateElement = id => {
+    endDrag();
     const el = byId(id ?? selectedId);
     if (!el) return;
-    pushHistory('Duplicate element');
-    const { svgId, ...copy } = moved(el, 12, 12);
+    const by = Math.min(12, board.w / 10, board.h / 10), { svgId, ...copy } = moved(el, by, by);
     copy.id = ++elSeq;
     copy.name = el.name + ' copy';
     elements.splice(elements.indexOf(el) + 1, 0, copy);
     selectedId = copy.id;
-    renderElements();
-    renderProps();
-    render();
+    history.commit('Duplicate element');
+    showAll();
   };
   const deleteElement = id => {
+    endDrag();
     const target = id ?? selectedId;
-    if (!target) return;
-    pushHistory('Delete element');
+    if (!byId(target)) return;
     elements = elements.filter(e => e.id !== target);
-    // It may be the one that is being drawn or moved.
-    if (shaping?.id === target) shaping = null;
-    if (drag?.id === target) drag = null;
+    // It may be the one that is being drawn.
+    if (shaping?.id === target) { ended.add(target); shaping = null; }
     if (selectedId === target) selectedId = null;
+    history.commit('Delete element');
+    showAll();
+  };
+  const reorder = (id, by) => {
+    endDrag();
+    const i = elements.findIndex(e => e.id === id), j = i + by;
+    if (i < 0 || j < 0 || j >= elements.length) return;
+    [elements[i], elements[j]] = [elements[j], elements[i]];
+    history.commit(by > 0 ? 'Bring forward' : 'Send backward');
     renderElements();
-    renderProps();
     render();
   };
   let listFrom = 0;
@@ -566,42 +635,34 @@ export function mountVectorStudio(host) {
     </div>`).join('') || '<p class="muted">No elements yet.</p>';
     box.querySelectorAll('[data-list-step]').forEach(b => b.addEventListener('click', () => {
       listFrom += Number(b.dataset.listStep) * ROWS;
-      selectedId = all[listFrom].id;
-      renderElements();
-      renderProps();
-      render();
+      select(all[listFrom].id);
+      showAll();
       (box.querySelector(`[data-list-step="${b.dataset.listStep}"]:enabled`) ?? box.querySelector('[data-list-step]:enabled')).focus();
     }));
     box.querySelectorAll('[data-el-row]').forEach(row => row.addEventListener('click', event => {
       if (event.target.closest('button,input')) return;
-      selectedId = Number(row.dataset.elRow);
-      renderElements();
-      renderProps();
-      render();
+      select(Number(row.dataset.elRow));
+      showAll();
     }));
-    const swapWith = (id, dir) => {
-      const i = elements.findIndex(e => e.id === id);
-      const j = i + dir;
-      if (j < 0 || j >= elements.length) return;
-      pushHistory(dir > 0 ? 'Bring forward' : 'Send backward');
-      [elements[i], elements[j]] = [elements[j], elements[i]];
-      renderElements();
-      render();
-    };
-    box.querySelectorAll('[data-el-forward]').forEach(b => b.addEventListener('click', () => swapWith(Number(b.dataset.elForward), 1)));
-    box.querySelectorAll('[data-el-back]').forEach(b => b.addEventListener('click', () => swapWith(Number(b.dataset.elBack), -1)));
+    box.querySelectorAll('[data-el-forward]').forEach(b => b.addEventListener('click', () => reorder(Number(b.dataset.elForward), 1)));
+    box.querySelectorAll('[data-el-back]').forEach(b => b.addEventListener('click', () => reorder(Number(b.dataset.elBack), -1)));
     box.querySelectorAll('[data-el-dup]').forEach(b => b.addEventListener('click', () => duplicateElement(Number(b.dataset.elDup))));
     box.querySelectorAll('[data-el-del]').forEach(b => b.addEventListener('click', () => deleteElement(Number(b.dataset.elDel))));
     box.querySelectorAll('[data-el-name]').forEach(input => input.addEventListener('change', () => {
       const el = byId(Number(input.dataset.elName));
-      if (el) { pushHistory('Rename element'); change(el, { name: input.value }); syncSelectionReadout(); }
+      if (!el) return;
+      change(el, { name: input.value });
+      history.commit('Rename element');
+      syncSelectionReadout();
+      if (el.id === selectedId) $('[data-props] .dock-sub').textContent = input.value;
     }));
   };
-  const paintControls = (el, key, label) => `<label>${label} <input type="color" data-pr-${key} value="${esc(hexColor(isSeen(el[key]) ? el[key] : '#000000'))}"></label>
+  const paintControls = (el, key, label) => `<label>${label} <input type="color" data-pr-${key} value="${esc(hexColor(isSeen(el[key]) ? el[key] : el[key + 'Before'] ?? '#000000'))}"></label>
       <label class="switch"><input type="checkbox" data-pr-no-${key} ${isSeen(el[key]) ? '' : 'checked'}><span></span> No ${label.toLowerCase()}</label>`;
   const renderProps = () => {
     const box = $('[data-props]');
     const el = selected();
+    history.seal();
     if (!el) { box.innerHTML = `<div class="dock-head"><span class="dock-title">Properties</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Properties panel">${icon('down', 15)}</button></div><div class="dock-body"><p class="muted">Nothing selected.</p></div>`; syncSelectionReadout(); return; }
     const bb = bboxOf(el) || { x: 0, y: 0, w: 0, h: 0 };
     let extra = '';
@@ -636,11 +697,27 @@ export function mountVectorStudio(host) {
     const on = (sel, fn) => box.querySelector(sel)?.addEventListener('input', fn);
     // The element as it is now: el is what it was when the panel was made.
     const set = values => { const now = byId(el.id); if (now) { change(now, values); render(); } };
+    // Choosing a color turns a fill or an outline on, and an outline needs a width as well as a color.
+    const paint = (key, value) => {
+      const now = byId(el.id);
+      if (!now) return;
+      const isOutline = key === 'stroke' && isSeen(value) && !(now.strokeW > 0), { [key + 'Before']: before, ...rest } = now;
+      replace(now, { ...rest, [key]: value, ...isOutline ? { strokeW: 1 } : {}, ...!isSeen(value) && isSeen(now[key]) ? { [key + 'Before']: now[key] } : {} });
+      render();
+      if (isOutline) box.querySelector('[data-pr-sw]').value = 1;
+      box.querySelector(`[data-pr-no-${key}]`).checked = !isSeen(value);
+    };
+    // The color from before, which can be one that the color field cannot hold, such as currentColor.
+    const colorOf = key => byId(el.id)?.[key + 'Before'] ?? box.querySelector(`[data-pr-${key}]`).value;
     for (const key of ['fill', 'stroke']) {
-      on(`[data-pr-${key}]`, e => { set({ [key]: e.target.value }); box.querySelector(`[data-pr-no-${key}]`).checked = false; });
-      on(`[data-pr-no-${key}]`, e => set({ [key]: e.target.checked ? 'none' : box.querySelector(`[data-pr-${key}]`).value }));
+      on(`[data-pr-${key}]`, e => paint(key, e.target.value));
+      on(`[data-pr-no-${key}]`, e => paint(key, e.target.checked ? 'none' : colorOf(key)));
     }
-    on('[data-pr-sw]', e => set({ strokeW: Math.max(0, Number(e.target.value) || 0) }));
+    on('[data-pr-sw]', e => {
+      const strokeW = Math.max(0, Number(e.target.value) || 0);
+      set({ strokeW });
+      if (strokeW && !isSeen(byId(el.id)?.stroke)) paint('stroke', colorOf('stroke'));
+    });
     on('[data-pr-opacity]', e => { box.querySelector('[data-pr-opacity-value]').textContent = e.target.value + '%'; set({ opacity: Number(e.target.value) / 100 }); });
     on('[data-pr-text]', e => set({ str: e.target.value }));
     on('[data-pr-size]', e => set({ size: Number(e.target.value) > 0 ? Number(e.target.value) : 48 }));
@@ -663,6 +740,12 @@ export function mountVectorStudio(host) {
     });
     syncSelectionReadout();
   };
+  // The changes that one control makes until it reports `change` are one step.
+  $('[data-props]').addEventListener('input', ({ target }) => {
+    const name = target.getAttributeNames().find(name => name.startsWith('data-pr-'));
+    if (name) history.commit('Edit properties', { merge: `${selectedId} ${name}` });
+  });
+  $('[data-props]').addEventListener('change', () => history.seal());
   const toPath = el => {
     let pts = null;
     if (el.type === 'rect') pts = rectPoints(el.x, el.y, el.w, el.h, el.rx, el.ry);
@@ -675,48 +758,53 @@ export function mountVectorStudio(host) {
     return { ...style, id: ++elSeq, name: el.name + ' path', type: 'path', points: pts, closed: el.type !== 'line' && !open };
   };
   const convertSelected = () => {
+    endDrag();
     const el = selected();
     if (!el) return;
     const conv = toPath(el);
     if (!conv) { say('This element cannot convert to a path.'); return; }
-    pushHistory('Convert to path');
     elements[elements.indexOf(el)] = conv;
     selectedId = conv.id;
-    renderElements();
-    renderProps();
-    render();
+    history.commit('Convert to path');
+    showAll();
     say('Converted to path. Use the Nodes tool to edit it.');
   };
   const toolGroup = t => (t === 'rect' || t === 'ellipse' || t === 'line' || t === 'polygon' || t === 'pen') ? 'style' : t;
   const setTool = next => {
+    endDrag();
     finishShaping();
     tool = next;
     host.querySelectorAll('[data-vector-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.vectorTool === tool)));
     $('[data-finish]').hidden = !(tool === 'polygon' || tool === 'pen');
     const group = toolGroup(next);
     host.querySelectorAll('[data-opt-vector]').forEach(elm => { elm.hidden = elm.dataset.optVector !== group; });
+    // A line has one color, the one that is chosen for fills.
+    $('[data-fill-name]').textContent = tool === 'line' ? 'Color' : 'Fill';
+    $('[data-two-colors]').hidden = tool === 'line';
     const hints = {
       select: 'Select tool: click an element, drag to move.',
       hand: 'Hand tool: drag to pan the artboard.',
       rect: 'Drag to draw a rectangle.',
       ellipse: 'Drag to draw an ellipse.',
       line: 'Drag to draw a line.',
-      polygon: 'Click to add points. Enter or Finish closes the polygon.',
-      pen: 'Pen: click adds a point, drag curves it. Double-click or Enter finishes.',
+      polygon: 'Click the corners. A click on the first one, Enter or Finish shape ends the polygon.',
+      pen: 'Pen: click for a corner, drag for a curve. Click the first point to close the path. Enter, Escape or a double-click ends it.',
       nodes: 'Nodes: drag anchors to reshape. Alt-click an anchor deletes it. Double-click a segment splits it.',
       text: 'Click the artboard to place text.',
     };
     $('[data-tool-hint]').textContent = hints[tool] || '';
+    // With the Hand tool, a finger scrolls the artboard and the page as everywhere else. With all others it draws.
+    stage.style.touchAction = tool === 'hand' ? 'auto' : 'none';
     stage.style.cursor = tool === 'hand' ? 'grab' : tool === 'select' ? 'move' : 'crosshair';
     render();
   };
   host.querySelectorAll('[data-vector-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.vectorTool)));
   const alignSelected = mode => {
+    endDrag();
     const el = selected();
     if (!el) { say('Select an element first.'); return; }
     const bb = bboxOf(el);
     if (!bb) return;
-    pushHistory('Align element');
     let dx = 0, dy = 0;
     if (mode === 'left') dx = -bb.x;
     else if (mode === 'right') dx = board.w - (bb.x + bb.w);
@@ -724,7 +812,8 @@ export function mountVectorStudio(host) {
     else if (mode === 'top') dy = -bb.y;
     else if (mode === 'bottom') dy = board.h - (bb.y + bb.h);
     else if (mode === 'center-y') dy = (board.h - bb.h) / 2 - bb.y;
-    replace(el, moved(el, dx, dy));
+    if (dx || dy) replace(el, moved(el, dx, dy));
+    history.commit('Align element');
     renderProps();
     render();
     say('Aligned ' + el.name + '.');
@@ -776,19 +865,21 @@ export function mountVectorStudio(host) {
     if (el.x2 !== undefined) { next.x2 += dx; next.y2 += dy; }
     return next;
   };
-  // The polygon or pen path that is being drawn.
-  const shapingEl = () => shaping && byId(shaping.id);
+  const TOOLS = { polygon: 'polygon', path: 'pen' }; // which tool draws a shape point by point
+  const shapingEl = () => shaping ? byId(shaping.id) : undefined;
   const finishShaping = () => {
-    if (shaping) {
-      const el = shapingEl();
-      if (el && el.points.length < (el.type === 'polygon' ? 3 : 2)) elements = elements.filter(e => e !== el);
-      shaping = null;
-      renderElements();
-      renderProps();
-      render();
+    if (!shaping) return;
+    const el = shapingEl();
+    ended.add(shaping.id);
+    if (el && isUnfinished(el)) {
+      elements = elements.filter(e => e !== el);
+      if (selectedId === el.id) selectedId = null;
     }
+    shaping = null;
+    showAll();
   };
-  $('[data-finish]').addEventListener('click', () => { finishShaping(); setTool('select'); });
+  const finish = () => { endDrag(); finishShaping(); setTool('select'); };
+  $('[data-finish]').addEventListener('click', finish);
   const shortcuts = bindShortcuts(host, [
     { keys: 'V', label: 'Select', run: () => setTool('select') },
     { keys: 'H', label: 'Hand', run: () => setTool('hand') },
@@ -798,147 +889,156 @@ export function mountVectorStudio(host) {
     { keys: 'P', label: 'Pen', run: () => setTool('pen') },
     { keys: 'N', label: 'Nodes', run: () => setTool('nodes') },
     { keys: 'T', label: 'Text', run: () => setTool('text') },
-    { keys: 'Enter', label: 'Finish the shape', when: () => shaping, run: () => { finishShaping(); setTool('select'); } },
+    { keys: 'Escape', when: () => drag, run: () => { restoreSnap(history.state); showAll(); } },
+    { keys: ['Enter', 'Escape'], label: 'Finish the shape', when: () => shaping, run: finish },
     { keys: ['Delete', 'Backspace'], label: 'Remove the selection', when: () => selectedId, run: () => deleteElement(selectedId) },
     ...undoKeys(undo, redo),
   ]);
-  const nearFirstPoint = (el, p) => {
-    const pts = el.points;
-    if (!pts?.length) return false;
-    return Math.hypot(p.x - pts[0].x, p.y - pts[0].y) < 10 * screenPixel() && pts.length >= 3;
+  // A distance in pixels of the screen, on the artboard. A finger is less exact than a mouse.
+  const reach = (event, pixels) => pixels * (event.pointerType === 'touch' ? 2 : 1) * screenPixel();
+  const isNear = (event, p, point, pixels) => Math.hypot(p.x - point.x, p.y - point.y) < reach(event, pixels);
+  const at = ({ x, y }) => ({ x, y });
+  const addElement = values => {
+    const el = { id: ++elSeq, ...values };
+    elements.push(el);
+    selectedId = el.id;
+    return el;
+  };
+  // The next point of the polygon or pen path that is being drawn, or the first one of a new shape.
+  const addPoint = (event, p) => {
+    const isPen = tool === 'pen', el = shapingEl(), points = el?.points ?? [], first = points[0], last = points.at(-1);
+    const isClosable = points.length > 2 || (isPen && points.length === 2 && (points[1].c1 || shaping.out || shaping.back));
+    if (isClosable && isNear(event, p, first, 10)) {
+      if (!isPen) { finish(); return; }
+      const { out, back } = shaping;
+      change(el, { closed: true, points: [out || back ? { ...first, c1: out ?? at(last), c2: back ?? at(first) } : first, ...points.slice(1)] });
+      drag = { mode: 'close', label: 'Close path', id: el.id, out: out ?? at(last) };
+      return;
+    }
+    if (el) {
+      const { out } = shaping;
+      change(el, { points: [...points, out ? { ...p, c1: out, c2: at(p) } : p] });
+      selectedId = el.id;
+      shaping = { ...shaping, out: undefined };
+      if (isPen) drag = { mode: 'curve', label: 'Add path point', id: el.id, index: points.length, out: out ?? at(last) };
+      else history.commit('Add polygon point');
+    } else {
+      if (shaping) ended.add(shaping.id);
+      const { id } = addElement({ name: isPen ? 'Path' : 'Polygon', type: isPen ? 'path' : 'polygon', points: [p], ...isPen ? { closed: false } : {}, ...baseStyle() });
+      shaping = { id };
+      if (isPen) drag = { mode: 'curve', label: 'Start path', id, index: 0 };
+      else history.commit('Start polygon');
+    }
+    isDoubled = Boolean(el);
+  };
+  let isDoubled = false; // whether the last press added a further point, which a double-click takes back
+  // Ends a drag. What it changed is one undo step.
+  const endDrag = () => {
+    panDrag = null;
+    if (!drag) return;
+    const { mode, label, id, before } = drag, el = byId(id);
+    drag = null;
+    if (el && (mode === 'shape' || mode === 'line')) {
+      const unit = screenPixel(), box = bboxOf(el), size = Math.max(box.w, box.h);
+      if (size < 3 * unit || (mode === 'shape' && !(box.w && box.h))) { elements = elements.filter(e => e !== el); selectedId = before; }
+    }
+    if (mode === 'close') { ended.add(id); shaping = null; }
+    if (history.commit(label) || mode === 'close') { renderElements(); renderProps(); }
+    if (mode === 'close') setTool('select');
+    render();
   };
   stage.addEventListener('pointerdown', event => {
+    if (event.button || ((drag || panDrag) && (drag || panDrag).pointer !== event.pointerId)) return; // another button or finger
+    endDrag();
     const p = toBoard(event);
     try { stage.setPointerCapture(event.pointerId); } catch { /* synthetic */ }
     if (tool === 'hand') {
+      if (event.pointerType === 'touch') return;
       const wrap = $('[data-stage-wrap]');
-      panDrag = { x: event.clientX, y: event.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop };
+      panDrag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop };
       return;
     }
     if (tool === 'select') {
       const el = hitTest(p);
-      selectedId = el?.id ?? null;
+      select(el?.id ?? null);
       renderElements();
       renderProps();
-      render();
-      if (el) { pushHistory('Move element'); drag = { mode: 'move', id: el.id, lx: p.x, ly: p.y }; }
-    } else if (tool === 'rect' || tool === 'ellipse') {
-      pushHistory('Draw ' + (tool === 'rect' ? 'rectangle' : 'ellipse'));
-      const el = { id: ++elSeq, name: tool === 'rect' ? 'Rectangle' : 'Ellipse', type: tool, x: p.x, y: p.y, w: 0, h: 0, ...baseStyle() };
-      elements.push(el);
-      selectedId = el.id;
-      drag = { mode: 'shape', id: el.id, x0: p.x, y0: p.y };
-      render();
-    } else if (tool === 'line') {
-      pushHistory('Draw line');
-      const { fill, ...style } = baseStyle(); // A line has the color that is chosen for fills.
-      const el = { id: ++elSeq, name: 'Line', type: 'line', x: p.x, y: p.y, x2: p.x, y2: p.y, ...style, stroke: fill, fill: 'none', strokeW: Math.max(1, style.strokeW), cap: 'round' };
-      elements.push(el);
-      selectedId = el.id;
-      drag = { mode: 'line', id: el.id };
-      render();
-    } else if (tool === 'polygon') {
-      let el = shapingEl();
-      pushHistory(el ? 'Add polygon point' : 'Start polygon');
-      if (!el) {
-        el = { id: ++elSeq, name: 'Polygon', type: 'polygon', points: [], ...baseStyle() };
-        elements.push(el);
-        shaping = { id: el.id };
-        selectedId = el.id;
-      }
-      if (nearFirstPoint(el, p)) { change(el, { points: el.points.slice(0, -1) }); finishShaping(); setTool('select'); return; }
-      change(el, { points: [...el.points, { x: p.x, y: p.y }] });
-      render();
-    } else if (tool === 'pen') {
-      let el = shapingEl();
-      pushHistory(el ? 'Add path point' : 'Start path');
-      if (!el) {
-        el = { id: ++elSeq, name: 'Path', type: 'path', points: [{ x: p.x, y: p.y }], closed: false, ...baseStyle() };
-        elements.push(el);
-        shaping = { id: el.id };
-        selectedId = el.id;
-      }
-      if (nearFirstPoint(el, p)) { change(el, { points: el.points.slice(0, -1), closed: true }); finishShaping(); setTool('select'); return; }
-      change(el, { points: [...el.points, { x: p.x, y: p.y }] });
-      drag = { mode: 'pen-curve', id: el.id, index: el.points.length, x0: p.x };
-      render();
-    } else if (tool === 'nodes') {
+      if (el) drag = { mode: 'move', label: 'Move element', id: el.id, orig: el };
+    } else if (tool === 'rect' || tool === 'ellipse') drag = { mode: 'shape', label: `Draw ${tool === 'rect' ? 'rectangle' : 'ellipse'}`, before: selectedId };
+    else if (tool === 'line') drag = { mode: 'line', label: 'Draw line', before: selectedId };
+    else if (tool === 'polygon' || tool === 'pen') addPoint(event, p);
+    else if (tool === 'nodes') {
       const el = selected();
       if (!el || el.type !== 'path') { say('Select a path element first (Select tool), then use Nodes.'); return; }
-      let best = -1, bestD = 1e9;
+      let best = 0, bestD = Infinity;
       el.points.forEach((pt, i) => { const d = Math.hypot(p.x - pt.x, p.y - pt.y); if (d < bestD) { bestD = d; best = i; } });
-      if (bestD < 12 * screenPixel()) {
-        if (event.altKey) {
-          if (el.points.length > 2) { pushHistory('Delete anchor'); change(el, { points: withoutPoint(el.points, best) }); say('Anchor deleted.'); render(); }
-          return;
-        }
-        pushHistory('Move anchor');
-        drag = { mode: 'node', id: el.id, index: best, orig: el.points[best], x0: p.x, y0: p.y };
-      }
+      if (!el.points.length || !isNear(event, p, el.points[best], 12)) return;
+      if (event.altKey) {
+        if (el.points.length <= 2) return;
+        change(el, { points: withoutPoint(el.points, el.closed, best) });
+        history.commit('Delete anchor');
+        renderProps();
+        say('Anchor deleted.');
+      } else drag = { mode: 'node', label: 'Move anchor', id: el.id, index: best, orig: el };
     } else if (tool === 'text') {
       const str = $('[data-text-value]').value;
       if (!str.trim()) { say('Type text in the Text field first.'); return; }
-      pushHistory('Add text');
-      const el = {
-        id: ++elSeq, name: 'Text: ' + str.slice(0, 16), type: 'text', str,
+      addElement({
+        name: 'Text: ' + str.slice(0, 16), type: 'text', str,
         x: p.x, y: p.y, size: Number($('[data-text-size]').value) || 48,
         font: $('[data-text-font]').value, weight: 700, fill: $('[data-text-fill]').value, stroke: $('[data-stroke]').value, strokeW: 0, opacity: 1,
-      };
-      elements.push(el);
-      selectedId = el.id;
+      });
+      history.commit('Add text');
       renderElements();
       renderProps();
-      render();
       setTool('select');
     }
+    if (drag) Object.assign(drag, { pointer: event.pointerId, from: p, clientX: event.clientX, clientY: event.clientY });
+    if (drag?.mode !== 'node') render();
   });
   stage.addEventListener('pointermove', event => {
-    if (panDrag) {
+    if (panDrag?.pointer === event.pointerId) {
       const wrap = $('[data-stage-wrap]');
       wrap.scrollLeft = panDrag.sl - (event.clientX - panDrag.x);
       wrap.scrollTop = panDrag.st - (event.clientY - panDrag.y);
       return;
     }
-    if (!drag) return;
-    const p = toBoard(event), el = byId(drag.id);
+    if (drag?.pointer !== event.pointerId) return;
+    // A hand that clicks is never quite still, so a drag begins a little way off.
+    drag.isOn ||= Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) >= (event.pointerType === 'touch' ? 6 : 3);
+    if (!drag.isOn) return;
+    const { mode, from, orig, index } = drag, p = toBoard(event), dx = p.x - from.x, dy = p.y - from.y;
+    if (!drag.id) {
+      const { fill, ...style } = baseStyle();
+      drag.id = addElement(mode === 'shape' ? { name: tool === 'rect' ? 'Rectangle' : 'Ellipse', type: tool, fill, ...style }
+        : { name: 'Line', type: 'line', ...style, stroke: fill, fill: 'none', strokeW: Math.max(1, style.strokeW), cap: 'round' }).id;
+    }
+    const el = byId(drag.id);
     if (!el) return;
-    if (drag.mode === 'move') {
-      replace(el, moved(el, p.x - drag.lx, p.y - drag.ly));
-      drag.lx = p.x; drag.ly = p.y;
-    } else if (drag.mode === 'shape') {
-      change(el, { x: Math.min(drag.x0, p.x), y: Math.min(drag.y0, p.y), w: Math.abs(p.x - drag.x0), h: Math.abs(p.y - drag.y0) });
-    } else if (drag.mode === 'line') {
-      change(el, { x2: p.x, y2: p.y });
-    } else {
-      const put = values => change(el, { points: el.points.map((point, i) => i === drag.index ? { ...point, ...values } : point) });
-      if (drag.mode === 'pen-curve') {
-        const pt = el.points[drag.index], vx = p.x - drag.x0, vy = p.y - drag.y0;
-        if (Math.abs(vx) + Math.abs(vy) > 1) put({ c1: { x: pt.x + vx, y: pt.y + vy }, c2: { x: pt.x - vx, y: pt.y - vy } });
-      } else if (drag.mode === 'node') {
-        const { orig } = drag, dx = p.x - drag.x0, dy = p.y - drag.y0, by = point => ({ x: point.x + dx, y: point.y + dy });
-        put({ ...by(orig), ...orig.c1 ? { c1: by(orig.c1) } : {}, ...orig.c2 ? { c2: by(orig.c2) } : {} });
-      }
+    if (mode === 'move') replace(el, moved(inPlace(orig), dx, dy));
+    else if (mode === 'shape') change(el, { x: Math.min(from.x, p.x), y: Math.min(from.y, p.y), w: Math.abs(dx), h: Math.abs(dy) });
+    else if (mode === 'line') change(el, { x: from.x, y: from.y, x2: p.x, y2: p.y });
+    else if (mode === 'node') change(el, { points: movedPoint(orig.points, orig.closed, index, dx, dy) });
+    else {
+      // The curves on both sides of a point leave it in opposite directions. The curve that closes a path arrives like
+      // this at the first point, whose own curve stays.
+      const point = el.points[index ?? 0], out = { x: point.x + dx, y: point.y + dy }, back = { x: point.x - dx, y: point.y - dy };
+      if (mode === 'curve') shaping = { ...shaping, out, ...index ? {} : { back } };
+      if (mode === 'close' || index) change(el, { points: el.points.with(index ?? 0, { ...point, c1: drag.out, c2: back }) });
     }
     render();
   });
-  stage.addEventListener('pointerup', () => {
-    panDrag = null;
-    const el = byId(drag?.id);
-    if (el && ['shape', 'line'].includes(drag.mode)) {
-      const tiny = el.type === 'line' ? Math.hypot(el.x2 - el.x, el.y2 - el.y) < 3 : el.w < 3 || el.h < 3;
-      if (tiny) elements = elements.filter(e => e !== el);
-      else { renderElements(); renderProps(); }
-    }
-    drag = null;
-    render();
-  });
+  for (const type of ['pointerup', 'pointercancel']) stage.addEventListener(type, event => { if ((drag ?? panDrag)?.pointer === event.pointerId) endDrag(); });
   stage.addEventListener('dblclick', event => {
     const p = toBoard(event);
     if (tool === 'pen' || tool === 'polygon') {
       const el = shapingEl();
-      if (el?.type === 'path') change(el, { points: el.points.slice(0, -1) });
-      finishShaping();
-      setTool('select');
+      if (!el) return;
+      if (isDoubled) {
+        change(el, { points: el.points.slice(0, -1) });
+        history.commit(history.steps[history.index], { amend: true });
+      }
+      finish();
       return;
     }
     if (tool === 'nodes') {
@@ -957,8 +1057,8 @@ export function mountVectorStudio(host) {
         }
       }
       if (!best) return;
-      pushHistory('Split segment');
       change(el, { points: splitSegment(el.points, best) });
+      history.commit('Split segment');
       render();
       say('Segment split. Drag the new anchor.');
     }
@@ -1012,15 +1112,15 @@ export function mountVectorStudio(host) {
   const doExportSvg = async () => {
     if (reading) await reading;
     const px = board.px ?? 1, bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
-    const raws = elements.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '' } = extras;
+    const list = wholeOnes(), raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '' } = extras;
     const inside = new Set(raws.flatMap(el => [...el.rawInner.matchAll(/ id="([^"]*)"/g)].map(match => match[1].replace(/'/g, '&#39;'))));
     const ids = new Set(raws.flatMap(el => el.needs ?? []).filter(id => Object.hasOwn(defs, id) && !inside.has(esc(id))));
     const head = [about, raws.length ? styleBlock(sheet) : '', ids.size ? `<defs>${[...ids].map(id => defs[id]).join('')}</defs>` : ''].filter(Boolean).map(part => part + '\n').join('');
-    const body = elements.map(el => serializeEl(el, ids)).join('\n');
+    const body = list.map(el => serializeEl(el, ids)).join('\n');
     const xlink = /\sxlink:/.test(head + body) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}">\n${head}${bg}${body}\n</svg>`;
     showDownload(new Blob([svg], { type: 'image/svg+xml' }), exportBaseName() + '.svg');
-    say('SVG exported with ' + elements.length + ' elements.');
+    say(`SVG exported with ${count(list.length, 'element')}.`);
   };
   const doExportPng = async () => {
     if (reading) await reading;
@@ -1048,14 +1148,14 @@ export function mountVectorStudio(host) {
   $('[data-export-svg2]').addEventListener('click', doExportSvg);
   $('[data-export-png]').addEventListener('click', doExportPng);
   $('[data-apply-board]').addEventListener('click', () => {
-    pushHistory('Resize artboard');
     const side = (key, now) => { const value = Number($(`[data-board-${key}]`).value) || now; return Math.max(Math.min(10, now), value); };
     board = { ...board, w: side('w', board.w), h: side('h', board.h) };
+    history.commit('Resize artboard');
     renderProps();
     render();
     say('Artboard resized to ' + board.w + '×' + board.h + '.');
   });
-  $('[data-board-bg]').addEventListener('change', e => { pushHistory('Artboard background'); boardBg = e.target.value; render(); });
+  $('[data-board-bg]').addEventListener('change', e => { boardBg = e.target.value; history.commit('Artboard background'); render(); });
   $('[data-zoom-slider]').addEventListener('input', e => { zoomFit = false; zoomScale = Number(e.target.value) / 100; render(); });
   $('[data-zoom-fit]').addEventListener('click', () => { zoomFit = true; render(); });
   const readFile = fileOpener(async file => {
@@ -1069,15 +1169,15 @@ export function mountVectorStudio(host) {
   onFiles($('[data-open]'), async ([file]) => {
     const drawing = await readFile(file);
     if (!drawing) return;
+    endDrag();
     finishShaping();
     autosave.startNew();
-    pushHistory('Open SVG');
     board = drawing.board;
     extras = drawing.from;
     showBoard();
     elements = drawing.elements.map(el => { const id = ++elSeq; return { ...el, id, name: el.name || `${el.type === 'raw' ? el.rawTag : el.type} ${id}` }; });
     selectedId = elements[0]?.id ?? null;
-    drag = null;
+    history.commit('Open SVG');
     zoomFit = true;
     renderElements();
     renderProps();
@@ -1124,8 +1224,9 @@ export function mountVectorStudio(host) {
   $('[data-create-bg]').addEventListener('change', updateCreateSummary);
   $('[data-create-go]').addEventListener('click', () => {
     const name = $('[data-create-name]').value.trim() || 'Untitled artwork';
+    endDrag();
+    finishShaping();
     autosave.startNew();
-    pushHistory('New artboard');
     board = {
       w: clampN(Math.round(Number($('[data-create-w]').value) || 800), 10, 8000),
       h: clampN(Math.round(Number($('[data-create-h]').value) || 600), 10, 8000),
@@ -1134,8 +1235,7 @@ export function mountVectorStudio(host) {
     elements = [];
     extras = {};
     selectedId = null;
-    shaping = null;
-    drag = null;
+    history.commit('New artboard');
     zoomFit = true;
     showBoard();
     $('[data-board-bg]').value = boardBg;
@@ -1163,16 +1263,9 @@ export function mountVectorStudio(host) {
     else if (act === 'redo') redo();
     else if (act === 'dup') duplicateElement(selectedId);
     else if (act === 'del') deleteElement(selectedId);
-    else if (act === 'forward' || act === 'backward') {
-      const el = selected();
-      if (el) {
-        const i = elements.indexOf(el);
-        const j = i + (act === 'forward' ? 1 : -1);
-        if (j >= 0 && j < elements.length) { pushHistory(act === 'forward' ? 'Bring forward' : 'Send backward'); [elements[i], elements[j]] = [elements[j], elements[i]]; renderElements(); render(); }
-      }
-    }
+    else if (act === 'forward' || act === 'backward') reorder(selectedId, act === 'forward' ? 1 : -1);
     else if (act === 'topath') convertSelected();
-    else if (act === 'finish') { finishShaping(); setTool('select'); }
+    else if (act === 'finish') finish();
     else if (act.startsWith('tool:')) setTool(act.slice(5));
     else if (act === 'zoom-fit') { zoomFit = true; render(); }
     else if (act === 'zoom-100') { zoomFit = false; zoomScale = 1; render(); }
@@ -1185,8 +1278,8 @@ export function mountVectorStudio(host) {
   const observer = new ResizeObserver(refit);
   window.addEventListener('resize', refit); // A higher window gives the box more room without changing its size.
   observer.observe($('[data-stage-wrap]'));
+  history.reset();
   setTool('select');
-  syncHistBtns();
   renderElements();
   renderProps();
   render();

@@ -117,8 +117,8 @@ test('LK-093 splits a segment without changing the curve, and removes a point fr
   near(split[1], { x: 30, y: 30 });
   near(pathBox(split, closed), before);
   const ring = readPath('M0 0h9v9h-9zM2 2h5v5h-5z').points;
-  assert.equal(pathText(withoutPoint(ring, 4), true), 'M0 0 L9 0 L9 9 L0 9 Z M7 2 L7 7 L2 7 Z');
-  assert.equal(pathText(withoutPoint(ring, 0), true), 'M9 0 L9 9 L0 9 Z M2 2 L7 2 L7 7 L2 7 Z');
+  assert.equal(pathText(withoutPoint(ring, true, 4), true), 'M0 0 L9 0 L9 9 L0 9 Z M7 2 L7 7 L2 7 Z');
+  assert.equal(pathText(withoutPoint(ring, true, 0), true), 'M9 0 L9 9 L0 9 Z M2 2 L7 2 L7 7 L2 7 Z');
   const last = segmentsOf(ring, true).find(([from, to]) => from === 3 && to === 0);
   assert.equal(pathText(splitSegment(ring, last), true), 'M0 0 L9 0 L9 9 L0 9 L0 4.5 Z M2 2 L7 2 L7 7 L2 7 Z', 'the line that closes a part can be split as well');
 });

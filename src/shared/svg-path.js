@@ -209,11 +209,38 @@ export function splitSegment(points, [from, to]) {
   list.splice(from + 1, 0, { x, y, ...before ? { c1: before[0], c2: before[1] } : {} });
   return list;
 }
-// A copy of the points without one of them. The next point takes over when it was the first of its part.
-export function withoutPoint(points, index) {
-  const list = [...points], [gone] = list.splice(index, 1), next = list[index];
-  if ((!index || gone.move) && next && !next.move) {
-    const { move, open, ...rest } = next;
+const placeOf = ({ x, y }) => ({ x, y });
+// The points around one of them in its part, as indices, or -1 where the part ends.
+function besides(points, closed, index) {
+  const part = partsOf(points, closed).find(({ from, to }) => index >= from && index < to);
+  return {
+    before: index > part.from ? index - 1 : part.closed ? part.to - 1 : -1,
+    after: index + 1 < part.to ? index + 1 : part.closed ? part.from : -1,
+  };
+}
+// A copy of the points with one of them in another place. Its two handles go with it: the end of the curve that leads to
+// it and the beginning of the next one, which is stored in the next point.
+export function movedPoint(points, closed, index, dx, dy) {
+  const list = [...points], by = ({ x, y }) => ({ x: x + dx, y: y + dy }), point = points[index], { after } = besides(points, closed, index);
+  list[index] = { ...point, ...by(point), ...point.c2 ? { c2: by(point.c2) } : {} };
+  if (list[after]?.c1) list[after] = { ...list[after], c1: by(list[after].c1) };
+  return list;
+}
+// The handles of all curves as pairs of a point and its handle.
+export const handlesOf = (points, closed) => segmentsOf(points, closed).flatMap(([from, to]) => {
+  const { c1, c2 } = points[to];
+  return c1 && c2 ? [[points[from], c1], [points[to], c2]] : [];
+});
+// A copy of the points without one of them. The curves beside it become one that leaves and arrives as they did. The next
+// point takes over when it was the first of its part.
+export function withoutPoint(points, closed, index) {
+  const list = [...points], gone = points[index], { before, after } = besides(points, closed, index), next = points[after];
+  if (next && (before < 0 || before === after)) { const { c1, c2, ...rest } = next; list[after] = rest; }
+  else if (next && (gone.c1 || next.c1)) list[after] = { ...next, c1: gone.c1 ?? placeOf(points[before]), c2: next.c2 ?? placeOf(next) };
+  list.splice(index, 1);
+  const first = list[index];
+  if ((!index || gone.move) && first && !first.move) {
+    const { move, open, ...rest } = first;
     list[index] = { ...rest, ...gone.move ? { move: true } : {}, ...gone.open ? { open: true } : {} };
   }
   if (!index && list[0]?.move) { const { move, ...rest } = list[0]; list[0] = rest; }
