@@ -170,6 +170,7 @@ export const checks = [
       const session = await open({ plainHttp: true }), white = magick('white.png', '-size', '900x1600', 'xc:white');
       for (const platform of ['TikTok (9:16)', 'Reels (9:16)', 'Shorts (9:16)']) {
         const result = await session.runTool('social-safe-zone-checker', { files: white, platform }), out = saved(result);
+        assert.equal(result.files[0].name, `safe-zones-${platform.toLowerCase().split(' ')[0]}-9-16.png`);
         assert.equal(result.stats.Zones, '3');
         const marked = (x, y) => { const [red, green] = colorAt(out, x, y); return red - green > 60; };
         // From the middle of the picture down to the corner
@@ -212,6 +213,130 @@ export const checks = [
         // Where the logo is, it is as dark as a picture without transparent parts.
         assert.deepEqual(colorAt(out, 200, 30), colorAt(solid, 200, 30), id);
         assert.ok(colorAt(solid, 2, 2)[0] < 140, id);
+      }
+    },
+  },
+  {
+    tool: 'image-watermark', name: 'rest-49 011 text on a low picture is drawn whole, and only as small as it has to be',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      for (const [size, text, fontSize, least] of [['600x200', 'SALE', 150, 100], ['600x60', 'Hallo', 42, 28], ['8000x20', 'Hallo', 42, 8], ['600x200', 'SALE', 400, 90]]) {
+        const [width, height] = size.split('x').map(Number), plain = magick('low.png', '-size', size, 'xc:#336699');
+        for (const position of ['Bottom', 'Center', 'Top']) {
+          const result = good(await session.runTool('image-watermark', { files: plain, caption: text, fontSize, position }));
+          const place = letters(saved(result), '#336699', width, height), about = `${size} ${fontSize} ${position}: ${JSON.stringify(place)}`;
+          assert.ok(place.top >= 1 && place.bottom >= 1 && height - place.top - place.bottom >= least, about);
+          assert.equal(/made smaller/.test(result.note || ''), height === 20 || fontSize === 400, about);
+        }
+      }
+    },
+  },
+  {
+    tool: 'image-watermark', name: 'rest-49 015 a watermark without a text is asked for',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), from = photo();
+      for (const [id, message] of [['image-watermark', 'Enter the watermark text.'], ['batch-watermark', 'Enter the watermark text.'], ['meme-generator', 'Enter the text for the image.'], ['add-caption', 'Enter the text for the image.'], ['add-text-to-image', 'Enter the text for the image.']]) {
+        for (const caption of ['', ' \n']) assert.equal((await session.runTool(id, { files: from, caption })).error, message, id);
+      }
+      // Here the text is an extra.
+      for (const id of ['photo-editor', 'instagram-post-image']) good(await session.runTool(id, { files: from, caption: '' }));
+    },
+  },
+  {
+    tool: 'color-inspector', name: 'rest-49 012 013 every pixel counts for the average color, and no hue is 360',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const column = Buffer.from([0, 0, 0, ...Array(9).fill(255)]), stripes = file('stripes.ppm', Buffer.concat([Buffer.from('P6 400 300 255\n'), ...Array(400 / 4 * 300).fill(column)]));
+      const from = magick('stripes.png', stripes);
+      const wanted = '#' + toolCommand('magick', [from, '-resize', '1x1!', '-depth', '8', 'rgb:-']).toString('hex');
+      assert.equal(wanted, '#bfbfbf');
+      assert.equal(good(await session.runTool('color-inspector', { files: from })).stats['Average color'], wanted);
+      for (const [color, hsl] of [['rgb(255,0,1)', '0, 100%, 50%'], ['rgb(255,0,40)', '351, 100%, 50%'], ['rgb(0,0,255)', '240, 100%, 50%']]) {
+        assert.equal(good(await session.runTool('color-inspector', { files: magick('plain.png', '-size', '10x10', `xc:${color}`) })).stats.HSL, hsl);
+      }
+    },
+  },
+  {
+    tool: 'image-convert', name: 'rest-49 016 a damaged SVG file says so, and markup copied from a page does not',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const start = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">', square = '<rect width="50" height="50" fill="red"/>';
+      const convert = (source, id = 'image-convert') => session.runTool(id, { files: file('drawing.svg', source) });
+      const nothing = await convert(start + '<rect width="50"');
+      assert.equal(nothing.error, 'drawing.svg could not be opened. This SVG file could not be read. It may be damaged.');
+      assert.deepEqual(nothing.files, []);
+      const note = 'The SVG file is cut off or damaged, so a part of the picture can be missing.';
+      for (const rest of ['<circle cx="70" cy="7', '', '<g></svg>']) {
+        const result = await convert(start + square + rest);
+        assert.deepEqual(colorAt(saved(result), 20, 20), [255, 0, 0, 255]);
+        assert.equal(result.note, note, rest);
+      }
+      assert.equal((await convert(start + square + '<image href="https://example.com/a.png"/><circle cx="7')).note, 'Left out of this SVG: pictures from outside the file. ' + note);
+      // An address without a namespace, a space as in HTML and a bare "&" are no damage, and neither is an empty drawing.
+      for (const source of [`<svg width="100" height="100"><defs><g id="a">${square}</g></defs><use xlink:href="#a"/></svg>`, `<svg width="100" height="100">${square}<text y="90">a&nbsp;b</text></svg>`, `${start}<text y="90">R&D</text>${square}</svg>`]) {
+        const result = await convert(source);
+        assert.deepEqual(colorAt(saved(result), 20, 20), [255, 0, 0, 255], source);
+        assert.equal(result.note, undefined, source);
+      }
+      assert.equal(good(await convert(start + '</svg>')).note, undefined);
+      // The Studios open pictures in another way, and only whole ones.
+      const page = await session.openTool('image-editor');
+      const choose = (name, source) => page.setInputFiles('[data-open]', file(name, source));
+      await choose('cut.svg', start + square + '<circle cx="70" cy="7');
+      await page.getByText('This SVG file could not be read. It may be damaged.').first().waitFor();
+      await choose('copied.svg', `<svg width="100" height="100"><defs><g id="a">${square}</g></defs><use xlink:href="#a"/><text y="90">R&D</text></svg>`);
+      await page.getByText('copied', { exact: true }).first().waitFor();
+    },
+  },
+  {
+    tool: 'image-to-base64', name: 'rest-49 017 an empty file and a file without a picture are named',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      assert.equal((await session.runTool('image-to-base64', { files: file('empty.png', '') })).error, 'empty.png is empty, so there is nothing to encode.');
+      const words = good(await session.runTool('image-to-base64', { files: file('text.jpg', 'no picture\n') }));
+      assert.equal(words.text, `data:image/jpeg;base64,${Buffer.from('no picture\n').toString('base64')}`);
+      assert.equal(words.note, 'No picture was recognized in text.jpg. The data URL holds the file as it is.');
+      for (const from of [photo(), magick('small.png', '-size', '9x9', 'xc:red'), file('phone.heic', heicSample), file('drawing.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>')]) {
+        const { text, note } = good(await session.runTool('image-to-base64', { files: from }));
+        assert.equal(text.split(',')[1], readFileSync(from).toString('base64'));
+        assert.equal(note, undefined, from);
+      }
+    },
+  },
+  {
+    tool: 'ocr-studio', name: 'rest-48 006 blank pages of a scan give no words, and rows and tilted pages are read',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), size = ['-size', '620x877'];
+      const paper = (name, ...more) => magick(name, ...size, 'xc:gray95', '-fill', 'gray20', '-pointsize', '20', ...more, '-seed', '7', '-attenuate', '0.12', '+noise', 'Gaussian', '-colorspace', 'Gray', '-density', '75');
+      const first = paper('one.png', '-annotate', '+60+100', 'The first page has this line'), blank = paper('two.png', '-draw', 'circle 200,300 201,301', '-draw', 'circle 420,610 421,611');
+      const last = paper('three.png', '-annotate', '+60+100', 'Paper  12  3.40', '-annotate', '+60+140', 'Pencils  7  1.95', '-annotate', '+60+180', 'Folders  30  18.20');
+      const scan = magick('scan.pdf', first, blank, last);
+      const { text, note, stats } = good(await session.runTool('ocr-studio', { mode: 'Scanned PDF', pdfFile: scan }, { timeout: 90000 }));
+      assert.deepEqual(text.split('\n').filter(Boolean), ['The first page has this line', 'Paper 12 3.40', 'Pencils 7 1.95', 'Folders 30 18.20']);
+      assert.match(note, /^No text was found on page 2\. /);
+      assert.ok(Number(stats['Mean confidence (%)']) > 80, stats['Mean confidence (%)']);
+      const only = good(await session.runTool('ocr-studio', { mode: 'Image', files: blank }, { timeout: 90000 }));
+      assert.match(only.text, /^\(No text was recognized/);
+      const tilted = magick('tilted.png', '-size', '900x300', 'xc:white', '-pointsize', '26', '-annotate', '+60+100', 'Costs for heating rose by twelve percent', '-annotate', '+60+150', 'while rent stayed the same this year', '-background', 'white', '-rotate', '4');
+      assert.equal(good(await session.runTool('ocr-studio', { mode: 'Image', files: tilted }, { timeout: 90000 })).text.replace(/\n+/g, ' '), 'Costs for heating rose by twelve percent while rent stayed the same this year ');
+      const digit = magick('digit.png', '-size', '60x60', 'xc:white', '-pointsize', '34', '-annotate', '+20+42', '7');
+      assert.equal(good(await session.runTool('ocr-studio', { mode: 'Image', files: digit }, { timeout: 90000 })).text, '7\n');
+    },
+  },
+  {
+    tool: 'batch-convert', name: 'start p4 a part that cannot be loaded is not blamed on the pictures',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), both = [photo(), magick('second.png', '-size', '9x9', 'xc:red')];
+      const page = await session.openTool('batch-convert');
+      await page.route('**/assets/**', (route) => route.abort());
+      for (const id of ['batch-convert', 'image-combine']) {
+        if (id !== 'batch-convert') { await page.unroute('**/assets/**'); await session.openTool(id); await page.route('**/assets/**', (route) => route.abort()); }
+        await page.locator('#tool-form input[type=file]').first().setInputFiles(both);
+        await page.locator('#tool-form button[type=submit]').click();
+        const said = page.getByText('This part of LocalKit could not be loaded.');
+        await said.first().waitFor();
+        const shown = await page.locator('body').innerText();
+        assert.doesNotMatch(shown, /None of the|(?:photo|second)\.\w+: This part/, id);
       }
     },
   },

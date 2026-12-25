@@ -5,8 +5,37 @@ import { deflateSync } from 'node:zlib';
 import { formatOfBytes, inspectPicture, pictureNote } from '../../src/shared/pictures.js';
 import { indexedPicture } from '../../src/shared/png.js';
 import { rememberNote, rememberRemoved, withRemovedNotes } from '../../src/shared/removed-notes.js';
+import { pageNotes, pageText } from '../../src/tools/images.js';
 import { avifSample, heicSample } from '../verification/heif-samples.mjs';
 import { processorTime } from './processor-time.mjs';
+
+// The answer of the OCR engine for words given as 'word:confidence'
+const answer = (list) => {
+  const words = list.map((word) => ({ text: word.split(':')[0], confidence: Number(word.split(':')[1]) }));
+  return { text: words.map((word) => word.text).join(' ') + '\n', blocks: [{ paragraphs: [{ lines: [{ words }] }] }] };
+};
+const times = (count, ...words) => Array.from({ length: count }, (_, i) => words[i % words.length]);
+
+test('rest-48 006 signs read into a page without text are left out, and text stays', () => {
+  // What the engine reads on blank scans with noise and dust
+  assert.equal(pageText(answer(['bd:34', '>:88', '*:0', '_:48', '=:79', '=:58', '-:0', '1\":0', 'a:45', 'an:27', '|:49', '=:56'])), '');
+  assert.equal(pageText(answer(['.:52', 'oe?:0', 'A:3', 'e:64', 'e:49', 'od:13', 'e:73', 'e:74'])), '');
+  assert.equal(pageText(answer([...times(40, 'ee:20', '.:60', '-:85'), 'Re:77'])), '');
+  assert.equal(pageText({ text: '\n', blocks: null }), '');
+  for (const words of [['Page:95', '2:96'], ['7:96'], ['$5:95'], ['KX7:86', '9QF:77', '42:96'], ['Helo:62', 'wrld:64'], ['STOP:91', '=:20', '|:10']]) assert.equal(pageText(answer(words)), answer(words).text.trim());
+  // A full page of a very poor copy
+  const poor = answer([...times(250, 'teh:30', 'Phe:25'), 'send:83']);
+  assert.equal(pageText(poor), poor.text.trim());
+});
+
+test('rest-48 006 pages without text and pages that are hard to read are named', () => {
+  const good = { text: 'a', confidence: 95 }, poor = { text: 'b', confidence: 30 }, empty = { text: '', confidence: 95 };
+  assert.deepEqual(pageNotes([good, good]), []);
+  assert.deepEqual(pageNotes([empty]), []); // The result itself says it.
+  assert.deepEqual(pageNotes([good, empty, good]), ['No text was found on page 2.']);
+  assert.deepEqual(pageNotes([empty, poor, empty, poor]), ['No text was found on pages 1, 3.', 'The text on pages 2, 4 is hard to read, so many of its words are probably wrong. A sharper scan helps.']);
+  assert.match(pageNotes([poor])[0], /^The text on this page is hard to read/);
+});
 
 const big = (value) => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
 const little = (value, size = 4) => { const out = Buffer.alloc(size); out.writeUIntLE(value, 0, size); return out; };

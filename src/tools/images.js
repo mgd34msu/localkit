@@ -1,6 +1,6 @@
 import { canvasOf, drawFiltered, drawSmooth, flattenCanvas, flattened, flattenPixels, imageBlob, sizeInFile } from '../shared/canvas.js';
 import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
-import { rememberNote, rememberRemoved } from '../shared/removed-notes.js';
+import { rememberNote, rememberRemoved, removedNote } from '../shared/removed-notes.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
 import { checkStop, untilStopped } from '../shared/stop.js';
 import { isMissingPart } from '../shared/loading.js';
@@ -17,8 +17,8 @@ let readSVG, svgText, withSize;
 const needSvg = async () => { ({ readSVG, svgText, withSize } = await import('../shared/svg.js')); };
 let iconImages;
 const needIcons = async () => { ({ iconImages } = await import('../shared/icons.js')); };
-let contentFormat, pictureNote, pictureOf, tiffPage, tiffPages;
-const needPictures = async () => { ({ contentFormat, pictureNote, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
+let contentFormat, isClear, parseDrawing, pictureNote, pictureOf, tiffPage, tiffPages;
+const needPictures = async () => { ({ contentFormat, isClear, parseDrawing, pictureNote, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
 let compareContent, contentOnPlain;
 const needLikeness = async () => { ({ compareContent, contentOnPlain } = await import('../shared/likeness.js')); };
 let breather;
@@ -56,16 +56,17 @@ export async function imageOf(file) {
   const content = await contentFormat(file);
   if (content === 'SVG' || !content && (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml')) {
     await needSvg();
-    const clean = await readSVG(await svgText(file), { still: true });
-    rememberRemoved(file, clean.removed);
+    const source = await svgText(file), clean = await readSVG(source, { still: true }), broken = !parseDrawing(source);
+    if (broken) rememberNote(file, [removedNote(clean.removed), 'The SVG file is cut off or damaged, so a part of the picture can be missing.'].filter(Boolean).join(' '));
+    else rememberRemoved(file, clean.removed);
     const url = URL.createObjectURL(new Blob([withSize(clean.markup)], { type: 'image/svg+xml' }));
     try {
       const img = new Image();
       img.src = url;
-      await img.decode();
+      await img.decode().catch(() => { throw new Error(`${named}The browser cannot draw this SVG file.`); });
+      if (broken && isClear(img)) throw new Error(`${named}This SVG file could not be read. It may be damaged.`);
       return img;
-    } catch { throw new Error(`${named}The browser cannot draw this SVG file.`); }
-    finally { URL.revokeObjectURL(url); }
+    } finally { URL.revokeObjectURL(url); }
   }
   const image = await pictureOf(file).catch(error => {
     if (isMissingPart(error)) throw error;
@@ -447,15 +448,20 @@ export function fitText(ctx, fontOf, text, wanted, width, height, lineHeight = 1
     if (lines.length <= room && (size <= wanted / 2 || words.every(word => measure(word) <= width))) return { size, lines, whole: true };
     if (size <= 4) return { size, lines: lines.slice(0, Math.max(1, room)), whole: false };
     // Letters of half the size need a quarter of the room, so a long text comes close to its size at once.
-    size = Math.max(4, size * Math.min(.95, 1.05 * Math.sqrt(room / lines.length) || .5));
+    // Where not even one line fits, the height says how large it can be.
+    size = Math.max(4, room ? size * Math.min(.95, 1.05 * Math.sqrt(room / lines.length)) : height / lineHeight);
   }
 }
 async function caption(image, { caption, position = 'Bottom', ink = '#ffffff', fontSize = 42, opacity = 100, background }) {
   const canvas = imageCanvas(image);
   const ctx = canvas.getContext('2d');
   await needTextLines();
-  const inset = Math.min(Math.max(10, fontSize / 3), canvas.width / 4, canvas.height / 4);
-  const { size, lines: rows, whole } = fitText(ctx, px => `bold ${px}px system-ui`, caption, fontSize, canvas.width - inset * 2, canvas.height - inset * 2);
+  // The space around the text gives way before the letters become smaller.
+  const usual = Math.min(Math.max(10, fontSize / 3), canvas.width / 4, canvas.height / 4), least = Math.min(usual, Math.max(2, Math.min(canvas.width, canvas.height) * .04));
+  const within = space => fitText(ctx, px => `bold ${px}px system-ui`, caption, fontSize, canvas.width - space * 2, canvas.height - space * 2);
+  let inset = usual, fitted = within(inset);
+  if (fitted.size < fontSize) fitted = within(inset = least);
+  const { size, lines: rows, whole } = fitted;
   const blockHeight = rows.length * (size * 1.22) + inset * 2;
   const top = position === 'Top' ? 0 : position === 'Center' ? (canvas.height - blockHeight) / 2 : canvas.height - blockHeight;
   ctx.globalAlpha = opacity / 100;
@@ -475,13 +481,18 @@ async function caption(image, { caption, position = 'Bottom', ink = '#ffffff', f
   const note = !whole ? 'The text is too long for this picture, so its end is missing.' : size < fontSize ? `The text was made smaller, from ${fontSize} to ${Math.max(1, Math.round(size))} px, so that it fits on the picture.` : undefined;
   return { canvas, note, smaller: size < fontSize, whole };
 }
+// For tools that have nothing to do without a text
+const needText = (text, message) => { if (!text?.trim()) throw new Error(message); };
 const captionFields = [text('caption', 'Text'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), color('ink', 'Text color', '#ffffff'), number('fontSize', 'Text size', 42, { min: 5, max: 512 }), number('opacity', 'Opacity (%)', 100, { min: 1, max: 100, step: 'any' })];
 for (const [id, about] of Object.entries({
   'image-watermark': 'Print a copyright notice, a name or another text on an image, with adjustable opacity.',
   'meme-generator': 'Put white text with a black outline on a picture for a joke or reaction.',
   'add-caption': 'Write a line or a paragraph at the bottom, center or top of an image.',
   'add-text-to-image': 'Write your own text on an image and choose its color, size, position and opacity.',
-})) imageTool(id, about, caption, captionFields);
+})) imageTool(id, about, (image, values) => {
+  needText(values.caption, id === 'image-watermark' ? 'Enter the watermark text.' : 'Enter the text for the image.');
+  return caption(image, values);
+}, captionFields);
 const photoLayers = [
   { ...multiple, id: 'layers', label: 'Add overlay images (optional)' },
   number('layerX', 'Overlay left (px)', 20, { min: 0 }), number('layerY', 'Overlay top (px)', 20, { min: 0 }),
@@ -928,7 +939,11 @@ tools['image-split'] = tool('Split an image into a grid of tiles and download th
 });
 tools['image-to-base64'] = tool('Encode an image as a data URL.', [imageFiles], async ({ files }) => {
   const file = requireFile(files, 'source image');
-  return `data:${file.type || 'application/octet-stream'};base64,${toBase64(await bytesOf(file))}`;
+  if (!file.size) throw new Error(`${file.name || 'This file'} is empty, so there is nothing to encode.`);
+  const url = `data:${file.type || 'application/octet-stream'};base64,${toBase64(await bytesOf(file))}`;
+  await needPictures();
+  const isPicture = await contentFormat(file) || await pictureOf(file).then(image => { image.close(); return true; }, error => { if (isMissingPart(error)) throw error; });
+  return isPicture ? url : { text: url, note: `No picture was recognized in ${file.name || 'this file'}. The data URL holds the file as it is.` };
 });
 // Rows for text pictures. A browser needs very long to show the text of an extremely tall image, so above `most`
 // rows it is squeezed, and then to a quarter of that, because its proportions are lost anyway.
@@ -1143,7 +1158,7 @@ tools['color-inspector'] = tool('Read the color of one point in an image as HEX,
     const alpha = data[(py * source.width + px) * 4 + 3];
     const hex = '#' + at.toString(16).padStart(6, '0');
     let r = 0, g = 0, b = 0, n = 0;
-    for (let i = 0; i < data.length; i += 16) { const seen = data[i + 3]; r += data[i] * seen; g += data[i + 1] * seen; b += data[i + 2] * seen; n += seen; }
+    for (let i = 0; i < data.length; i += 4) { const seen = data[i + 3]; r += data[i] * seen; g += data[i + 1] * seen; b += data[i + 2] * seen; n += seen; }
     n ||= 1;
     const avgHex = '#' + (((Math.round(r / n) << 16) | (Math.round(g / n) << 8)) | Math.round(b / n)).toString(16).padStart(6, '0');
     const [cr, cg, cb] = [data[(py * source.width + px) * 4], data[(py * source.width + px) * 4 + 1], data[(py * source.width + px) * 4 + 2]].map(v => v / 255);
@@ -1155,7 +1170,7 @@ tools['color-inspector'] = tool('Read the color of one point in an image as HEX,
       if (max === cr) hue = ((cg - cb) / (max - min)) % 6;
       else if (max === cg) hue = (cb - cr) / (max - min) + 2;
       else hue = (cr - cg) / (max - min) + 4;
-      hue = Math.round(hue * 60 + (hue < 0 ? 360 : 0));
+      hue = Math.round(hue * 60 + (hue < 0 ? 360 : 0)) % 360;
     }
     return { stats: { Pixel: `(${px}, ${py})`, HEX: hex, RGB: `${data[(py * source.width + px) * 4]}, ${data[(py * source.width + px) * 4 + 1]}, ${data[(py * source.width + px) * 4 + 2]}`, Alpha: alpha, HSL: `${hue}, ${Math.round(saturation * 100)}%, ${Math.round(lightness * 100)}%`, 'Average color': avgHex }, swatches: [hex, avgHex], text: `Point color ${hex} at pixel (${px}, ${py}).\nAverage color ${avgHex}.` };
   } finally { image.close?.(); }
@@ -1215,6 +1230,7 @@ tools['lut-applier'] = tool('Apply a .cube color lookup table (3D, 1D or both) t
 });
 tools['batch-watermark'] = tool('Print the same watermark text on many images at once and download them in a ZIP archive.', [multiple, text('caption', 'Watermark text', 'LOCALKIT'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), number('size', 'Font size (px)', 42, { min: 8, max: 400 }), number('opacity', 'Opacity (%)', 70, { min: 1, max: 100, step: 'any' }), formatField, qualityField], async ({ files, caption: watermark, position, size, opacity, format, quality }, { signal, progress }) => {
   requireFile(files, 'image');
+  needText(watermark, 'Enter the watermark text.');
   const { packageFiles } = await import('./files.js');
   const items = [];
   let smaller = 0, short = 0;
@@ -1827,7 +1843,7 @@ tools['social-safe-zone-checker'] = tool('Show which parts of an image TikTok, R
       ctx.fillStyle = '#ffffff';
       fitText(ctx, px => `bold ${px}px sans-serif`, label, 17, zw * width - 20, zh * height - 26).lines.forEach((line, i) => ctx.fillText(line, zx * width + 10, zy * height + 26 + i * 21));
     }
-    const result = await imageResult(canvas, 'safe-zones-' + platform.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-'));
+    const result = await imageResult(canvas, 'safe-zones-' + platform.toLowerCase().match(/[a-z0-9]+/g).join('-'));
     return { ...result, note: 'Red areas are where the app draws its own interface. Keep faces and text out of them.', stats: { Platform: platform, Zones: zoneSet.zones.length } };
   } finally { image.close?.(); }
 });
@@ -1861,6 +1877,23 @@ tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one com
   return imageResult(canvas, 'thumbnail-ab-sheet');
 });
 
+// The text of a page that the OCR engine has read. Fewer than 100 words that the engine does not trust itself are specks and
+// shadows on a page without text. A page full of doubtful words keeps them.
+export function pageText({ text, blocks }) {
+  const words = (blocks || []).flatMap(block => block.paragraphs.flatMap(({ lines }) => lines.flatMap(({ words }) => words)));
+  // Specks can look exactly like a dash or an equals sign, so only words with letters or digits count.
+  const real = words.filter(word => /[\p{L}\p{N}]/u.test(word.text)), trust = real.reduce((sum, word) => sum + word.confidence, 0) / real.length;
+  const sure = real.filter(word => word.confidence > 75 && /[\p{L}\p{N}]{2}/u.test(word.text)).length;
+  return words.length < 100 && sure * 10 < words.length && !(trust >= 60) ? '' : text.trim();
+}
+const pagesNamed = pages => `page${pages.length === 1 ? '' : 's'} ${pages.join(', ')}`;
+// What to say about the pages, given as { text, confidence }
+export function pageNotes(pages) {
+  const those = wanted => pages.flatMap((page, i) => wanted(page) ? [i + 1] : []), named = list => pages.length === 1 ? 'this page' : pagesNamed(list);
+  const empty = those(({ text }) => !text), poor = those(({ text, confidence }) => text && confidence < 60);
+  return [empty.length && empty.length < pages.length && `No text was found on ${named(empty)}.`,
+    poor.length && `The text on ${named(poor)} is hard to read, so many of its words are probably wrong. A sharper scan helps.`].filter(Boolean);
+}
 tools['ocr-studio'] = tool('Read the English text out of an image or a scanned PDF (OCR) without uploading it.', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), usedWith({ mode: 'Image' }, imageFiles), usedWith({ mode: 'Scanned PDF' }, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile')), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { signal, progress }) => {
   const [{ default: Tesseract }, { needFiles }] = await Promise.all([import('tesseract.js'), import('../shared/loading.js')]);
   await needFiles('OCR', ['/ocr/worker.min.js']);
@@ -1902,17 +1935,29 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
         } else pages.push(source);
       } finally { image.close?.(); }
     }
-    const texts = [];
-    const confidences = [];
+    // The engine first looks where on a page there is text, and straightens it. Its own default takes a whole page for one
+    // block of text, which reads words into the noise of a blank page. Looking for columns too would tear rows apart.
+    const recognize = async (canvas, mode) => {
+      await read(worker.setParameters({ tessedit_pageseg_mode: mode }));
+      const { data } = await read(worker.recognize(canvas, { rotateAuto: mode === Tesseract.PSM.SINGLE_COLUMN }, { text: true, blocks: true }));
+      return { text: pageText(data), confidence: data.confidence };
+    };
+    const found = [];
     for (const [index, canvas] of pages.entries()) {
       progress?.(`Reading page ${index + 1} of ${pages.length}…`);
-      const { data } = await read(worker.recognize(canvas));
-      texts.push(data.text.trim());
-      confidences.push(data.confidence);
+      let page = await recognize(canvas, Tesseract.PSM.SINGLE_COLUMN);
+      // It overlooks single characters and strongly tilted text. A confidence of 0 means that it saw no place with text.
+      if (!page.text && !page.confidence) {
+        const block = await recognize(canvas, Tesseract.PSM.SINGLE_BLOCK);
+        if (block.text && block.confidence >= 60) page = block;
+      }
+      found.push(page);
     }
+    const texts = found.map(page => page.text).filter(Boolean);
     const text = texts.join('\n\n') + '\n';
+    const confidences = found.filter(page => page.text).map(page => page.confidence);
     const average = confidences.length ? Math.round(confidences.reduce((sum, value) => sum + value, 0) / confidences.length) : 0;
-    return { stats: { Pages: pages.length, 'Mean confidence (%)': average }, text: text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)', files: [download(((mode === 'Scanned PDF' ? pdfFile?.[0]?.name : files?.[0]?.name) || 'ocr-result').replace(/\.[^.]+$/, '') + '-ocr.txt', text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)\n', 'text/plain')], note: 'English only. Language data and engines are served locally from /ocr.' };
+    return { stats: { Pages: pages.length, 'Mean confidence (%)': average }, text: text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)', files: [download(((mode === 'Scanned PDF' ? pdfFile?.[0]?.name : files?.[0]?.name) || 'ocr-result').replace(/\.[^.]+$/, '') + '-ocr.txt', text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)\n', 'text/plain')], note: [...pageNotes(found), 'English only. Language data and engines are served locally from /ocr.'].join(' ') };
   } finally { void starting.then(worker => worker.terminate()).catch(() => {}); }
 });
 const pngCrcTable = (() => {

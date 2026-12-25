@@ -166,13 +166,35 @@ async function throughElement(blob, size) {
 // gets it as UTF-8 and reads the old name would show other letters.
 export const decodedSVG = bytes => decodeFile(bytes).replace(/^(\s*<\?xml[^>]*?)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')/, '$1');
 export const svgText = async file => decodedSVG(new Uint8Array(await file.arrayBuffer()));
+// Markup copied from a web page lacks what an XML file must have: the namespaces, and `&` and special characters written in
+// the way of XML.
+const asXML = source => source.trim().replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
+  .replace(/&(?!#\d+;|#x[\da-f]+;|(?:amp|lt|gt|quot|apos);)([a-z]\w*;)?/gi, (whole, name) => !name ? '&amp;' : source.includes('<!ENTITY') ? whole : '\u00a0')
+  .replace(/<svg\b[^>]*/, tag => {
+    const known = new Set(['xml', 'xmlns', ...[...tag.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map(match => match[1])]);
+    const used = new Set([...source.matchAll(/[\s<]([a-z_][\w.-]*):[a-z_][\w.-]*(?=[\s=/>])/gi)].map(match => match[1]).filter(name => !known.has(name)));
+    const names = [...used].map(name => ` xmlns:${name}="${name === 'xlink' ? 'http://www.w3.org/1999/xlink' : 'urn:' + name}"`);
+    return (/\sxmlns\s*=/.test(tag) ? '<svg' : '<svg xmlns="http://www.w3.org/2000/svg"') + names.join('') + tag.slice(4);
+  });
+// The root element of an SVG file, or null when the file ends too early or has a mistake that browsers do not get over.
+export function parseDrawing(source) {
+  const read = text => { const file = new DOMParser().parseFromString(text, 'image/svg+xml'); return file.getElementsByTagName('parsererror').length ? null : file.documentElement; };
+  const root = read(source);
+  return root && (root.localName !== 'svg' || root.namespaceURI) ? root : read(asXML(source));
+}
+// Whether nothing at all can be seen on a picture
+export function isClear(image) {
+  const canvas = document.createElement('canvas'), scale = Math.min(1, 1024 / Math.max(image.width, image.height));
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height).data.every((value, i) => i % 4 !== 3 || !value);
+}
 // The browser runs no scripts and loads nothing from outside for a drawing shown as an image.
 async function drawing(file, side) {
-  const parse = source => new DOMParser().parseFromString(source, 'image/svg+xml').documentElement;
-  const source = await svgText(file);
-  let root = parse(source);
-  if (root.localName === 'svg' && !root.namespaceURI) root = parse(source.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"'));
-  if (root.localName !== 'svg') throw new Error('No drawing');
+  const root = parseDrawing(await svgText(file));
+  if (root?.localName !== 'svg') throw new Error('No drawing');
   // A canvas that has shown HTML from a drawing can no longer be read.
   for (const node of [...root.querySelectorAll('foreignObject')]) node.remove();
   const own = drawingSize({ width: root.getAttribute('width'), height: root.getAttribute('height'), viewBox: root.getAttribute('viewBox') });
