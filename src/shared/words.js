@@ -127,7 +127,7 @@ function endsBeforeSmallLetter(text) {
 
 // Turns the line breaks inside wrapped paragraphs into spaces, at the same length. A break counts as wrapping when the
 // next line goes on in small letters, or when its first word had no room left on the line above.
-function unwrap(text) {
+export function unwrap(text) {
   if (!/[\r\n]/.test(text)) return text;
   const parts = text.split(/(\r\n?|\n)/);
   let result = '';
@@ -181,9 +181,10 @@ const inWord = (before, after) => (/\p{N}\.$/u.test(before) && /^\p{L}/u.test(af
 const goesOn = (before, after) => inWord(before, after) || wordStart.test(before) && /^[\p{L}\p{N}]/u.test(after) && spacedLetter.test(after) || /[!?.…]["'”’»)\]]*$/.test(before) && !unspacedEnd.test(before) && spacedLetter.test(after) && !/^["'\p{Ps}\p{Pi}]*\p{Lu}/u.test(after);
 // Footnote marks behind a full stop, as in "The sky is blue.[1] It is wide.", belong to the sentence in front of them.
 const footnotes = /(?=\[|[¹²³⁰⁴-⁹]| \[)(?<=[\p{L}\p{M}\p{N}\p{Pe}%"'”’»][.!?…。！？]+["'”’»)」』）]*)(?:(?:\[(?:[1-9]\d{0,2}(?:[,–-] ?\d{1,3})*|\p{L}|(?:note|nb|n|lower-alpha) ?\d{1,3}|citation needed)\])+|[¹²³⁰⁴-⁹]+(?![\p{L}\p{N}])| (?:\[[1-9]\d{0,2}\])+(?=\s*(?:[\r\n]|$)))/giu;
-// Positions of the sentences in a text, without the spaces around them.
-export function sentenceRanges(text) {
-  const unwrapped = unwrap(text), notes = [];
+// Positions of the sentences in a text, without the spaces around them. A part of a longer text is passed as the second
+// argument, cut from what unwrap() made of the whole text.
+export function sentenceRanges(text, unwrapped = unwrap(text)) {
+  const notes = [];
   const flat = unwrapped.replace(footnotes, (found, index) => { notes.push({ start: index, end: index + found.length }); return ' '.repeat(found.length); });
   const ranges = [], links = Array.from(unwrapped.matchAll(addresses), match => ({ from: match.index, to: match.index + match[0].length }));
   let start = 0, position = 0, link = 0;

@@ -66,7 +66,7 @@ test('LK-407 Social Character Counter and Social Studio use the same limits', ()
 });
 test('LK-653 Content Calendar keeps "|" in ideas and names every line it leaves out', async () => {
   const run = (input) => tools['content-calendar'].run({ input });
-  const { table, skipped, stats, files } = run('2026-01-06 | X | A | B\n\n2026/1/7 | X | slash\n2026-02-31 | X | no such day\n2026-99-99 | X | no month\n2028-02-29 | X | leap day\n01/07/2026 | X | other order\n2026-03-01 | X\n2026-03-02 | X |');
+  const { table, skipped, stats, files } = await run('2026-01-06 | X | A | B\n\n2026/1/7 | X | slash\n2026-02-31 | X | no such day\n2026-99-99 | X | no month\n2028-02-29 | X | leap day\n01/07/2026 | X | other order\n2026-03-01 | X\n2026-03-02 | X |');
   assert.deepEqual(table.rows, [['2026-01-06', 'X', 'A | B'], ['2026-01-07', 'X', 'slash'], ['2026-03-02', 'X', ''], ['2028-02-29', 'X', 'leap day']]);
   assert.equal(stats.Posts, 4);
   assert.deepEqual(skipped.map(({ input }) => input.split(':')[0]), ['Line 4', 'Line 5', 'Line 7', 'Line 8']);
@@ -74,6 +74,6 @@ test('LK-653 Content Calendar keeps "|" in ideas and names every line it leaves 
   const ics = await files[0].blob.text();
   assert.deepEqual([...ics.matchAll(/DTSTART;VALUE=DATE:(\d+)/g)].map((match) => match[1]), ['20260106', '20260107', '20260302', '20280229']);
   assert.match(ics, /SUMMARY:X: A \| B/);
-  assert.throws(() => run('nothing here'), /YYYY-MM-DD \| Platform \| Idea.*Line 1/);
-  assert.throws(() => run(''), /YYYY-MM-DD \| Platform \| Idea"\.$/);
+  await assert.rejects(run('nothing here'), /YYYY-MM-DD \| Platform \| Idea.*Line 1/);
+  await assert.rejects(run(''), /YYYY-MM-DD \| Platform \| Idea"\.$/);
 });

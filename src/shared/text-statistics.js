@@ -1,41 +1,60 @@
 // Numbers and headings of a long text that is being edited. No page access.
-import { countCharacters, sentenceRanges, words } from './words.js';
+import { countCharacters, sentenceRanges, unwrap, words } from './words.js';
 
 // A long text is counted in parts, so that typing goes on meanwhile and only changed parts are counted again. Parts end
 // at a blank line if possible, then behind a sentence, a line or a word.
-const LEAST = 4000, MOST = 12000;
+// Sentences go on across the end of a part, except at a blank line. So the text between two blank lines is looked at as a
+// whole, and each part counts the sentences that end in it, with NEAR characters on both sides to judge its first and last one.
+const LEAST = 4000, MOST = 12000, NEAR = 600;
 const endings = [/\n[^\S\n]*\n(?:[^\S\n]*\n)*/, /[.!?…。！？]["'”’»)\]」』]*[^\S\n]*\n/, /\n/, /[.!?…]["'”’»)\]]*[^\S\n]+(?=[^\p{Ll}])|[。！？][」』”’）]*/u, /\s/];
+// Returns the end of the part, and whether no sentence can go on behind it.
 function partEnd(text, from) {
-  if (text.length - from <= MOST) return text.length;
+  if (text.length - from <= MOST) return [text.length, true];
   const window = text.slice(from + LEAST, from + MOST);
   for (const ending of endings) {
     const found = window.match(ending);
-    if (found) return from + LEAST + found.index + found[0].length;
+    if (found) return [from + LEAST + found.index + found[0].length, ending === endings[0]];
   }
-  return from + MOST - (/[\ud800-\udbff]/.test(text[from + MOST - 1]) ? 1 : 0);
+  return [from + MOST - (/[\ud800-\udbff]/.test(text[from + MOST - 1]) ? 1 : 0), false];
 }
 function countPart(text) {
   const list = words(text);
-  return { characters: countCharacters(text), words: list.length, letters: countCharacters(list.join('')), sentences: sentenceRanges(text).length, unique: [...new Set(list.map(word => word.toLowerCase()))] };
+  return { characters: countCharacters(text), words: list.length, letters: countCharacters(list.join('')), unique: [...new Set(list.map(word => word.toLowerCase()))] };
 }
 // Returns count(text), a generator that pauses after each part and returns the numbers of the whole text.
 export function createTextCounter() {
   let known = new Map();
   return function* count(text) {
+    function* once(key, work) {
+      let result = parts.get(key) ?? known.get(key);
+      if (result === undefined) { result = work(); yield; }
+      parts.set(key, result);
+      if (parts.size % 50 === 0) yield;
+      return result;
+    }
+    // `ends` are the ends of the parts between two blank lines.
+    function* sentencesIn(start, ends) {
+      const flat = unwrap(text.slice(start, ends.at(-1)));
+      let from = 0, sentences = 0;
+      for (const end of ends) {
+        const to = end - start, first = Math.max(0, from - NEAR), near = flat.slice(first, to + NEAR), least = from - first, most = to - first;
+        sentences += yield* once(`${least} ${most} ${near}`, () => sentenceRanges(near, near).filter(({ end }) => end > least && end <= most).length);
+        from = to;
+      }
+      return sentences;
+    }
     const parts = new Map(), unique = new Set();
     const sum = { characters: 0, words: 0, letters: 0, sentences: 0, paragraphs: 0, lines: 0, unique: 0, longest: 0 };
     let done = false;
     try {
-      for (let from = 0, to; from < text.length; from = to) {
-        to = partEnd(text, from);
-        const part = text.slice(from, to);
-        let result = parts.get(part) || known.get(part);
+      for (let from = 0, start = 0, ends = [], to, closed; from < text.length; from = to) {
+        [to, closed] = partEnd(text, from);
         // The copy keeps the words in the result from holding on to the whole text.
-        if (!result) { result = countPart((' ' + part).slice(1)); yield; }
-        parts.set(part, result);
-        if (parts.size % 50 === 0) yield;
-        for (const name of ['characters', 'words', 'letters', 'sentences']) sum[name] += result[name];
+        const part = ' ' + text.slice(from, to), result = yield* once(part, () => countPart(part.slice(1)));
+        for (const name of ['characters', 'words', 'letters']) sum[name] += result[name];
         for (const word of result.unique) unique.add(word);
+        ends.push(to);
+        if (closed) { sum.sentences += yield* sentencesIn(start, ends); start = to; ends = []; }
       }
       sum.unique = unique.size;
       yield;

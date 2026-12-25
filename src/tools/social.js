@@ -1,4 +1,5 @@
-import { text, field, files, number, choice, toggle, tool, download } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, asHex } from './schema.js';
+import { digest } from '../shared/crypto.js';
 import { readLocal, writeCalendar } from '../shared/ics.js';
 import { countCharacters, countWords } from '../shared/words.js';
 import { findHashtags, limitsUsed, smsInfo, splitThread } from '../shared/social-text.js';
@@ -79,21 +80,29 @@ tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.'
   // <base> keeps a click on a link from replacing the preview with an error page.
   return { preview: html.replace('<head>', '<head><base target="_blank">'), text: html, files: [download('index.html', html, 'text/html')] };
 });
-tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a table and an .ics reminder file.', [text('input', 'Plan lines', '2026-01-05 | Instagram | Post the offline reel\n2026-01-07 | X | Thread: five tools\n2026-01-12 | LinkedIn | Launch note')], ({ input }) => {
+tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a table and an .ics reminder file.', [text('input', 'Plan lines', '2026-01-05 | Instagram | Post the offline reel\n2026-01-07 | X | Thread: five tools\n2026-01-12 | LinkedIn | Launch note')], async ({ input }) => {
   const rows = [], skipped = [];
   input.split(/\r?\n/).forEach((line, index) => {
     if (!line.trim()) return;
     // An idea may contain "|" itself.
     const [first, platform, ...rest] = line.split('|');
-    const parts = /^(\d{4})([-/.])(\d\d?)\2(\d\d?)$/.exec(first.trim());
+    const parts = /^(\d{4})([-/.])(\d\d?)\2(\d\d?)(?!\d)(.*)$/.exec(first.trim()), behind = parts?.[5].trim();
     const date = parts && [parts[1], parts[3].padStart(2, '0'), parts[4].padStart(2, '0')].join('-');
-    const reason = !parts ? 'does not begin with a date such as 2026-01-31.' : !readLocal(date) ? `${first.trim()} is not a date in the calendar.` : !rest.length ? 'needs a platform and an idea behind the date, with "|" between them.' : '';
+    const reason = !parts ? 'does not begin with a date such as 2026-01-31.' : !readLocal(date) ? `${parts[0].slice(0, parts[0].length - parts[5].length)} is not a date in the calendar.` : !rest.length ? 'needs a platform and an idea behind the date, with "|" between them.' : behind ? `has "${behind}" between the date and the first "|". Only the date can stand there.` : '';
     if (reason) skipped.push({ input: `Line ${index + 1}: ${line.trim()}`, reason });
     else rows.push([date, platform.trim(), rest.join('|').trim()]);
   });
   if (!rows.length) throw new Error(`Enter lines in the form "YYYY-MM-DD | Platform | Idea".${skipped.length ? ` ${skipped[0].input} – ${skipped[0].reason}` : ''}`);
   rows.sort((a, b) => a[0].localeCompare(b[0]));
-  const ics = writeCalendar(rows.map(([date, platform, idea], index) => ({ uid: `content-${index}-${date}@localkit`, title: platform + ': ' + idea, start: date, end: date })), { product: 'Content Calendar' });
+  // A calendar takes events with the same id for the same event. So the id comes from the post itself: it stays when the
+  // plan is exported again with other posts in it, and another post never has it.
+  const seen = new Map(), uids = [];
+  for (const row of rows) {
+    const post = JSON.stringify(row), times = seen.get(post) ?? 0;
+    seen.set(post, times + 1);
+    uids.push(asHex(await digest('SHA-256', times ? `${post} ${times}` : post)).slice(0, 32) + '@localkit');
+  }
+  const ics = writeCalendar(rows.map(([date, platform, idea], index) => ({ uid: uids[index], title: platform + ': ' + idea, start: date, end: date })), { product: 'Content Calendar' });
   return { stats: { Posts: rows.length, Platforms: new Set(rows.map(row => row[1])).size }, table: { headers: ['Date', 'Platform', 'Idea'], rows }, skipped, files: [download('content-calendar.ics', ics, 'text/calendar')] };
 });
 

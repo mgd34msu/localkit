@@ -425,10 +425,10 @@ async function verifyManifest(manifest, files, progress) {
 tools['checksum-manifest'] = tool('Generate a SHA256SUMS manifest, or verify files against one.', [choice('mode', 'Mode', ['Generate manifest', 'Verify manifest']), multi, text('manifest', 'Manifest to verify (one "hash  filename" per line)', '361047ceaff1adbef29551ac6f99b950615581fb4a83f36ae5cea10e82f2b220  alpha.txt')], async ({ mode, files, manifest }, { progress }) => {
   requireFile(files, 'file');
   if (mode === 'Generate manifest') {
-    const linesOut = [];
+    const { manifestLine } = await import('../shared/checksums.js'), linesOut = [];
     for (const [index, file] of files.entries()) {
       progress?.(`Hashing ${index + 1} of ${files.length}…`);
-      linesOut.push(`${await fileHash(file)}  ${file.webkitRelativePath || file.name}`);
+      linesOut.push(manifestLine(await fileHash(file), file.webkitRelativePath || file.name));
     }
     const text = linesOut.join('\n') + '\n';
     return { stats: { Files: files.length }, text, files: [download('SHA256SUMS', text, 'text/plain')] };

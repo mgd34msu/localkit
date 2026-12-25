@@ -1,20 +1,48 @@
 // Lists of SHA-256 checksums, as written by sha256sum ("<checksum>  <name>") and by BSD and OpenSSL
 // ("SHA256 (<name>) = <checksum>").
 
+// sha256sum begins a line with a backslash when the name holds a line break or a backslash.
+const signs = { '\\': '\\\\', '\n': '\\n', '\r': '\\r' };
+export const manifestLine = (hash, name) => /[\\\n\r]/.test(name) ? `\\${hash}  ${name.replace(/[\\\n\r]/g, char => signs[char])}` : `${hash}  ${name}`;
+// Behind the checksum stand a space, a second space or "*", and the name exactly as it is. Other lists have one space or a tab.
 export function readManifest(text) {
   const entries = [];
   let skipped = 0;
-  for (const line of text.split(/\r\n?|\n/).map(line => line.trim())) {
+  for (const line of text.split(/\r\n?|\n/).map(line => line.trimStart())) {
     if (!line || line.startsWith('#')) continue;
-    const plain = line.match(/^(\\?)([\da-f]{64})\s+\*?(.+)$/i), tagged = line.match(/^(\\?)SHA(?:2-)?256 ?\((.+)\) ?= ?([\da-f]{64})$/i);
+    const plain = line.match(/^(\\?)([\da-f]{64})(?: [ *]|\s+(?=\S))(.+)$/is), tagged = line.match(/^(\\?)SHA(?:2-)?256 ?\((.+)\) ?= ?([\da-f]{64})\s*$/is);
     if (!plain && !tagged) { skipped++; continue; }
     const [escaped, name, hash] = plain ? [plain[1], plain[3], plain[2]] : tagged.slice(1);
-    // sha256sum begins a line with a backslash when the name holds a line break or a backslash.
     entries.push({ name: escaped ? name.replace(/\\([\\nr])/g, (_, char) => ({ n: '\n', r: '\r' })[char] || char) : name, hash: hash.toLowerCase() });
   }
   return { entries, skipped };
 }
 const cleanPath = path => path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+// The paths in the list, written as the files have them. An accented letter can be one character or a letter and a mark, and
+// lists that were aligned or pasted have more spaces than belong to the name. If two names differ only by this, they are
+// different files, so then each counts only as it is written. Returns { listed, chosen }, both cleaned.
+function samePaths(names, files) {
+  const listed = names.map(cleanPath), chosen = files.map(cleanPath), forms = new Map(), apart = new Set();
+  for (const paths of [listed, chosen]) {
+    forms.clear();
+    for (const path of paths) {
+      const form = path.normalize('NFC'), other = forms.get(form);
+      if (other === undefined) forms.set(form, path);
+      else if (other !== path) for (const part of form.split('/')) apart.add(part);
+    }
+  }
+  const oneForm = path => /^[\x00-\x7f]*$/.test(path) ? path : path.split('/').map(part => apart.has(part.normalize('NFC')) ? part : part.normalize('NFC')).join('/');
+  const own = chosen.map(oneForm), wanted = listed.map(oneForm);
+  const parts = new Set(own.flatMap(path => path.split('/'))), taken = new Map(wanted.map(path => [path, path]));
+  return { chosen: own, listed: wanted.map(path => {
+    let tidy = path;
+    if (!parts.has(path.split('/').at(-1))) tidy = tidy.trimEnd();
+    if (!parts.has(path.split('/')[0])) tidy = cleanPath(tidy.replace(/^\s*\*?/, ''));
+    if ((taken.get(tidy) ?? path) !== path) return path;
+    taken.set(tidy, path);
+    return tidy;
+  }) };
+}
 // Positions in a path at which the name of a folder or file begins.
 function starts(path) {
   const found = [0];
@@ -43,15 +71,15 @@ function placeOf(root, paths, wanted, common) {
 }
 // Returns a function that gives { far, files, named } for a path in the list: the files that it can mean,
 // the number of folders by which the two paths differ, and whether another entry names these files exactly.
-function fileFinder(entries, files) {
+function fileFinder(entries, files, filePaths) {
   const wanted = new Set(entries), roots = new Map(), places = new Map(), whole = new Map();
   const add = (map, path, file, far) => {
     const group = map.get(path);
     if (!group || far < group.far) map.set(path, { far, files: [file] });
     else if (far === group.far) group.files.push(file);
   };
-  for (const file of files) {
-    const path = cleanPath(file.webkitRelativePath || file.name), root = path.slice(0, path.indexOf('/') + 1);
+  for (const [i, file] of files.entries()) {
+    const path = filePaths[i], root = path.slice(0, path.indexOf('/') + 1);
     if (!roots.has(root)) roots.set(root, []);
     roots.get(root).push({ file, path });
   }
@@ -86,7 +114,8 @@ function fileFinder(entries, files) {
 // that fits its own path best. Returns { name, hash, actual, status } with the status 'OK', 'Mismatch'
 // or 'Missing'.
 export async function checkManifest(entries, files, hashOf) {
-  const paths = entries.map(entry => cleanPath(entry.name)), find = fileFinder(paths, files);
+  const { listed: paths, chosen: filePaths } = samePaths(entries.map(entry => entry.name), files.map(file => file.webkitRelativePath || file.name));
+  const find = fileFinder(paths, files, filePaths);
   const rows = entries.map(({ name, hash }, i) => ({ name, hash, path: paths[i], ...find(paths[i]) }));
   const hashes = new Map(), groups = new Map(), used = new Set(), done = new Map();
   for (const { files: chosen } of rows) {

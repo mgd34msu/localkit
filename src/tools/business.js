@@ -1,10 +1,10 @@
 import { text, field, number, files, choice, color, toggle, tool, download, basename, requireFile, freshField, localDate, todayField } from './schema.js';
-import { renderMarkdown } from './text.js';
 import { beginning, breather, expandTabs, lineHeight, pdfText, splitLines } from '../shared/pdf-text.js';
 import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
 import { numberWordLists, roman, wordMarker } from '../shared/word-lists.js';
 import { CURRENCIES, csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList } from '../shared/invoice.js';
 import { decimalUnits, fromUnits, readAmounts, sumDecimals, tidyNumber, toDecimal } from '../shared/numbers.js';
+import { showMarkdown } from '../shared/render.js';
 import { fileName } from '../shared/words.js';
 
 export const tools = {};
@@ -751,7 +751,7 @@ for (const [id, [format, mime]] of Object.entries(documentTypes)) {
     } else {
       const source = file ? await file.text() : input;
       if (!source.trim()) throw new Error('Enter content or choose a file.');
-      blocks = format === 'Text' ? [{ text: source, ...(usesColumns(source) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await renderMarkdown(source) : source);
+      blocks = format === 'Text' ? [{ text: source, ...(usesColumns(source) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(source) : source);
       if (format === 'HTML') note = 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.';
     }
     if (!blocks.length) throw new Error('There was no readable content to export.');

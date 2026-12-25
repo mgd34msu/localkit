@@ -292,7 +292,7 @@ export const checks = [
       await page.keyboard.press('ArrowRight');
       assert.equal(await page.locator('.slide.active h2').innerText(), 'Second');
       assert.equal(await (await page.locator('.slide.active pre').innerText()).trim(), '---\n# code');
-      assert.equal(await page.locator('#counter').innerText(), '2 / 3');
+      assert.equal(await page.locator('nav span').innerText(), '2 / 3');
       const loose = await session.runTool('markdown-slides', { input: '---\ntitle: My talk: part 2\n---\n\n# One\n\n# Two' });
       assert.deepEqual([loose.error, loose.stats.Slides], [undefined, '2']);
       assert.match(text(loose, 'slides.html'), /<title>One<\/title>/);
