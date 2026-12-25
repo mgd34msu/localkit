@@ -16,7 +16,7 @@ test('LK-103 the sound runs at the speed of the picture from 0.1 to 4', () => {
     const steps = [...graph.matchAll(/atempo=([\d.]+)/g)].map((match) => Number(match[1]));
     assert.ok(steps.every((step) => step >= 0.5 && step <= 2), `${speed}: ${steps}`);
     assert.ok(Math.abs(steps.reduce((product, step) => product * step, 1) - speed) < 1e-4, `${speed}: ${steps}`);
-    assert.match(graph, new RegExp(`min\\(PTS,0\\)\\)/${speed}'`));
+    assert.match(graph, new RegExp(`\\(PTS\\)/${speed}\\+.*min\\(PTS,0\\)/${speed}-2000\\)'`));
     // Both end with the same frame.
     const [length] = graph.match(/atrim=end=[\d.]+/);
     assert.equal(Number(length.slice(10)), Number(graph.match(/trim=start=0:end=([\d.]+)/)[1]));

@@ -117,13 +117,21 @@ const HDR = /^(?:smpte2084|arib-std-b67)$/;
 const matrixOf = track => /^(?:bt709|bt470bg|smpte170m|smpte240m|fcc|bt2020nc)$/.test(track.color_space) ? track.color_space : track.height < 720 ? 'smpte170m' : 'bt709';
 const TONE_MAP = 'zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv';
 export const colorArgs = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
+// The engine moves the times of a track so that `seek` seconds become 0, but only by whole steps of the clock of this track.
+// Returns what is missing after that.
+function roundedBy(track, info, seek) {
+  const [count, below] = String(track.time_base).split('/').map(Number), step = count / below, at = seek + (Number(info.format?.start_time) || 0);
+  return step > 0 ? Math.round(at / step) * step - at : 0;
+}
 function pictureFilters(clip, track, frame, rate, later) {
-  const { x, y, w, h } = placeInFrame(clip, frame), { crop } = clip, hdr = HDR.test(track.color_transfer), time = 'PTS' + later;
+  const { x, y, w, h } = placeInFrame(clip, frame), { crop } = clip, hdr = HDR.test(track.color_transfer), time = 'PTS' + later, speed = short(clip.speed);
   return [
     // The input starts at a keyframe before the clip, with times below 0. The last picture before 0 is the one shown
     // when the clip begins, and the last one of all stays until the clip ends. As in the preview, a picture is shown from
-    // its time on and never before. Files round their times to milliseconds, so those may be slightly late.
-    `setpts='if(N,${time},min(${time},0))/${short(clip.speed)}'`, 'setpts=PTS-0.002/TB', `fps=${rateText(rate)}:round=up`, 'tpad=stop_mode=clone:stop=-1', `trim=start=0:end=${short(clipLength(clip, rate))}`,
+    // its time on and never before. Many files round their times to milliseconds, so no picture may lie right beside a time
+    // of the export: a little too late it would come one picture later. So all come 2 ms earlier, or 2 ms later when the
+    // next picture follows less than 4 ms after the start, where the preview still shows the one before.
+    'settb=AVTB', `setpts='if(N*gt(${time},10),(${time})/${speed}+if(ld(0),ld(0),st(0,if(lte((${time})/${speed},4000),2000,-2000))),min(${time},0)/${speed}-2000)'`, `fps=${rateText(rate)}:round=up`, 'tpad=stop_mode=clone:stop=-1', `trim=start=0:end=${short(clipLength(clip, rate))}`,
     crop && `crop=iw*${short(crop.w)}:ih*${short(crop.h)}:iw*${short(crop.x)}:ih*${short(crop.y)}`,
     clip.flipH && 'hflip', clip.flipV && 'vflip',
     { 90: 'transpose=1', 180: 'hflip,vflip', 270: 'transpose=2' }[clip.rot],
@@ -159,11 +167,11 @@ export function timelineGraph(parts, frame, { picture = true, sound = true, rate
     // Each clip reads the file on its own, from its start on. That skips what comes before and keeps nothing waiting.
     // Where the file begins later than the clip, its times are moved instead, and the first picture stays until then.
     const seek = start > 0 && start + lead > 0.001 ? start + lead : 0, by = seek ? 0 : -start - lead;
-    const later = Math.abs(by) > 1e-6 ? `${by < 0 ? '-' : '+'}${short(Math.abs(by))}/TB` : '';
+    const moved = seconds => Math.abs(seconds) > 1e-6 ? `${seconds < 0 ? '-' : '+'}${short(Math.abs(seconds))}/TB` : '', later = moved(by);
     const from = input(...(seek ? ['-noaccurate_seek', '-ss', short(seek)] : []), '-i', name);
     if (picture) {
       const letters = text && input('-i', text.name);
-      filters.push(`[${from}:${shown.index}]${pictureFilters(clip, shown, frame, rate, later)}[${text ? 'p' : 'v'}${i}]`);
+      filters.push(`[${from}:${shown.index}]${pictureFilters(clip, shown, frame, rate, moved(by + roundedBy(shown, info, seek)))}[${text ? 'p' : 'v'}${i}]`);
       if (text) filters.push(`[p${i}][${letters}:v]overlay=${text.x}:${text.y}[v${i}]`);
     }
     if (sound) filters.push((heard && !clip.mute ? `[${from}:${heard.index}]${soundFilters(clip, heard, rate, later)}` : `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=end=${short(clipLength(clip, rate))},aformat=sample_fmts=fltp`) + `[a${i}]`);

@@ -60,11 +60,16 @@ test('the times of a file are those of the browser, also when it does not start 
   const seek = ({ inputs }) => Number(inputs[inputs.indexOf('-ss') + 1]);
   // The sound begins 21 ms before the pictures, and the engine counts from there.
   assert.equal(seek(graph(3.4, info('25/1', -0.021, 0), 0)), 3.421);
-  assert.match(graph(0, info('25/1', -0.021, 0), 0).filters[0], /if\(N,PTS-0\.021\/TB,min\(PTS-0\.021\/TB,0\)\)/);
+  assert.match(graph(0, info('25/1', -0.021, 0), 0).filters[0], /if\(N\*gt\(PTS-0\.021\/TB,10\),.*,min\(PTS-0\.021\/TB,0\)\/1-2000\)/);
   // A part cut out of a recording: the browser counts on from 10, or from 0 in browsers that start every file there.
   assert.equal(seek(graph(13, info('30/1', 10), 10)), 3);
   assert.equal(seek(graph(3, info('30/1', 10), 0)), 3);
   assert.ok(!graph(4, info('30/1', 10), 10).inputs.includes('-ss'));
   assert.match(graph(4, info('30/1', 10), 10).filters[1], /asetpts=PTS\+6\/TB,atrim/);
+  // The engine moves times by whole steps of the clock of the file, here milliseconds. The rest is added.
+  const coarse = info('30/1');
+  coarse.streams[0].time_base = '1/1000';
+  assert.match(graph(3.3326, coarse, 0).filters[0], /gt\(PTS\+0\.0004\/TB,10\)/);
+  assert.match(graph(3.332, coarse, 0).filters[0], /gt\(PTS,10\)/);
   assert.deepEqual([engineLead(info('30/1', 10), undefined), engineLead(info('30/1'), 0)], [-10, 0]);
 });

@@ -442,7 +442,13 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       if (made && !isShort(statedLength(await probe(made)), wanted ?? full)) return '';
       if (info.format.format_name === 'aac' || info.format.format_name === 'mp3' && !await statesLength(file)) return '';
       let end = await contentEnd(name);
-      if (!end || !isShort(end, full)) return '';
+      if (!isShort(end, full)) return '';
+      const called = files.length > 1 ? `"${file.name}"` : 'This file';
+      if (!end) {
+        // The first picture can be there in part. AV1 cannot be decoded here at all.
+        const { frames = [] } = await readInfo(name, ['-read_intervals', '%+5', '-show_entries', 'frame=media_type']);
+        return frames.some(frame => frame.media_type !== 'subtitle') || tracksOf(info).video.some(track => track.codec_name === 'av1') ? '' : `${called} breaks off early: it states a length of ${Number(full.toFixed(2))} s, but holds no picture or sound that can be played.`;
+      }
       // Pictures that stand for seconds end long after the place where the last one is stored.
       const begin = Number(info.format.start_time) || 0;
       const { packets = [] } = await readInfo(name, ['-read_intervals', `${begin + Math.max(0, end - 1)}%`, '-show_entries', 'packet=stream_index,pts_time,duration_time']);
@@ -452,7 +458,7 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       }
       if (!isShort(end, full)) return '';
       const { video, audio } = tracksOf(info);
-      return `${files.length > 1 ? `"${file.name}"` : 'This file'} breaks off early: it states a length of ${Number(full.toFixed(2))} s, but its ${video.length && audio.length ? 'picture and sound end' : video.length ? 'picture ends' : 'sound ends'} after ${Number(end.toFixed(2))} s. The rest is missing.`;
+      return `${called} breaks off early: it states a length of ${Number(full.toFixed(2))} s, but its ${video.length && audio.length ? 'picture and sound end' : video.length ? 'picture ends' : 'sound ends'} after ${Number(end.toFixed(2))} s. The rest is missing.`;
     };
     const duration = async (kind, name = names[0]) => {
       const info = await probe(name);

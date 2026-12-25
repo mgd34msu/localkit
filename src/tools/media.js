@@ -59,18 +59,67 @@ async function listen(job, hear, work) {
   job.ffmpeg.on('log', handler);
   try { return await work(); } finally { job.ffmpeg.off?.('log', handler); }
 }
+// Loudness is measured over 0.4 seconds at a time.
+const SHORTEST_LOUDNESS = .4;
+const tooShort = seconds => `Loudness needs at least ${SHORTEST_LOUDNESS} seconds of sound, and this recording has only ${precision(seconds)}.`;
 const loudnessIn = lines => lines.join('\n').match(/^\s*I:\s*(-?[\d.]+|-inf)/m)?.[1];
+const peakIn = lines => lines.join('\n').match(/^\s*Peak:\s*(-?[\d.]+|-inf)/m)?.[1];
+// Loudness and true peak of the first sound track of a file behind the given filters.
+async function levelsBehind(job, name, filter, seconds) {
+  const lines = [];
+  await listen(job, line => lines.push(line), () => job.exec(['-i', name, '-map', '0:a:0', '-vn', '-af', [filter, 'ebur128=peak=true:framelog=verbose'].filter(Boolean).join(','), '-f', 'null', '-'], { seconds }));
+  return { level: Number(loudnessIn(lines)), peak: Number(peakIn(lines)) };
+}
 // Loudness of the first sound track: { integrated, gate, range } as the engine writes them, `level` and `peak` as numbers, and
 // `measured`, what the filter loudnorm says with this target. It knows only a few layouts: it counts the bass channel of 2.1
 // and ignores the last channels of 7.1. For the others (`other`) another filter measures.
 async function measureLoudness(job, target, seconds) {
   const { channels, channel_layout: layout } = needTrack(await job.probe(), 'audio'), other = channels > 2 && !/^(quad|5\.[01])/.test(layout), lines = [];
-  await listen(job, line => lines.push(line), () => job.exec(['-i', job.names[0], '-map', '0:a:0', '-vn', '-af', (other ? 'ebur128=framelog=verbose,' : '') + `loudnorm=I=${target}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'], { seconds }));
+  await listen(job, line => lines.push(line), () => job.exec(['-i', job.names[0], '-map', '0:a:0', '-vn', '-af', (other ? 'ebur128=peak=true:framelog=verbose,' : '') + `loudnorm=I=${target}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'], { seconds }));
   const joined = lines.join('\n');
   const measured = [...joined.matchAll(/\{[\s\S]*?\}/g)].map(match => { try { return JSON.parse(match[0]); } catch { return null; } }).filter(Boolean).at(-1);
   if (!measured?.input_i) throw new Error('The loudness measurement did not return data. The engine logs were: ' + joined.slice(-400));
   const [integrated, gate, range] = other ? [loudnessIn(lines), ...[/Threshold:\s*(-?[\d.]+)/, /^\s*LRA:\s*(-?[\d.]+)/m].map(pattern => joined.match(pattern)?.[1])] : [measured.input_i, measured.input_thresh, measured.input_lra];
-  return { other, integrated, gate, range, measured, level: Number(integrated), peak: Number(measured.input_tp) };
+  return { other, integrated, gate, range, measured, level: Number(integrated), peak: Number(other && peakIn(lines) || measured.input_tp) };
+}
+// The filters that bring a recording to a loudness in LUFS. Its true peaks stay below PEAK, in dB. One gain does it where they
+// leave room for that. Otherwise a limiter holds them down, by at most HELD dB, because more sounds distorted. As that takes
+// loudness away again, the filters are tried and measured, and the closest result counts.
+const PEAK = -1.5, HELD = 10;
+async function loudnessFilter(level, job) {
+  const seconds = await job.duration('audio'), rate = needTrack(await job.probe(), 'audio').sample_rate, found = await measureLoudness(job, level, seconds), { measured } = found, own = Number(measured.input_i);
+  // Too quiet or too short to be measured.
+  if (!(found.level > -70)) return `loudnorm=I=${level}:LRA=11:TP=${PEAK},aformat=sample_rates=${rate}`;
+  // `first` is a filter in front of the gain, and `from` holds loudness and peak behind it.
+  const closest = async (first, from) => {
+    // Peaks between the samples are seen at a high rate.
+    const filters = (gain, limit) => [first, `volume=${gain.toFixed(3)}dB`, from.peak + gain > PEAK && `aformat=sample_fmts=dbl:sample_rates=${Math.max(96000, rate)},alimiter=limit=${(10 ** (limit / 20)).toFixed(5)}:attack=5:release=100:level=false:latency=true,aformat=sample_rates=${rate}`].filter(Boolean).join(',');
+    const free = PEAK - from.peak, wished = level - from.level;
+    if (wished <= free) return { filter: filters(wished), miss: 0 };
+    let best = { gain: free, filter: filters(free), miss: wished - free }, gain = Math.min(wished, free + HELD), limit = PEAK, top;
+    for (let tries = 0; tries < 7 && best.miss > .15 && Math.abs(gain - best.gain) > .2; tries++) {
+      const filter = filters(gain, limit), made = await levelsBehind(job, job.names[0], filter, seconds), miss = Math.abs(level - made.level), over = made.peak - PEAK;
+      // Where pauses get loud enough to be counted, more gain can make the whole quieter.
+      if (miss > best.miss) { top = gain; gain = (best.gain + top) / 2; continue; }
+      // The way back to the rate of the file can raise peaks again.
+      if (over > .1) { limit -= over; continue; }
+      const closer = best.miss - miss;
+      best = { gain, filter, miss };
+      if (closer < .1 && !top) break;
+      gain = top ? (gain + top) / 2 : Math.min(free + HELD, gain + (level - made.level) * (made.level < level ? 1.5 : 1));
+    }
+    return best;
+  };
+  // Quiet and loud parts that are far apart are brought closer together first, unless the loudness is missed that way. The
+  // filter for this needs at least 3 seconds.
+  let evened;
+  if (Number(found.range) > 11 && own > -70 && own <= 0 && seconds >= 3) {
+    const first = `loudnorm=I=${clamp(level + own - found.level, -70, -5)}:LRA=11:TP=${PEAK}:measured_I=${own}:measured_TP=${measured.input_tp}:measured_LRA=${measured.input_lra}:measured_thresh=${measured.input_thresh},aformat=sample_rates=${rate}`;
+    evened = await closest(first, await levelsBehind(job, job.names[0], first, seconds));
+    if (evened.miss < .5) return evened.filter;
+  }
+  const plain = await closest('', found);
+  return evened?.miss <= plain.miss ? evened.filter : plain.filter;
 }
 const listed = words => words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words.join('');
 // Description, fields and filter of each tool. Where the timing changes, a function returns another one that gives the new
@@ -91,19 +140,13 @@ const mediaAudio = {
     return `aresample=48000,asetrate=${Math.round(48000 * factor)},aresample=48000,${tempoFilter(1 / factor)}`;
   }],
   'reverse-audio': ['Play samples in reverse and export the result.', [], () => 'areverse', async (values, { duration }) => { const total = await duration('audio'); return time => total - time; }],
-  'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], async ({ level }, job) => {
-    // Measured before, the loudness is reached with one gain for the whole recording, if its peaks leave room for that. If they
-    // do not, the offset brings the result closer. More of it only pushes peaks past the limit.
-    const { measured, level: before } = await measureLoudness(job, level, await job.duration('audio')), own = Number(measured.input_i);
-    const known = before > -70 && own > -70 && own <= 0 ? `:measured_I=${own}:measured_TP=${measured.input_tp}:measured_LRA=${measured.input_lra}:measured_thresh=${measured.input_thresh}:offset=${Math.min(3, Number(measured.target_offset))}` : '';
-    const aim = known ? clamp(level + own - before, -70, -5) : level;
-    return `loudnorm=I=${aim}:LRA=11:TP=-1.5${known},aformat=sample_rates=${needTrack(await job.probe(), 'audio').sample_rate}`;
-  }, undefined, async (_, { level }, { job, output }) => {
-    const lines = [];
-    await listen(job, line => lines.push(line), () => job.exec(['-i', output, '-map', '0:a:0', '-af', 'ebur128=framelog=verbose', '-f', 'null', '-']));
-    const reached = Number(loudnessIn(lines));
-    if (!(reached > -70)) return { note: 'This recording is silent or too quiet to measure.' };
-    const reason = reached < level ? ' Getting closer would cut off its peaks.' : '';
+  'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], ({ level }, job) => loudnessFilter(level, job), undefined, async (_, { level }, { job, output }) => {
+    const { level: reached, peak } = await levelsBehind(job, output);
+    if (!(reached > -70)) {
+      const seconds = await job.duration('audio');
+      return { note: seconds < SHORTEST_LOUDNESS ? tooShort(seconds) : 'This recording is silent or too quiet to measure.' };
+    }
+    const reason = reached < level && peak > PEAK - 1 ? ' Its peaks leave no room for more without distortion.' : '';
     return { stats: { 'Integrated loudness (LUFS)': reached }, note: Math.abs(reached - level) >= .5 ? `The result has ${reached} LUFS instead of ${level}.${reason}` : '' };
   }],
   'remove-silence': ['Remove quiet sections from an audio recording.', [dec('threshold', 'Silence threshold (dB)', -45, -100, -1), dec('seconds', 'Minimum silence (seconds)', .5, .01, 30)], silenceFilter, timesAfterSilence],
@@ -118,12 +161,13 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 async function encodeSound(job, format, output, { values = {}, before = [], args = {}, more = [], time, seconds, empty, hear = () => {} }) {
   const info = await job.probe(), track = needTrack(info, 'audio'), further = tracksOf(info).audio.length - 1;
   const covers = await coverArgs(job, info, format, { first: 0, start: values.start || 0 }), chapters = chaptersOf(info);
-  const opened = time ? openChapters(format, moveChapters(chapters, await time(), seconds)) : openChapters(format, chapters, values.start, values.duration || undefined);
+  const newTime = time ? await time() : at => at - (values.start || 0), within = moveChapters(chapters, newTime, time ? seconds : values.duration || undefined);
+  const opened = time ? openChapters(format, within) : openChapters(format, chapters, values.start, values.duration || undefined);
   const moved = chapters.length && (time || opened.note) ? await chapterArgs(job, opened.chapters, 1 + covers.inputs.filter(value => value === '-i').length) : { inputs: [], args: [] };
   const wav = wavCodec([track]);
   await listen(job, hear, () => job.exec([...before, '-i', job.names[0], ...covers.inputs, ...moved.inputs, ...timeline(values), '-map', '0:a:0', ...covers.args, ...tagArgs(info, 'audio'), ...moved.args, ...more, ...audioArgs(format, { channels: track.channels, layout: track.channel_layout, wav, ...args }), output], { seconds }));
   const bytes = await job.result(output, { audio: true, empty });
-  const lost = [covers.lost && coverName(covers.lost), chapters.length && !(await job.probe(output)).chapters?.length && 'the chapters'].filter(Boolean);
+  const lost = [covers.lost && coverName(covers.lost), within.length && !(await job.probe(output)).chapters?.length && 'the chapters'].filter(Boolean);
   const note = [
     lost.length && `Left out, because ${format} cannot hold ${lost.length > 1 ? 'them' : 'it'}: ${lost.join(' and ')}. Choose M4A to keep everything.`,
     further && `Only the first of ${further + 1} sound tracks is in the new file.`,
@@ -918,9 +962,6 @@ tools['scene-detector'] = tool('List timestamps where the picture cuts (scene ch
   const text = rows.map(row => row[2] + '  (' + row[1] + 's)').join('\n') + '\n';
   return { stats: { 'Scene changes': unique.length }, table: { headers: ['#', 'Seconds', 'Time'], rows }, text, files: [download(basename(values.files[0].name) + '-scenes.txt', text, 'text/plain')], ...(broken ? { note: broken } : {}) };
 }, context); });
-// Loudness is measured over 0.4 seconds at a time.
-const SHORTEST_LOUDNESS = .4;
-const tooShort = seconds => `Loudness needs at least ${SHORTEST_LOUDNESS} seconds of sound, and this recording has only ${precision(seconds)}.`;
 tools['loudness-analyzer'] = tool('Measure integrated loudness (LUFS), true peak, and loudness range without changing audio.', [audio, dec('target', 'Reference target (LUFS)', -16, -70, -5)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'audio');
   const seconds = await job.duration('audio'), { other, integrated, gate, range, measured, level, peak } = await measureLoudness(job, values.target, seconds);

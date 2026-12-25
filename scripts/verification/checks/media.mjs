@@ -1309,11 +1309,72 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       const missed = await run(open, 'normalize-audio', { files: strokes, level: -9 }), reached = measured(missed.read());
       near(Number(missed.stats['Integrated loudness (LUFS)']), reached, 0.11, 'shown loudness');
       assert.ok(reached < -9.5, String(reached));
-      assert.match(missed.note, new RegExp(`^The result has -[\\d.]+ LUFS instead of -9\\. Getting closer would cut off its peaks\\.$`));
+      assert.match(missed.note, new RegExp(`^The result has -[\\d.]+ LUFS instead of -9\\. Its peaks leave no room for more without distortion\\.$`));
       const met = await run(open, 'normalize-audio', { files: strokes, level: -30 });
       near(measured(met.read()), -30, 0.15, 'target');
       assert.equal(met.note, undefined);
       assert.match((await run(open, 'normalize-audio', { files: once('nothing.wav', () => source('anullsrc=r=44100:cl=mono:d=2')) })).note, /silent or too quiet/);
+    },
+  },
+  {
+    tool: 'normalize-audio', name: 'short, uneven and loud recordings come close to the target, and no peak passes -1.5 dB', timeout,
+    async run({ open }) {
+      const levels = (from) => {
+        const said = toolCommand('sh', ['-c', 'exec ffmpeg "$@" 2>&1', 'ffmpeg', '-nostats', '-i', from, '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-']).toString();
+        return [/I: +(-?[\d.]+) LUFS/, /Peak: +(-?[\d.]+) dBFS/].map((pattern) => Number(said.match(pattern)[1]));
+      };
+      const word = once('word.wav', () => source("aevalsrc='0.25*(sin(1300*t)+0.6*sin(5200*t))*exp(-9*mod(t,0.3))':s=22050:d=1.5"));
+      const uneven = once('uneven.wav', () => [...source('anoisesrc=d=16:c=pink:r=44100:a=0.3:seed=5'), '-af', "volume='0.05+0.95*gt(t,10)':eval=frame"]);
+      const bursts = once('bursts.wav', () => [...source('anoisesrc=d=12:c=white:r=48000:a=0.03:seed=3'), '-af', "volume='if(lt(mod(t,4),0.2),20,1)':eval=frame", '-c:a', 'pcm_f32le']);
+      for (const [files, level, least] of [[word, -16, -16.4], [word, -9, -15], [uneven, -14, -14.3], [uneven, -5, -13], [bursts, -14, -14.4]]) {
+        const result = await run(open, 'normalize-audio', { files, level }), [reached, peak] = levels(result.read().path), label = `${files} ${level}: ${reached} LUFS, ${peak} dB`;
+        assert.ok(reached >= least && reached <= level + 0.3, label);
+        assert.ok(peak <= -1.3, label);
+        // The reason is given only where it is true.
+        if (reached < level - 0.6) assert.match(result.note, /no room for more/, label);
+        if (Math.abs(reached - level) < 0.4) assert.equal(result.note, undefined, label);
+      }
+      const beep = await run(open, 'normalize-audio', { files: once('beep.wav', () => source('aevalsrc=0.5*sin(2*PI*440*t):s=44100:d=0.3')) });
+      assert.equal(beep.note, 'Loudness needs at least 0.4 seconds of sound, and this recording has only 0.3.');
+    },
+  },
+  {
+    tool: 'audio-trimmer', name: 'chapters are called left out only when some lie in the chosen part', timeout,
+    async run({ open }) {
+      const list = text('late-chapters.txt', ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2600\ntitle=One\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=2600\nEND=4000\ntitle=Two\n');
+      const files = once('late-chapters.mka', () => ['-i', file('stereo.wav'), '-i', list, '-map_chapters', '1', '-c:a', 'flac']);
+      for (const format of ['M4A', 'WAV']) assert.equal((await run(open, 'audio-trimmer', { files, duration: 0.9, format })).note, undefined, format);
+      assert.match((await run(open, 'audio-trimmer', { files, duration: 2, format: 'WAV' })).note, /^Left out, because WAV cannot hold it: the chapters\./);
+      const kept = await run(open, 'audio-trimmer', { files, duration: 2, format: 'M4A' });
+      assert.match(kept.note, /a chapter "Start" was added/);
+      assert.equal(JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-show_chapters', '-of', 'json', kept.read().path])).chapters.length, 2);
+    },
+  },
+  {
+    tool: 'video-suite', name: 'an export begins with the picture that the preview shows, also right before the next one', timeout,
+    async run({ open }) {
+      // Every picture holds its number as eight fields, black for 0 and white for 1.
+      const counted = (name, args) => once(name, () => [...source('nullsrc=s=256x64:r=30:d=4'), '-vf', "geq=lum='16+219*mod(floor(N/pow(2,floor(X/32))),2)':cb=128:cr=128", ...args]);
+      const numbers = (from) => {
+        const raw = toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-vf', 'format=gray,crop=256:1:0:32', '-f', 'rawvideo', '-pix_fmt', 'gray', '-fps_mode', 'passthrough', '-']);
+        return Array.from({ length: raw.length / 256 }, (_, i) => Array.from({ length: 8 }, (_, bit) => (raw[i * 256 + bit * 32 + 16] > 128 ? 2 ** bit : 0)).reduce((sum, value) => sum + value));
+      };
+      for (const files of [counted('counted.mp4', [...h264, '-g', '30']), counted('counted.webm', ['-c:v', 'libvpx', '-b:v', '1M'])]) {
+        const { page, openTool } = await open();
+        await openTool('video-suite');
+        const studio = page.locator('#tool-widget'), set = (name, value) => studio.locator(name).evaluate((field, at) => { field.value = at; field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new Event('change', { bubbles: true })); }, String(value));
+        await studio.locator('[data-add-clips]').setInputFiles(files);
+        await page.waitForFunction(() => /Timeline: 1/.test(document.querySelector('[data-timeline-info]').textContent));
+        // In WebM the pictures 41 and 100 begin at 1.367 and 3.333.
+        for (const [at, first] of [[3.333, files.endsWith('mp4') ? 99 : 100], [1.366, 40], [2.433, files.endsWith('mp4') ? 72 : 73], [1.034, 31], [2, 60]]) {
+          await set('[data-trim-end]', 4); await set('[data-trim-start]', at); await set('[data-trim-end]', at + 0.4);
+          await studio.locator('[data-export-status]').evaluate((status) => { status.textContent = ''; });
+          await studio.locator('[data-export2]').evaluate((button) => button.click());
+          await page.waitForFunction(() => /^Exported|failed/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 240000 });
+          const bytes = await studio.locator('[data-export-link] a').evaluate(async (link) => Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())));
+          assert.deepEqual(numbers(read({ name: 'studio.mp4', bytes: Buffer.from(bytes) }).path), Array.from({ length: 12 }, (_, i) => first + i), `${files} from ${at}`);
+        }
+      }
     },
   },
   {
@@ -1329,6 +1390,12 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       }
       assert.equal((await run(open, 'video-trim', { files: broken, start: 0, duration: 1 })).note, undefined);
       await failsWith(open, 'video-trim', { files: broken, start: 5 }, /^The result is empty.* This file breaks off early/);
+      // Broken off right behind the header, so nothing can be played.
+      const whole = readFileSync(once('part.mp4', () => [...film, '-c:a', 'aac', '-movflags', '+faststart']));
+      for (const [rest, name] of [[0, 'head.mp4'], [100, 'head-100.mp4']]) {
+        writeFileSync(path(name), whole.subarray(0, whole.indexOf('mdat') + rest));
+        assert.match((await run(open, 'video-inspector', { files: path(name) })).note || 'no note', /^This file breaks off early: it states a length of 6(?:\.\d+)? s, but holds no picture or sound that can be played\.$/, name);
+      }
       // Sound, also of files that name no wrong length to the engine.
       for (const name of ['stereo.flac', 'stereo.wav', 'stereo.mp3']) assert.match((await run(open, 'audio-converter', { files: cut(name, () => recipes[name]) })).note, /breaks off early: .* but its sound ends after/, name);
       // Complete files: pictures that stand for five seconds, subtitles that last longer than the film, a film that begins at 10 s, and
