@@ -1,6 +1,6 @@
 # LocalKit — agent install & run guide
 
-LocalKit is a self-hosted, offline-first browser toolbox (850+ tools, 11 full-screen editor Studios). The Node server only serves static files; all tool processing happens in the browser. Version 1.0.0, MIT license.
+LocalKit is a self-hosted, offline-first browser toolbox: about 900 tools, 11 of them full-screen editors called Studios. The Node server only serves static files; all tool processing happens in the browser. The version is in `package.json`. MIT license.
 
 ## Prerequisites
 
@@ -47,6 +47,7 @@ While no password is set, `POST /api/server` works only from the server's own ma
 | `LOCALKIT_ALLOW_CUSTOM_TOOLS` | off | `1`/`true`/`yes`/`on` lets custom tools run |
 | `LOCALKIT_DATA` | next to `server.mjs` | Folder for saved settings and uploaded certificates |
 | `LOCALKIT_CONTAINER` | off | Set by the Dockerfile: Settings refuses addresses that Docker cannot reach |
+| `LOCALKIT_PROFILE` | `full` | Build time only: `slim` leaves out TeX, OCR, FFmpeg, DuckDB, and SQLite |
 
 ## Build and verify
 
@@ -69,20 +70,24 @@ GitHub runs all of this for every push and pull request (`.github/workflows/ci.y
 
 ## Layout
 
-- `index.html`, `src/main.js` — app shell, browse, settings, tool forms, chains of tools
-- `src/recipes-page.js`, `src/result-view.js`, `src/your-files.js` — Recipes page, how a result is shown and sent to another tool, Your Files library; `src/page-parts.js` holds what these and `main.js` share
+- `index.html`, `src/main.js` — app shell, browse, tool forms, chains of tools, settings
+- `src/recipes-page.js`, `src/result-view.js`, `src/your-files.js` — the Recipes page, how a result is shown and sent to another tool, the Your Files library; `src/page-parts.js` holds what they share with `main.js`
+- `src/styles/*.css` — the styles, by area
 - `src/catalog.js` + `src/subcategories.json` — tool registry and taxonomy
-- `src/widgets.js` — the interactive tools that draw their own page, such as clocks and games (lazy-loaded); `src/tools/` holds the tools that run from a form
-- `src/image-editor.js`, `src/suite-*.js` — the 11 Studios
+- `src/tools/*.js` — the tools with a form: fields and run function, by area; `src/shared/*.js` — code they share
+- `src/widgets.js` — tools that stay open, such as timers, recorders, trackers, and the GIF Editor (lazy-loaded)
+- `src/image-editor.js`, `src/suite-*.js` — the other ten Studios
 - `server.mjs` — static server, PWA headers, `/healthz`, `/api/bind`, `/api/server` (live rebind + TLS)
-- `scripts/` — `setup.sh`, build steps (`offline.mjs`, `tex-assets.mjs`), `verify-tools.mjs`, `unit/`
+- `scripts/` — `setup.sh`, build steps (`offline.mjs`, `tex-assets.mjs`), `verify-tools.mjs`, `verify-checks.mjs` with `verification/checks/`, `verify-docker.mjs`, `unit/`
+- `.github/workflows/ci.yml` — what GitHub runs for every push
 
 ## Gotchas
 
-- `dist/` is large (~750 MB with TeX/FFmpeg engines) and gitignored. Vite keeps old hashed chunks (`emptyOutDir: false`) so already-open tabs survive redeploys; `scripts/offline.mjs` prunes chunks older than a day.
+- `dist/` is large (about 900 MB, most of it for TeX) and gitignored. Vite keeps old hashed chunks (`emptyOutDir: false`) so already-open tabs survive redeploys; `scripts/offline.mjs` removes files of earlier builds a day after the build that replaced them.
 - Browsers keep the old bundle until reload after a redeploy — that is by design.
-- Camera/microphone tools need localhost or HTTPS (secure context); plain LAN HTTP covers everything else.
+- Plain HTTP on the network covers nearly everything. Only localhost or HTTPS (a secure context) allow Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, the microphone of Audio Studio, and RSA keys in Vault Studio; also screen capture, folder watching, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing as an app.
 - Custom (user-added) tools stay inert unless `LOCALKIT_ALLOW_CUSTOM_TOOLS=1` — intended.
+- Names such as LK-123 in tests and comments are numbers of findings from the review of version 1.1.0, which version 1.2.0 fixed.
 
 ## Releasing
 

@@ -1,14 +1,128 @@
 # Changelog
 
+## 1.2.0 — 2026-12-25
+
+Correctness release. Every tool, Studio, and server function of 1.1.0 was reviewed. The 972 findings of that review are fixed, and so are the faults that turned up while the fixes were tested. Drafts, presets, recipes, vaults, and Studio projects made with 1.1.0 still open.
+
+### Before you update
+
+- While no server password is set, another device needs the one-time setup code from the server log to change server settings. Settings can be changed only from LocalKit's own page.
+- Docker keeps settings, password, and certificates in the volume `localkit-data`, so they survive restarts. `LOCALKIT_DATA` names the folder.
+- A server setting that cannot be used, or a damaged `localkit-server.json`, stops the start with a message that names it.
+- LocalKit no longer stores passwords, keys, recovery phrases, request headers, cURL commands, HAR files, or text to encrypt in drafts, presets, copied links, recipes, or Studio autosaves. Recipes ask for them when they run. The first start removes values that earlier versions stored.
+- Your Files keeps the results of runs that someone starts. Tools that update while you type no longer push older files out, and a new setting turns keeping results off.
+- Opening a file in Data Studio adds it as new sheets instead of replacing the workbook.
+- In Scientific Calculator Pro, `log` is now the logarithm with base 10, as in Math Evaluator. `ln` is the natural one, and `log(8, 2)` takes a base.
+
+### Results of 1.1.0 to make again
+
+- PDFs from Redact PDF, Delete Pages, Extract Pages, Split PDF, and PDF Studio: pages that were taken out can still be in the file when another page links to them. Replace text in PDF Editor only covered the old words.
+- Files from Remove PDF Metadata, PDF Metadata Editor, Remove Metadata, and Metadata Scrubber: names of people and companies, content credentials, or small previews can still be in them.
+- Pictures with a transparent background from Pixelate and Blur & Redact: hidden text can still be read.
+- Text from Text Redactor, PII Scanner and Redactor, and Secret Scanner: names in other spellings, phone numbers, card numbers followed by a date, and private keys can still be in it.
+- Passwords of the kind Memorable phrase from Vault Studio are much weaker than shown. Replace them.
+- Profile backups list Your Files and Studio projects, but do not hold their files. Export a new one.
+- Addresses from IPv6 ULA Generator are not valid, and certificates made with CA certificate switched on cannot sign others.
+- Totals and averages from Data Studio, CSV Pivot Table, and Bank Statement Normalizer can be wrong, because blank cells counted as 0 and amounts such as 1,200 or $50 were left out.
+
+### Studios
+
+- Autosave in all Studios keeps the last edit even when the page is reloaded or closed right after it, never mixes two projects, and works in two tabs. Opening a file or starting a new project keeps the one before, and the last five can be opened again.
+- All Studios share one way to open files (by content, including SVG, TIFF, HEIC, and ICO), handle keys, and show dialogs. Undo covers every change, one step per action.
+- Drawing, cropping, selecting, and placing marks also work with number fields and the keyboard in Image Editor, PDF Studio, and Vector Studio.
+- Image Editor has exact moves, working selections for brushes, filters, and adjustments, a real clone stamp and healing brush, rotation of the whole picture, renamed and locked layers, several files at once, and photos up to 52 megapixels in full size.
+- Photoshop files open and export with the right layer order, all 27 blend modes, groups, masks, and a finished preview picture. Files that 1.1.0 exported upside down are recognized and put back in order.
+- PDF Studio exports look like the page on screen, ink stays sharp, protected files open, any script can be used, and deleted pages are gone from the file. On phones the page list is one row.
+- Data Studio has exact formulas, SQL with real numbers and dates, pivot tables, sorting, and charts with scales. It opens tables with hundreds of thousands of rows, reads dates and decimal commas the same way everywhere, and keeps the formulas and number formats of Excel files. Other programs read its exports back the same.
+- Video Studio shows the same timeline in preview, export, and saved frames, with the times and frame rate of the files, speeds from 0.1x to 4x, crop, rotation, overlay text, and custom shapes.
+- Audio Studio and the Trim Studios export what the preview plays. Changes are heard at once while the mix plays, mono and surround files keep their channels, and long mixes export as MP3.
+- Vector Studio opens SVG files as browsers show them and keeps the parts that cannot be edited. The pen draws curves, nodes move precisely, and shapes, text, and anchors can be added, moved, and deleted with a finger or the keyboard.
+- Vault Studio: two open tabs keep each other's entries, importing a backup asks first and checks the file, and nothing readable stays on the page after locking. Password strength follows from how a password was made.
+- Text Studio has safe undo, keeps the encoding and line endings of a file, searches and counts in all scripts, and opens files with hundreds of thousands of lines. Bold and the list buttons leave code and tables whole. Find, Transform, and Analyze stay in reach on phones.
+- In Document Studio and the business tools, line items, discount, tax, and total always add up, dates are local dates, and every change is saved.
+- GIF Editor keeps exact colors, transparency, loop count, and timing, and shows the animation beside its Play button on a phone. Social Studio fits headlines, exports without guides, and knows the limits of each platform.
+
+### PDF and documents
+
+- Deleted, redacted, and left-out pages are no longer stored in the new file. Removing metadata clears it in the whole file, and replaced text is taken out of the page.
+- Merging, splitting, and reordering keep form fields, bookmarks, page labels, and layers. Stamps, page numbers, and signatures land in the right place on rotated and cropped pages.
+- PDFs with editing restrictions open in all tools, and a wrong or missing password gives one clear message. PDFs whose end is missing open with a note. Protect PDF and Change PDF Password ask for a reader password, because the file would open for everybody without one.
+- PDF forms take values in any alphabet, and other programs show them too. Pictures of pages show the barcodes of forms, and very large pages open.
+- Images to PDF keeps JPEG photos as they are, so the files are much smaller. Pictures with their own color profile keep their colors in created PDFs.
+- PDFs from Markdown, HTML, and Word files keep bold, italic, struck-out, raised, and lowered text, whole tables, nested lists, and code, and links can be clicked. They print Latin, Greek, Cyrillic, Vietnamese, and Hindi letters and name characters that no font has. RTF and ODT files keep their text styles and links too. Word to PDF leaves out hidden text and names what the PDF does not show, such as headers, equations, and charts.
+- Text of Arabic, Hebrew, and Japanese PDFs comes out in reading order. A PDF whose pages are pictures says so. Comparisons show how much differs and where, down to a single digit.
+- RTF, ODT, Word, PowerPoint, Markdown, and EPUB tools read more of a document, such as accents, links, tables, lists, pictures, and chapters.
+- LaTeX Editor finds the classes it needs, explains errors in plain words, and never returns an old PDF.
+
+### Images, audio, and video
+
+- Pictures open by their content, whatever their names say. All image tools read TIFF, ICO, HEIC, AVIF, and WebP files correctly, and they name cut-off files and moving pictures that become still ones.
+- Tools that remove metadata remove every block that is not needed to show the picture, and keep the rotation of phone photos. EXIF Viewer, Image Metadata, and GPS Map Plot say when damaged metadata could not be read, GPS Map Plot reads the position of photos, and dates are shown as the photo states them.
+- Smaller copies keep fine detail in every browser, PNG-8 Quantize keeps every pixel of a picture with few colors, text on a picture is drawn whole, and device mockups draw the device they name. OCR Studio reads the words in tables with lines and gives no words for blank pages.
+- Codes from Logo QR Generator and QR Art Generator can be scanned.
+- Color Blindness Simulator and Color Vision Comparison use the published matrices.
+- Audio and video runs no longer stop after three minutes. They show progress with the time left and have a Stop button.
+- Joining, converting, and trimming keep subtitles, cover pictures, chapters with their exact times, tags, and surround sound. WAV files keep 24 and 32 bits. Burned-in subtitles are visible in every script.
+- Sound tools say when a recording gets too loud for its format, and sound and video tools say when a file breaks off before its stated end.
+- Frames, thumbnails, and GIFs are taken at exactly the requested times, and Crop Video cuts at the exact pixels. A message says that videos in AV1 cannot be decoded here.
+- Subtitle tools read old files in the text encoding you choose, and converting keeps positions, fades, karaoke timing, and colors.
+- Audio Spectrogram looks at the whole recording, so short sounds in long recordings are visible.
+
+### Data, text, and developer tools
+
+- Whole numbers of any length stay exact in JSON, YAML, TOML, SQL, XML, and binary formats. Comments survive formatting, keys such as 200 or 2024 keep their original order, JSON tools name repeated keys, and YAML tools resolve the merge key `<<`.
+- CSV tools read amounts such as 1,200, $50, and (3.50), leave blank cells out instead of counting them as 0, and name cells they cannot read.
+- CSV Charts, Sankey Diagram Generator, GeoJSON Studio, GPX Analyzer, and JSON Graph Viewer also save their picture as PNG.
+- Parquet, Avro, BSON, CBOR, MessagePack, and SQLite viewers open more files and show every value.
+- Text Redactor, PII Scanner and Redactor, and the extract tools find names, card and phone numbers, and addresses in tables, logs, and mixed scripts, and leave dates and order numbers alone. The extract tools say so when they find nothing.
+- Metadata Scrubber removes the names of people and companies from every part of Office, OpenDocument, and PDF files, and lists what stays. Secret Scanner hides whole private keys and finds passwords in .env, YAML, and JSON files. Unicode Spoof Checker finds many more look-alike and hidden characters and leaves words with accents or Japanese text alone.
+- Password Strength Analyser recognizes words, names, dates, and patterns that are easy to guess.
+- Word counts, readability, title case, slugs, and character limits are right for Chinese, Japanese, Thai, Hindi, abbreviations, and emoji.
+- Recipe Scaler leaves pans such as 9 x 13, times, and temperatures as they are and names them.
+- Docker, Compose, cURL, SSH, systemd, DNS, Nginx, and .env tools read and quote commands the way a shell does, and name what they could not convert. Systemd Unit Generator, Alert Rules Validator, and Dockerfile Linter name values that systemd, Prometheus, and Docker refuse.
+- WireGuard Generator gives the server an address in the network of its peer and offers both config files. The rules that UFW Builder advises keep the port, protocol, and action that were typed.
+- Request generators name a header line that has no colon instead of leaving it out. OpenAPI Explorer writes required parameters and the document's own examples into cURL commands and Postman collections.
+- Hash Identifier, HAR Viewer, Patch Applier, Regex Explainer, GitHub URL Parser, Dig Output Parser, and Network Scan Parser read more kinds of input. MIME Type Lookup, HTTP Headers Reference, Common Ports Reference, and Git Command Reference have many more entries.
+- Certificate tools read PEM and DER in all common key types, and recovery phrases are checked before use.
+- Playgrounds run real scripts, promises, and queries in a separate frame without access to LocalKit or the network. Flexbox Playground and Grid Playground copy their CSS.
+- Contrast ratios are rounded down, so 4.4975 is no longer shown as 4.50 next to "Fail".
+- Archives, mail, disc images, and DICOM pictures open completely, with long names, subfolders, large files, and attachments. When a file is damaged or cut off, the complete parts are offered and the damaged one is named. Files in a ZIP keep their dates.
+- All calculators for typed expressions give the same results, read signs such as ×, ², and √, and name the place of a mistake. Others keep amounts such as 1,234.50 whole and name the field that must not be 0.
+- Barcode Generator, Contact QR Code, and IBAN Validator follow their standards. Letters such as ü are read as typed, names are saved in two parts, and all countries of the IBAN registry are known.
+- Calendar files, timers, trackers, games, and music widgets give exact results and keep their data when they are open in two tabs. Timers go on while another page is open. Date Extractor and the calendar export read 24.12.2026 and month names in ten languages, and Diff Checker and Text Diff copy their result with + and - in front of the lines.
+- Timestamp Converter reads 5.12.2026 as 5 December in every browser, no longer as 12 May. World Clock and the other tools for time zones show present names such as Asia/Kolkata and Europe/Kyiv.
+- Text and table tools refuse a picture or another file that is not text. Before, they showed it as rows of odd letters. A text that is too long for the browser gets a message in plain words.
+
+### App, offline use, and server
+
+- A first visit loads about 690 KB instead of about 970 KB, and later visits download nothing again. The server sends text files and engines compressed.
+- On localhost and HTTPS all tools work offline after the first visit, and LocalKit can be installed as an app and opens files from the system.
+- Chained tools, recipes, and folder watches use the chosen files and settings, go on while other pages are open, and stop at once. Closing a tool in the middle of a chain keeps the ones behind it, and Copy link copies the whole chain. Tools that unpack files hand the text of the files to the next tool.
+- Own recipes can be changed, their results can be copied and downloaded, and the results of a batch are named after their files. LocalKit asks before it replaces or deletes presets, collections, services, and recipes.
+- Profile backups include stored files up to 50 MB, and an import counts in every open tab. LocalKit says when browser storage is full instead of reporting a change as saved.
+- Every page fits on phones down to 320 pixels, works with the keyboard and screen readers, and prints completely. On a phone the page moves to the result of a run. Settings can switch single-letter shortcuts off.
+- Search finds a tool by what you want to do, such as "open rar file", "blur faces", or "mp4 to mp3", by its former name, and with small typing mistakes, and puts the best match first. Tools do what their names say, and a few got clearer names. The two bookmark splitters are one tool. Old links, favorites, and recipes lead to it.
+- Dropped and chosen files open a tool that can read them, watched folders process every new file, and saving to a folder never overwrites one. Chosen files can be moved up and down before a merge, and more can be added. Your Files offers the same tools for a file as the home page.
+- Typing or picking in a field also sets the choice that belongs to it. Hebrew and Arabic text runs from the right in fields and results.
+- PDF tools and Vector Studio also work in browsers from early 2024, such as Firefox 121.
+- LocalKit starts in browsers that block site data.
+- When a part of LocalKit cannot be loaded, because the server stopped or the device left the network, the tool says so and can be run again. Before, most tools kept waiting.
+- Broken addresses, canceled downloads, and malformed settings no longer end the server process. After an update, open tabs can still load the files of the earlier release for a day.
+
+### For contributors
+
+- `npm run verify` compares every tool with an exact expected result, and `npm run verify:checks` repeats the browser checks for all fixed findings. Both take `--part 2/4` to run a part of the tests.
+- GitHub Actions run the unit tests, the build, every tool, all browser checks, and the Docker images for every push.
+
 ## 1.1.0 — 2026-12-11
 
 Competitor-parity release, measured against IT-Tools, DevToys, CyberChef, Stirling-PDF, iLovePDF, and Photopea.
 
-- 48 new tools (902 total): ASCII banners, crontab and meta-tag generators, IBAN validation, IPv4 range expansion, device info, ETA calculator, math evaluator, safelink decoder, XML/TOML/YAML converters, list tools, numeronyms, string obfuscation and escaping, char codes, quoted-printable, hex dump viewer, mnemonic and token generators, password strength, the classical ciphers (Caesar, Atbash, Vigenère, Beaufort, Affine, Playfair, A1Z26), RC4, repeating-key XOR, legacy hashes (FNV, DJB2, Jenkins, MurmurHash3), and full AES modes (CBC, GCM, CTR, key wrap) via WebCrypto.
+- 50 new tools (904 total): ASCII banners, crontab and meta-tag generators, IBAN validation, IPv4 range expansion, device info, ETA calculator, math evaluator, safelink decoder, XML/TOML/YAML converters, list tools, numeronyms, string obfuscation and escaping, char codes, quoted-printable, hex dump viewer, mnemonic and token generators, password strength, the classical ciphers (Caesar, Atbash, Vigenère, Beaufort, Affine, Playfair, A1Z26), RC4, repeating-key XOR, legacy hashes (FNV, DJB2, Jenkins, MurmurHash3), and full AES modes (CBC, GCM, CTR, key wrap) via WebCrypto.
 - Stirling-PDF parity: attach files to PDFs, scale page content, split PDFs by bookmark, validate PDFs, and adjust page colors (grayscale, invert, black-and-white).
 - Recipe pipelines (new Recipes page): chain any runnable tools headlessly with per-step values, saved recipes, built-in PDF presets, input auto-detection, and batch mode that runs per file and packs results into a ZIP. Legacy two-step pipelines and folder-watch recipes keep working.
 - Clipboard smart detection: pasting JSON, JWTs, URLs, CSV, math, and more into a tool suggests the matching tools; pasting outside a field routes straight to the best tool.
-- Image Editor reads and writes Photoshop PSD files with layers (opacity, blend modes, visibility, offsets preserved; groups flattened, text and shapes rasterized).
+- Image Editor reads and writes Photoshop PSD files with layers. Opacity, visibility, offsets, and the most common blend modes are kept; groups are flattened, and text and shapes become pixels. Other blend modes and the settings of groups are lost.
 - Platform: optional server password (Settings or `LOCALKIT_PASSWORD`, scrypt-hashed), Your Files backup as a single ZIP download, opt-in update check on the Server page, and a slim Docker build (`--build-arg LOCALKIT_PROFILE=slim`).
 
 ## 1.0.1 — 2026-12-11

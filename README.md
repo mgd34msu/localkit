@@ -1,8 +1,8 @@
 # LocalKit
 
-LocalKit is a self-hosted, offline-first toolbox that runs entirely in your browser: 900+ tools for images, PDFs, data, developer work, text, design, files, utilities, business, social, security, media, and homelab tasks, plus 11 full-screen editor Studios (Image, GIF, PDF, Data, Video, Audio, Text, Vector, Document, Social, Vault).
+LocalKit is a self-hosted, offline-first toolbox that runs entirely in your browser: about 900 tools for images, PDFs, data, developer work, text, design, files, utilities, business, social, security, media, and homelab tasks. 11 of them are full-screen editors, called Studios (Image, GIF, PDF, Data, Video, Audio, Text, Vector, Document, Social, Vault).
 
-The Node server only serves static files; all processing happens in the browser. Your files never leave your device unless you explicitly send a request with a tool (for example the HTTP Client to a LAN address you choose). Tool engines (FFmpeg, TeX, OCR, PDF, archives) are bundled and load lazily; after first use the app works offline as an installable PWA.
+The Node server only serves static files; all processing happens in the browser. Your files never leave your device unless you explicitly send a request with a tool (for example the HTTP Client to a LAN address you choose). Tool engines (FFmpeg, TeX, OCR, PDF, archives) are bundled and load when a tool needs them. On localhost or HTTPS, the browser keeps LocalKit for offline use and can install it as an app.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ The manual equivalent is `npm ci && npm run build && npm start`. Then open `http
 
 The first install and build need internet access (the npm registry, plus a pinned TeX engine archive from GitHub releases, cached in `.cache/localkit/`). To build without network access, point `LOCALKIT_TEX_ARCHIVE` at a local copy of that archive. After the build, nothing needs the network.
 
-On low-power hosts, `LOCALKIT_PROFILE=slim npm run build` leaves out the heaviest engines (TeX, OCR, FFmpeg, DuckDB, SQLite). Tools that need them still appear but report a load error when run.
+On low-power hosts, `LOCALKIT_PROFILE=slim npm run build` leaves out the heaviest engines (TeX, OCR, FFmpeg, DuckDB, SQLite). Tools that need one of them still appear and say so when they run.
 
 Installing with an automated agent instead? [AGENTS.md](AGENTS.md) has the exact commands, configuration, and verification steps.
 
@@ -73,7 +73,7 @@ LOCALKIT_PASSWORD="a password with # in it"
 
 A value that cannot be used, such as `PORT=abc`, or a damaged `localkit-server.json` ends the start with a message that names it. If only HTTPS cannot start, LocalKit runs without it, and Settings shows the reason.
 
-`localkit-server.json` holds the password hash. If other accounts on the machine should not read it, set `chmod 600`: the file keeps its permissions and owner when LocalKit saves, and it may be a symbolic link.
+`localkit-server.json` holds the password hash, so LocalKit creates it readable only for its own user. A file from version 1.1.0 or earlier keeps its permissions: run `chmod 600 localkit-server.json` if other accounts on the machine should not read it. The file may be a symbolic link.
 
 A password set through the environment cannot be changed in Settings. Passwords are stored scrypt-hashed, and `/healthz` stays reachable without one so container health checks keep working. To make a `LOCALKIT_PASSWORD_HASH`:
 
@@ -97,7 +97,7 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 ## Highlights
 
 - **Studios** — full editor suites that open like real applications (Pixlr-style Image Editor with layers, Acrobat-style PDF Studio, Excel-style Data Studio, Premiere-style Video Studio, Audacity-style Audio Studio, a Markdown editor with split preview, Illustrator-style Vector Studio, a Document Studio, Canva-style Social Studio, Bitwarden-style Vault, ezgif-style GIF Editor). Work autosaves silently while you edit and is restored when you reopen a Studio.
-- **Your Files** — outputs from every tool are kept in your browser profile, grouped by type, with rename, delete, download, open/open-with into the right editor, and a single-ZIP backup of the whole library.
+- **Your Files** — the results of the tools you run are kept in your browser profile, grouped by type, with rename, delete, download, open/open-with into the right editor, and a single-ZIP backup of the whole library. Results that hold passwords, keys, or decrypted text are never kept, and a setting turns keeping results off.
 - **Browse by subcategory** — every category page groups its tools (for example Images → Icons & favicons, Edit & effects, Convert & compress), and the sidebar groups related categories.
 - **Chaining** — “Send output to” feeds one tool’s result into the next tool automatically, and **Recipes** (sidebar) run whole pipelines headlessly with per-step values, saved recipes, and batch ZIP output.
 - **PSD support** — the Image Editor opens and exports layered Photoshop `.psd` files.
@@ -105,7 +105,7 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 - **Search** with Ctrl/⌘+K, favorites, recent files, presets, and drop-a-file-anywhere tool matching.
 - **Optional password** — set a server password for shared networks, in Settings or with `LOCALKIT_PASSWORD`. Without one, only the server's own machine or a setup code from its log can change server settings.
 
-Plain LAN HTTP works for general file processing. Use localhost or HTTPS for camera/microphone tools and service-worker offline caching.
+Plain HTTP on your network is enough for nearly everything. Browsers allow a few things only on localhost or over HTTPS: Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, the microphone of Audio Studio, and RSA keys in Vault Studio. The same goes for screenshots of the screen, watching a folder, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing LocalKit as an app.
 
 ## Screenshots
 
