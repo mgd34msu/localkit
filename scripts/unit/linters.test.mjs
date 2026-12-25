@@ -206,6 +206,18 @@ test('LK-002: tables of single digits with zero bytes between them, codes and sh
   // The same with a heading in Big5, Shift JIS, GBK and Windows-1251
   for (const heading of ['a96da657', '935f9094', 'd0d5c3fbcac7', 'cfd0c8c2c5d2']) assert.equal(read(Buffer.concat([Buffer.from(heading, 'hex'), Buffer.from('\x005\x000\x009\x009\x004\x001')]))[1], 'windows-1252', heading);
   for (const text of ['x1A0B0 \0', 'abc\t0\0', 'k=v\x000\0', 'foo\0bar\0', 'k=v\0x=y\0', 'a\0b\0cd', 'v1\0\0']) assert.deepEqual(read(Buffer.from(text)), [text, 'utf-8', true], JSON.stringify(text));
+  // The same with few cells and without a line break: names, numbers and countries in GBK, EUC-KR, EUC-JP, Shift JIS and Windows-874
+  for (const heading of ['d0d5c3fb', 'baabb9fa', 'c3c0b9fa', 'cef7b0e0d1c0', 'bcf6c7d0', 'c0ccb8a7', 'a5cfa5f3a5aca5eaa1bc', '834a8369', '836883438363', '8d918cea', '8ad88d918cea', 'b871a46aa751']) for (const digits of ['98367', '01', '10010011']) {
+    const found = read(Buffer.concat([Buffer.from(heading, 'hex'), Buffer.from([...digits].map((digit) => '\0' + digit).join(''))]));
+    assert.ok(!found[1].startsWith('utf-16'), `${heading} ${digits}: ${found}`);
+  }
+  // Basic characters with one zero byte. The bytes 30 00 are the digit 0, and 42 30 are B0.
+  for (const text of ['B0\t\0', 'F0\n\0', 'B0 \0', '\x000A\t', 'jb\x003', '9m\0D', '=dB\0', 'a  \0', 'D,a\0']) assert.deepEqual(read(Buffer.from(text)), [text, 'utf-8', true], JSON.stringify(text));
+  // Everyday words and names in UTF-16 with digits behind them
+  for (const text of ['韩国98367', '姓名01', '점수9001', '이름 10', '국어\n9\n8\n', 'ハンガリー12', '国語 95\n', '名前01', 'שם 12\n', 'ㅋㅋ 1\n', '人\n', '猫 ', '尊敬\n']) for (const swap of [false, true]) {
+    const bytes = Buffer.from(text, 'utf16le');
+    assert.equal(read(swap ? bytes.swap16() : bytes)[0], text);
+  }
   // Numbers, codes and short words in UTF-16 without a mark
   for (const text of ['12345678901', '1 2 3 4 5 6 7 8 9\n', '1\t0\t0\n0\t1\t0\n', '价格12345678901', '가격: 12345\n', 'Müller 12345678901', 'x1A0B0 ', 'k=v\n', 'T恤', '3个', '5つ', '第3章', '\u1112\u1161 ㅎ\n']) for (const swap of [false, true]) {
     const bytes = Buffer.from(text, 'utf16le');
@@ -301,6 +313,16 @@ test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a fil
   assert.match(lint('x\n'.repeat(5000))[20], /^Line 21 \| Error \| From here on 4980 more lines begin/);
 });
 
+test('Dockerfile Linter: a slip of an instruction behind a command that ends with ; is named as one', () => {
+  const third = (text) => lintDockerfile(`FROM a:1\n${text}\nUSER a\nHEALTHCHECK NONE`).find(([line, severity]) => line === 'Line 3' && severity === 'Error')?.[2];
+  for (const command of ['RUN find . -exec rm {} \\;', 'RUN make;', 'RUN a && b ;']) {
+    assert.equal(third(command + '\nCOPPY a b'), 'COPPY is not a Dockerfile instruction. Did you mean COPY?');
+    assert.equal(third(command + '\nWORKDI /y'), 'WORKDI is not a Dockerfile instruction. Did you mean WORKDIR?');
+    assert.match(third(command + '\nmake'), /^MAKE is not a Dockerfile instruction\. If it belongs to the command above, that line needs a \\ at its end\.$/);
+  }
+  for (const command of ['RUN make &&', 'RUN cat a |']) assert.match(third(command + '\nCOPPY a b'), /that line needs a \\ at its end/);
+});
+
 test('a chosen file that is no text is refused, and text in any encoding is read', async () => {
   const read = withFileText(({ input }) => input), said = async (name, bytes) => { try { const result = await read({ files: [new File([bytes], name)], input: 'old' }); return result.text ?? result; } catch (error) { return error.message; } };
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -311,4 +333,18 @@ test('a chosen file that is no text is refused, and text in any encoding is read
     ['zero.csv', 'a,b\n1,\0\n', 'a,b\n1,\0\n'], ['list', 'a.js\0b.js\0', 'a.js\0b.js\0'], ['table', Buffer.from('Größe\0' + '1\x002\x003\x004', 'latin1'), 'Größe\0' + '1\x002\x003\x004'],
   ]) assert.equal(await said(name, bytes), text, name);
   assert.equal(await read({ input: 'typed' }), 'typed');
+  // Short UTF-16 without a mark, whose letters have bytes like those of control characters
+  for (const text of ['имя,1\nя,2\n', 'город\n', 'město,1\nx,2\n', 'Łódź,1', 'όνομα,1', 'שם,1', 'اسم,1', 'key: ž', 'ş,ğ\n1,2', 'ā,1\n']) for (const swap of [false, true]) {
+    const bytes = Buffer.from(text, 'utf16le');
+    assert.equal(await said('a.csv', swap ? bytes.swap16() : bytes), text);
+  }
+  // Small numbers of two bytes each are no text, and neither is a control character in UTF-16.
+  for (const numbers of [[1, 2, 300, 700, 1200, 1500], [900, 1100, 1450, 1700], [97, 1, 98, 2]]) assert.equal(await said('a.bin', Buffer.from(Uint16Array.from(numbers).buffer)), 'a.bin is not a text file.', String(numbers));
+  // Of a film or of unknown data only the start is read, however large the file is.
+  for (const start of ['1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61', 'ff000102fefdfc0b03ff']) {
+    let bytes = 0;
+    const part = (size) => ({ name: 'film.csv', size, slice: (from, to) => part(Math.min(size, to) - from), arrayBuffer: async () => { bytes += size; if (size > 1e6) throw new Error('read completely'); return Uint8Array.from({ length: size }, (_, i) => parseInt(start.substr(i * 2 % start.length, 2), 16)).buffer; } });
+    await assert.rejects(read({ files: [part(3e9)] }), { message: 'film.csv is not a text file.' });
+    assert.ok(bytes < 100000, String(bytes));
+  }
 });

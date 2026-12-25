@@ -788,13 +788,14 @@ export function lintDockerfile(source) {
   };
   for (const item of readDockerfile(source)) {
     const { line, name, args, flags, heredocs, onbuild, escape } = item;
-    // Commands of RUN go on in the next line only behind a \.
-    const goesOn = /(?:&&|\|\|?|;)$/.test(before) || /^(?:&&|\|)/.test(name) && Boolean(before);
+    // Commands of RUN go on in the next line only behind a \. A command that ends with ; is complete, as is find -exec with
+    // its \;, so a slip of an instruction behind it stays one.
+    const goesOn = /(?:&&|\|\|?|;)$/.test(before) || /^(?:&&|\|)/.test(name) && Boolean(before), isSlip = /;$/.test(before) && meantBy(name);
     before = /^(?:RUN|CMD|ENTRYPOINT|HEALTHCHECK)$/.test(name) || goesOn ? (args || name).trimEnd() : '';
     if (onbuild && /^(?:FROM|ONBUILD|MAINTAINER)?$/.test(name)) { note(line, 'Error', name ? `${name} cannot stand behind ONBUILD.` : 'The instruction behind ONBUILD is missing.'); continue; }
     // The lines of a block that is never closed are no instructions.
     if (!instructions.includes(name)) {
-      if (known && !open) unknown.push({ line, name, escape: goesOn ? escape : '' });
+      if (known && !open) unknown.push({ line, name, escape: goesOn && !isSlip ? escape : '' });
       // What follows a mistyped FROM belongs to its stage, whose image is unknown.
       if (!open && !onbuild && meantBy(name) === 'FROM') newStage(0, '', undefined, /\sas\s+(\S+)$/i.exec(args)?.[1].toLowerCase() ?? '');
       continue;

@@ -123,6 +123,11 @@ const isControl = byte => byte > 0 && byte < 32 && !(byte >= 7 && byte <= 13) &&
 // The 2,350 Korean syllables of the old standard, which are those in use.
 let korean;
 const isUsualKorean = char => (korean ??= new Set(decodeAs(Uint8Array.from({ length: 25 * 94 * 2 }, (_, i) => i % 2 ? 0xa1 + (i >> 1) % 94 : 0xb0 + Math.floor(i / 188)), 'euc-kr'))).has(char);
+// The syllables of everyday Korean words. They make up nearly every text, and a text of others alone is most likely Chinese,
+// Japanese or Korean in an old encoding.
+const KOREAN = '가각간갈감갑값강같개객갱거걱건걸검것게겨격견결겸경계고곡곤골곳공과곽관광괜괴교구국군굴권귀규균그극근글금급기긴길김까깨꺼께꼭꽃끝나낙난날남납낮내냉너널넓네녀년념노녹논놀농높놓누눈뉴는늘능니닉님다단달담답당대댁더덕던데도독돈돌동되된두둘뒤드득든들등디따때떠떤또뜻라락란랄람랍랑래랜량러런럼럽렇레렌려력련렬령례로록론료루류륙률르른름리린림립마막만많말망맞매맥맨머먹먼메면명모목몰못몽무묵문물뭐미민믿밀바박밖반받발밤밥방배백버번벌법베벨벽변별병보복본볼봄봉부북분불브블비빈빌빛빠뻐사삭산살삼상새색샌생샤서석선설섭성세센셀셔션소속손솔송쇄쇼수숙순술숨쉬스슬습승시식신실심십싱싸쓰씨아악안않알암압앙앞애액야약양어억언얼엄업없엇었에엔엘여역연열염영예오옥온올옷와완왔왕왜외요욕용우욱운울움원월웨위윗유육윤율으은을음응의이익인일임입있잉자작잔잘잠잡장재쟁저적전절점접정제젝져조족존졸종좋좌죄주죽준줄중즈즉즐증지직진질짐집징짜째쪽차착찬찰참창찾채책처척천철첨첫청체초촌총최추축춘출충취측층치칙친칠침카칸칼캐커컨컴케코콘콜쿄쿠크큰클키타탁탄탈탐태택터털테텍텐토톤통퇴투트특튼틀티팀파판팔패퍼페편평폐포폭표푸품풍프플피필하학한할함합항해핵했행향허헌험혁현혈협형혜호혹혼홍화확환활황회획횟효후훈휴흐흑흥희히힌힘갔났됐였갖겠겼굿궁꾸끼냐넘넣눌느늦닌닫닭덤덧떨똑뜨렸롭룹링맛멀멕몸믹밑벤뷰뿐셨숫싫쌍썼옆옮워읽잃잊젊젠줬찌찍켜켰콩큐킨킹탕튜튀펴펼풀헬혀홈휘흔횡';
+let everydayKorean;
+const isEverydayKorean = char => (everydayKorean ??= new Set(KOREAN)).has(char);
 // Short words of European languages, names of settings and abbreviations, which stand alone in lists and small files.
 const SHORT = new Set(`a i x y z id ok no yes on off new now not net nov non nor neu nil nur nan null nas nr nb name none note nein next ny nu ne ni na noi nos nous en ein
   eine un une uno der die das den des dem und le la les los las el al il lo gli di da de do du dos et est es ist is it in im ins of or and the to at by
@@ -152,7 +157,9 @@ function wordBits(typed) {
   // Every language has a vowel in nearly every word, and few consonants or vowels in a row.
   if (length > 1 && !VOWEL.test(lower)) bits += inCapitals ? 1 : 5;
   else if (length > 3 && (!capitals || title || inCapitals)) bits -= (length - 3) * 0.8;
-  return /[bcdfghjklmnpqrstvwxz]{5}|[aeiou]{4}/.test(lower) ? bits + 6 : bits;
+  if (/[bcdfghjklmnpqrstvwxz]{5}|[aeiou]{4}/.test(lower)) bits += 6;
+  // Any basic letters can stand together in a code or an abbreviation.
+  return /^[A-Za-z]?(?:[a-z]+|[A-Z]+)$/.test(word) ? Math.min(bits, 6 + 6 * length) : bits;
 }
 const isIndian = char => /^[\u0900-\u0dff]/.test(char);
 // Scripts and signs up to a character number: [number, script or 0, bits, characters that are used more often, their bits]
@@ -161,15 +168,15 @@ const RANGES = [
   [0x590, 5, 5.5], [0x600, 6, 9, /[\u05d0-\u05ea]/, 5], [0x700, 7, 9, /[\u0621-\u064a\u067e\u0686\u06a9\u06af\u06cc\u060c\u061f\u0660-\u0669\u06f0-\u06f9]/, 5], [0x900, 8, 15],
   // Each script of India has 128 places, with its signs and rare letters at the same ones.
   [0xe00, 9, 6.5, /\p{Nd}/u, 6], [0x1000, 0, 5.5], [0x10a0, 10, 6.5], [0x1100, 11, 6], [0x1200, 12, 17], [0x1400, 13, 8], [0x1780, 14, 17], [0x1800, 15, 6.5], [0x1f00, 16, 17], [0x2000, 3, 11],
-  [0x20d0, 0, 20, /[\u2009-\u2015\u202f\u2018-\u201e\u2020\u2022\u2026\u20ac]/, 7], [0x2c00, 0, 17, /[\u2122\u2190-\u2193\u2212\u221a\u221e\u2248\u2260-\u2265\u25a0-\u25cf\u2605\u2606\u2713\u2714]/, 11], [0x3000, 0, 20],
-  [0x3040, 0, 15, /[\u3000-\u3002\u3005\u3008-\u3011]/, 6], [0x3100, 0x30, 10, /[ぁ-ゖァ-ヺー](?<![ぁぃぅぇぉゎゐゑゔゕゖァィゥェォヮヰヱヴヵヶヷヸヹヺ])/, 5.8], [0x3130, 0x30, 18], [0x3190, 18, 18], [0x3400, 0x30, 18], [0xa000, 0x30, 22],
-  [0xac00, 17, 17], [0xd7a4, 18, 21], [0xff00, 19, 18], [0x10000, 0, 9, /[\uff01-\uff20]/, 6], [Infinity, 0, 22, /\p{Extended_Pictographic}/u, 11],
+  [0x20d0, 0, 20, /[\u2009-\u2015\u202f\u2018-\u201e\u2022\u2026\u20ac]/, 7], [0x2c00, 0, 20, /[\u2122\u2190-\u2193\u2212\u221a\u221e\u2248\u2260-\u2265\u25a0-\u25cf\u2605\u2606\u2713\u2714]/, 11], [0x3000, 0, 24],
+  [0x3040, 0, 15, /[\u3000-\u3002\u3005\u3008-\u3011]/, 6], [0x3100, 0x30, 10, /[ぁ-ゖァ-ヺー](?<![ぁぃぅぇぉゎゐゑゔゕゖァィゥェォヮヰヱヴヵヶヷヸヹヺ])/, 5.8], [0x3130, 0x30, 18], [0x3190, 18, 18], [0x3400, 0x30, 22], [0xa000, 0x30, 22],
+  [0xac00, 17, 22], [0xd7a4, 18, 21], [0xff00, 19, 18], [0x10000, 0, 9, /[\uff01-\uff20]/, 6], [Infinity, 0, 22, /\p{Extended_Pictographic}/u, 11],
 ];
 // The script of a character, or 0 for a sign, and how unlikely the character is there.
 function characterBits(char, code) {
   const [, script, bits, usual, fewer] = RANGES.find(([end]) => code < end);
-  if (script === 0x30 && code > 0x33ff) return [script, isCommon(char) ? 9 : [bits, 16, 13, 13][standardsWith(char)]];
-  if (script === 18 && isUsualKorean(char)) return [script, 9];
+  if (script === 0x30 && code > 0x33ff) return [script, isCommon(char) ? 9 : [bits, 17, 13, 13][standardsWith(char)]];
+  if (script === 18 && code > 0xabff) return [script, isEverydayKorean(char) ? 9 : isUsualKorean(char) ? 15 : 26];
   if (script === 9) return [code >> 7, (code >= 0xde6 && code < 0xdf0 ? 14 : usual.test(char) ? fewer : [0, 4, 12].includes(code & 127) || (code & 127) > 0x4f && ![0x64, 0x65].includes(code & 127) ? 14 : bits) - (code < 0x980 ? 1 : 0)];
   return [script || (code > 0xdff && code < 0x1000 ? code >> 7 : 0), usual?.test(char) ? fewer : bits];
 }
@@ -178,9 +185,10 @@ const PARTS = /(?<!\w)(?=[A-F]*\d)(?=\d*[A-F])[\dA-F]{4,}(?!\w)|[A-Za-z\xaa\xb5\
 // In 8-bit text also codes such as x1A0B0. Read as single letters and digits they would look very unlikely.
 const CODE = /^(?:[A-Za-z]+\d+[A-Za-z]|\d+[A-Za-z]+\d)/, PLAIN_PARTS = new RegExp('(?<![\\dA-Za-z\\x80-\\u024f])(?=[\\dA-Za-z]{4})(?:[A-Za-z]+\\d+[A-Za-z]|\\d+[A-Za-z]+\\d)[\\dA-Za-z]*(?![\\x80-\\u024f])|' + PARTS.source, PARTS.flags);
 // 8-bit text that is not UTF-8. Runs of high bytes are Chinese, Japanese or Korean, or words of another alphabet, in an old
-// encoding, or a heading in front of cells with one digit each. OLD stands for such a byte.
-const OLD = '\ue000', OLD_RUNS = /(?<![A-Za-z\x80-\xff])((?:[\xa1-\xfe]{2})+(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xe0-\xef][\x40-\xfe]){4,}|[\x80-\xaf\xe0-\xef]{6,}(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xa4-\xfe][\x40-\xfe]){2,}(?=(?:\0\d){3}))/;
-const plainText = bytes => bytesToBinary(bytes).split(OLD_RUNS).map((piece, i) => i % 2 ? OLD.repeat(piece.length) : piece.replace(/[\x80-\x9f]/g, char => windows1252Char(char.charCodeAt(0)))).join('');
+// encoding, or a heading in front of cells with one digit each. OLD stands for such a byte, KANA for one of Japanese
+// letters, whose pairs all begin with the same byte.
+const OLD = '\ue000', KANA = '\ue001', KANA_RUNS = /((?:\x82[\x9f-\xf1]){2,}|(?:\x83[\x40-\x96]){2,}|(?:[\xa4\xa5][\xa1-\xf6]){2,})/, OLD_RUNS = /(?<![A-Za-z\x80-\xff])((?:[\xa1-\xfe]{2})+(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xe0-\xef][\x40-\xfe]){4,}|[\x80-\xaf\xe0-\xef]{6,}(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xa4-\xfe][\x40-\xfe]){2,}(?=(?:\0\d){2}))/;
+const plainText = bytes => bytesToBinary(bytes).split(OLD_RUNS).map((piece, i) => i % 2 ? piece.split(KANA_RUNS).map((run, k) => (k % 2 ? KANA : OLD).repeat(run.length)).join('') : piece.replace(/[\x80-\x9f]/g, char => windows1252Char(char.charCodeAt(0)))).join('');
 // How unlikely a text is, in bits: a rough measure of how often its letters, words and signs are used, and which of them
 // stand next to each other. A text whose bytes were read in a wrong way holds rare characters, letters of several scripts
 // and words that no language has. `wide` tells whether it was read as UTF-16, where a zero byte is no character.
@@ -196,6 +204,7 @@ function oddness(text, wide) {
     const cell = !wide && /^\d$/.test(part) && before === '\0' && /^(?:[\0\r\n]|$)/.test(behind);
     if (cell) cells++;
     if (!wide && part === OLD) bits += before === OLD ? 5.7 : 8.7;
+    else if (!wide && part === KANA) bits += before === KANA ? 3.2 : 9;
     else if (/^(?=\D*\d)(?=.*[A-F])[\dA-F]{4,}$/.test(part)) bits += 2 + 4.2 * part.length;
     else if (!wide && CODE.test(part)) {
       now = 1;
@@ -213,7 +222,7 @@ function oddness(text, wide) {
       if (afterIndian) bits += afterDigit && UNITS.test(part) ? 0 : 14;
       else if (kind > 1) bits += 5;
       else if (afterDigit && !UNITS.test(part)) bits += 2;
-    } else if (!code) bits += wide ? 25 : (zeros++ ? cells > 2 && /^\d(?:[\0\r\n]|$)/.test(behind) ? 0 : 3 : before ? 6 : 8) + (/^[\n\t] $/.test(text.slice(Math.max(0, index - 2), index)) ? 3 : 0);
+    } else if (!code) bits += wide ? 25 : (zeros++ ? cells && /^\d(?:[\0\r\n]|$)/.test(behind) ? 0 : 3 : before ? 6 : 8) + (/^[\n\t] $/.test(text.slice(Math.max(0, index - 2), index)) ? 3 : 0);
     else if (code < 128) {
       const inWord = kind === 1 && (part === '-' || part === "'" && /^(?:\p{Lu}|[sdtm](?!\p{L})|ll|re|ve)/u.test(behind));
       bits += part === ' ' ? 2.5 : code === 10 || part.length > 1 || inWord ? 3 : code === 9 ? 4 : code === 13 ? 7 : code === 27 ? 10 : code < 4 ? 10 : code < 32 || code === 127 ? 14 : /[.,:;\-/'"()=_!?%]/.test(part) ? 5.5 : /[\\^`~]/.test(part) ? 11 : 8;
@@ -242,8 +251,13 @@ function oddness(text, wide) {
     kind = now;
     before = part;
   }
-  // One character is little evidence, above all one with the bytes of two basic letters, and so is the same kana again and again.
-  if (letters === 1) return bits + (words || /\d/.test(text) || (letter & 255) > 126 || letter >> 8 > 126 ? 4 : script === 0x30 ? 8 : 6);
+  // One character is little evidence, above all one of kana or a rare one that has the bytes of two basic letters or
+  // digits. The same kana again and again is little as well.
+  if (letters === 1) {
+    const digits = /\d/.test(text), basic = (letter & 255) < 127 && letter >> 8 < 127;
+    if (basic && script === 0x30 && letter < 0x3400) return bits + (digits ? 10 : 12);
+    return bits + (words || digits || !basic ? 4 : script !== 0x30 ? 6 : isCommon(String.fromCodePoint(letter)) ? 7 : 12);
+  }
   return letters && same ? bits + (/[ぁ-ヿ]/.test(text) ? 12 : 1) : bits;
 }
 // Basic letters or digits directly beside Chinese or Japanese ones, as other bytes give them by chance
@@ -264,13 +278,16 @@ function unmarkedWide(bytes) {
     if (bytes.length % 2) return undefined;
     const from = Math.max(0, first - 1024) & ~1, part = sample.subarray(from, from + 3072), utf8 = decodeAs(part, 'utf-8');
     const inUtf8 = isUtf8(part) || mostlyIntact(utf8);
-    const plain = oddness(inUtf8 ? utf8 : plainText(part), false);
+    const plain = Math.min(...(utf8.includes('\ufffd') ? [utf8, plainText(part)] : [utf8]).map(text => oddness(text, false)));
     const [best, other] = WIDE_16.map(encoding => {
       const text = decodeAs(part, encoding);
       return { encoding, text, bits: badCharacters(text) > text.length / 100 ? Infinity : 2 + oddness(text, true) };
     }).sort((a, b) => a.bits - b.bits);
-    // Bytes that are no UTF-8 could be words of an old encoding too, above all when no basic character is among them.
-    return best.bits < plain ? { encoding: best.encoding, certain: Math.min(plain, other.bits) - best.bits > (inUtf8 && !MIXED.test(best.text) ? 6 : /[\0-\x7f]/.test(best.text) ? 13 : 40) } : undefined;
+    if (best.bits >= plain) return undefined;
+    // Bytes that are no UTF-8 could be words of an old encoding too, above all when no basic character is among them. And
+    // basic letters that stand together by chance make Chinese characters, but seldom only common ones.
+    const enough = !inUtf8 ? /[\0-\x7f]/.test(best.text) ? 13 : 40 : MIXED.test(best.text) || (best.text.match(/[\u3400-\u9fff]/g) ?? []).some(char => !isCommon(char)) ? 13 : 6;
+    return { encoding: best.encoding, certain: Math.min(plain, other.bits) - best.bits > enough };
   }
   let plain = 0;
   const zeros = [0, 0], half = sample.length / 2;
@@ -350,17 +367,28 @@ export function encodingNote({ encoding, label, certain, lost }) {
   if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one, or it is plain text with zero bytes.`;
   return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
 }
-// Whether a file is text apart from its zero bytes, as in a list divided by them. In a short one a single zero byte is
-// already a large part, so its first bytes alone look like data.
-const hasStrayZeros = bytes => !bytes.some(isControl) && bytes.reduce((sum, byte) => sum + !byte, 0) <= bytes.length / 2;
+// Whether a file that readTypes() does not know is text all the same. One is text apart from its zero bytes, as a list
+// divided by them: in a short file a single zero byte is already a large part. The other is short UTF-16 without a mark,
+// whose letters outside the basic ones have bytes like those of control characters.
+function isOtherText(bytes) {
+  if (!bytes.some(isControl) && bytes.reduce((sum, byte) => sum + !byte, 0) <= bytes.length / 2) return true;
+  if (!unmarkedWide(bytes)?.encoding.startsWith('utf-16')) return false;
+  // Small numbers of two bytes each make letters too, but of several scripts.
+  const text = decodeFile(bytes), scripts = new Set((text.match(/\p{L}/gu) ?? []).map(scriptOf).filter(script => script !== scriptOf('a')));
+  return !badCharacters(text) && scripts.size < 2 && !/(?<!\p{L}\p{M}*)\p{M}/u.test(text);
+}
 // For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever
 // its encoding is, and the result says when characters were lost or the encoding was only assumed. A picture, a PDF or
 // an archive is no text, also when its name says so.
 export const withFileText = run => async (values, ...rest) => {
   const file = values.files?.[0];
   if (!file) return run(values, ...rest);
-  const types = file.size ? await readTypes(file) : ['txt'], bytes = new Uint8Array(await file.arrayBuffer());
-  if (!types.includes('txt') && (types.length || !hasStrayZeros(bytes))) throw new Error(`${file.name} is not a text file.`);
+  const types = file.size ? await readTypes(file) : ['txt'], isText = types.includes('txt'), read = async part => new Uint8Array(await part.arrayBuffer());
+  const refuse = () => { throw new Error(`${file.name} is not a text file.`); };
+  // A film can be larger than what the browser can read at once, so the start of the file has to look like text first.
+  if (!isText && (types.length || !isOtherText(await read(file.slice(0, 65536))))) refuse();
+  const bytes = await read(file);
+  if (!isText && !isOtherText(bytes)) refuse();
   const found = decodeNamed(bytes), note = encodingNote(found);
   const result = await run({ ...values, input: found.text }, ...rest);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), notes: [note, result.notes ?? []].flat() } : result;

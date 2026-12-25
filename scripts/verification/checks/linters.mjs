@@ -1,5 +1,8 @@
 // Dockerfile Linter, firewall rules and text encodings through the page.
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 export const checks = [{
   tool: 'ufw-builder', name: 'LK-003: the rule advised for an address with several ports is accepted, and a wrong port is named',
@@ -65,6 +68,30 @@ export const checks = [{
     for (const text of ['x1A0B0 \0', 'abc\t0\0', 'k=v\x000\0']) { const found = await detect(text); assert.doesNotMatch(found, /UTF-16/, text); assert.match(found, /UTF-8/, text); }
   },
 }, {
+  tool: 'encoding-detector', name: 'LK-002: a Chinese heading in GBK with number cells, and a code with one zero byte, are not read as UTF-16',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), detect = async (buffer) => (await session.runTool('encoding-detector', { files: { name: 'a.txt', mimeType: 'text/plain', buffer } })).content;
+    for (const hex of ['d0d5c3fb00390038003300360037', 'c0ccb8a70039003000300031', '836883438363003100300030']) { const found = await detect(Buffer.from(hex, 'hex')); assert.match(found, /Windows-1252 \(likely\)/); assert.doesNotMatch(found, /UTF-16/, hex); }
+    for (const text of ['B0\t\0', 'jb\x003']) { const found = await detect(Buffer.from(text)); assert.match(found, /UTF-8/); assert.doesNotMatch(found, /UTF-16/, text); }
+    assert.match(await detect(Buffer.from('점수9001', 'utf16le')), /UTF-16 LE/);
+  },
+}, {
+  tool: 'csv-to-json', name: 'linters: short tables in UTF-16 without a mark are read in every alphabet, and of a film with the name of a table only the start is read',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), run = (name, buffer) => session.runTool('csv-to-json', { files: { name, mimeType: 'text/csv', buffer } });
+    for (const [text, key] of [['имя,1\nя,2\n', '"имя": "я"'], ['město,1\nx,2\n', '"město": "x"'], ['שם,1\nא,2\n', '"שם": "א"']]) for (const swap of [false, true]) {
+      const bytes = Buffer.from(text, 'utf16le'), found = await run('a.csv', swap ? bytes.swap16() : bytes);
+      assert.ok(found.text?.includes(key), JSON.stringify([text, found.error, found.text]));
+    }
+    // 3 GB, which no browser reads at once. The file takes no room on the disk.
+    const folder = mkdtempSync(join(tmpdir(), 'localkit-linters-')), film = join(folder, 'film.csv');
+    try {
+      writeFileSync(film, Buffer.from('1a45dfa3010000000000001f4286810142f7810142f2810442f381084282886d6174726f736b61', 'hex'));
+      truncateSync(film, 3 * 1024 ** 3);
+      assert.match((await session.runTool('csv-to-json', { files: film })).error, /film\.csv is not a text file\./);
+    } finally { rmSync(folder, { recursive: true }); }
+  },
+}, {
   tool: 'csv-to-json', name: 'rest-53 009: a picture or a PDF is not read as a table, and a table with a zero byte or in UTF-16 is',
   async run({ open }) {
     const session = await open({ plainHttp: true }), run = (name, buffer) => session.runTool('csv-to-json', { files: { name, mimeType: 'text/csv', buffer } });
@@ -93,5 +120,7 @@ export const checks = [{
     assert.doesNotMatch((await run('FORM golang:1.22 AS build\nRUN go build\nFROM alpine:3.20\nUSER a\nHEALTHCHECK NONE')).content, /RUN stands in front/);
     assert.doesNotMatch((await run('FROM\nRUN x')).content, /No USER|No HEALTHCHECK/);
     assert.match((await run('')).error, /Paste a Dockerfile\./);
+    // A command that ends with ; is complete.
+    assert.match((await run('FROM a:1\nRUN find . -exec rm {} \\;\nCOPPY a b\nUSER a\nHEALTHCHECK NONE')).content, /Line 3\s*Error\s*COPPY is not a Dockerfile instruction\. Did you mean COPY\?/);
   },
 }];
