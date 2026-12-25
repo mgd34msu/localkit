@@ -58,6 +58,7 @@ const isBox = (seen, wanted, by, what) => wanted.forEach((value, i) => near(seen
 const pointsOf = path => path.d.match(/[MLC][^MLCZ]*/g).map(part => part.match(/-?[\d.]+/g).map(Number).slice(-2));
 // Opens an SVG file of 200 by 200 units and counts the pixels, of 200 by 200, in which the exported SVG, the PNG and the artboard
 // are clearly different from the browser's own drawing of the file. `shown` counts those that are not transparent there.
+// Firefox and Safari put the edges of pictures inside of pictures up to one pixel beside those of shapes, so there a neighbour may match.
 async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200" height="200"') {
   const { page } = s, markup = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}>${inner}</svg>`;
   await page.evaluate(() => { document.querySelector('.vector-studio [role=status]').textContent = ''; });
@@ -65,7 +66,7 @@ async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200
   await page.waitForFunction(() => /^Imported/.test(document.querySelector('.vector-studio [role=status]').textContent));
   const said = await s.said(), links = [];
   for (const kind of ['svg', 'png']) {
-    await page.evaluate(kind => { document.querySelector('[data-export-link]').innerHTML = ''; document.querySelector(`[data-export-${kind}]`).click(); }, kind);
+    await page.evaluate(kind => { document.querySelector('[data-export-link]').innerHTML = ''; document.querySelector('[data-png-scale]').value = '1'; document.querySelector(`[data-export-${kind}]`).click(); }, kind);
     await page.waitForSelector('[data-export-link] a', { state: 'attached' });
     // The next export withdraws this link.
     links.push(await page.locator('[data-export-link] a').evaluate(async link => {
@@ -81,7 +82,9 @@ async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200
       return to.getImageData(0, 0, 200, 200).data;
     };
     const wanted = await drawn(original), places = [...Array(wanted.length / 4).keys()].map(i => i * 4);
-    const count = (seen, some = () => true) => places.filter(i => some(i) && [0, 1, 2, 3].some(k => Math.abs((k < 3 ? wanted[i + k] * wanted[i + 3] / 255 : wanted[i + 3]) - (k < 3 ? seen[i + k] * seen[i + 3] / 255 : seen[i + 3])) > 40)).length;
+    const near = /Chrome/.test(navigator.userAgent) ? [0] : [0, -1, 1].flatMap(x => [0, -200, 200].map(y => (x + y) * 4));
+    const isOther = (seen, i, j) => [0, 1, 2, 3].some(k => Math.abs((k < 3 ? wanted[i + k] * wanted[i + 3] / 255 : wanted[i + 3]) - (k < 3 ? seen[j + k] * seen[j + 3] / 255 : seen[j + 3])) > 40);
+    const count = (seen, some = () => true) => places.filter(i => some(i) && near.every(by => !(i + by >= 0 && i + by < seen.length) || isOther(seen, i, i + by))).length;
     // The artboard lies on a background, so only what is opaque can be compared.
     return { shown: places.filter(i => wanted[i + 3] > 40).length, svg: count(await drawn(svg)), png: count(await drawn(png)), stage: count(await drawn(document.querySelector('[data-stage]')), i => wanted[i + 3] === 255) };
   }, ['data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup), ...links]) };
@@ -434,6 +437,23 @@ export const checks = [
     });
     assert.match(edited.apart, /: 2 elements (?!.*stay)/);
     assert.match(edited.twice, /: 3 elements .*1 part stays .*transparent groups/);
+  }),
+  vector('icons and inner pictures keep their size and place where the browser gives an inner svg element the matrix of its parent', async s => {
+    // Firefox does that. Here the page that the drawing is laid out in does it too.
+    await s.page.evaluate(() => {
+      const isOutside = window => { const { document: page, SVGSVGElement: { prototype } } = window, ask = prototype.getScreenCTM; prototype.getScreenCTM = function () { return this === page.documentElement ? ask.call(this) : this.parentNode.getScreenCTM(); }; };
+      document.addEventListener('load', event => { if (event.target.localName === 'iframe' && event.target.contentDocument?.documentElement.localName === 'svg') { isOutside(event.target.contentWindow); document.documentElement.dataset.asked = 'yes'; } }, true);
+    });
+    const line = 'fill="lime" stroke="red"', said = await allAlike(s, {
+      icon: '<symbol id="s" viewBox="0 0 24 24" fill="none" stroke="#05c" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><use href="#s" x="20" y="20" width="96" height="96"/>',
+      symbol: `<symbol id="s" viewBox="0 0 10 10"><rect width="10" height="10" ${line} stroke-width="3"/></symbol><use href="#s" x="20" y="20" width="100" height="100"/>`,
+      inner: `<svg x="50" y="50" width="100" height="100"><rect width="100" height="100" ${line} stroke-width="30"/></svg>`,
+      'inner in inner': `<svg x="50" y="50" width="100" height="100" viewBox="0 0 10 10"><svg x="2" y="2" width="6" height="6" viewBox="0 0 3 3"><rect x="1" y="1" width="1" height="1" ${line} stroke-width=".5"/></svg></svg>`,
+      transparent: '<svg x="50" y="50" width="100" height="100" viewBox="0 0 10 10" opacity=".5"><rect width="6" height="6" fill="red"/><rect x="3" y="3" width="6" height="6" fill="#00c"/></svg>',
+      padding: ['<rect x="20" y="20" width="100" height="100" fill="red"/>', 'viewBox="0 0 200 200" width="200" height="200" style="padding:20px"'],
+    });
+    assert.equal(await s.page.evaluate(() => document.documentElement.dataset.asked), 'yes', 'the drawing is laid out in a page of its own');
+    assert.match(said.icon, /: 2 elements (?!.*stay)/);
   }),
   {
     tool: 'svg-to-png',

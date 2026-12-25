@@ -412,11 +412,12 @@ const clipBox = node => {
   const isBox = (a.x === b.x && b.y === c.y && c.x === d.x && d.y === a.y) || (a.y === b.y && b.x === c.x && c.y === d.y && d.x === a.x);
   return isBox ? { x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), w: Math.abs(a.x - c.x), h: Math.abs(a.y - c.y) } : null;
 };
-// The x and the y of a <use> move its clip path and its filter as well. This is the matrix for the space that those are in.
-const edgeMatrix = (node, m, look) => {
-  if (node.localName !== 'use') return m;
-  const [x, y] = ['x', 'y'].map(side => /px$/.test(look[side]) && parseFloat(look[side]) || node[side].baseVal.value);
-  return multiply(m, [1, 0, 0, 1, x, y]);
+// Where a box lies that a clip path or a filter of an element names. The x and the y of a <use> move it as well. Safari
+// leaves out those that a style sets, so then the answer holds both places.
+const edgeBox = (node, m, look, box) => {
+  if (node.localName !== 'use') return mappedBox(m, box);
+  const own = ['x', 'y'].map(side => node[side].baseVal.value), styled = ['x', 'y'].map((side, i) => /px$/.test(look[side]) ? parseFloat(look[side]) : own[i]);
+  return [own, styled].map(place => mappedBox(multiply(m, [1, 0, 0, 1, ...place]), box)).reduce(joinedBox);
 };
 // The box of a clip path that is one upright rectangle in the space of the elements that it cuts, or null.
 function simpleClip(look, page) {
@@ -543,7 +544,7 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
     if (filter?.localName !== 'filter') return box;
     if (linkOf(filter)) return OPEN;
     const sides = ['x', 'y', 'width', 'height'].map(key => filter[key].baseVal);
-    if (filter.filterUnits.baseVal === 1) { const [x, y, w, h] = sides.map(({ value }) => value); return mappedBox(edgeMatrix(node, m, look), { x, y, w, h }); }
+    if (filter.filterUnits.baseVal === 1) { const [x, y, w, h] = sides.map(({ value }) => value); return edgeBox(node, m, look, { x, y, w, h }); }
     const [x, y, w, h] = sides.map(({ unitType, value, valueInSpecifiedUnits }) => unitType === 2 ? valueInSpecifiedUnits / 100 : value), own = innerBox(node);
     return mappedBox(m, { x: own.x + x * own.w, y: own.y + y * own.h, w: w * own.w, h: h * own.h });
   };
@@ -571,7 +572,7 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
       if (node.localName === 'svg' && node.parentNode.nodeType === 1 && look.overflowX !== 'visible') whole = cut(whole, mappedBox(matrixOf(node.parentNode), viewportOf(node)));
       if (whole && look.filter !== 'none') whole = closedBox(filterBox(node, m, look, whole));
       const clip = simpleClip(look, page);
-      boxes.set(node, { content, whole, box: clip ? cut(whole, mappedBox(edgeMatrix(node, m, look), clip)) : whole });
+      boxes.set(node, { content, whole, box: clip ? cut(whole, edgeBox(node, m, look, clip)) : whole });
     }
     return boxes.get(top);
   }
@@ -582,7 +583,26 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
 function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: base, space, length }) {
   const page = root.ownerDocument, window = page.defaultView, isOuter = node => node === root || node === paper;
   const back = root.getScreenCTM().inverse();
-  const matrixOf = node => { const { a, b, c, d, e, f } = back.multiply(node.getScreenCTM()); return [a, b, c, d, e, f]; };
+  // The matrix for what is in an inner svg element. Firefox leaves its x, y and viewBox out and has to be asked about a part.
+  const innerCTM = picture => {
+    const part = picture.appendChild(page.createElementNS(SVG, 'g'));
+    try { return part.getScreenCTM(); } finally { part.remove(); }
+  };
+  let isOutside;
+  const matrixOf = node => {
+    let own = node.getScreenCTM();
+    if (node.localName === 'svg' && node !== root) {
+      if (isOutside === undefined) {
+        const trial = root.appendChild(page.createElementNS(SVG, 'svg'));
+        for (const [name, value] of Object.entries({ x: 1, width: 1, height: 1 })) trial.setAttribute(name, value);
+        isOutside = Math.abs(trial.getScreenCTM()?.e - innerCTM(trial)?.e) > 1e-9;
+        trial.remove();
+      }
+      if (isOutside) own = innerCTM(node);
+    }
+    const { a, b, c, d, e, f } = back.multiply(own);
+    return [a, b, c, d, e, f];
+  };
   // Browsers need longer for getScreenCTM() the deeper an element lies, so plain transforms are added up here.
   const innerMatrix = (node, outer, isPlain) => {
     if (!isPlain && (node.localName === 'svg' || ['style', 'transform-origin', 'transform-box'].some(name => node.hasAttribute(name)))) return matrixOf(node);
@@ -610,9 +630,8 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: 
   });
 
   // Whether a clip path or the edge of an inner picture cuts nothing off that the artboard would show.
-  const isIdle = (box, m, inside) => {
+  const isIdle = (area, m, inside) => {
     if (Math.abs(m[1]) + Math.abs(m[2]) > 1e-9 && Math.abs(m[0]) + Math.abs(m[3]) > 1e-9) return false;
-    const area = mappedBox(m, box);
     if (contains(area, seen, near0)) return true;
     const own = inside();
     return !own || own !== OPEN && contains(area, own, near0);
@@ -621,7 +640,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: 
     if (!look.clipPath.startsWith('url(')) return false;
     if (!page.getElementById(idIn(look.clipPath) ?? '')) return Boolean(idle.add(node)); // Browsers ignore a clip path that is not there.
     const box = simpleClip(look, page);
-    return Boolean(box && isIdle(box, edgeMatrix(node, m, look), () => painted(node, m).whole) && idle.add(node));
+    return Boolean(box && isIdle(edgeBox(node, m, look, box), m, () => painted(node, m).whole) && idle.add(node));
   };
   const touches = (a, b) => a === OPEN || b === OPEN || Boolean(a && b) && Object.values(sharedBox(a, b)).slice(2).every(side => side > near0);
   const drawnIn = node => [...node.children].filter(part => part.namespaceURI === SVG && (groups.has(part.localName) || shapes.has(part.localName)));
@@ -741,7 +760,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: 
     if (!reason && name === 'svg' && node !== root && look.overflowX !== 'visible') {
       const box = viewportOf(node);
       if (!(box.w > 0 && box.h > 0)) continue;
-      if (!isIdle(box, outer, () => painted(node, m).content)) reason = 'clipping';
+      if (!isIdle(mappedBox(outer, box), outer, () => painted(node, m).content)) reason = 'clipping';
     }
     let parts = [...node.children];
     if (name === 'switch') {
@@ -834,7 +853,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: 
     const look = window.getComputedStyle(node), clip = page.getElementById(idIn(look.clipPath) ?? '');
     if (clip?.localName === 'clipPath' && clip.children.length && clip.getAttribute('clipPathUnits') !== 'objectBoundingBox') {
       const cut = [...clip.children].map(part => { const own = part.transform?.baseVal.consolidate()?.matrix; return mappedBox(own ? [own.a, own.b, own.c, own.d, own.e, own.f] : IDENTITY, innerBox(part)); }).reduce(joinedBox);
-      if (cut.w && cut.h) box = sharedBox(box, mappedBox(edgeMatrix(node, IDENTITY, look), cut));
+      if (cut.w && cut.h) box = sharedBox(box, edgeBox(node, IDENTITY, look, cut));
     }
     return mappedBox(m, box);
   };

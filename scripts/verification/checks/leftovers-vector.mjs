@@ -31,7 +31,8 @@ async function exported(page, kind, scale = '1') {
   }, kind);
 }
 const linkTo = markup => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
-// How many pixels of two pictures are clearly different. Transparent pixels are alike, whatever color they hold.
+// How many pixels of two pictures are clearly different. Transparent pixels are alike, whatever color they hold. Firefox and
+// Safari put the edges of pictures inside of pictures up to one pixel beside those of shapes, so there a neighbour may match.
 const differing = (page, one, other) => page.evaluate(async links => {
   const [a, b] = await Promise.all(links.map(async link => {
     const image = new Image(), canvas = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }), to = canvas.getContext('2d');
@@ -40,8 +41,10 @@ const differing = (page, one, other) => page.evaluate(async links => {
     to.drawImage(image, 0, 0, 200, 200);
     return to.getImageData(0, 0, 200, 200).data;
   }));
+  const near = /Chrome/.test(navigator.userAgent) ? [0] : [0, -1, 1].flatMap(x => [0, -200, 200].map(y => (x + y) * 4));
+  const isOther = (i, j) => [0, 1, 2, 3].some(k => Math.abs((k === 3 ? a[i + 3] : a[i + k] * a[i + 3] / 255) - (k === 3 ? b[j + 3] : b[j + k] * b[j + 3] / 255)) > 40);
   let count = 0;
-  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2, 3].some(k => Math.abs((k === 3 ? a[i + 3] : a[i + k] * a[i + 3] / 255) - (k === 3 ? b[i + 3] : b[i + k] * b[i + 3] / 255)) > 40)) count++;
+  for (let i = 0; i < a.length; i += 4) if (near.every(by => !(i + by >= 0 && i + by < a.length) || isOther(i, i + by))) count++;
   return count;
 }, [one, other]);
 const colorAt = (page, link, ...places) => page.evaluate(async ([link, places]) => {
