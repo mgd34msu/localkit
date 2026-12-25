@@ -30,22 +30,26 @@ const hyphenated = {
   'pre- and post-war': 3,
   'non\u2011breaking and real\u2010hyphens': 3,
   "It's a rock-'n'-roll café-bar.": 4,
+  'A rock-’n’-roll and rock-‘n’-roll band.': 5,
+  "One jack-o'-lantern in the runnin'-around '80s-'90s.": 6,
+  "The dogs' - and the cats'- homes": 6,
 };
 test('a word with hyphens is one word, as wc counts it', async () => {
   for (const [text, count] of Object.entries(hyphenated)) {
-    if (!text.includes("'n'")) assert.equal(Number(program('wc', ['-w'], text)), count, text);
-    for (const id of text.includes("'n'") ? [] : countingTools) assert.equal((await run(id, text)).stats.Words, count, `${id}: ${text}`);
+    // For wc a dash with a space on both sides is a word as well.
+    assert.equal(Number(program('wc', ['-w'], text.replaceAll(' - ', ' '))), count, text);
+    for (const id of countingTools) assert.equal((await run(id, text)).stats.Words, count, `${id}: ${text}`);
   }
   // A dash keeps words apart, and so does a hyphen between two others, at the edge of a word or in Chinese.
-  for (const text of ['one\u2014two', 'one\u2013two', 'one--two', 'one - two', 'one- two', 'one -two', 'one-\ntwo']) assert.equal((await run('word-counter', text)).stats.Words, 2, text);
+  for (const text of ['one\u2014two', 'one\u2013two', 'one--two', 'one - two', 'one- two', 'one -two', 'one-\ntwo', "one' two", "one'- two", "one -'two", "one--'two"]) assert.equal((await run('word-counter', text)).stats.Words, 2, text);
   assert.equal((await run('word-counter', '中-文')).stats.Words, 2);
   assert.deepEqual((await run('duplicate-word-finder', 'Well-known and well-known')).table.rows, [['well-known', 2]]);
 });
 
 test('words with hyphens are also one word where Intl.Segmenter is missing', () => {
   const script = `delete Intl.Segmenter; const { words } = await import(${JSON.stringify(new URL('../../src/shared/words.js', import.meta.url).href)});
-    console.log(JSON.stringify(['The state-of-the-art e-mail of 2024-03-07.', 'one--two one- two', '中-文'].map(words)));`;
-  assert.deepEqual(JSON.parse(program(process.execPath, ['--input-type=module', '-e', script])), [['The', 'state-of-the-art', 'e-mail', 'of', '2024-03-07'], ['one', 'two', 'one', 'two'], ['中', '文']]);
+    console.log(JSON.stringify(['The state-of-the-art e-mail of 2024-03-07.', 'one--two one- two', '中-文', "A rock-'n'-roll jack-o'-lantern."].map(words)));`;
+  assert.deepEqual(JSON.parse(program(process.execPath, ['--input-type=module', '-e', script])), [['The', 'state-of-the-art', 'e-mail', 'of', '2024-03-07'], ['one', 'two', 'one', 'two'], ['中', '文'], ['A', "rock-'n'-roll", "jack-o'-lantern"]]);
 });
 
 test('the parts of a word with hyphens give its syllables, and short parts do not make it a hard word', async () => {
@@ -56,10 +60,12 @@ test('the parts of a word with hyphens give its syllables, and short parts do no
 });
 
 test('a long run of words with hyphens is counted in one pass', async () => {
-  const time = async (length) => { const start = processorTime(), text = 'ab-'.repeat(length / 3); await run('word-counter', text); await run('readability-scorer', text); return processorTime() - start; };
-  await time(6e4);
-  const short = await time(12e4), long = await time(96e4);
-  assert.ok(long < Math.max(short, 20) * 24, `${Math.round(short)} ms, ${Math.round(long)} ms`);
+  for (const unit of ['ab-', "ab-'"]) {
+    const time = async (length) => { const start = processorTime(), text = unit.repeat(length / unit.length); await run('word-counter', text); await run('readability-scorer', text); return processorTime() - start; };
+    await time(6e4);
+    const short = await time(12e4), long = await time(96e4);
+    assert.ok(long < Math.max(short, 20) * 24, `${Math.round(short)} ms, ${Math.round(long)} ms`);
+  }
 });
 
 test('the line break at the end of a text is not one more line', async () => {
@@ -153,6 +159,37 @@ test('times and sizes in a recipe stay as they are and are named', async () => {
   const start = processorTime();
   for (const line of ['1 x '.repeat(3e4), '9 x 13 ' + 'pan '.repeat(3e4), '9 ' + '"a '.repeat(3e4), '1 and a '.repeat(2e4), '9 in' + ' a'.repeat(3e4), '9 x 13 ' + '('.repeat(3e4), '1-'.repeat(5e4), '1'.repeat(3e4)]) await run('recipe-scaler', { recipe: line, factor: 2 });
   assert.ok(processorTime() - start < 1000);
+});
+
+test('two sides of paper, dough and dishes stay, and pieces for a pan are scaled', async () => {
+  const fixed = ['30 x 40 cm sheet of baking paper', '9 x 13-inch glass baker', '9 x 13 in baker, greased', '20 x 30 cm rectangle of puff pastry', '12 x 18 inch sheet of foil', '12 x 18 in sheet of foil', '9 x 13 inch Pyrex', '30 x 40 cm parchment', '30 x 40 cm Backpapier', '30 x 40 cm sheets of foil', '10 x 30 cm strip of pastry', '12 x 12 cm squares of baking paper',
+    '13 x 18 inch sheet pans', '9 x 9 inch square pans', '20 x 30 cm tin for the cake', '9 x 13 inch to line the pan', '20 x 30 cm greased and lined tin', '20 x 30 cm mit Backpapier ausgelegte Form', '30 x 40 cm sheet of baking paper for the pan'];
+  const result = await run('recipe-scaler', { recipe: fixed.join('\n'), factor: 2 });
+  assert.equal(result.text, fixed.join('\n'));
+  assert.deepEqual(result.stats, { Scaled: 0, 'Not scaled': fixed.length });
+  const scaled = { '10 x 25 cm tortillas for the pan': '20 x 25 cm tortillas for the pan', '10 x 12 cm ramekins': '20 x 12 cm ramekins', '10 x 25 cm tortillas in a dish': '20 x 25 cm tortillas in a dish', '12 x 15 cm pita breads and a dish': '24 x 15 cm pita breads and a dish', '10 x 25 cm Fladen für die Form': '20 x 25 cm Fladen für die Form',
+    '24 x 8 cm balls of dough': '48 x 8 cm balls of dough', '24 x 10 cm squares of pastry': '48 x 10 cm squares of pastry', '24 x 5 cm paper cases': '48 x 5 cm paper cases', '24 x 5 cm sausages in pastry': '48 x 5 cm sausages in pastry', '1 x 5 cm piece of ginger': '2 x 5 cm piece of ginger', '4 x 30 cm sheets of filo': '8 x 30 cm sheets of filo' };
+  assert.deepEqual((await run('recipe-scaler', { recipe: Object.keys(scaled).join('\n'), factor: 2 })).text.split('\n'), Object.values(scaled));
+  const start = processorTime();
+  for (const words of ['sheets of ', 'for ', 'folie', 'foils ', 'paper', ' ', 'in ']) await run('recipe-scaler', { recipe: '30 x 40 cm ' + words.repeat(2e4) + 'x', factor: 2 });
+  assert.ok(processorTime() - start < 1000);
+});
+
+test('a mail address with written signs is listed once, as it is read', async () => {
+  assert.equal(await run('extract-emails', '{"a":"j\\u00fcrgen@x.com"} jürgen@x.com ada@x.com'), 'jürgen@x.com\nada@x.com');
+});
+
+test('links are read from the text below the settings that Markdown Preview leaves out', async () => {
+  assert.equal(await run('markdown-link-extractor', '---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](c)'), 'agenda\thttps://a.example/\nb\tc');
+  for (const settings of ['{"url":"https://no.com"}', 'url: https://no.com', '? a\n: b https://no.com']) assert.equal(await run('markdown-link-extractor', `---\n${settings}\n---\n[a](b)`), 'a\tb');
+  assert.equal(await run('markdown-link-extractor', '\uFEFF---\n---\n[a](b)'), 'a\tb');
+  // Settings with a mistake are left out as well, and the note names the line.
+  const broken = '---\nurl: https://no.com\ntitle: a: b\n---\n';
+  const some = await run('markdown-link-extractor', broken + '[a](b)'), none = await run('markdown-link-extractor', broken + 'nothing');
+  assert.equal(some.text, 'a\tb');
+  assert.match(some.note, /^The settings at the start, .* have a mistake on line 3\./);
+  assert.deepEqual([none.text, none.stats], ['', { 'Links found': 0 }]);
+  assert.match(none.note, /have a mistake on line 3\..* No links were found\.$/);
 });
 
 test('NATO code words are read with signs between them, and digits as they are spoken', async () => {

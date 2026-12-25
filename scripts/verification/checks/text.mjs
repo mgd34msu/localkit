@@ -9,6 +9,10 @@ const cases = [
   ...Object.entries({ 'extract-urls': 'links', 'extract-emails': 'email addresses', 'extract-hashtags': 'hashtags', 'extract-mentions': 'mentions', 'extract-numbers': 'numbers', 'extract-phone-numbers': 'phone numbers', 'markdown-link-extractor': 'links' })
     .map(([id, name]) => [`${id} says when there is nothing to find`, id, { input: 'nothing here' }, { text: '', content: new RegExp(`No ${name} were found\\.`) }]),
   ['words with hyphens count as one', 'word-counter', { input: 'The state-of-the-art well-known mother-in-law came.' }, { stats: { Words: '5' } }],
+  ['apostrophes beside a hyphen stay inside of the word', 'word-counter', { input: "A rock-'n'-roll band." }, { stats: { Words: '3' } }],
+  ['two sides of paper, dough and dishes stay, and pieces for a pan are scaled', 'recipe-scaler', { recipe: '30 x 40 cm sheet of baking paper\n9 x 13-inch glass baker\n20 x 30 cm rectangle of puff pastry\n9 x 13 inch Pyrex\n10 x 25 cm tortillas for the pan\n10 x 12 cm ramekins', factor: 2 }, { stats: { Scaled: '2', 'Not scaled': '4' }, text: '30 x 40 cm sheet of baking paper\n9 x 13-inch glass baker\n20 x 30 cm rectangle of puff pastry\n9 x 13 inch Pyrex\n20 x 25 cm tortillas for the pan\n20 x 12 cm ramekins', content: /a size stays the same: “30 x 40 cm sheet of baking paper”/ }],
+  ['an address with written signs is listed once', 'extract-emails', { input: '{"a":"j\\u00fcrgen@x.com"} jürgen@x.com' }, { text: 'jürgen@x.com' }],
+  ['settings with a mistake are named beside the links', 'markdown-link-extractor', { input: '---\nurl: https://no.com\ntitle: a: b\n---\n[a](b)' }, { text: 'a\tb', content: /have a mistake on line 3/ }],
   ['a CSV with semicolons gets its columns', 'markdown-table-generator', { input: 'Stadt;Umsatz\nKöln;1.200,50\nBonn;900,00' }, { stats: { Rows: '2', Columns: '2' }, text: '| Stadt | Umsatz   |\n| ----- | -------- |\n| Köln  | 1.200,50 |\n| Bonn  | 900,00   |' }],
   ['semicolons can be chosen', 'markdown-table-generator', { input: 'a,b;c', delimiter: 'Semicolon' }, { text: '| a,b | c   |\n| --- | --- |' }],
   ['sorting keeps the line break at the end there', 'sort-lines', { input: 'b\na\nc\n' }, { text: 'a\nb\nc' }],
@@ -79,6 +83,42 @@ checks.push({
     const { text } = await session.runTool('html-article-extractor', { input: '<article><h1>T</h1><p>Some article text that is long enough.</p><ul><li><input type="checkbox" checked> done</li><li><label><input type="CHECKBOX" disabled> open</label></li><li><input type="text" value="x"><input type="radio">plain</li></ul><p><input type="checkbox"> Remember me</p></article>' });
     assert.deepEqual(text.trim().split('\n').filter((line) => line.startsWith('*')).map((line) => line.replace(/\s+/g, ' ')), ['* [x] done', '* [ ] open', '* plain']);
     assert.match(text, /^Remember me$/m);
+  },
+});
+
+checks.push({
+  tool: 'html-article-extractor',
+  name: 'checkboxes that the page hides are no tasks',
+  async run({ open }) {
+    const session = await open({ plainHttp: true });
+    const { text } = await session.runTool('html-article-extractor', { input: '<article><h1>FAQ</h1><p>Some article text that is long enough to be found.</p><ul><li><input type="checkbox" id="q" hidden><label for="q">Question</label><p>Answer</p></li><li>Text <input type="checkbox" style="color:red; DISPLAY : none!important"> more</li><li><input type="checkbox" style="visibility:hidden">menu</li><li><input type="checkbox" style="display:inline" checked> done</li></ul></article>' });
+    assert.deepEqual(text.trim().split('\n').filter((line) => line.startsWith('*')).map((line) => line.replace(/\s+/g, ' ')), ['* Question', '* Text more', '* menu', '* [x] done']);
+  },
+});
+
+checks.push({
+  tool: 'markdown-to-html',
+  name: 'a file name with a dot keeps its last part in the download and the title',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), files = [{ name: 'release 1.2.md', mimeType: 'text/markdown', buffer: Buffer.from('Text without a heading') }];
+    for (const id of ['markdown-to-html', 'markdown-editor', 'markdown-preview']) {
+      const { files: [file] } = await session.runTool(id, { files });
+      assert.deepEqual([file.name, heading(file.bytes.toString())], ['release 1.2.html', 'release 1.2'], id);
+    }
+  },
+});
+
+checks.push({
+  tool: 'markdown-link-extractor',
+  name: 'the links are those that Markdown Preview shows below the settings',
+  async run({ open }) {
+    const session = await open({ plainHttp: true });
+    for (const input of ['---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](https://c.example/)', '---\n{"url":"https://no.com"}\n---\n[a](https://b.example/)']) {
+      const { files } = await session.runTool('markdown-preview', { input });
+      const shown = Array.from(files[0].bytes.toString().matchAll(/<a [^>]*href="([^"]*)"/g), ([, url]) => url);
+      assert.ok(shown.length);
+      assert.deepEqual((await session.runTool('markdown-link-extractor', { input })).text.trim().split('\n').map((line) => line.split('\t')[1]), shown, input);
+    }
   },
 });
 

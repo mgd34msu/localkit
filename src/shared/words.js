@@ -48,26 +48,29 @@ export function displayWidth(text) {
 
 // ---- Words ----
 
-// A hyphen joins the words on both sides into one, as in state-of-the-art, 24-hour and 2024-03-07. A dash does not.
-const HYPHEN = '[-\u2010\u2011]', HYPHENATED = `(?![${UNSPACED}])${LETTER}`;
-const plainWords = once(() => new RegExp(`${PLAIN_WORD}(?:(?:['’]|(?<=${HYPHENATED})${HYPHEN}(?=${HYPHENATED}))${PLAIN_WORD})*`, 'gu'));
+// A hyphen joins the words on both sides into one, as in state-of-the-art, 24-hour and 2024-03-07, also with an apostrophe
+// beside it, as in rock-'n'-roll and jack-o'-lantern. A dash does not.
+const HYPHEN = '[-\u2010\u2011]', APOSTROPHE = "['’‘]", HYPHENATED = `(?![${UNSPACED}])${LETTER}`;
+const plainWords = once(() => new RegExp(`${PLAIN_WORD}(?:(?:['’]|(?<=${HYPHENATED})${APOSTROPHE}?${HYPHEN}${APOSTROPHE}?(?=${HYPHENATED}))${PLAIN_WORD})*`, 'gu'));
 // Browsers disagree about full stops and colons between letters. Here i.e, U.S.A and example.com are one word each and
 // "key:value" is two, everywhere.
 const DOTTABLE = `(?![${UNSPACED}])[\\p{L}\\p{M}]`;
 const beforeDot = once(() => new RegExp(`${DOTTABLE}$`, 'u')), afterDot = once(() => new RegExp(`^${DOTTABLE}`, 'u'));
-const isHyphen = once(() => new RegExp(`^${HYPHEN}$`)), beforeHyphen = once(() => new RegExp(`${HYPHENATED}$`, 'u')), afterHyphen = once(() => new RegExp(`^${HYPHENATED}`, 'u'));
+const hyphenJoint = once(() => new RegExp(`^(?:(?:\\.|${APOSTROPHE})?${HYPHEN})?${APOSTROPHE}?$`)), beforeHyphen = once(() => new RegExp(`${HYPHENATED}$`, 'u')), afterHyphen = once(() => new RegExp(`^${HYPHENATED}`, 'u'));
+const loneApostrophe = once(() => new RegExp(`^${APOSTROPHE}$`));
 function eachWord(text, add) {
   text = text.normalize('NFC').replace(/(?<=\p{L}):(?=\p{L})/gu, ' ');
   const found = segments(text, 'word');
   if (!found) { for (const word of text.match(plainWords()) || []) add(word); return; }
-  // `joint` is the full stop, the hyphen or both, as in U.S.-based, behind the word so far, and `last` the end of that word.
+  // `joint` is the full stop or the hyphen behind the word so far, or a hyphen with a full stop or apostrophes beside it, as in
+  // U.S.-based and rock-'n'-roll, and `last` the end of that word.
   let current = '', last = '', joint = '';
   for (const { segment, isWordLike, index } of found) {
     if (segment === '.' && current && !joint && beforeDot().test(last)) { joint = '.'; continue; }
-    if (current && isHyphen().test(segment) && (joint === '.' || !joint && beforeHyphen().test(last))) { joint += segment; continue; }
+    if (current && hyphenJoint().test(joint + segment) && (joint || beforeHyphen().test(last))) { joint += segment; continue; }
     // Signs such as ½ or ② are not words for Intl.Segmenter. They count when they stand alone.
     const isWord = isWordLike || /^[\p{No}\p{Nl}]/u.test(segment) && !/\S/.test((text[index - 1] ?? '') + (text[index + segment.length] ?? ''));
-    if (isWord && joint && (joint === '.' ? afterDot : afterHyphen)().test(segment)) current += joint + segment;
+    if (isWord && joint && !loneApostrophe().test(joint) && (joint === '.' ? afterDot : afterHyphen)().test(segment)) current += joint + segment;
     else {
       if (current) add(current);
       current = isWord ? segment : '';

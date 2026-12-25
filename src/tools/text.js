@@ -82,7 +82,8 @@ for (const [id, [about, keys]] of Object.entries({
   tools[id] = tool(about, [input], ({ input }) => ({ stats: Object.fromEntries(keys.map(key => [key, measures[key](input)])) }), { live: true });
 }
 
-const values = found => found.map(item => item.text);
+// An address with written signs, as in j\u00fcrgen@example.com, has its readable form in `address`.
+const values = found => found.map(item => item.address ?? item.text);
 const unique = found => [...new Set(values(found))].join('\n');
 const transforms = {
   'remove-duplicate-lines': ['Keep one copy of each line.', byLine(list => [...new Set(list)])],
@@ -107,7 +108,11 @@ const transforms = {
   'extract-mentions': ['Collect usernames marked with @.', value => [...new Set(value.normalize('NFC').match(/(?<![^\s([{"'“‘«,;:])@[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:\.[\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n'), 'Mentions'],
   'extract-numbers': ['Collect signed numbers and decimals.', async value => { await needExtract(); return values(findNumbers(value)).join('\n'); }, 'Numbers'],
   'extract-phone-numbers': ['Collect phone numbers from text.', async value => { await needExtract(); return values(findPhones(value)).join('\n'); }, 'Phone numbers'],
-  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => { await needExtract(); return markdownLinks(value).map(({ label, url }) => `${label}\t${url}`).join('\n'); }, 'Links'],
+  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => {
+    await needExtract();
+    const [, body] = await splitFrontmatter(value);
+    return withSettingsNote(value, markdownLinks(body, true).map(({ label, url }) => `${label}\t${url}`).join('\n') || nothingFound('Links'));
+  }, 'Links'],
 };
 // What a tool that looks for something shows when there is none of it. `plural` names it, as in "Email addresses". The
 // sentence is a note, because the text goes on to the next step of a recipe.
@@ -235,9 +240,9 @@ for (const [id, about] of Object.entries({
     await Promise.all([needRender(), needDocx()]);
     const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
     const [data] = await splitFrontmatter(source);
-    const titleText = settingsTitle(data) || headingText(exported) || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
+    const titleText = settingsTitle(data) || headingText(exported) || (files.length ? basename(files[0].name) : 'LocalKit document');
     const standalone = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>' + xmlText(titleText) + '</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#17201a;background:#fdfefb}h1,h2,h3{line-height:1.25}code{background:#eef1ea;padding:.15em .35em;border-radius:4px}pre{background:#101512;color:#e8f2e4;padding:14px 16px;border-radius:8px;overflow:auto}pre code{background:none;padding:0;color:inherit}table{border-collapse:collapse}td,th{border:1px solid #ccd4c6;padding:6px 10px}blockquote{border-left:4px solid #b9c9ae;margin-left:0;padding-left:14px;color:#43503f}img{max-width:100%}a{color:#2f5d3a}</style>\n</head>\n<body>\n' + exported + '\n</body>\n</html>\n';
-    return withSettingsNote(source, { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') + '.html' : 'document.html', standalone, 'text/html')] });
+    return withSettingsNote(source, { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name) + '.html' : 'document.html', standalone, 'text/html')] });
   }), { live: true });
 }
 tools['html-to-markdown'] = tool('Convert HTML code with headings, lists, links and tables into Markdown.', [input], async ({ input }) => { await needRender(); return htmlToMarkdown(input); });
@@ -572,11 +577,13 @@ tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter i
   const { text: result, left } = await setFrontmatter(input, data, { date: new YAMLText(localDate()) });
   return left ? { text: result, note: `These settings are not valid YAML and were left out: ${left}.` } : result;
 });
+const hiddenStyle = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i;
 tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
   await needRender();
   const doc = new DOMParser().parseFromString(input, 'text/html');
-  // The checkboxes of a list say which of its tasks are done.
+  // The checkboxes of a list say which of its tasks are done. Hidden ones only open and close a part of the page.
   doc.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, svg, button, input:not(li input[type=checkbox i]), select, textarea, datalist').forEach(node => node.remove());
+  doc.querySelectorAll('input').forEach(node => { if (node.hasAttribute('hidden') || hiddenStyle.test(node.getAttribute('style'))) node.remove(); });
   // Some sites wrap the whole page in one form. Search, comment and sign-up forms are not part of the article.
   const length = node => node.textContent.trim().length;
   for (const form of doc.querySelectorAll('form')) {
@@ -720,8 +727,10 @@ const unitWord = '(?:kg|kilos?|kilograms?|mg|milligrams?|g|gr|grams?|lbs?|pounds
 const timeWord = 'mins?|minut(?:e|es|en|os?|i)(?!\\s+steaks?(?!\\p{L}))|h(?:\\d{1,2})?|hrs?|hours?|std|stunden?|heures?|horas?|or[ae]|uur|uren|secs?|seconds?|sek|sekunden?|secondes?|segundos?|second[oi]|days?|nights?|weeks?|tagen?|wochen?|jours?|semaines?|d[ií]as?|semanas?|giorn[oi]|dagen|months?|years?|monat(?:en?)?|jahren?|mois|mes(?:es|[ei])?|maand(?:en)?|мин|минут[аы]?|час(?:а|ов)?|сек|секунд[аы]?|день|дн(?:я|ей)|месяц(?:а|ев)?';
 // "350 F", but not "2 c", which are cups
 const degrees = '(?:deg(?:rees?|\\.)?|grad|degr[ée]s|graden|grados?|gradi|graus?|градус(?:а|ов)?|(?<=(?<![\\d.,/⁄])[1-9]\\d{1,2}\\s?)f|(?<=(?<![\\d.,/⁄])(?:[6-9]\\d|[1-3]\\d\\d)\\s?)c)';
-const pan = '(?:(?:sauce|frying )?pan|tin|tray|skillet|mou?ld|casserole|ramekin|(?:baking|cookie) sheet|dish(?=es))(?:e?s)?|dish';
-const sizeWord = `inch(?:es)?|in\\.|in(?=\\s+(?:round|square|deep|cake|pie|tart|loaf|baking|spring|pan|tin|dish|skillet|piece)|(?:\\s+[\\p{L}-]+){0,2}\\s+(?:${pan})(?!\\p{L})|\\s*(?:[x×-]|(?:by|to|or)\\s)\\s*\\d|\\s*\\(\\s*\\d)|cm|mm|(?:centi|milli)met(?:er|re)s?|zoll|pouces?|pulgadas?|pollic[ei]|см|мм`;
+const pan = '(?:(?:sauce|frying )?pan|tin|tray|skillet|mou?ld|casserole|ramekin|(?:baking|cookie) sheet|dish(?=es)|(?:baker|pyrex)(?=s?\\s*(?:$|[,;(])))(?:e?s)?|dish';
+// Other things that have two sides. "30 x 40 cm sheet of foil" is the size of one.
+const flat = '(?:sheet|rectangle|oblong)s?|piece|strip|slab|length|square(?=\\s+of\\s)|(?:\\p{L}*(?:backpapier|folie|rechteck)|paper|foil|parchment|pastry|dough)(?=\\s*(?:$|[,;(]))';
+const sizeWord = `inch(?:es)?|in\\.|in(?=\\s+(?:round|square|deep|cake|pie|tart|loaf|baking|spring|pan|tin|dish|skillet|piece)|(?:\\s+[\\p{L}-]+){0,2}\\s+(?:${pan}|${flat})(?!\\p{L})|\\s*(?:[x×-]|(?:by|to|or)\\s)\\s*\\d|\\s*\\(\\s*\\d)|cm|mm|(?:centi|milli)met(?:er|re)s?|zoll|pouces?|pulgadas?|pollic[ei]|см|мм`;
 const wordEnd = '(?![\\p{L}\\p{M}\\p{N}]|[- ]old(?!\\p{L}))';
 // An inch sign, and not the start of a quoted word as in 2 "large" eggs
 const quoted = '(?!(?:x|by|to|or)\\s?\\d)[\\p{L}\\p{N}].*';
@@ -741,16 +750,24 @@ const timeOrSizeLine = once(() => new RegExp(`${lineStart}${amount}(?:(?:(?:${ra
 const sideJoint = '\\s?[x×]\\s?|[\\s-]+by[\\s-]+';
 const sidesLine = once(() => new RegExp(`${lineStart}(${amount})(?:(?:${rangeJoint})${amount})*(?:${sideJoint})(${amount})(?:(?:${rangeJoint}|${sideJoint})${amount})*(?:\\s?(${size}))?(.*)$`, 'iu'));
 const panName = once(() => new RegExp(`(?<![\\p{L}-])(?:(${pan})|(\\p{L}*(?:form|blech|vorm)(?:en?|er)?|(?:moule|plat|plaque|molde|bandeja|fuente)s?|tegli[ae]|stamp[oi]|форм[аыу]|противень)|(?:cake|loaf|rectangle|square)(?=\\P{L}*$))(?![\\p{L}-])`, 'iu'));
+const flatName = once(() => new RegExp(`(?<![\\p{L}-])(?:${flat})(?![\\p{L}-])`, 'iu'));
+// What follows such a word is no part of the name: "tortillas for the pan", "skewers in a dish"
+const nameEnd = once(() => new RegExp(`[,;]|(?<![\\p{L}\\p{M}-])(?:for|in(?:to|side|s)?|on(?:to)?|to|from|with|per|under|over|around|an?|the|this|that|your|each|its|für|im|auf|zum|zur|pour|dans|sur|para|en)(?![\\p{L}\\p{M}-])`, 'iu'));
 const unitStart = once(() => new RegExp(`^[\\s-]?${unitWord}`, 'iu'));
 function panSides(line) {
   const [, , first, second, unit = '', rest] = line.match(sidesLine()) ?? [];
   if (!first || !unit && unitStart().test(rest)) return false;
-  const name = rest.replace(/\([^()]*\)/g, ' ').match(/^[^,;]*/)[0], known = name.match(panName());
-  if (!known && /[\p{L}\p{N}]/u.test(name)) return false;
+  const whole = rest.replace(/\([^()]*\)/g, ' '), end = whole.search(nameEnd()), name = end < 0 ? whole : whole.slice(0, end);
+  const known = name.match(panName()), other = known ? null : name.match(flatName());
+  if (!known && !other && /[\p{L}\p{N}]/u.test(unit ? name : whole)) return false;
+  // Ramekins have one measure, and so have balls of dough. The first number says how many there are.
+  const several = other ? /[^\Ws]s(?!\p{L})/iu.test(name.split(/\sof\s/i)[0]) : /s$/i.test(known?.[1] ?? '');
+  const twoSided = /(?:sheet|rectangle|oblong|piece|strip|slab|length)s/i.test(name) || first === second && /squares/i.test(name);
+  if (/^ramekins/i.test(known?.[1] ?? '') || other && several && !twoSided) return false;
   const inches = unit ? /in|["″”']|zoll|pouce|pulg|poll/i.test(unit) : parseAmount(second) < 20;
-  const [side, other] = [first, second].map(token => parseAmount(token) * (inches ? 2.54 : /^-?(?:mm|milli|мм)/i.test(unit) ? .1 : 1));
+  const [side, next] = [first, second].map(token => parseAmount(token) * (inches ? 2.54 : /^-?(?:mm|milli|мм)/i.test(unit) ? .1 : 1));
   // Nobody bakes in a pan with a side below 10 cm. "6 x 15 cm tins" and "12 x 8 cm tins" are numbers of small ones.
-  return side >= 20 || side >= 10 && (!/s$/i.test(known?.[1] ?? '') || !inches && other >= side);
+  return side >= 20 || side >= 10 && (!several || !inches && next >= side);
 }
 const amountLine = once(() => new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit}|${piecesOf})(.*)$`, 'iu'));
 // A range that repeats the unit, as in "200 g to 250 g". The first unit is part of what stands between the amounts.
