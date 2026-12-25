@@ -49,11 +49,11 @@ export const aliases = {
   mp3: 'audio-inspector', wav: 'audio-inspector', ogg: 'audio-inspector', m4a: 'audio-inspector',
   mp4: 'video-inspector', webm: 'video-inspector', mov: 'video-inspector',
   ttf: 'font-inspector', otf: 'font-inspector', woff: 'font-inspector', woff2: 'font-inspector',
-  xlsx: 'spreadsheet-studio', ods: 'spreadsheet-studio', sqlite: 'sqlite-viewer', db: 'sqlite-viewer',
+  xlsx: 'spreadsheet-studio', sqlite: 'sqlite-viewer', db: 'sqlite-viewer',
   parquet: 'parquet-viewer', epub: 'epub-reader', odt: 'odt-studio', rtf: 'rtf-converter',
   torrent: 'torrent-viewer', har: 'har-viewer', ics: 'ics-parser', mid: 'file-inspector',
   tiff: 'tiff-converter', tif: 'tiff-converter', cube: 'lut-applier', tar: 'tar-tool',
-  gz: 'tar-tool', gpx: 'gpx-analyzer', geojson: 'geojson-studio', kml: 'geojson-studio',
+  'tar.gz': 'tar-tool', gz: 'decompress-tool', gpx: 'gpx-analyzer', geojson: 'geojson-studio',
   toml: 'toml-converter', ini: 'ini-converter', pem: 'cert-inspector', crt: 'cert-inspector',
   cer: 'cert-inspector', p12: 'cert-inspector', srt: 'subtitle-studio', vtt: 'subtitle-studio',
   ass: 'subtitle-studio', ico: 'ico-extractor',
@@ -71,7 +71,9 @@ export function subcategoryOf(item) {
   if (!rules?.length) return null;
   const exact = rules.find(rule => (rule.ids || []).includes(item.id));
   if (exact) return exact.label;
-  const hay = normalizeSub(`${item.id} ${item.name || ''}`);
-  for (const rule of rules) if ((rule.any || []).some(keyword => hay.includes(normalizeSub(keyword)))) return rule.label;
+  // A keyword counts only where a word begins: 'age-calculator' is not part of 'percentage calculator'.
+  const hay = ' ' + normalizeSub(`${item.id} ${item.name || ''}`);
+  const startsWord = keyword => hay.includes(' ' + normalizeSub(keyword).trimStart());
+  for (const rule of rules) if ((rule.any || []).some(startsWord)) return rule.label;
   return rules[rules.length - 1].label;
 }

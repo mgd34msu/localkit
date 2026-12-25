@@ -204,15 +204,13 @@ export const checks = [
     },
   },
   {
-    tool: 'pdf-split-bookmarks', name: 'LK-209 both bookmark splitters keep the pages before the first bookmark and names in every alphabet', async run({ open }) {
+    tool: 'pdf-split-bookmarks', name: 'LK-209 the bookmark splitter keeps the pages before the first bookmark and names in every alphabet', async run({ open }) {
       const session = await open(), bodies = ['Body of page 1 Body of page 2', 'Body of page 3 Body of page 4', 'Body of page 5 Body of page 6 Body of page 7'];
-      const outline = await zipped(await make(session, 'pdf-split-outline', { files: outlined }));
-      assert.deepEqual(outline, { '00-front-matter.pdf': bodies[0], '01-Chapter-one.pdf': bodies[1], '02-Глава.pdf': bodies[2] });
       const bookmarks = await make(session, 'pdf-split-bookmarks', { files: outlined });
       assert.deepEqual(await zipped(bookmarks), { 'outlined-00-front-matter.pdf': bodies[0], 'outlined-01-Chapter-one.pdf': bodies[1], 'outlined-02-Глава.pdf': bodies[2] });
       assert.equal(bookmarks.stats.Parts, '3');
-      const plain = await zipped(await make(session, 'pdf-split-outline', { files: pdf('p', numberedPages(3), { bookmarks: [['(A)', 1], ['(B)', 3]] }) }));
-      assert.deepEqual(Object.keys(plain), ['01-A.pdf', '02-B.pdf']);
+      const plain = await zipped(await make(session, 'pdf-split-bookmarks', { files: pdf('p', numberedPages(3), { bookmarks: [['(A)', 1], ['(B)', 3]] }) }));
+      assert.deepEqual(Object.keys(plain), ['p-01-A.pdf', 'p-02-B.pdf']);
     },
   },
   {
@@ -569,7 +567,7 @@ export const checks = [
     tool: 'pdf-color-adjust', name: 'LK-923 no worker is left behind', async run({ open }) {
       const session = await open();
       const count = async () => { await session.page.waitForTimeout(200); return session.page.workers().length; };
-      for (const [tool, files] of [['pdf-color-adjust', letter], ['pdf-split-bookmarks', outlined], ['pdf-split-outline', outlined], ['pdf-validate', restricted], ['pdf-merge', restricted], ['pdf-to-text', letter]]) {
+      for (const [tool, files] of [['pdf-color-adjust', letter], ['pdf-split-bookmarks', outlined], ['pdf-validate', restricted], ['pdf-merge', restricted], ['pdf-to-text', letter]]) {
         await make(session, tool, { files });
         assert.equal(await count(), 0, `${tool} leaves workers`);
       }

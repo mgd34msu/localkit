@@ -39,7 +39,7 @@ const mediaAudio = {
   'reverse-audio': ['Play samples in reverse and export the result.', [], () => 'areverse'],
   'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], async ({ level }, { probe }) => `loudnorm=I=${level}:LRA=11:TP=-1.5,aformat=sample_rates=${needTrack(await probe(), 'audio').sample_rate}`],
   'remove-silence': ['Remove quiet sections from an audio recording.', [dec('threshold', 'Silence threshold (dB)', -45, -100, -1), dec('seconds', 'Minimum silence (seconds)', .5, .01, 30)], ({ threshold, seconds }) => `silenceremove=start_periods=1:start_duration=${seconds}:start_threshold=${threshold}dB:stop_periods=-1:stop_duration=${seconds}:stop_threshold=${threshold}dB`],
-  'stereo-to-mono': ['Mix audio channels down to a single channel.', [], () => ''],
+  'stereo-to-mono': ['Mix audio down to one channel, or make two channels from it.', [choice('channels', 'Output channels', ['Mono', 'Stereo'])], () => ''],
   'audio-converter': ['Convert audio to WAV, MP3, FLAC, Ogg, AAC or Opus.', [], () => ''],
 };
 for (const [id, [description, fields, filter]] of Object.entries(mediaAudio)) {
@@ -48,12 +48,14 @@ for (const [id, [description, fields, filter]] of Object.entries(mediaAudio)) {
     const track = needTrack(await job.probe(), 'audio');
     const rest = values.start ? await lengthFrom(job, values.start, 'audio') : undefined;
     const af = await filter(values, job);
-    const mono = id === 'stereo-to-mono';
-    await job.exec(['-i', job.names[0], ...timeline(values), '-map', '0:a:0', '-vn', ...(af ? ['-af', af] : []), ...(mono ? ['-ac', '1'] : []), ...audioArgs(values.format, { channels: mono ? 1 : track.channels, layout: track.channel_layout }), output], { seconds: values.duration || rest });
+    // Only the channel converter has `channels`. All others keep those of the recording.
+    const channels = id === 'stereo-to-mono' && (values.channels === 'Stereo' ? 2 : 1);
+    await job.exec(['-i', job.names[0], ...timeline(values), '-map', '0:a:0', '-vn', ...(af ? ['-af', af] : []), ...(channels ? ['-ac', String(channels)] : []), ...audioArgs(values.format, channels ? { channels } : { channels: track.channels, layout: track.channel_layout }), output], { seconds: values.duration || rest });
     const bytes = await job.result(output, { audio: true, empty: id === 'remove-silence' ? 'The whole recording is quieter than the threshold, so nothing would be left. Choose a lower threshold.' : undefined });
     return { files: [download(basename(values.files[0].name) + '-' + output, bytes, audioTypes[values.format])] };
   }, context));
 }
+tools['stereo-to-mono'].upgrade = values => ({ channels: 'Mono', ...values });
 tools['audio-joiner'] = tool('Join audio files in selection order and export a single recording.', [{ ...audio, multiple: true, label: 'Choose audio files' }, audioFormat], (values, context) => engineTask(values.files, async job => {
   let seconds = 0;
   for (const [i, name] of job.names.entries()) {
@@ -74,7 +76,10 @@ const videoOps = {
   'video-compress': ['Reduce video dimensions or quality for a smaller file.', [integer('w', 'Maximum width', 1280, 2)], ({ w }) => `scale='min(${w},iw)':-2`],
   'video-resize': ['Resize video, preserving the aspect ratio when height is zero.', [integer('w', 'Output width', 1280, 2), integer('h', 'Output height, 0 for automatic', 0)], ({ w, h }) => `scale=${w}:${h || -2}`],
   'mute-video': ['Remove the audio stream from a video.', [], () => ''],
-  'video-rotate': ['Turn a video a quarter or half turn.', [choice('angle', 'Rotation', ['90° clockwise', '180°', '90° counterclockwise'])], ({ angle }) => angle === '180°' ? 'hflip,vflip' : angle === '90° clockwise' ? 'transpose=1' : 'transpose=2'],
+  'video-rotate': ['Turn a video a quarter or half turn, mirror it, or both.', [choice('angle', 'Rotation', ['90° clockwise', '180°', '90° counterclockwise', 'No turn']), choice('flip', 'Flip (after the turn)', ['No flip', 'Left to right', 'Top to bottom'])], ({ angle, flip }) => [
+    { '90° clockwise': 'transpose=1', '180°': 'hflip,vflip', '90° counterclockwise': 'transpose=2' }[angle],
+    { 'Left to right': 'hflip', 'Top to bottom': 'vflip' }[flip],
+  ].filter(Boolean).join(',')],
   'video-speed': ['Change the speed of video and audio.', [dec('speed', 'Speed multiplier', 1.5, .1, 5)], ({ speed }) => `settb=AVTB,setpts=(PTS-STARTPTS)/${speed}`],
   'video-converter': ['Convert a video file to MP4, WebM or Matroska.', [], () => ''],
 };
@@ -101,6 +106,7 @@ for (const [id, [description, fields, filter]] of Object.entries(videoOps)) {
     return { files: [download(basename(values.files[0].name) + '-' + output, await job.result(output, { video: true }), videoTypes[target])] };
   }, context));
 }
+tools['video-rotate'].upgrade = values => ({ flip: 'No flip', ...values });
 for (const [id, kind] of [['audio-inspector', 'audio'], ['video-inspector', 'video']]) {
   tools[id] = tool('Inspect media streams, codecs, dimensions and available tags.', [kind === 'audio' ? audio : video], ({ files }, context) => engineTask(files, async job => {
     const info = await job.probe();

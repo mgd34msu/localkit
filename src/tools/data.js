@@ -333,7 +333,7 @@ const textTable = ({ headers, rows }) => ({ headers, rows: rows.map(row => row.m
 tools['tsv-to-csv'] = csvTool('Convert tab-separated text to CSV.', table => csvResult(table), [], { forced: '\t' });
 tools['csv-to-tsv'] = csvTool('Convert CSV to tab-separated text.', table => csvResult(table, '\t'), [], { forced: ',' });
 tools['csv-delimiter-converter'] = csvTool('Change the delimiter without altering cell values.', (table, values) => csvResult(table, delimiter(values.target)), [choice('target', 'Output delimiter', delimiters.slice(1))]);
-tools['csv-chart'] = csvTool('Graph a numeric column using a bar, line, scatter or histogram view.', (table, { column, label, mode }) => {
+tools['csv-chart'] = csvTool('Graph a numeric column as a bar, line, scatter, histogram or pie chart.', (table, { column, label, mode }) => {
   const index = column ? columnIndex(table.headers, column) : table.headers.findIndex((_, i) => columnNumbers(table, i).some(value => value !== null));
   if (index < 0) throw new Error(column ? `Column "${column}" is not in the headers (${table.headers.join(', ')}).` : 'The table has no numeric column.');
   const labelIndex = label ? columnIndex(table.headers, label) : 0;

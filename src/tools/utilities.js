@@ -37,7 +37,7 @@ for (const [id, category] of Object.entries({
 })) {
   const list = category ? Object.keys(units[category]) : Object.entries(units).flatMap(([group, values]) => Object.keys(values).map(unit => [group + '/' + unit, group + ' · ' + unit]));
   const defaults = category ? [list[0], list[1]] : [list[0][0], list[1][0]];
-  calc(id, 'Convert between compatible units with the source value and unit pair.', [num('value', 'Value', 1), choice('from', 'From', list, defaults[0]), choice('to', 'To', list, defaults[1])], ({ value, from, to }) => {
+  calc(id, 'Convert a value from one unit to another.', [num('value', 'Value', 1), choice('from', 'From', list, defaults[0]), choice('to', 'To', list, defaults[1])], ({ value, from, to }) => {
     const [source, a] = category ? [category, from] : from.split('/');
     const [target, b] = category ? [category, to] : to.split('/');
     if (source !== target) throw new Error('Choose units from the same category.');
@@ -62,9 +62,14 @@ calc('aspect-ratio', 'Calculate an aspect ratio and preserve it at a new width.'
   return { Ratio: `${width / factor}:${height / factor}`, 'New height': target * height / width };
 });
 calc('proportion-calculator', 'Solve a proportion in the form A/B = C/X.', [['a', 'A', 4], ['b', 'B', 10], ['c', 'C', 8]], ({ a, b, c }) => ({ X: nonzero(b) * c / nonzero(a) }));
-calc('dpi-calculator', 'Convert between pixel size, print dimensions and density.', [['width', 'Pixel width', 3000, 1], ['height', 'Pixel height', 2400, 1], ['ppi', 'Dots per inch', 300, 1]], ({ width, height, ppi }) => ({ 'Width (in)': width / ppi, 'Height (in)': height / ppi, 'Width (cm)': width / ppi * 2.54, 'Height (cm)': height / ppi * 2.54 }));
+calc('dpi-calculator', 'Find the print size of a picture from its pixel size and density.', [['width', 'Pixel width', 3000, 1], ['height', 'Pixel height', 2400, 1], ['ppi', 'Dots per inch', 300, 1]], ({ width, height, ppi }) => ({ 'Width (in)': width / ppi, 'Height (in)': height / ppi, 'Width (cm)': width / ppi * 2.54, 'Height (cm)': height / ppi * 2.54 }));
 calc('resolution-calculator', 'Calculate pixel count, megapixels and aspect ratio.', [['width', 'Width', 1920, 1], ['height', 'Height', 1080, 1]], ({ width, height }) => ({ Pixels: width * height, Megapixels: width * height / 1e6, 'Aspect ratio': width / height }));
-calc('px-to-rem', 'Convert pixels to root-relative CSS units.', [['px', 'Pixels', 24], ['base', 'Root font size', 16, 1]], ({ px, base }) => ({ Pixels: px, REM: px / base }));
+// `px` holds the value to convert, in the chosen unit.
+calc('px-to-rem', 'Convert between pixels, rem and em.', [choice('unit', 'The value is in', ['px', 'rem', 'em']), ['px', 'Value', 24], ['base', 'Root font size (px)', 16, 1], ['parent', 'Parent font size for em (px)', 16, 1]], ({ unit, px: value, base, parent = 16 }) => {
+  const pixels = value * (unit === 'rem' ? base : unit === 'em' ? parent : 1);
+  return { Pixels: pixels, REM: pixels / base, EM: pixels / parent };
+});
+tools['px-to-rem'].upgrade = values => ({ unit: 'px', parent: 16, ...values });
 calc('viewport-calculator', 'Convert pixel lengths to CSS viewport units.', [['px', 'Pixels', 100], ['width', 'Viewport width', 1440, 1], ['height', 'Viewport height', 900, 1]], ({ px, width, height }) => ({ VW: 100 * px / width, VH: 100 * px / height }));
 calc('grid-calculator', 'Calculate grid column widths with gutters.', [['width', 'Container width', 1200, 1], ['columns', 'Columns', 12, 1], ['gap', 'Gap', 20, 0]], ({ width, columns, gap }) => {
   if (!Number.isSafeInteger(columns) || width <= (columns - 1) * gap) throw new Error('Check the number of columns and gutter width.');
@@ -162,12 +167,20 @@ tools['factorial-calculator'] = tool('Calculate the factorial of a nonnegative i
   for (let i = 2; i <= value; i++) factorial *= BigInt(i);
   return factorial.toString();
 });
-calc('exponent-calculator', 'Raise a base to a power.', [['base', 'Base', 2], ['power', 'Exponent', 10]], ({ base, power }) => {
+calc('exponent-calculator', 'Raise a number to a power, or take a root of it.', [choice('mode', 'Calculate', ['Power', 'Root']), ['base', 'Number', 2], ['power', 'Exponent, or degree of the root', 10]], ({ mode, base, power }) => {
+  if (mode === 'Root') return { Result: root(base, power) };
   const result = base ** power;
   // Whole numbers above 2^53 with all their digits, as long as they are not shown as 1e+21 anyway.
   const exact = Number.isSafeInteger(base) && Number.isSafeInteger(power) && power >= 0 && Math.abs(result) < 1e21;
   return { Result: exact && !Number.isSafeInteger(result) ? BigInt(base) ** BigInt(power) : result };
 });
+tools['exponent-calculator'].upgrade = values => ({ mode: 'Power', ...values });
+function root(value, degree) {
+  if (degree === 0) throw new Error('The degree of a root must not be 0.');
+  if (value < 0 && Math.abs(degree % 2) !== 1) throw new Error('A negative number has a real root only for an odd whole degree.');
+  const size = degree === 2 ? Math.sqrt(value) : degree === 3 ? Math.cbrt(value) : Math.abs(value) ** (1 / degree);
+  return value < 0 && degree !== 3 ? -size : size;
+}
 calc('logarithm-calculator', 'Find the logarithm of a positive value in any positive base other than one.', [['value', 'Number', 1000, .000001], ['base', 'Base', 10, .000001]], ({ value, base }) => {
   if (base === 1) throw new Error('The base must not be 1.');
   return { Logarithm: Math.log(value) / Math.log(base) };
@@ -351,10 +364,15 @@ tools['random-picker'] = tool('Select items at random from a list.', [text('inpu
   if (!list.length || unique && count > list.length) throw new Error('Add enough items for the number of picks.');
   return Array.from({ length: count }, () => unique ? list.splice(randomInt(list.length), 1)[0] : list[randomInt(list.length)]).join('\n');
 });
-tools['dice-roller'] = tool('Roll any number of dice with a configurable side count.', [integer('sides', 'Sides', 6, 2, 1000000), integer('count', 'Dice', 2, 1, 1000)], ({ sides, count }) => {
+tools['dice-roller'] = tool('Roll dice with any number of sides, or flip coins.', [choice('kind', 'Throw', ['Dice', 'Coins']), integer('sides', 'Sides of a die', 6, 2, 1000000), integer('count', 'How many', 2, 1, 1000)], ({ kind, sides, count }) => {
+  if (kind === 'Coins') {
+    const flips = Array.from({ length: count }, () => randomInt(2) ? 'Heads' : 'Tails');
+    const heads = flips.filter(side => side === 'Heads').length;
+    return { stats: { Heads: heads, Tails: count - heads }, text: flips.join(', ') };
+  }
   const rolls = Array.from({ length: count }, () => randomInt(sides) + 1);
   return { stats: { Total: rolls.reduce((sum, value) => sum + value, 0), Rolls: count }, text: rolls.join(', ') };
-});
+}, { upgrade: values => ({ kind: 'Dice', ...values }) });
 tools['number-base-converter'] = tool('Convert arbitrary-size integers between bases 2 through 36.', [field('input', 'Number', '255'), integer('from', 'Source base', 10, 2, 36), integer('to', 'Output base', 16, 2, 36)], ({ input, from, to }) => {
   const value = input.trim().toLowerCase();
   if (!/^[+-]?[0-9a-z]+$/.test(value)) throw new Error('Enter a whole number.');
@@ -542,12 +560,15 @@ tools['sleep-calculator'] = tool('Suggest bedtimes or wake times from 90-minute 
   return { stats: { Anchor: mode + ' ' + time }, table: { headers: ['Sleep', mode === 'Wake up at' ? 'Go to bed' : 'Wake up'], rows }, note: 'Cycles are a simplification. Individual sleep varies widely.' };
 });
 const awgResistance = { 18: 20.95, 16: 13.17, 14: 8.28, 12: 5.21, 10: 3.28, 8: 2.06, 6: 1.30, 4: 0.82, 2: 0.52 };
-tools['voltage-drop-calculator'] = tool('Estimate voltage drop and size a wire gauge for a run.', [num('length', 'One-way length (m)', 25, 0), choice('gauge', 'Wire gauge (AWG)', Object.keys(awgResistance).map(String), '12'), num('amps', 'Load (amps)', 10, 0), choice('system', 'System voltage', ['12 V', '24 V', '120 V', '230 V'])], ({ length, gauge, amps, system }) => {
-  const resistance = awgResistance[gauge];
-  const drop = 2 * Number(length) * (resistance / 1000) * Number(amps);
+tools['voltage-drop-calculator'] = tool('Estimate the voltage drop of a copper wire run and find a gauge that keeps it within 3%.', [num('length', 'One-way length (m)', 25, 0), choice('gauge', 'Wire gauge (AWG)', Object.keys(awgResistance).map(String), '12'), num('amps', 'Load (amps)', 10, 0), choice('system', 'System voltage', ['12 V', '24 V', '120 V', '230 V'])], ({ length, gauge, amps, system }) => {
   const volts = Number(system.split(' ')[0]);
+  const dropOf = size => 2 * Number(length) * (awgResistance[size] / 1000) * Number(amps);
+  const drop = dropOf(gauge);
   const percent = drop / volts * 100;
-  return stats({ 'Voltage drop (V)': Math.round(drop * 1000) / 1000, 'Drop (%)': Math.round(percent * 100) / 100, Verdict: percent <= 3 ? 'Within 3% (good practice)' : percent <= 5 ? 'Over 3%; acceptable in some designs' : 'Over 5%; choose thicker wire', 'Wire (AWG)': gauge });
+  // Object keys that are numbers come in rising order, and a higher AWG number is a thinner wire.
+  const thinnest = Object.keys(awgResistance).reverse().find(size => dropOf(size) / volts <= .03);
+  const result = stats({ 'Voltage drop (V)': Math.round(drop * 1000) / 1000, 'Drop (%)': Math.round(percent * 100) / 100, Verdict: percent <= 3 ? 'Within 3% (good practice)' : percent <= 5 ? 'Over 3%; acceptable in some designs' : 'Over 5%; choose thicker wire', 'Wire (AWG)': gauge, 'Thinnest wire within 3% (AWG)': thinnest ?? 'None up to 2 AWG' });
+  return { ...result, note: 'This counts voltage drop only. Check as well that the wire is rated for the current.' };
 });
 tools['bandwidth-calculator'] = tool('Convert bitrate and duration into file size and download times.', [num('bitrate', 'Bitrate (Mbps)', 25, 0), num('minutes', 'Duration (minutes)', 90, 0)], ({ bitrate, minutes }) => {
   const megabytes = Number(bitrate) * 60 * Number(minutes) / 8, round = value => Math.round(value * 1000) / 1000;
@@ -668,15 +689,15 @@ for (const [id, description, widget] of [
   ['calendar-planner', 'A month calendar with a private note per day.', 'calendar-planner'],
   ['days-until', 'Count down the days until an event.', 'days-until'],
   ['bpm-key-finder', 'Tap a tempo or analyze a track for BPM and key.', 'bpm-key-finder'],
-  ['colorblind-simulator', 'Preview images under common color-vision deficiencies.', 'colorblind-simulator'],
-  ['image-editor', 'Full layered image editor (Studio) plus streamlined Express mode: layers, selections, painting, effects, borders, collage, and export.', 'image-editor'],
+  ['colorblind-simulator', 'Show a picture next to how it looks with a chosen color-vision deficiency.', 'colorblind-simulator'],
+  ['image-editor', 'Layered image editor: painting, cloning, fills and gradients, shapes and text, selections, crop, adjustments and blend modes. Opens pictures and PSD files, exports PNG, JPEG, WebP or PSD.', 'image-editor'],
   ['gif-editor', 'Edit an animated GIF frame by frame: reorder, delete, retime, resize, and export.', 'gif-editor'],
   ['pdf-suite', 'Full PDF workspace: page thumbnails, reorder/rotate/crop, annotations, stamps, metadata, merge/split, export.', 'pdf-suite'],
   ['data-suite', 'Spreadsheet workbench: editable grid with formulas, pivot, charts, DuckDB SQL, and CSV/JSON/XLSX export.', 'data-suite'],
   ['video-suite', 'Timeline video editor: stack clips, trim, crop, rotate, text overlays, subtitles, and ffmpeg export.', 'video-suite'],
   ['audio-suite', 'Multitrack audio editor: waveform trims, gain/pan/EQ/fades, offline mixdown, WAV/MP3 export.', 'audio-suite'],
   ['text-suite', 'Text workbench: line-numbered editor, find/replace, transforms, markdown preview, diff, and save.', 'text-suite'],
-  ['vector-suite', 'SVG editor: shapes, pen paths with node editing, text, import/export SVG and PNG.', 'vector-suite'],
+  ['vector-suite', 'SVG editor: shapes, pen paths with node editing and text. Opens SVG files and exports SVG or PNG.', 'vector-suite'],
   ['document-suite', 'Document builder: templates, live line-item totals, branding kit, recurring packs, PDF export.', 'document-suite'],
   ['social-suite', 'One design to every platform size, with safe-area guides, caption kit, and ZIP export.', 'social-suite'],
   ['vault-suite', 'One master password for password entries, TOTP codes, encrypted files, and signing keys.', 'vault-suite'],

@@ -518,7 +518,7 @@ export async function verifyDownloads(id, files, context) {
       input: bytes,
     });
     assert.deepEqual([...pixel.subarray(0, 3)], [255, 0, 0]);
-  } else if (['filename-sanitizer', 'batch-watermark', 'recurring-invoice-pack', 'exif-date-renamer', 'markdown-to-docx', 'hls-ladder', 'pdf-split-outline'].includes(id)) {
+  } else if (['filename-sanitizer', 'batch-watermark', 'recurring-invoice-pack', 'exif-date-renamer', 'markdown-to-docx', 'hls-ladder'].includes(id)) {
     const entries = await readEntries(bytes);
     assert.ok(entries.size > 0, id + ' archive is empty');
   } else if (id === 'tar-tool') {

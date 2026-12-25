@@ -38,6 +38,23 @@ test('LK-327 ordinary searches put the tool that is meant first', () => {
     'e-mail': 'Email Viewer', wifi: 'Wi-Fi QR Code', guid: 'UUID Generator', password: 'Password Generator', emoji: 'Emoji Picker', diff: 'Diff Checker', calendar: 'Calendar Event Generator',
     mortgage: 'Mortgage Calculator', ocr: 'OCR Studio', unzip: 'ZIP Extractor', images: 'Images to PDF', 'json-formatter': 'JSON Formatter', '"word counter"': 'Word Counter',
   })) assert.equal(names(query)[0], wanted, query);
+  // Everyday words for a tool that neither its name nor its description puts first.
+  for (const [wanted, queries] of Object.entries({
+    'Video Converter': ['webm', 'mp4', 'video to mp4', 'convert to mp4', 'avi to mp4'],
+    'Audio Converter': ['audio to wav', 'mp3 to wav', 'm4a to wav', 'flac to mp3', 'wav to mp3', 'mp3', 'flac'],
+    'Temperature Converter': ['celsius', 'fahrenheit', 'celsius to fahrenheit', 'celsi'], 'Length Converter': ['cm to inch', 'miles to km'], 'Weight Converter': ['kg to lbs'],
+    'Subnet / CIDR Calculator': ['subnet mask', 'netmask'], 'Image Combiner': ['collage', 'photo collage'], 'Blur & Redact': ['blur face', 'censor'],
+    'Compress PDF': ['reduce pdf size', 'make pdf smaller'], 'Image Compressor': ['reduce image size', 'make image smaller'], 'Compress Video': ['reduce video size', 'make video smaller'],
+    'OCR Studio': ['image to text', 'picture to text', 'convert image to text'], 'Image Converter': ['heic to jpg', 'heic to jpeg', 'convert heic to jpg'],
+    'Compress and Decompress': ['gzip', 'gunzip', 'open gz'], 'Kanban Board': ['todo', 'to-do', 'to-do list', 'todo list'], '7z Browser': ['open rar'],
+    'Data Studio': ['csv to excel', 'csv to xlsx'], 'Spreadsheet Studio': ['excel to csv'], 'Grid Column Calculator': ['8px grid'],
+  })) for (const query of queries) assert.equal(names(query)[0], wanted, query);
+  for (const query of ['md5', 'sha1', 'sha256', 'sha-256']) assert.deepEqual(names(query).slice(0, 2), ['Hash Generator', 'File Hash / Checksum'], query);
+  assert.ok(names('8px grid').includes('Spacing Calculator'));
+  for (const from of ['mp4', 'webm', 'mov', 'mkv']) for (const to of ['mp4', 'webm', 'mov', 'mkv']) if (from !== to) assert.equal(names(`${from} to ${to}`)[0], 'Video Converter', `${from} to ${to}`);
+  // A search for a tool's own name, and filters, still decide before the words above.
+  assert.equal(names('group:files open rar').length, 0);
+  assert.ok(!names('collage -combiner').includes('Image Combiner'));
   for (const tool of ['Compress PDF', 'Merge PDF', 'Split PDF', 'Extract Pages', 'Rotate Pages']) assert.ok(names('pdf').slice(0, 10).includes(tool), tool);
   for (const tool of ['GIF Maker', 'GIF Editor', 'Video to GIF']) assert.ok(names('gif').slice(0, 10).includes(tool), tool);
 });

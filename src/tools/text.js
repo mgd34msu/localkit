@@ -24,7 +24,7 @@ const styles = {
   'slug-generator': input => slug(input),
 };
 for (const [id, run] of Object.entries(styles)) {
-  tools[id] = tool(`Convert text to ${id.replaceAll('-', ' ')}.`, [input], ({ input }) => run(input), { live: true });
+  tools[id] = tool(id === 'slug-generator' ? 'Turn text into a slug for a web address.' : `Convert text to ${id.replaceAll('-', ' ')}.`, [input], ({ input }) => run(input), { live: true });
 }
 tools['case-converter'] = tool('Switch between common writing and identifier cases.', [input, choice('style', 'Case', Object.keys(styles))], ({ input, style }) => styles[style](input), { live: true });
 
@@ -35,16 +35,16 @@ const measures = {
   Lines: value => value ? lines(value).length : 0, Bytes: value => utf8(value).length,
   'Reading time': value => `${Math.ceil(countWords(value) / 230)} min`, 'Speaking time': value => `${Math.ceil(countWords(value) / 135)} min`,
 };
-for (const [id, keys] of Object.entries({
-  'word-counter': ['Words', 'Characters', 'Sentences', 'Reading time'],
-  'character-counter': ['Characters', 'Without spaces', 'Bytes'],
-  'reading-time': ['Words', 'Reading time', 'Speaking time'],
-  'sentence-counter': ['Sentences', 'Words'],
-  'paragraph-counter': ['Paragraphs', 'Sentences', 'Words'],
-  'line-counter': ['Lines', 'Words'],
-  'text-analyzer': Object.keys(measures),
+for (const [id, [about, keys]] of Object.entries({
+  'word-counter': ['Count words, characters and sentences, and estimate the reading time.', ['Words', 'Characters', 'Sentences', 'Reading time']],
+  'character-counter': ['Count characters with and without spaces, and bytes.', ['Characters', 'Without spaces', 'Bytes']],
+  'reading-time': ['Estimate how long a text takes to read and to say aloud.', ['Words', 'Reading time', 'Speaking time']],
+  'sentence-counter': ['Count sentences and words.', ['Sentences', 'Words']],
+  'paragraph-counter': ['Count paragraphs, sentences and words.', ['Paragraphs', 'Sentences', 'Words']],
+  'line-counter': ['Count lines and words.', ['Lines', 'Words']],
+  'text-analyzer': ['Count words, characters, sentences, paragraphs, lines and bytes, and estimate reading and speaking time.', Object.keys(measures)],
 })) {
-  tools[id] = tool(`Measure ${keys.map(key => key.toLowerCase()).join(', ')}.`, [input], ({ input }) => ({ stats: Object.fromEntries(keys.map(key => [key, measures[key](input)])) }), { live: true });
+  tools[id] = tool(about, [input], ({ input }) => ({ stats: Object.fromEntries(keys.map(key => [key, measures[key](input)])) }), { live: true });
 }
 
 const values = found => found.map(item => item.text);

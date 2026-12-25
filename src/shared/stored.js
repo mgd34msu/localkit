@@ -4,6 +4,8 @@
 //
 // A shape gets a value and returns the part of it that fits, or undefined when nothing does. It reports every place
 // that does not fit.
+import { currentIds } from './retired.js';
+
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const must = (fits, what) => (value, report, at) => fits(value) ? value : report(at, what);
 const text = must(value => typeof value === 'string', 'must be text');
@@ -90,9 +92,10 @@ const shapeOf = (key, shapes) => {
 };
 
 // The part of a stored value that can be used, or undefined. `name` is the key without 'localkit:' and profile.
+// The ids of removed tools are replaced by those of their successors.
 export function usablePart(name, value) {
   const shape = shapeOf(name, SHAPES);
-  return value == null || !shape ? value : shape(value, () => undefined, name);
+  return currentIds(name, value == null || !shape ? value : shape(value, () => undefined, name));
 }
 // The first fault of a value, such as '"preferences.services[0].name" must be text', or '' when it can be imported.
 export function faultIn(name, value) {

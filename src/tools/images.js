@@ -87,13 +87,15 @@ function resize(image, { width, height, keep = true, resizeMode, scale }) {
 const shrinkToFit = (width, height) => Math.min(1, 16384 / width, 16384 / height, Math.sqrt(64000000 / (width * height)));
 const limitText = 'A picture can have at most 16,384 pixels per side and 64 megapixels';
 // The part of the image that a crop keeps. Its preview uses this too.
-function cropArea(image, { x = 0, y = 0, width, height, circle }) {
+// With a ratio such as '4:3' or `circle`, it is the largest part of that shape in the middle of the rectangle.
+function cropArea(image, { x = 0, y = 0, width, height, circle, ratio }) {
   if (x >= image.width || y >= image.height) throw new Error('The crop starts outside the image.');
   const w = Math.min(width || image.width - x, image.width - x);
   const h = Math.min(height || image.height - y, image.height - y);
-  if (!circle) return { x, y, width: w, height: h };
-  const side = Math.min(w, h);
-  return { x: x + Math.floor((w - side) / 2), y: y + Math.floor((h - side) / 2), width: side, height: side };
+  const [across, down] = circle ? [1, 1] : String(ratio).split(':').map(Number);
+  if (!(across > 0 && down > 0)) return { x, y, width: w, height: h };
+  const wide = Math.max(1, Math.min(w, Math.round(h * across / down))), high = Math.max(1, Math.min(h, Math.round(w * down / across)));
+  return { x: x + Math.floor((w - wide) / 2), y: y + Math.floor((h - high) / 2), width: wide, height: high };
 }
 function crop(image, options) {
   const { x, y, width, height } = cropArea(image, options), { circle } = options;
@@ -314,7 +316,7 @@ imageTool('image-crop', 'Crop an image to a rectangular region in pixels.', crop
 imageTool('circle-crop', 'Crop a circular avatar with transparent corners.', (image, options) => crop(image, { ...options, circle: true }), cropFields);
 imageTool('image-rotate', 'Rotate an image and optionally mirror either axis.', turn, rotateFields);
 imageTool('image-flip', 'Flip an image horizontally or vertically.', turn, [{ ...rotateFields[1], value: true }, rotateFields[2]]);
-imageTool('image-transform', 'Rotate, flip and scale an image in one export.', (image, options) => resize(turn(image, options), options), [...rotateFields, ...widthHeight]);
+imageTool('image-transform', 'Rotate, flip and resize one image in one export.', (image, options) => resize(turn(image, options), options), [...rotateFields, ...widthHeight]);
 const frameFields = [number('padding', 'Frame padding (px)', 32, { min: 0, max: 500 }), number('radius', 'Corner radius (px)', 16, { min: 0, max: 300 }), { ...tint, value: '#333e4b' }];
 const deviceFields = [frameFields[0], { ...frameFields[1], label: 'Screen corner radius (px, 0 for the usual rounding)', value: 0 }, frameFields[2], field('title', 'Name on the device (optional)')];
 const windowTitle = field('title', 'Window title', 'Preview'), address = field('address', 'Address', 'https://example.com');
@@ -515,7 +517,10 @@ function coveredArea(image, values) {
   const x = Math.floor(values.x), y = Math.floor(values.y);
   return { x, y, width: Math.min(image.width, Math.ceil(values.x + values.width)) - x, height: Math.min(image.height, Math.ceil(values.y + values.height)) - y };
 }
-for (const id of ['image-redact', 'image-pixelate']) imageTool(id, 'Cover a rectangular image region with a fill or pixelation.', (image, values) => {
+for (const [id, about] of Object.entries({
+  'image-redact': 'Hide a rectangular region of an image with a solid fill, pixelation or a blur.',
+  'image-pixelate': 'Turn a rectangular region of an image into large pixels, or cover it with a fill or a blur.',
+})) imageTool(id, about, (image, values) => {
   const { x, y, width, height } = coveredArea(image, values);
   const canvas = imageCanvas(image);
   const ctx = canvas.getContext('2d');
@@ -525,12 +530,18 @@ for (const id of ['image-redact', 'image-pixelate']) imageTool(id, 'Cover a rect
     const blurred = applyFilter(segment, { filter: 'Pixelate', amount: 50 });
     ctx.clearRect(x, y, width, height);
     ctx.drawImage(blurred, x, y);
+  } else if (mode === 'Blur') {
+    // Only pixels of the region go into the blur, and they replace what was there.
+    const segment = crop(image, { x, y, width, height });
+    ctx.clearRect(x, y, width, height);
+    drawFiltered(ctx, segment, `blur(${Math.max(6, Math.round(Math.min(width, height) / 6))}px)`, [x, y], { repeatEdges: true });
+    return { canvas, note: 'A blur can leave large letters and shapes recognisable. To remove what is there, use Solid.' };
   } else {
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, width, height);
   }
   return canvas;
-}, [...cropFields.map(field => ({ ...field, value: ['width', 'height'].includes(field.id) ? 150 : 0 })), choice('mode', 'Mask', ['Solid', 'Pixelate'], id === 'image-pixelate' ? 'Pixelate' : 'Solid'), color('fill', 'Fill', '#000000')]);
+}, [...cropFields.map(field => ({ ...field, value: ['width', 'height'].includes(field.id) ? 150 : 0 })), choice('mode', 'Mask', ['Solid', 'Pixelate', 'Blur'], id === 'image-pixelate' ? 'Pixelate' : 'Solid'), color('fill', 'Fill', '#000000')]);
 for (const id of ['image-redact', 'image-pixelate']) tools[id].preview = cropPreview(coveredArea);
 for (const id of ['remove-background', 'remove-white-background', 'signature-extractor', 'green-screen-remover']) {
   const key = id === 'green-screen-remover' ? '#00ff00' : '#ffffff';
@@ -659,8 +670,9 @@ for (const [id, op] of Object.entries({
   'batch-images': 'Resize and convert', 'batch-resize': 'Resize', 'batch-convert': 'Convert',
   'batch-compress': 'Compress', 'batch-rotate': 'Rotate', 'batch-crop': 'Crop',
 })) {
-  const fields = op.startsWith('Resize') ? resizeFields : op === 'Rotate' ? rotateFields : op === 'Crop' ? cropFields : [];
-  tools[id] = tool(`${op} a set of images and download a ZIP archive.`, [multiple, ...fields, op === 'Compress' ? { ...formatField, value: 'WebP' } : formatField, qualityField], async (values, { progress }) => {
+  const fields = op.startsWith('Resize') ? resizeFields : op === 'Rotate' ? rotateFields : op === 'Crop' ? [choice('ratio', 'Aspect ratio', ['Any', '1:1', '4:3', '3:2', '16:9', '3:4', '2:3', '9:16']), ...cropFields] : [];
+  const about = op === 'Crop' ? 'Crop a set of images to a rectangle or to an aspect ratio and download a ZIP archive.' : `${op} a set of images and download a ZIP archive.`;
+  tools[id] = tool(about, [multiple, ...fields, op === 'Compress' ? { ...formatField, value: 'WebP' } : formatField, qualityField], async (values, { progress }) => {
     requireFile(values.files, 'source image');
     const items = [];
     let before = 0, after = 0;
@@ -676,7 +688,7 @@ for (const [id, op] of Object.entries({
     });
     const sizes = op === 'Compress' ? { 'Original bytes': before, 'Compressed bytes': after, 'Size change': `${Math.round((after / before - 1) * 100)}%` } : {};
     return withFailures({ stats: { Images: items.length, ...sizes }, files: [await zipBlobs(items)] }, failed);
-  });
+  }, op === 'Crop' ? { upgrade: values => ({ ratio: 'Any', ...values }) } : {});
 }
 const layoutField = (layouts, value = layouts[0]) => choice('layout', 'Layout', layouts, value);
 const columnsField = number('columns', 'Grid columns', 3, { min: 1, max: 30 });
@@ -841,7 +853,13 @@ function letterIcon({ label, background, foreground }, size = 256) {
   ctx.fillText(text, (size - box.width) / 2 + box.left, (size - box.height) / 2 + box.top);
   return canvas;
 }
-for (const id of ['favicon-generator', 'image-to-ico', 'png-to-ico', 'app-icon-generator', 'text-favicon']) tools[id] = tool('Create icon files in standard sizes from an image or short text.', id === 'text-favicon' ? [field('label', 'Icon text', 'LK'), { ...tint, value: '#d3f578' }, color('foreground', 'Text color', '#222b19')] : [imageFiles], async values => {
+for (const [id, about] of Object.entries({
+  'favicon-generator': 'Make a favicon.ico and PNG icons from 16 to 256 px from an image.',
+  'image-to-ico': 'Turn an image into an ICO file with sizes from 16 to 256 px, and the same sizes as PNG.',
+  'png-to-ico': 'Turn a PNG or another image into an ICO file with sizes from 16 to 256 px, and the same sizes as PNG.',
+  'app-icon-generator': 'Make PNG app icons from 48 to 512 px from an image, in a ZIP archive.',
+  'text-favicon': 'Make a favicon.ico and PNG icons from letters or an emoji.',
+})) tools[id] = tool(about, id === 'text-favicon' ? [field('label', 'Icon text', 'LK'), { ...tint, value: '#d3f578' }, color('foreground', 'Text color', '#222b19')] : [imageFiles], async values => {
   const image = id === 'text-favicon' ? letterIcon(values) : await imageOf(requireFile(values.files, 'source image'));
   try { return await iconSet(image, id === 'app-icon-generator' ? [48, 72, 96, 144, 192, 256, 512] : [16, 32, 48, 64, 128, 256], 'icon', id !== 'app-icon-generator'); }
   finally { image.close?.(); }

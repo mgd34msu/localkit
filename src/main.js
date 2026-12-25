@@ -27,6 +27,7 @@ import { resultText, resultNotes, handover } from './shared/results.js';
 import { choiceFor, fillStep, place, resultFiles, runSteps, StepError, stepName, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, fileTypeIndex } from './shared/search.js';
+import { currentId, RETIRED } from './shared/retired.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
@@ -34,7 +35,7 @@ function loadCustomTools() {
   const defs = {};
   const meta = new Map();
   for (const entry of load('custom-tools', [])) {
-    if (!entry?.id || typeof entry.id !== 'string' || !entry.run || definitions[entry.id] || defs[entry.id]) continue;
+    if (!entry?.id || typeof entry.id !== 'string' || !entry.run || definitions[entry.id] || Object.hasOwn(RETIRED, entry.id) || defs[entry.id]) continue;
     let run;
     try { run = new Function('return (' + entry.run + ')')(); } catch { continue; }
     if (typeof run !== 'function') continue;
@@ -179,7 +180,8 @@ function currentRoute() {
   try {
     const view = rawView.split('?')[0];
     const decoded = decodeURIComponent(raw);
-    const [id, query = ''] = decoded.split('?');
+    const [written, query = ''] = decoded.split('?');
+    const id = view === 'tool' ? currentId(written) : written;
     const viewQuery = rawView.includes('?') ? rawView.slice(rawView.indexOf('?') + 1) : '';
     return [view, id, new URLSearchParams(query).get('d'), new URLSearchParams(viewQuery || query)];
   }
@@ -1414,7 +1416,7 @@ function refreshSettings(otherwise) {
 }
 function routeChain() {
   const params = currentRoute()[3];
-  return (params?.has('chain') ? params.get('chain').split(',') : [params?.get('second')]).filter(id => byID.has(id));
+  return (params?.has('chain') ? params.get('chain').split(',') : [params?.get('second')]).map(currentId).filter(id => byID.has(id));
 }
 let openRoute = null;
 // The values of a link stay in the address, for a reload or a bookmark, until the user changes something. After that
@@ -1996,7 +1998,7 @@ function libraryRow(entry) {
   return `<article class="library-row" data-lib-row="${esc(entry.id)}">
     <span class="library-thumb" data-lib-thumb="${esc(entry.id)}" aria-hidden="true">${icon(kind.icon, 20)}</span>
     <div class="library-meta"><h3 data-lib-name="${esc(entry.id)}">${esc(entry.name)}</h3>
-    <p><a href="${toolHref(entry.tool)}" data-lib-tool="${esc(entry.id)}">${esc(entry.toolName || entry.tool)}</a> · ${size(entry.size || 0)} · ${new Date(entry.time).toLocaleString()}</p></div>
+    <p><a href="${toolHref(entry.tool)}" data-lib-tool="${esc(entry.id)}">${esc(byID.get(entry.tool)?.name || entry.toolName || entry.tool)}</a> · ${size(entry.size || 0)} · ${new Date(entry.time).toLocaleString()}</p></div>
     <div class="library-actions">
       <button type="button" class="button secondary-button" data-action="lib-open" data-id="${esc(entry.id)}">Open</button>
       <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${esc(entry.id)}">Open with…</button>
@@ -3747,7 +3749,7 @@ app.addEventListener('click', async event => {
         const trimmed = line.trim();
         if (!trimmed) continue;
         const match = trimmed.match(/^([a-z0-9.]+)\s*=\s*(\S+)$/i);
-        if (match && byID.has(match[2])) rules.push({ ext: match[1].toLowerCase().replace(/^\./, ''), tool: match[2] });
+        if (match && byID.has(currentId(match[2]))) rules.push({ ext: match[1].toLowerCase().replace(/^\./, ''), tool: currentId(match[2]) });
         else skipped.push(trimmed);
       }
       if (!changePrefs({ dropRules: rules })) break;

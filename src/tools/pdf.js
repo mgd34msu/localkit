@@ -858,8 +858,13 @@ tools['pdf-images'] = tool('Extract embedded raster images from selected PDF pag
 const pageSizes = { Letter: [612, 792], A4: [595.28, 841.89], A3: [841.89, 1190.55], Legal: [612, 1008] };
 const paper = choice('paper', 'Paper size', Object.keys(pageSizes));
 const margin = numbers('margin', 'Margin (points)', 36, 0, 300);
-for (const id of ['pdf-n-up', 'pdf-booklet', 'pdf-resize', 'pdf-margins']) {
-  tools[id] = tool('Lay out PDF pages on new paper with the chosen scale and margins.', [pdf, password, paper, margin, ...(id === 'pdf-n-up' ? [number('columns', 'Columns', 2, { min: 1, max: 8 }), number('rows', 'Rows', 2, { min: 1, max: 8 })] : [])], async ({ files, password, paper, margin, columns = 1, rows = 1 }) => {
+for (const [id, about] of Object.entries({
+  'pdf-n-up': 'Put several pages of a PDF on each sheet of the chosen paper, in a grid.',
+  'pdf-booklet': 'Arrange pages two to a sheet, in the order for printing on both sides and folding into a booklet.',
+  'pdf-resize': 'Fit every page of a PDF onto the chosen paper size.',
+  'pdf-margins': 'Shrink every page to fit inside a margin on the chosen paper.',
+})) {
+  tools[id] = tool(about, [pdf, password, paper, margin, ...(id === 'pdf-n-up' ? [number('columns', 'Columns', 2, { min: 1, max: 8 }), number('rows', 'Rows', 2, { min: 1, max: 8 })] : [])], async ({ files, password, paper, margin, columns = 1, rows = 1 }) => {
     const file = requireFile(files, 'PDF');
     const origin = await loadPDF(file, password);
     const booklet = id === 'pdf-booklet';
@@ -1047,19 +1052,6 @@ async function bookmarkParts(file, key) {
 }
 // The number of a part and its title in a form that file names can have, in any alphabet.
 const partName = ({ title, front }, i, first) => `${String(i + (first.front ? 0 : 1)).padStart(2, '0')}-${[...title.normalize('NFC').replaceAll(/[^\p{L}\p{M}\p{N}_.-]+/gu, '-')].slice(0, 40).join('') || (front ? '' : 'part')}`;
-tools['pdf-split-outline'] = tool('Split a PDF into one file per top-level bookmark.', [pdf, password], async ({ files, password: key }, { signal }) => {
-  const file = requireFile(files, 'PDF');
-  const { parts, notes } = await bookmarkParts(file, key);
-  const source = await pdfSource(await loadPDF(file, key, signal));
-  const outputs = [], reports = [];
-  for (const [index, entry] of parts.entries()) {
-    const { document: part, report } = await subset(source, Array.from({ length: entry.to - entry.from + 1 }, (_, i) => entry.from + i), { part: true });
-    reports.push(report);
-    outputs.push({ name: partName(entry, index, parts[0]) + '.pdf', blob: new Blob([await part.save()], { type: 'application/pdf' }) });
-  }
-  const note = [assemblyNote(reports), ...notes].filter(Boolean).join(' ');
-  return { ...(note ? { note } : {}), stats: { Sections: outputs.length }, table: { headers: ['Section', 'Starts page'], rows: parts.map((entry, i) => [outputs[i].name, entry.from + 1]) }, files: [await zipOutputs('split-by-outline', outputs)] };
-});
 tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen position.', [pdf, { ...pdf, id: 'insert', label: 'Choose PDF to insert' }, password, number('position', 'Insert before page (1 = start)', 1, { min: 1 })], async ({ files, insert, password: key, position }, { signal }) => {
   const base = await loadPDF(requireFile(files, 'PDF'), key, signal);
   const extra = await loadPDF(requireFile(insert, 'PDF to insert'), key, signal);
@@ -1374,7 +1366,7 @@ const attachMime = name => {
     yaml: 'application/yaml', yml: 'application/yaml', ics: 'text/calendar', eml: 'message/rfc822', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', tif: 'image/tiff', tiff: 'image/tiff',
   }[ext] || 'application/octet-stream';
 };
-tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments (like Stirling PDF “Attach files”), readable by any PDF viewer.', [
+tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments.', [
   pdf, password, files('*/*', true, 'Files to attach', 'attachments'),
 ], async ({ files: chosen, attachments, password: key }, { signal }) => {
   const file = requireFile(chosen);
@@ -1390,7 +1382,7 @@ tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments (like St
     stats: { Pages: document.getPageCount(), Attached: list.length, Files: names.join(', ') },
   };
 });
-tools['pdf-scale-pages'] = tool('Scale page content up or down inside the original page size (Adjust PDF scale, like Stirling PDF).', [
+tools['pdf-scale-pages'] = tool('Scale page content up or down inside the original page size.', [
   pdf, password, pageField, number('scale', 'Scale (%)', 50, { min: 1, max: 500 }),
 ], async ({ files: chosen, password: key, pages: range, scale }, { signal, progress }) => {
   const file = requireFile(chosen);
@@ -1428,8 +1420,9 @@ tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level boo
     ...(note ? { note } : {}),
     files: [await zipOutputs(`${base}-by-bookmarks`, items)],
     stats: { Bookmarks: bookmarks, Parts: items.length, Pages: total },
+    table: { headers: ['File', 'Starts page'], rows: parts.map((entry, i) => [items[i].name, entry.from + 1]) },
   };
-});
+}, { tags: 'outline pdf-split-outline' });
 // Pages whose drawing instructions cannot be read completely.
 async function damagedPages(document) {
   const { PDFName, PDFArray, PDFStream } = await lib();
@@ -1494,7 +1487,7 @@ tools['pdf-validate'] = tool('Check that a PDF and its pages can be read, and re
   if (check.exit === 2 || pages.length || !document) return result('Damaged PDF. It can be opened, but parts of it are faulty.', 'No, damaged', [...lines, '', ...found], stats);
   return result('Valid PDF with warnings', 'Yes, with warnings', [...lines, '', ...found], stats);
 });
-tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, invert, or black-and-white threshold (Stirling PDF “Adjust colors”).', [
+tools['pdf-color-adjust'] = tool('Turn pages into pictures and make them grayscale, inverted or black and white.', [
   pdf, password, pageField, choice('mode', 'Adjustment', ['Grayscale', 'Invert', 'Black and white']),
   number('threshold', 'Black-and-white threshold (0–255)', 160, { min: 0, max: 255 }),
 ], async ({ files: chosen, password: key, pages: range, mode, threshold }, { signal, progress }) => {

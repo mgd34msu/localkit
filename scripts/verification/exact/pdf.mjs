@@ -243,10 +243,6 @@ export const exact = {
   // The second page is empty.
   'pdf-delete-blank': pages(from(plain, 1, 3), { stats: { Pages: '2', 'Removed pages': '2' } }),
   'pdf-split': parts('Parts', undefined, all.map((page) => [page])),
-  'pdf-split-outline': {
-    ...parts('Sections', ['01-Fixture-chapter.pdf', '02-Details.pdf', '03-Appendix.pdf'], all.map((page) => [page])),
-    table: [['01-Fixture-chapter.pdf', '1'], ['02-Details.pdf', '2'], ['03-Appendix.pdf', '3']],
-  },
   'pdf-remove-metadata': {
     ...pages(all),
     async check({ files }, tools) {
@@ -610,5 +606,8 @@ export const exact = {
       check: validation,
     },
   ],
-  'pdf-split-bookmarks': (({ stats, check }) => ({ stats: { ...stats, Bookmarks: '3', Pages: '3' }, check }))(parts('Parts', null, all.map((page) => [page]))),
+  'pdf-split-bookmarks': (({ stats, check }) => ({
+    stats: { ...stats, Bookmarks: '3', Pages: '3' }, check,
+    table: [['document-01-Fixture-chapter.pdf', '1'], ['document-02-Details.pdf', '2'], ['document-03-Appendix.pdf', '3']],
+  }))(parts('Parts', null, all.map((page) => [page]))),
 };

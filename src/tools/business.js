@@ -22,7 +22,6 @@ const metric = {
   }],
   'revenue-calculator': ['Project sales revenue and net revenue after refunds.', [['price', 'Price per unit', 49], ['count', 'Units sold', 100], ['refund', 'Refund share (%)', 4]], ({ price, count, refund }) => ({ Revenue: price * count, 'After refunds': price * count * (1 - refund / 100) })],
   'commission-calculator': ['Calculate commission from sales and rate.', [['sales', 'Sales', 5000], ['rate', 'Commission (%)', 8], ['base', 'Base pay', 0]], ({ sales, rate, base }) => ({ Commission: sales * rate / 100, 'Total pay': base + sales * rate / 100 })],
-  'salary-calculator': ['Convert gross hourly, weekly, monthly and annual pay.', [['hourly', 'Hourly rate', 35], ['hours', 'Weekly hours', 40], ['weeks', 'Paid weeks per year', 52]], ({ hourly, hours, weeks }) => ({ Weekly: hourly * hours, Monthly: hourly * hours * weeks / 12, Annual: hourly * hours * weeks })],
   'roi-calculator': ['Measure return on investment from initial and final values.', [['cost', 'Investment', 10000], ['value', 'Final value', 13000]], ({ cost, value }) => ({ Gain: value - cost, ROI: percent((value - cost) / nonzero(cost)) })],
   'roas-calculator': ['Measure revenue per unit of advertising spend.', [['sales', 'Attributed revenue', 4500], ['cost', 'Ad spend', 1000]], ({ sales, cost }) => ({ ROAS: tidyNumber(sales / nonzero(cost)) + '×', 'Revenue less spend': sales - cost })],
   'conversion-rate': ['Measure conversions as a percentage of visits.', [['visits', 'Visits', 5000], ['count', 'Conversions', 125]], ({ visits, count }) => ({ 'Conversion rate': percent(count / nonzero(visits)) })],
@@ -34,6 +33,13 @@ const metric = {
 for (const [id, [description, fields, calculate]] of Object.entries(metric)) tools[id] = tool(description, fields.map(params => num(...params)), values => ({
   stats: Object.fromEntries(Object.entries(calculate(values)).map(([key, value]) => [key, tidyNumber(value)])),
 }), { auto: true, live: true, action: 'Calculate' });
+// `hourly` holds the pay per the chosen period. The id is from the time when only an hourly rate could be entered.
+tools['salary-calculator'] = tool('Convert gross pay between hourly, weekly, monthly and annual.', [choice('per', 'Pay is per', ['Hour', 'Week', 'Month', 'Year']), num('hourly', 'Pay', 35), num('hours', 'Weekly hours', 40), num('weeks', 'Paid weeks per year', 52)], ({ per, hourly, hours, weeks }) => {
+  const weekly = per === 'Week' ? hourly : per === 'Month' ? hourly * 12 / nonzero(weeks) : per === 'Year' ? hourly / nonzero(weeks) : hourly * hours;
+  const annual = per === 'Month' ? hourly * 12 : per === 'Year' ? hourly : weekly * weeks;
+  const pay = { ...(per === 'Week' || per === 'Month' || per === 'Year' ? { Hourly: weekly / nonzero(hours) } : {}), Weekly: weekly, Monthly: annual / 12, Annual: annual };
+  return { stats: Object.fromEntries(Object.entries(pay).map(([key, value]) => [key, tidyNumber(value)])) };
+}, { auto: true, live: true, action: 'Calculate', upgrade: values => ({ per: 'Hour', ...values }) });
 
 const paperSizes = { Letter: [612, 792], A4: [595.28, 841.89], A5: [419.53, 595.28], Legal: [612, 1008] };
 // Blocks: { text, type?: 'heading' | 'muted' | 'code', size?, indent?, marker? }, { type: 'page' },

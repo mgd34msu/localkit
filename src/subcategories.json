@@ -108,6 +108,10 @@
         "batch-",
         "image-combine",
         "combine"
+      ],
+      "ids": [
+        "batch-crop",
+        "batch-rotate"
       ]
     },
     {
@@ -147,6 +151,9 @@
         "phash",
         "gps-map",
         "stego"
+      ],
+      "ids": [
+        "psd-info"
       ]
     },
     {
@@ -155,6 +162,9 @@
         "placeholder-image",
         "blurhash",
         "image-generator"
+      ],
+      "ids": [
+        "qr-art"
       ]
     },
     {
@@ -168,6 +178,9 @@
       "any": [
         "form-filler",
         "form-inspector"
+      ],
+      "ids": [
+        "pdf-flatten"
       ]
     },
     {
@@ -211,6 +224,9 @@
         "delete-blank",
         "odd-even",
         "extract-pages"
+      ],
+      "ids": [
+        "pdf-rotate"
       ]
     },
     {
@@ -224,6 +240,10 @@
         "crop-marks",
         "presentation",
         "page-size"
+      ],
+      "ids": [
+        "pdf-margins",
+        "pdf-scale-pages"
       ]
     },
     {
@@ -238,6 +258,11 @@
         "page-numbers",
         "editor",
         "flatten"
+      ],
+      "ids": [
+        "pdf-studio",
+        "pdf-add-date",
+        "pdf-attach-files"
       ]
     },
     {
@@ -252,6 +277,10 @@
         "pdf-extract",
         "pdf-images",
         "extract"
+      ],
+      "ids": [
+        "pdf-screenshot",
+        "pdf-contact-sheet"
       ]
     },
     {
@@ -276,8 +305,9 @@
         "outline"
       ],
       "ids": [
-        "pdf-studio",
-        "pdf-viewer"
+        "pdf-viewer",
+        "pdf-page-dimensions",
+        "pdf-validate"
       ]
     },
     {
@@ -385,6 +415,9 @@
         "git-",
         "github",
         "conventional-commit"
+      ],
+      "ids": [
+        "gitignore-generator"
       ]
     },
     {
@@ -404,6 +437,9 @@
         "url-",
         "query-string",
         "utm"
+      ],
+      "ids": [
+        "basic-auth-header"
       ]
     },
     {
@@ -435,6 +471,10 @@
         "json-escape",
         "json-unescape",
         "code-point"
+      ],
+      "ids": [
+        "url-encoder",
+        "url-decoder"
       ]
     },
     {
@@ -464,6 +504,9 @@
         "ip-",
         "ipv6",
         "ip-range"
+      ],
+      "ids": [
+        "ipv4-range-expander"
       ]
     },
     {
@@ -474,6 +517,9 @@
         "lockfile",
         "changelog",
         "prettier"
+      ],
+      "ids": [
+        "package-json-editor"
       ]
     },
     {
@@ -481,6 +527,10 @@
       "any": [
         "hmac",
         "crc32"
+      ],
+      "ids": [
+        "hash-generator",
+        "hash-identifier"
       ]
     },
     {
@@ -491,6 +541,9 @@
         "ulid",
         "ksuid",
         "mock-"
+      ],
+      "ids": [
+        "ascii-table"
       ]
     },
     {
@@ -505,17 +558,26 @@
         "confusables",
         "snowflake",
         "jwks"
+      ],
+      "ids": [
+        "browser-info"
       ]
     },
     {
       "label": "Cron tools",
       "any": [
         "cron"
+      ],
+      "ids": [
+        "crontab-generator"
       ]
     },
     {
       "label": "Playgrounds, testing & references",
-      "any": []
+      "any": [],
+      "ids": [
+        "keyboard-tester"
+      ]
     }
   ],
   "text": [
@@ -610,6 +672,9 @@
         "whitespace",
         "empty-lines",
         "extra-spaces"
+      ],
+      "ids": [
+        "unicode-normalizer"
       ]
     },
     {
@@ -717,6 +782,9 @@
         "mojibake",
         "checksum",
         "sums-verifier"
+      ],
+      "ids": [
+        "base64-file-converter"
       ]
     },
     {
@@ -735,6 +803,9 @@
         "duplicate",
         "diff",
         "perceptual"
+      ],
+      "ids": [
+        "binary-diff"
       ]
     },
     {
@@ -822,6 +893,18 @@
         "roman-numerals",
         "number-to-words",
         "amount-in-words"
+      ],
+      "ids": [
+        "percentage-calculator",
+        "average-calculator",
+        "aspect-ratio",
+        "ratio-calculator",
+        "proportion-calculator",
+        "percentage-change",
+        "weighted-average",
+        "math-evaluator",
+        "voltage-drop-calculator",
+        "bandwidth-calculator"
       ]
     },
     {
@@ -847,6 +930,10 @@
         "stopwatch",
         "pomodoro",
         "timer"
+      ],
+      "ids": [
+        "age-calculator",
+        "eta-calculator"
       ]
     },
     {
@@ -1009,6 +1096,9 @@
         "openpgp",
         "secure-notes",
         "steganography"
+      ],
+      "ids": [
+        "aes-cipher"
       ]
     },
     {
@@ -1024,6 +1114,9 @@
         "mnemonic",
         "shamir",
         "totp"
+      ],
+      "ids": [
+        "token-generator"
       ]
     },
     {
@@ -1034,6 +1127,9 @@
         "scrubber",
         "exif",
         "breach"
+      ],
+      "ids": [
+        "secret-scanner"
       ]
     },
     {
@@ -1095,7 +1191,8 @@
         "ringtone"
       ],
       "ids": [
-        "audio-converter"
+        "audio-converter",
+        "extract-audio"
       ]
     },
     {

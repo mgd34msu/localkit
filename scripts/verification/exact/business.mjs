@@ -120,6 +120,8 @@ export const exact = {
       near(stats['Drop (%)'], 21.71, 0.02, 'Drop in percent');
       assert.equal(stats['Wire (AWG)'], '12');
       assert.equal(stats.Verdict, 'Over 5%; choose thicker wire');
+      // 3% of 12 V is 0.36 V. AWG 4 drops 0.41 V, AWG 2 drops 0.26 V.
+      assert.equal(stats['Thinnest wire within 3% (AWG)'], '2');
     },
   },
   'bandwidth-calculator': {

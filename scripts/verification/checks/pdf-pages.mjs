@@ -119,12 +119,10 @@ export const checks = [
   {
     tool: 'pdf-split-bookmarks', name: 'LK-015 LK-123 every part of a split holds only its own pages',
     async run({ open }) {
-      for (const tool of ['pdf-split-bookmarks', 'pdf-split-outline']) {
-        const { files } = await make(open, tool, { files: manual });
-        const parts = await unzip(files[0].bytes);
-        assert.equal(parts.length, 4);
-        for (const [i, pages] of [[1], [2, 3], [4], [5]].entries()) onlyPages(await inspect(parts[i]), pages);
-      }
+      const { files } = await make(open, 'pdf-split-bookmarks', { files: manual });
+      const parts = await unzip(files[0].bytes);
+      assert.equal(parts.length, 4);
+      for (const [i, pages] of [[1], [2, 3], [4], [5]].entries()) onlyPages(await inspect(parts[i]), pages);
     },
   },
   {

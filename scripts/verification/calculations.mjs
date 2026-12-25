@@ -108,7 +108,7 @@ export const numericalResults = {
   'vat-calculator': { 'Tax added': 20, 'Gross from net': 120, 'Net from gross': 250 / 3 },
   'volume-converter': { Milliliter: 1000 },
   'weight-converter': { Gram: 1000 },
-  'px-to-rem': { Pixels: 24, REM: 1.5 },
+  'px-to-rem': { Pixels: 24, REM: 1.5, EM: 1.5 },
   'viewport-calculator': { VW: 100 / 14.4, VH: 100 / 9 },
   'grid-calculator': { 'Column width': 980 / 12 },
   'golden-ratio': { 'Larger part': 618.03398875, 'Smaller part': 381.96601125, Ratio: 1.61803398875 },

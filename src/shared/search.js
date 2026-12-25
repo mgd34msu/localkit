@@ -17,6 +17,36 @@ const SYNONYMS = [
 // Other words for something that does not go by them in names or descriptions.
 const ALSO = new Map(Object.entries({ guid: ['uuid'], unzip: ['zip', 'archive'], untar: ['tar'], doc: ['word'] }));
 const otherWords = word => [...(SYNONYMS.find(group => group.includes(word)) || []).filter(other => other !== word), ...(ALSO.get(word) || [])];
+// Words for a tool that its name does not say: formats, units and other names. They count like words of the name.
+const hashNames = ['md5', 'sha', 'sha1', 'sha256', 'sha384', 'sha512'];
+const CALLED = new Map(Object.entries({
+  'video-converter': ['mp4', 'webm', 'mov', 'mkv', 'matroska', 'avi'],
+  'audio-converter': ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac', 'opus', 'aiff'],
+  'hash-generator': hashNames, 'file-hash': hashNames,
+  'temperature-converter': ['celsius', 'fahrenheit', 'kelvin'],
+  'length-converter': ['cm', 'mm', 'km', 'inch', 'inches', 'mile', 'miles'],
+  'weight-converter': ['kg', 'lb', 'lbs'],
+  'subnet-calculator': ['mask', 'netmask'],
+  'image-combine': ['collage'],
+  'image-redact': ['censor'],
+  'decompress-tool': ['gzip', 'gunzip'],
+  'kanban-board': ['todo'],
+}));
+// Everyday searches whose words say too little one by one. These tools come first for the whole search, written
+// with or without spaces and hyphens, and with or without "convert" before it.
+const SEARCHED = new Map(Object.entries({
+  'image-convert': ['heic to jpg', 'heic to jpeg'],
+  'image-compress': ['reduce image size', 'make image smaller'],
+  'image-redact': ['blur face'],
+  'ocr-studio': ['image to text', 'picture to text'],
+  'pdf-compress': ['reduce pdf size', 'make pdf smaller'],
+  'video-compress': ['reduce video size', 'make video smaller'],
+  '7z-browser': ['open rar'],
+  'decompress-tool': ['open gz'],
+  'kanban-board': ['to-do list'],
+  'data-suite': ['csv to excel', 'csv to xlsx'],
+  'grid-calculator': ['8px grid'], 'spacing-calculator': ['8px grid'],
+}));
 // What browsers open from a field that takes image/*, audio/* or video/*.
 const KINDS = {
   'image/*': ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'svg', 'ico'],
@@ -92,15 +122,18 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       // The name and the id without spaces, from every word on: 'wordcount' and 'qrcode' are typed too.
       joined: [wordsOf(name), wordsOf(item.id)].flatMap(words => words.map((_, i) => words.slice(i).join(''))),
       whole: [compact(name), compact(item.id)],
+      called: new Set(CALLED.get(item.id)),
+      searched: new Set((SEARCHED.get(item.id) || []).map(compact)),
       text: `${name} ${item.id} ${fold(item.description)} ${fold(item.tags)} ${fold(groupName(item.group))}`,
     };
   });
-  const vocabulary = new Set([...tools.flatMap(tool => wordsOf(tool.text)), ...SYNONYMS.flat(), ...takes.keys()].filter(word => word.length > 3));
+  const vocabulary = new Set([...tools.flatMap(tool => [...wordsOf(tool.text), ...tool.called]), ...SYNONYMS.flat(), ...takes.keys()].filter(word => word.length > 3));
 
   // How well a word fits a tool by its name or description, 0 if not at all.
   function literal(tool, word, joined) {
     if (tool.name === word) return 12;
     if (tool.name.startsWith(word)) return 8;
+    if (tool.called.has(word) || tool.called.has(joined)) return 7;
     if (tool.name.includes(word)) return tool.words.includes(word) ? 7 : tool.words.some(part => part.startsWith(word)) ? 6 : 4;
     if (tool.text.includes(word)) return 1;
     return joined.length < 3 ? 0 : tool.joined[0].startsWith(joined) ? 6 : tool.joined.some(rest => rest.startsWith(joined)) ? 4 : 0;
@@ -151,9 +184,11 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       return own.map((_, at) => parts.length > 1 ? Math.min(...read.map(list => list[at])) : Math.max(0, ...read.map(list => list[at])));
     });
     const results = [];
+    const searched = joined.replace(/^convert/, '');
     for (const [at, tool] of tools.entries()) {
       const { item, name, text } = tool;
-      const exact = name === asked ? 2 : joined && tool.whole.includes(joined) ? 1 : 0;
+      // 3 for the tool of this very name, 2 for a tool this search is known to mean, 1 for the name without spaces.
+      const exact = name === asked ? 3 : tool.searched.has(searched) ? 2 : joined && tool.whole.includes(joined) ? 1 : 0;
       if (!exact) {
         if (groups.length && !groups.some(group => item.group.toLowerCase().includes(group) || tool.category.includes(group))) continue;
         if (wanted.length && !wanted.some(extension => takes.get(extension)?.has(item.id))) continue;
