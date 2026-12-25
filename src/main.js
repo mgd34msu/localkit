@@ -402,12 +402,12 @@ function home() {
   const onboardItems = [['drop', 'Drop a file anywhere'], ['star', 'Star a tool'], ['preset', 'Save a preset'], ['pipeline', 'Run a pipeline']];
   const onboardHtml = state.prefs.onboardDismissed || onboardItems.every(([key]) => onboard[key]) ? '' : `<section class="section"><div class="section-head"><div><h2>${icon('sparkles', 20)} Getting started</h2><p>Four quick things to try.</p></div><button type="button" class="text-button" data-action="onboard-dismiss">Dismiss</button></div><ul class="onboard-list">${onboardItems.map(([key, label]) => `<li class="${onboard[key] ? 'done' : ''}">${icon('check', 15)} ${label}</li>`).join('')}</ul></section>`;
   const collections = state.prefs.collections || {};
-  const collectionsHtml = `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Collections</h2><p>Save your favorites as a named set for quick filtering.</p></div></div><div class="widget-controls"><input data-collection-name placeholder="Collection name" aria-label="Collection name"><button type="button" class="button secondary-button" data-action="create-collection" ${favorites.length ? '' : 'disabled'}>Save favorites as collection</button></div>${Object.entries(collections).map(([name, ids]) => `<div class="collection-row"><div class="section-head"><h3>${esc(name)}</h3><span><a class="subtle-link" href="#/browse?collection=${encodeURIComponent(name)}">View all</a> <button type="button" class="text-button" data-action="delete-collection" data-collection-name="${esc(name)}">Delete</button></span></div>${cards(ids.map(id => byID.get(id)).filter(Boolean).slice(0, 8), true)}</div>`).join('')}</section>`;
+  const collectionsHtml = `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Collections</h2><p>Save your favorites as a named set for quick filtering.</p></div></div><div class="widget-controls"><input data-collection-name placeholder="Collection name" aria-label="Collection name"><button type="button" class="button secondary-button" data-action="create-collection" ${favorites.length ? '' : 'disabled'}>Save favorites as collection</button></div>${Object.entries(collections).map(([name, ids]) => `<div class="collection-row"><div class="section-head"><h3>${esc(name)}</h3><span><a class="subtle-link" href="#/browse?collection=${encodeURIComponent(name)}" aria-label="View all in ${esc(name)}">View all</a> <button type="button" class="text-button" data-action="delete-collection" data-collection-name="${esc(name)}" aria-label="Delete ${esc(name)}">Delete</button></span></div>${cards(ids.map(id => byID.get(id)).filter(Boolean).slice(0, 8), true)}</div>`).join('')}</section>`;
   const tray = state.recent.filter(row => row.saved);
   const trayHtml = tray.length ? `<section class="section"><div class="section-head"><div><h2>${icon('file', 20)} File tray</h2><p>Saved copies kept in this browser. Tick files and open them in a tool.</p></div></div><div class="tray-list">${tray.map(row => `<label class="tray-row"><input type="checkbox" data-tray-check value="${esc(row.id)}"><span><strong>${esc(row.name)}</strong><small>${size(row.size)}</small></span></label>`).join('')}</div><button type="button" class="button primary-button" data-action="tray-open">Open ticked files</button></section>` : '';
   const pipelineCards = allPipelines().map(p => `<button type="button" class="tool-card compact-card pipeline-card" data-action="pipeline" data-recipe="${esc(p.id)}"><span class="card-link"><span class="glyph ${esc(p.glyph || 'lime')}">${icon(p.icon || 'layers', 19)}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></span></span></button>`).join('');
   const toolChoices = predicate => catalog.filter(predicate).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
-  const recipeBuilder = `<div class="recipe-builder"><label class="recipe-field">Name<input data-recipe-name placeholder="Recipe name"></label><label class="recipe-field recipe-field-main">First tool<select data-recipe-step1>${toolChoices(t => t.fields?.some(f => f.type === 'files'))}</select></label><span class="recipe-arrow" aria-hidden="true">→</span><label class="recipe-field recipe-field-main">Then<select data-recipe-step2>${toolChoices(t => t.fields?.some(f => f.type === 'textarea' || f.type === 'files'))}</select></label><label class="recipe-field recipe-field-kind">Pass on<select data-recipe-kind aria-label="What to pass on"><option value="text">text result</option><option value="files">result files</option></select></label><button type="button" class="button secondary-button" data-action="save-recipe">Save recipe</button></div>${(state.prefs.recipes || []).map(r => `<p class="muted">${esc(r.title)} <button type="button" class="text-button" data-action="delete-recipe" data-recipe-id="${esc(r.id)}">delete</button></p>`).join('')}`;
+  const recipeBuilder = `<div class="recipe-builder"><label class="recipe-field">Name<input data-recipe-name placeholder="Recipe name"></label><label class="recipe-field recipe-field-main">First tool<select data-recipe-step1>${toolChoices(t => t.fields?.some(f => f.type === 'files'))}</select></label><span class="recipe-arrow" aria-hidden="true">→</span><label class="recipe-field recipe-field-main">Then<select data-recipe-step2>${toolChoices(t => t.fields?.some(f => f.type === 'textarea' || f.type === 'files'))}</select></label><label class="recipe-field recipe-field-kind">Pass on<select data-recipe-kind aria-label="What to pass on"><option value="text">text result</option><option value="files">result files</option></select></label><button type="button" class="button secondary-button" data-action="save-recipe">Save recipe</button></div>${(state.prefs.recipes || []).map(r => `<p class="muted">${esc(r.title)} <button type="button" class="text-button" data-action="delete-recipe" data-recipe-id="${esc(r.id)}" aria-label="Delete ${esc(r.title)}">delete</button></p>`).join('')}`;
   const services = state.prefs.services || [];
   const servicesHtml = services.length ? `<section class="section"><div class="section-head"><div><h2>${icon('network', 20)} Services</h2><p>Your homelab shortcuts. Dots show reachability from this browser.</p></div><a class="subtle-link" href="#/settings">Manage</a></div><div class="category-grid">${services.map(service => `<a class="category-card" href="${esc(service.url)}" target="_blank" rel="noreferrer">${glyph('homelab')}<div><h3>${esc(service.name)}</h3><p>${esc(service.url.replace(/^https?:\/\//, ''))}</p></div><span class="service-dot" data-service-url="${esc(service.url)}" title="Checking…"></span></a>`).join('')}</div></section>` : '';
   const pinnedTools = (state.prefs.pinnedTools || []).map(id => byID.get(id)).filter(Boolean);
@@ -486,7 +486,7 @@ function showFiltered(query) {
   filterListing(query);
 }
 function recentFiles(entries) {
-  return `<div class="recent-list">${entries.map(file => `<div class="recent-row">${glyph(byID.get(file.tool)?.group || 'files')}<div><strong>${esc(file.name)}</strong><small>${size(file.size)} · ${esc(new Date(file.time).toLocaleDateString())}</small></div><button class="button secondary-button" data-reopen="${esc(file.id)}">${file.saved ? 'Reopen' : 'Open tool'}</button></div>`).join('')}</div>`;
+  return `<div class="recent-list">${entries.map(file => `<div class="recent-row">${glyph(byID.get(file.tool)?.group || 'files')}<div><strong>${esc(file.name)}</strong><small>${size(file.size)} · ${esc(new Date(file.time).toLocaleDateString())}</small></div><button class="button secondary-button" data-reopen="${esc(file.id)}" aria-label="${file.saved ? 'Reopen' : 'Open tool for'} ${esc(file.name)}">${file.saved ? 'Reopen' : 'Open tool'}</button></div>`).join('')}</div>`;
 }
 const CUSTOM_EXAMPLE = JSON.stringify([{ id: 'hello-tool', name: 'Hello Tool', group: 'utilities', description: 'Echo the input in capitals.', fields: [{ id: 'input', label: 'Text', type: 'textarea', value: 'hello' }], run: "async ({ input }) => ({ text: String(input).toUpperCase() })" }], null, 1);
 function customListHtml() {
@@ -501,9 +501,11 @@ const blocked = {
 };
 const isOn = key => Boolean(state.prefs[key] && !blocked[key]());
 const blockedNote = key => `<p data-blocked="${key}" role="status">${state.prefs[key] ? esc(blocked[key]()) : ''}</p>`;
+// Several rules can have the same extension, or none yet, so their buttons and fields say the number too.
+const removeRuleName = (ext, index) => `Remove rule ${index + 1}${ext ? ` for ${ext}` : ''}`;
 function watchRulesHtml() {
   const options = selected => `<option value="drop" ${selected === 'drop' ? 'selected' : ''}>Matching tool (drop routing)</option>${allPipelines().map(p => `<option value="recipe:${esc(p.id)}" ${selected === 'recipe:' + p.id ? 'selected' : ''}>Recipe: ${esc(p.title)}</option>`).join('')}${catalog.filter(t => t.fields?.some(f => f.type === 'files')).map(t => `<option value="tool:${esc(t.id)}" ${selected === 'tool:' + t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
-  return (state.prefs.watchRules || []).map((rule, index) => `<div class="widget-controls watch-rule-row"><label class="settings-field">Extension<input data-rule-ext="${index}" value="${esc(rule.ext || '')}" placeholder="log"></label><label class="settings-field watch-rule-action">Then<select data-rule-action="${index}">${options(rule.action || 'drop')}</select></label><button type="button" class="text-button" data-action="delete-watch-rule" data-rule-index="${index}">Remove</button></div>`).join('');
+  return (state.prefs.watchRules || []).map((rule, index) => `<div class="widget-controls watch-rule-row" role="group" aria-label="Rule ${index + 1}"><label class="settings-field">Extension<input data-rule-ext="${index}" value="${esc(rule.ext || '')}" placeholder="log"></label><label class="settings-field watch-rule-action">Then<select data-rule-action="${index}">${options(rule.action || 'drop')}</select></label><button type="button" class="text-button" data-action="delete-watch-rule" data-rule-index="${index}" aria-label="${esc(removeRuleName(rule.ext, index))}">Remove</button></div>`).join('');
 }
 function settings() {
   const { theme, remember, copies, collapsed, drafts, keepResults } = state.prefs;
@@ -1204,7 +1206,7 @@ async function openWatched(files, signal) {
   }
   const { file, recipe, tool } = next, more = files.length > 1 ? ` (${files.length - 1} more waiting)` : '';
   toast(`Watch: ${file.name} → ${recipe ? recipe.title : byID.get(tool).name}${more}`);
-  const { outcome, ...details } = recipe ? await watchedRecipe(recipe, file, signal) : await new Promise(resolve => navigate(tool, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]), onEnd: (outcome, reason) => resolve({ outcome, reason, secret: holdsSecret(panes[0]) }) }));
+  const { outcome, ...details } = recipe ? await watchedRecipe(recipe, file, signal) : await new Promise(resolve => navigate(tool, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]), signal, onEnd: (outcome, reason) => resolve({ outcome, reason, secret: holdsSecret(panes[0]) }) }));
   // The user went to another page while the tool was running.
   if (outcome === 'left') return { done: [], failed: [file] };
   if (signal.aborted) return { done: [] };
@@ -1521,8 +1523,16 @@ function wireForm(pane, pending) {
   let debounce, draftTimer = null, tooLong = false;
   // Tells the watched folder how the run of its file ended.
   let report = pending?.onEnd;
-  const ended = (outcome, reason) => { report?.(outcome, reason); report = null; };
+  const ended = (outcome, reason) => {
+    pending?.signal?.removeEventListener('abort', stopWatched);
+    report?.(outcome, reason);
+    report = null;
+  };
   let textComing = false; // The text of an opened file is still being read.
+  let watchedRun = null; // The number of the run for the file of a watched folder. Later ones are the user's.
+  // The end of watching, also in another tab, ends the work on its file.
+  const stopWatched = () => { if (watchedRun === null || watchedRun === pane.runID) stopRun('Stopped, because the folder is no longer watched.'); };
+  pending?.signal?.addEventListener('abort', stopWatched, { once: true });
   const openField = textFileField(item.fields);
   const reading = new Map(); // The folder that is still being read, for each file field.
   // What was read from folders that were dropped or opened. The other picker gives only files. Tools
@@ -1569,14 +1579,15 @@ function wireForm(pane, pending) {
     fileChanged();
   }
   // The user can stop a run that takes long. What the tool still returns after that is ignored.
-  stopButton?.addEventListener('click', () => {
-    const unfinished = !shown;
+  function stopRun(message) {
+    const unfinished = !shown || textComing;
     pane.refocus = false;
     cancel();
     if (!unfinished) return;
-    showProblem(pane, 'Stopped.', false, 'result-note');
+    showProblem(pane, message, false, 'result-note');
     noteEarlier(pane.index + 1, `${item.name} was stopped. This result is for earlier input.`);
-  });
+  }
+  stopButton?.addEventListener('click', () => stopRun('Stopped.'));
   // `pressed` is a run that the user started here: it reports problems at once and scrolls to the next tool. Other runs
   // follow typing, a chained result, a turned page or the opening of the page. Only results with `keep` go to Your
   // Files. `outdated` says that the input came from a result which is itself outdated.
@@ -2013,19 +2024,22 @@ function wireForm(pane, pending) {
       const [file] = pending.files;
       // The text of an earlier visit stays, so its result is shown as if no file had come.
       const refuse = message => {
+        if (pending.signal?.aborted) return;
         toast(message);
         ended('failed', message);
         if (item.live && holdsText) { if (textComing) run(); else opening ??= {}; }
+        textComing = false;
       };
       if (editor && file.size <= 25 * 1024 ** 2) {
         textComing = true;
         learnTypes(file).then(() => fileText(file)).then(value => {
-          if (pane.closed) return;
+          if (pane.closed || pending.signal?.aborted) return;
           if (value === null) { refuse(`${item.name} works on text, and ${file.name} is not a text file.`); return; }
           const cut = receiveText(editor, value);
           if (cut) toast(cut);
           if (!pane.secretInput) remember([file], item);
-          if (item.live || pending.autoRun) run({ pressed: true });
+          textComing = false;
+          if (item.live || pending.autoRun) { run({ pressed: true }); watchedRun = pane.runID; }
           else ended('done');
         }).catch(() => refuse('The browser could not read that text file.'));
       } else refuse('Choose a file supported by this tool.');
@@ -2055,11 +2069,15 @@ function wireForm(pane, pending) {
       return feedNextPane(pane, options);
     },
     start() {
-      if (pane.pipeline?.given) void runStep(pane.pipeline);
+      if (pending?.signal?.aborted) ended('stopped');
+      else if (pane.pipeline?.given) void runStep(pane.pipeline);
       else if (pending?.output) {
         rememberRun(pane, pending.output, {});
         this.show(pending.output);
-      } else if (opening) run(opening);
+      } else if (opening) {
+        run(opening);
+        if (pending?.signal) watchedRun = pane.runID;
+      }
       else if (!textComing) ended('done');
     },
     save() { if (draftTimer) saveDraft(); },
@@ -2676,8 +2694,8 @@ app.addEventListener('click', async event => {
     case 'watch-stop':
       // First of all, so that no other tab goes on with it.
       await watchIdb('delete').catch(() => {});
-      // Taking the lock ends watching in another tab as well.
-      if (watchState.other) await navigator.locks.request('localkit-watch-folder', { steal: true }, () => {});
+      // Taking the lock ends watching in another tab as well, also when this one was open before the folder was picked there.
+      if (navigator.locks && !watchState.handle) await navigator.locks.request('localkit-watch-folder', { steal: true }, () => {});
       stopWatching();
       changePrefs({ watchName: undefined }, true);
       toast('Folder watching stopped.');
@@ -2952,7 +2970,8 @@ app.addEventListener('change', async ({ target }) => {
     })) }, true);
     // The rows now show what is stored, so refreshSettings() leaves them alone.
     for (const row of document.querySelectorAll('.watch-rule-row')) {
-      const { ext, action } = state.prefs.watchRules[row.querySelector('[data-rule-ext]').dataset.ruleExt];
+      const index = Number(row.querySelector('[data-rule-ext]').dataset.ruleExt), { ext, action } = state.prefs.watchRules[index];
+      row.querySelector('[data-action="delete-watch-rule"]').setAttribute('aria-label', removeRuleName(ext, index));
       row.querySelector('[data-rule-ext]').defaultValue = ext;
       for (const option of row.querySelector('[data-rule-action]').options) option.defaultSelected = option.value === action;
     }
@@ -3081,7 +3100,7 @@ document.addEventListener('paste', async event => {
     event.preventDefault();
     await learnAll(pasted);
     const pane = [paneOf(event.target), ...panes].find(pane => withFiles(pane) && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file))));
-    if (!pane && inTool) return;
+    if (!pane && inTool) { toast(`${namesOf(pasted)} cannot be used here. ${pasted.length > 1 ? 'They do' : 'It does'} not fit a tool on this page.`); return; }
     if (pane) {
       const used = pane.attach(pasted);
       toast(used < pasted.length ? `${pane.item.name} uses ${used} of the ${pasted.length} files.` : `Added to ${pane.item.name}`);

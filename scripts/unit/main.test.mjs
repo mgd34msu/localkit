@@ -18,6 +18,7 @@ import { findPorts } from '../../src/shared/ports.js';
 import { runSteps } from '../../src/shared/recipes.js';
 import { repeatedKeys, repeatedNote } from '../../src/shared/repeated-keys.js';
 import { drawResultChart } from '../../src/shared/result-chart.js';
+import { fileText } from '../../src/shared/results.js';
 import { styledFace, textStyles } from '../../src/shared/text-styles.js';
 import { readTimestamp } from '../../src/shared/timestamps.js';
 import { tools as data } from '../../src/tools/data.js';
@@ -274,4 +275,16 @@ test('names with a number are cut under a chart when they stay clear, dates and 
     assert.equal(whole.length, 1, `${text}: ${whole}`);
     if (text !== start) assert.ok(!/\d$/.test(start) || !/^[.\d]/.test(whole[0].slice(start.length)), text);
   }
+});
+
+test('a very short text with a stray zero byte is a text', async () => {
+  const text = (value) => contentTypes(new TextEncoder().encode(value));
+  for (const value of ['a,b\n1,\0\n', 'abc\0', '\0abc', 'a.js\0b.js\0', 'n\u00e4\u00e4\0', '\u6771\u4eac\0', 'one\0two\0six\0'.repeat(300)]) assert.deepEqual(text(value), ['txt'], JSON.stringify(value).slice(0, 30));
+  assert.deepEqual(text('{"a":\0}'), ['json', 'txt']);
+  // Zero bytes alone, more of them than letters, and other control characters are data.
+  for (const value of ['\0', '\0\0\0\0', 'ab\0\0\0', '\0\0\0ab', 'abc\0\u0001']) assert.deepEqual(text(value), [], JSON.stringify(value));
+  const file = new File(['a,b\n1,\0\n'], 'zero.csv'), found = await typesInFile(file);
+  assert.equal(await fileText(file), 'a,b\n1,\0\n');
+  const { text: made } = await runSteps([{ id: 'csv-to-json', values: {} }], { files: [file] }, { find: (id) => data[id] && { id, name: id, ...data[id] }, accepts: (field, item) => fieldFit(field, item, found) });
+  assert.deepEqual(JSON.parse(made), [{ a: '1', b: '\0' }]);
 });

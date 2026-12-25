@@ -23,14 +23,15 @@ const isMp3 = ([first, second, third]) => first === 0xff && (second & 0xe6) === 
 const isClean = bytes => Boolean(byteOrderMark(bytes)[0]) || bytes.length > 0 && !/[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x84\x86-\x9f]/.test(decodeText(bytes).text);
 // The share of control characters that ordinary text does not have. About a tenth of the bytes of packed data are such.
 export const controlShare = bytes => bytes.reduce((sum, byte) => sum + (byte < 9 || byte > 13 && byte < 32 && byte !== 27), 0) / (bytes.length || 1);
+const hasOnlyZeros = bytes => { const rest = bytes.filter(Boolean); return !controlShare(rest) && rest.length * 2 >= bytes.length; };
 // Some texts hold control characters: messages with fields divided by them, lists divided by zero bytes, damaged logs.
 // Any few bytes can look like letters of UTF-16, so a short file counts as that only with basic letters or with the mark of
-// such texts, if nothing in it is damaged.
+// such texts, if nothing in it is damaged. In a short file one stray zero byte is already more than a tenth.
 function isText(bytes) {
   let isWhole = true; // `stream` allows a character that is cut off at the end.
   try { new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }); } catch { isWhole = false; }
   if (bytes.length < 32 && byteOrderMark(bytes)[0] && !/[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x84\x86-\x9f\ufffd\uffff]/.test(decodeText(bytes).text)) return true;
-  return controlShare(bytes) < (isWhole ? 0.1 : 0.02) || isWhole && !bytes.includes(0) || (bytes.length >= 32 || bytes.includes(0) && !controlShare(bytes.filter(Boolean))) && isClean(bytes);
+  return controlShare(bytes) < (isWhole ? 0.1 : 0.02) || isWhole && (!bytes.includes(0) || hasOnlyZeros(bytes)) || (bytes.length >= 32 || bytes.includes(0) && !controlShare(bytes.filter(Boolean))) && isClean(bytes);
 }
 // The two kinds of MPEG files. The stream of a camcorder has four more bytes in front of each part of 188.
 const isMpegStream = bytes => [[0, 188], [4, 192]].some(([start, step]) => bytes.length > start + step * 2 && [0, 1, 2].every(part => bytes[start + part * step] === 0x47));

@@ -684,6 +684,7 @@ export const checks = [
       // The other tab shows the new list a moment later.
       await until(async () => (await other.locator('[data-rule-ext]').evaluateAll((fields) => fields.map((field) => field.value))).join() === ',csv2', 'the list in the other tab');
       // The other tab removes a rule while one is typed here: no other rule may get the text.
+      await until(async () => await other.inputValue('[data-rule-ext="1"]') === 'csv2', 'the other tab does not know the changed rule');
       await page.focus('[data-rule-ext="0"]');
       await page.keyboard.type('half');
       await other.click('[data-action="delete-watch-rule"][data-rule-index="0"]');

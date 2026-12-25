@@ -1209,4 +1209,117 @@ export const checks = [
       assert.deepEqual(await page.locator('.first-load:visible').allTextContents(), ['LocalKit needs JavaScript, because all tools run in this browser.']);
     },
   },
+  {
+    tool: 'settings',
+    name: 'buttons and links in the lists of the home page, Recent files and the folder rules say what they belong to',
+    async run({ open }) {
+      const recipes = ['First', 'Second'].map((title) => ({ id: `custom-${title}`, title, text: title, steps: [{ id: 'json-formatter', values: {}, kind: 'auto' }, { id: 'word-counter', values: {}, kind: 'auto' }] }));
+      const recent = [['one.txt', true], ['two & "three".txt', true], ['four.txt'], ['five.txt']].map(([name, saved], at) => ({ id: `r${at}`, name, size: 3, time: 1, tool: 'word-counter', saved }));
+      const preferences = { collections: { Work: ['word-counter'], 'Home <b>': ['json-formatter'] }, recipes, watchRules: [{ ext: 'log', action: 'drop' }, { ext: '', action: 'drop' }, { ext: '', action: 'drop' }] };
+      const { page, origin } = await open({ init: `if (!localStorage.getItem('localkit:recent')) for (const [key, value] of Object.entries(${JSON.stringify({ preferences, recent })})) localStorage.setItem('localkit:' + key, JSON.stringify(value));` });
+      const named = async (hash) => {
+        await page.goto('about:blank');
+        await page.goto(`${origin}/${hash}`);
+        await page.locator('#main h1').waitFor();
+        // A tool that stands in two sections has the same name in both.
+        const lines = (await page.locator('#main').ariaSnapshot()).split('\n').map((line) => line.trim().match(/^- '?((?:button|link) "(?:\\.|[^"\\])*")/)?.[1]).filter((line) => line && !/favorite|^link "(?:JSON Formatter|Word Counter)/.test(line));
+        assert.deepEqual(lines.filter((line, at) => lines.indexOf(line) !== at), [], hash);
+        return lines;
+      };
+      const button = (name) => page.getByRole('button', { name, exact: true });
+      const home = await named('#/');
+      for (const name of ['button "Delete First"', 'button "Delete Work"', 'link "View all in Work"', 'button "Reopen one.txt"', 'button "Open tool for four.txt"']) assert.ok(home.includes(name), `${name} in ${home.filter((line) => /elete|iew all|open|Open/.test(line)).join()}`);
+      assert.equal(await button('Reopen two & "three".txt').count(), 1);
+      await named('#/recent');
+      await named('#/settings');
+      assert.deepEqual(await page.locator('.watch-rule-row').evaluateAll((rows) => rows.map((row) => [row.getAttribute('role'), row.getAttribute('aria-label')])), [1, 2, 3].map((number) => ['group', `Rule ${number}`]));
+      const extension = page.locator('[data-rule-ext="1"]');
+      await extension.fill('.CSV');
+      await extension.press('Tab');
+      await button('Remove rule 2 for csv').waitFor();
+      await button('Remove rule 1 for log').click();
+      await button('Remove rule 1 for csv').waitFor();
+      await button('Remove rule 2').click();
+      assert.deepEqual((await stored(page, 'preferences')).watchRules, [{ ext: 'csv', action: 'drop' }]);
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'Stop in another tab ends the tool that works on a file of the watched folder, but not a run of the user',
+    async run({ open, fixtures }) {
+      const pdf = Buffer.concat([await readFile(join(await fixtures(), 'document.pdf')), Buffer.alloc(3000, 32)]);
+      // A folder of the private file storage stands in for one on disk. window.hold() makes the page wait with the whole
+      // content of a file until window.release().
+      const init = `{ const { setInterval } = window, { arrayBuffer } = Blob.prototype;
+        window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('inbox', { create: true });
+        window.setInterval = (act, every, ...rest) => setInterval(act, every === 4000 ? 250 : every, ...rest);
+        let open = Promise.resolve(), go;
+        window.hold = () => { window.waits = 0; open = new Promise((done) => { go = done; }); };
+        window.release = () => { go(); open = Promise.resolve(); };
+        Blob.prototype.arrayBuffer = async function () { if (this.size > 2048) { window.waits++; await open; } return arrayBuffer.call(this); };
+        if (!localStorage.getItem('localkit:preferences')) localStorage.setItem('localkit:preferences', JSON.stringify({ watchRules: [{ ext: 'pdf', action: 'tool:pdf-to-text' }, { ext: 'csv', action: 'tool:csv-to-json' }, { ext: 'txt', action: 'tool:word-counter' }] })); }`;
+      const click = (page, action) => page.locator(`[data-action="${action}"]`).evaluate((node) => node.click());
+      const rows = async (page) => (await stored(page, 'your-files') || []).map((row) => row.name);
+      const waiting = (page) => until(() => page.evaluate(() => window.waits), (count) => count > 0, 'the file is not read');
+      const rest = () => new Promise((resolve) => setTimeout(resolve, 1500));
+      for (const [name, tool, data, own] of [['a.pdf', 'pdf-to-text', pdf], ['a.csv', 'csv-to-json', `a,b\n${'1,2\n'.repeat(1000)}`], ['a.txt', 'word-counter', 'word '.repeat(1000)], ['b.pdf', 'pdf-to-text', pdf, true]]) {
+        const { page, context, origin } = await open({ init }), other = await context.newPage();
+        const load = async (tab) => { await tab.goto('about:blank'); await tab.goto(`${origin}/#/settings`); await tab.locator('[data-action="watch-pick"]').waitFor({ state: 'attached' }); };
+        await load(page);
+        await load(other);
+        await click(page, 'watch-pick');
+        await until(() => page.locator('[data-watch-status]').textContent(), (text) => /watching "inbox"/.test(text), 'the folder is not watched');
+        // The other tab can be older than the watching, or be opened while it goes on.
+        if (tool === 'csv-to-json') { await load(other); await until(() => other.locator('[data-watch-status]').textContent(), (text) => /another LocalKit tab is watching/.test(text), 'the other tab does not know the folder'); }
+        await page.evaluate(() => window.hold());
+        await page.evaluate(async ([name, data]) => {
+          const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('inbox', { create: true }), writable = await (await directory.getFileHandle(name, { create: true })).createWritable();
+          await writable.write(Uint8Array.from(atob(data), (char) => char.charCodeAt(0)));
+          await writable.close();
+        }, [name, Buffer.from(data).toString('base64')]);
+        await until(() => route(page), (hash) => hash === `#/tool/${tool}`, `${name}: the tool does not open`);
+        await waiting(page);
+        if (own) {
+          // The file is done, and the user runs the tool once more.
+          await page.evaluate(() => window.release());
+          await until(() => rows(page), ([first]) => first === 'b.txt', 'no result for the watched file');
+          await page.evaluate(() => window.hold());
+          await run(page);
+          await waiting(page);
+        }
+        await click(other, 'watch-stop');
+        await until(() => notice(other), (text) => /stopped/.test(text), 'no message about stopping');
+        if (own) {
+          await page.evaluate(() => window.release());
+          await until(() => rows(page), (list) => list.length === 2, 'the run of the user has ended');
+          continue;
+        }
+        await shows(page, 0, /^Stopped, because the folder is no longer watched\.$/);
+        assert.equal(await page.locator('#tool-form[aria-busy]').count(), 0);
+        await page.evaluate(() => window.release());
+        await rest();
+        assert.deepEqual([await rows(page), await resultOf(page, 0)], [[], 'Stopped, because the folder is no longer watched.'], name);
+        // The tool can be used as always.
+        if (tool === 'pdf-to-text') {
+          await run(page);
+          await until(() => rows(page), ([first]) => first === 'a.txt', 'the tool does not run any more');
+        }
+      }
+    },
+  },
+  {
+    tool: 'eol-fixer',
+    name: 'a very short text with a stray zero byte is a text for the tools',
+    async run({ open }) {
+      const { page, runTool, openTool } = await open(), files = { name: 'zero.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,\0\n') };
+      await runTool('eol-fixer', { files, eol: 'CRLF' });
+      const saved = page.waitForEvent('download');
+      await page.locator('#result [data-download], #result a[download]').first().click();
+      assert.equal(await readFile(await (await saved).path(), 'latin1'), 'a,b\r\n1,\0\r\n');
+      // Dropped on the page, it goes to a tool for texts.
+      await openTool('word-counter');
+      await give(page, 'drop', [{ name: 'zero.txt', type: 'text/plain', base64: files.buffer.toString('base64') }]);
+      await until(() => field(page, 'input').inputValue(), (text) => text.startsWith('a,b\n1,'), 'the text does not arrive');
+    },
+  },
 ];

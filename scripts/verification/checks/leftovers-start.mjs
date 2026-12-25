@@ -314,10 +314,12 @@ export const checks = [
       assert.equal(await paste(page, '#elsewhere', [['x.csv', 'a,b']]), false);
       assert.deepEqual(await at(page), ['#/tool/csv-to-json', '']);
       await session.openTool('image-resize');
-      assert.equal(await paste(page, '#tool-form input[type=number]', [['notes.txt', 'x']]), false);
+      // Whether a tool takes a file is known only after a look into it.
+      await paste(page, '#tool-form input[type=number]', [['notes.txt', 'x']]);
+      await until(async () => await notice(page) === 'notes.txt cannot be used here. It does not fit a tool on this page.', 'no message about the file');
       assert.deepEqual(await at(page), ['#/tool/image-resize', '']);
-      assert.ok(await paste(page, '#tool-form input[type=number]', [['x.png', 'x', 'image/png']]));
-      await until(async () => (await at(page))[1] === 'x.png', 'the picture is not added');
+      assert.ok(await paste(page, '#tool-form input[type=number]', [['x.gif', 'GIF89a\x01\0\x01\0', 'image/gif']]));
+      await until(async () => (await at(page))[1] === 'x.gif', 'the picture is not added');
       // In a chain, a file goes to the tool whose field has the focus, and otherwise to the first one that takes it.
       await visit(session, '#/tool/csv-to-json?chain=json-to-csv', '#tool-form textarea');
       await until(() => page.evaluate(() => document.querySelectorAll('#tool-form').length === 2), 'the second tool is not shown');
