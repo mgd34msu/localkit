@@ -137,6 +137,33 @@ export const checks = [
     },
   },
   {
+    tool: 'unit-converter',
+    name: 'a tool that has just the typed text as an expression comes first, and authorization, organization and frames mean what they say',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), missed = [];
+      const page = await visit(session, '#/browse', '#main .tool-card');
+      await openDialog(page);
+      const wanted = Object.entries({
+        'conversion table': 'unit-converter', 'picture from characters': 'image-to-ascii', 'image as pointer': 'cursor-generator', 'still from gif': 'gif-to-png',
+        authorization: 'basic-auth-header', authorisation: 'basic-auth-header', 'bearer authorization': 'basic-auth-header', 'organisation chart': 'mermaid-studio', frames: 'video-frames', 'convert frames': 'video-frames', frame: 'image-border',
+      });
+      for (const [query, id] of wanted) {
+        await page.fill('#search-input', query);
+        const [first] = await inDialog(page);
+        if (first !== id) missed.push(`${query}: ${first}`);
+      }
+      await visit(session, '#/browse', '#main .tool-card');
+      await page.fill('#catalog-filter', 'photoshop');
+      await page.waitForFunction(() => document.querySelector('#catalog-items a[href^="#/tool/image-editor"]'));
+      for (const [query, id] of wanted) {
+        await page.fill('#catalog-filter', query);
+        const [first] = await inList(page);
+        if (first !== id) missed.push(`list, ${query}: ${first}`);
+      }
+      assert.deepEqual(missed, []);
+    },
+  },
+  {
     tool: 'pdf-compress',
     name: 'the start page opens the same search, and Enter opens the first tool',
     async run({ open }) {

@@ -655,6 +655,26 @@ test('"pdf converter" lists the tools that turn PDF into something else or somet
     ['file converter', ['base64-file-converter']], ['convert certificate', ['pem-der-converter']]]), []);
 });
 
+test('how "x converter" and "x to y" are read takes nothing from a tool that has just the typed text as an expression', () => {
+  assert.deepEqual(wrongFirst([['conversion table', ['unit-converter']], ['conversion tables', ['unit-converter']], ['image as pointer', ['cursor-generator']], ['picture from characters', ['image-to-ascii']], ['still from gif', ['gif-to-png']]]), []);
+  // With a tool that is named after turning something into a table, "conversion table" asks for converters of tables too.
+  const more = createToolSearch([...catalog, { id: 'text-to-table', name: 'Text to Table', group: 'data', description: 'Turn lines into columns.', fields: [] }], options);
+  const found = more('conversion table').map(({ id }) => id);
+  assert.ok(found.includes('text-to-table') && found.includes('list-converter'));
+  assert.equal(found[0], 'unit-converter');
+});
+
+test('"authorization" and "organization" are words of their own in every spelling and number', () => {
+  for (const [query, id, not] of [['authorization', 'basic-auth-header', 'authorized-keys-linter'], ['organization', 'mermaid-studio', 'pdf-organizer']]) {
+    for (const form of [query, `${query}s`, query.replace('z', 's'), `${query.replace('z', 's')}s`]) {
+      assert.equal(ids(form)[0], id, form);
+      assert.ok(!ids(form).includes(not), `${form}: ${not}`);
+    }
+  }
+  assert.equal(ids('authorized keys')[0], 'authorized-keys-linter');
+  assert.equal(ids('organizer')[0], 'pdf-organizer');
+});
+
 test('"zip converter" and "data converter" ask for tools that are named so, not for those that also hand out a ZIP file', () => {
   for (const query of ['zip converter', 'convert zip', 'convert zip files', 'zip file converter', 'zip conversion']) {
     const found = ids(query);

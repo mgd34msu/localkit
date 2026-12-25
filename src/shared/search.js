@@ -497,7 +497,8 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
     const plainly = main.every(word => EVERYDAY.has(word));
     const kinds = new Set(main.map(kindOf).filter(Boolean));
 
-    // What each tool covers of the words, how many of them it has, and how well its best expression fits.
+    // What each tool covers of the words, how many of them it has, and how well its best expression fits. `itsOwn` holds the
+    // tools with an expression that is just what was typed: they lose nothing by how "x to y" and "x converter" are read.
     const covered = new Float64Array(tools.length), has = new Float64Array(tools.length), said = new Float64Array(tools.length);
     const fits = new Float64Array(expressions.length), filled = new Float64Array(expressions.length);
     const readAs = new Map(), touched = new Set();
@@ -528,12 +529,13 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       for (const [tool, count] of inTools) { covered[tool] += tells * count; has[tool] += tells; }
       for (const [expression, [count, share]] of inExpressions) { fits[expression] += tells * count; filled[expression] += share * count; touched.add(expression); }
     }
-    const sentences = typed.some(idle);
+    const sentences = typed.some(idle), itsOwn = new Set(), rootsTyped = typed.map(rootOf);
     for (const at of touched) {
       const one = expressions[at], share = Math.min(1, filled[at] / one.tells);
       // A name with one more word such as "Generator" is still what was typed.
       // "what hash is this" is told from "hash" only by words that say nothing.
       const same = sentences && one.list.length === typed.length && one.list.every((word, i) => word === typed[i]);
+      if (one.list.length === typed.length && one.list.every((word, i) => rootOf(word) === rootsTyped[i])) itsOwn.add(one.at);
       said[one.at] = Math.max(said[one.at], one.count * fits[at] / (total || 1) * (one.isName ? Math.sqrt(share) : share) + (same ? 0.15 : 0));
     }
     // How well the words of one side of a "to" fit what a tool makes or takes. The files that it opens count too.
@@ -601,7 +603,7 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       if (turn) {
         let way;
         ({ way, wrongWay, turns } = direction(tool, makes, opens));
-        rank += way;
+        rank += itsOwn.has(at) ? Math.max(way, 0) : way;
       } else if (converts > SAME_KIND) rank += (making ? 0.45 : 0.3) * converts;
       // "GIF Maker" and "Create ZIP" say it in their names. "Markdown Table Generator" makes only a part, and "PDF Booklet Maker" one kind.
       else if (making && tool.called.has(rootOf(subject[0]))) {
@@ -610,7 +612,8 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       } else if (tool.named && !making) rank -= 0.05;
       // "Image Converter" is an answer to "jpg converter". "Base64 File Converter" also takes PDF files, but is none to "pdf converter".
       else if (converted && !making) {
-        if (either[0].some(({ root }) => tool.called.has(root) || tool.kinds.has(root))) rank += tool.called.has(CONVERT) ? 0.4 : 0;
+        if (itsOwn.has(at)) rank += 0.4;
+        else if (either[0].some(({ root }) => tool.called.has(root) || tool.kinds.has(root))) rank += tool.called.has(CONVERT) ? 0.4 : 0;
         else if (!takes.get(subject[0])?.has(item.id)) rank -= 0.3;
       }
       // Something for videos is not for photos.
