@@ -280,6 +280,16 @@ export function mappedPoints(m, points, digits) {
     return copy;
   });
 }
+// Copies of points whose box has the given width or height. Its left upper corner stays, and what has no width gets none.
+export function resizedPoints(points, closed, { w, h }) {
+  const box = pathBox(points, closed), [a, d] = [[w, box.w], [h, box.h]].map(([wanted, now]) => wanted === undefined || !now ? 1 : wanted / now);
+  return mappedPoints([a, 0, 0, d, box.x * (1 - a), box.y * (1 - d)], points);
+}
+// The corners of a regular polygon, with the first one at the top.
+export const polygonPoints = (cx, cy, r, corners) => Array.from({ length: corners }, (_, i) => {
+  const angle = i / corners * Math.PI * 2;
+  return { x: cx + r * Math.sin(angle), y: cy - r * Math.cos(angle) };
+});
 // The smallest and the largest value of a curve between two ends, with one coordinate of its four points.
 function reachOf(a, b, c, d) {
   let low = Math.min(a, d), high = Math.max(a, d);

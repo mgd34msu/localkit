@@ -2,17 +2,18 @@ import { icon } from './icons.js';
 import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
-import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
+import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, polygonPoints, rectPoints, resizedPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
 // (with curve handles), and text; import existing SVGs element by element
 // (src/shared/svg-drawing.js describes the elements);
-// select, move, align, reorder, and edit path nodes (drag anchors,
-// alt-click to delete, double-click a segment to split it). Undo history
+// select, move, align, reorder, and edit path nodes (drag, add and delete
+// anchors). Everything works with the keyboard too: Enter puts what the tool
+// draws in the middle, and the arrow keys move it. Undo history
 // covers every edit. Export clean SVG or a raster PNG at 1x to 4x.
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -37,7 +38,7 @@ let elSeq = 0;
 const MENUS = [
   ['File', [['New artboard…', 'create'], ['Open SVG…', 'open'], ['Export settings…', 'exp-settings'], ['Export SVG', 'exp:svg'], ['Export PNG', 'exp:png']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Duplicate selected', 'dup'], ['Delete selected', 'del'], ['Bring forward', 'forward'], ['Send backward', 'backward']]],
-  ['Element', [['Convert to path', 'topath'], ['Edit nodes', 'tool:nodes'], ['Finish shape', 'finish']]],
+  ['Element', [['Add to artboard', 'add'], ['Convert to path', 'topath'], ['Edit nodes', 'tool:nodes'], ['Add anchor', 'anchor-add'], ['Delete anchor', 'anchor-del'], ['Finish shape', 'finish']]],
   ['View', [['Zoom to fit', 'zoom-fit'], ['Zoom 100%', 'zoom-100'], ['Zoom 200%', 'zoom-200'], ['Hand tool', 'tool:hand']]],
   ['Help', [['Keyboard shortcuts', 'shortcuts'], ['About Vector Studio', 'about']]],
 ];
@@ -55,7 +56,7 @@ export function mountVectorStudio(host) {
       <label style="margin:0">Zoom <input type="range" min="10" max="400" value="100" data-zoom-slider aria-label="Zoom level"> <span data-zoom-pct>Fit</span></label>
       <button type="button" class="button secondary-button" data-zoom-fit>Fit</button>
     </div>
-    <p role="status">Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are at left.</p>
+    <p role="status">Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are in the toolbar.</p>
     <div class="vector-studio-layout">
       <div class="editor-toolbar vector-toolbar" role="toolbar" aria-label="Drawing tools">
         <button type="button" class="button button-ghost" data-vector-tool="select" aria-pressed="true" title="Select and move elements (V)">${icon('cursor', 20)}<span class="sr-only">Select</span></button>
@@ -69,11 +70,12 @@ export function mountVectorStudio(host) {
         <button type="button" class="button button-ghost" data-vector-tool="text" aria-pressed="false" title="Text (T): click the artboard to place">${icon('text', 20)}<span class="sr-only">Text</span></button>
       </div>
       <div class="vector-center-col">
-        <div class="stage-scroll" data-stage-wrap><canvas data-stage width="800" height="600" aria-label="Vector canvas" style="display:block;margin:0 auto"></canvas></div>
+        <div class="stage-scroll" data-stage-wrap><canvas data-stage width="800" height="600" tabindex="0" role="application" aria-label="Vector canvas" aria-describedby="vector-tool-hint" style="display:block;margin:0 auto"></canvas></div>
       </div>
       <aside class="vector-side">
         <div class="editor-group" style="margin-top:0"><strong>Tools</strong>
           <div class="widget-controls">
+            <button type="button" class="button secondary-button" data-add hidden>Add to artboard</button>
             <button type="button" class="button secondary-button" data-finish hidden>Finish shape (Enter)</button>
           </div>
           <div data-opt-vector="style">
@@ -99,12 +101,18 @@ export function mountVectorStudio(host) {
             </div>
           </div>
           <div data-opt-vector="nodes" hidden>
-            <p class="hint">Nodes: drag anchors to reshape. Alt-click an anchor deletes it. Double-click a segment splits it.</p>
+            <p class="muted" data-anchor-readout></p>
+            <div class="widget-controls">
+              <button type="button" class="button secondary-button" data-anchor-step="-1">Previous anchor</button>
+              <button type="button" class="button secondary-button" data-anchor-step="1">Next anchor</button>
+            </div>
+            <div class="dock-pair"><label>Anchor X <input type="number" step="any" data-anchor-x></label><label>Anchor Y <input type="number" step="any" data-anchor-y></label></div>
+            <div class="widget-controls">
+              <button type="button" class="button secondary-button" data-anchor-add>Add anchor</button>
+              <button type="button" class="button secondary-button" data-anchor-delete>Delete anchor</button>
+            </div>
           </div>
-          <div data-opt-vector="hand" hidden>
-            <p class="hint">Hand tool: drag to pan the artboard when zoomed past Fit.</p>
-          </div>
-          <p class="muted" data-tool-hint>Select tool: click an element, drag to move.</p>
+          <p class="muted" id="vector-tool-hint" data-tool-hint></p>
         </div>
         <div class="editor-group dock-panel" data-props><strong>Properties</strong><p class="muted">Nothing selected.</p></div>
         <div class="editor-group"><strong>Elements</strong><div data-element-list></div></div>
@@ -180,6 +188,8 @@ export function mountVectorStudio(host) {
   // path leaves its last point, and `back` the one with which a curve that closes the path arrives at the first.
   let shaping = null;
   const ended = new Set(); // ids of the shapes whose drawing has ended
+  // The anchor that was chosen with the Nodes tool: { id, index }, with the id of its path.
+  let anchor = null;
   let zoomFit = true, zoomScale = 1;
   const showBoard = () => { $('[data-board-w]').value = rounded(board.w); $('[data-board-h]').value = rounded(board.h); };
   const byId = id => elements.find(e => e.id === id);
@@ -583,15 +593,16 @@ export function mountVectorStudio(host) {
     }
     const drawing = shapingEl();
     if (drawing) drawNodes(drawing.points, handlesOf(drawing.points, false).concat([[drawing.points.at(-1), shaping.out], [drawing.points[0], shaping.back]].filter(([, handle]) => handle)), pixel);
-    else if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel.points, handlesOf(sel.points, sel.closed), pixel);
+    else if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel.points, handlesOf(sel.points, sel.closed), pixel, sel.points[anchorOf(sel)]);
     stage.style.width = Math.max(1, Math.round(displayW)) + 'px';
     stage.style.maxWidth = 'none'; // The style sheet limits canvases to the panel, which would undo any zoom above Fit.
     stage.style.height = 'auto';
     syncZoomReadout(viewScale);
     syncSelectionReadout();
+    syncAnchor();
     autosave.schedule();
   };
-  const drawNodes = (points, handles, pixel) => {
+  const drawNodes = (points, handles, pixel, chosen) => {
     sctx.save();
     sctx.lineWidth = pixel;
     sctx.strokeStyle = '#ff4fa3';
@@ -613,6 +624,14 @@ export function mountVectorStudio(host) {
       sctx.fill();
       sctx.fillStyle = '#111';
       sctx.fillRect(p.x - 1.5 * pixel, p.y - 1.5 * pixel, 3 * pixel, 3 * pixel);
+    }
+    if (chosen) {
+      sctx.beginPath();
+      sctx.arc(chosen.x, chosen.y, 7 * pixel, 0, Math.PI * 2);
+      sctx.fillStyle = '#ffffff';
+      sctx.fill();
+      sctx.lineWidth = 3 * pixel;
+      sctx.stroke();
     }
     sctx.restore();
   };
@@ -712,6 +731,27 @@ export function mountVectorStudio(host) {
   const hasPaint = (el, key) => isSeen(el[key]) && (key !== 'stroke' || el.strokeW > 0);
   const paintControls = (el, key, label) => `<label>${label} <input type="color" data-pr-${key} value="${esc(hexColor(isSeen(el[key]) ? el[key] : el[key + 'Before'] ?? '#000000'))}"></label>
       <label class="switch"><input type="checkbox" data-pr-no-${key} ${hasPaint(el, key) ? '' : 'checked'}><span></span> No ${label.toLowerCase()}</label>`;
+  // The numbers for the place and the size of an element, with their labels. What is no rectangle, ellipse or line has
+  // those of the box around it. Text has the size of its letters, and what is kept as in the file that of the file.
+  const placeOf = el => {
+    if (el.type === 'line') return [['X1', 'x', el.x], ['Y1', 'y', el.y], ['X2', 'x2', el.x2], ['Y2', 'y2', el.y2]];
+    const { x, y, w, h } = bboxOf(el), size = el.type === 'text' || el.type === 'raw' ? [] : [['Width', 'w', w], ['Height', 'h', h]];
+    return [['X', 'x', x], ['Y', 'y', y], ...size];
+  };
+  const placed = (el, key, value) => {
+    if (key === 'w' || key === 'h') {
+      const size = value > 0 ? value : 1;
+      return el.points ? { ...el, points: resizedPoints(el.points, el.closed || el.type === 'polygon', { [key]: size }) } : { ...el, [key]: size };
+    }
+    if (['rect', 'ellipse', 'line'].includes(el.type)) return { ...el, [key]: value };
+    const by = value - bboxOf(el)[key];
+    return moved(el, key === 'x' ? by : 0, key === 'y' ? by : 0);
+  };
+  // Writes the numbers of the selected element anew, but not into the field that somebody types in.
+  const syncPlace = () => {
+    const el = selected();
+    if (el) for (const [, key, value] of placeOf(el)) { const field = $(`[data-pr-${key}]`); if (field && field !== document.activeElement) field.value = shown(value); }
+  };
   const renderProps = () => rebuild($('[data-props]'), 'data-', buildProps);
   const buildProps = () => {
     const box = $('[data-props]');
@@ -724,18 +764,13 @@ export function mountVectorStudio(host) {
       extra = `<label>Text <input type="text" data-pr-text value="${esc(el.str)}"></label>
         <label>Size <input type="number" data-pr-size value="${esc(shown(el.size))}" min="6" max="500"></label>
         <label class="switch"><input type="checkbox" data-pr-bold ${(el.weight ?? 700) >= 600 ? 'checked' : ''}><span></span> Bold</label>`;
-    } else if (el.type === 'rect' || el.type === 'ellipse') {
-      extra = `<div class="dock-pair"><label>X <input type="number" data-pr-x value="${shown(el.x)}"></label><label>Y <input type="number" data-pr-y value="${shown(el.y)}"></label></div>
-        <div class="dock-pair"><label>Width <input type="number" data-pr-w value="${shown(el.w)}"></label><label>Height <input type="number" data-pr-h value="${shown(el.h)}"></label></div>`;
-    } else if (el.type === 'line') {
-      extra = `<div class="dock-pair"><label>X1 <input type="number" data-pr-x value="${shown(el.x)}"></label><label>Y1 <input type="number" data-pr-y value="${shown(el.y)}"></label></div>
-        <div class="dock-pair"><label>X2 <input type="number" data-pr-x2 value="${shown(el.x2)}"></label><label>Y2 <input type="number" data-pr-y2 value="${shown(el.y2)}"></label></div>`;
     } else if (el.type === 'raw') {
-      extra = el.old ? reading ? '<p class="muted" data-still-reading>This shape is still being read.</p>' : '<p class="muted">This shape cannot be read. The exported SVG still has it.</p>' : el.hidden ? `<p class="muted">Hidden in the opened file (${esc(el.rawTag)}). It stays hidden in the exported SVG until you delete it.</p>` : `<p class="muted">Kept as it was in the opened file (${esc(el.rawTag)}). Move it with Select, change its opacity, or delete it.</p>
-        <div class="dock-pair"><label>X <input type="number" data-pr-x value="${shown(bb.x)}"></label><label>Y <input type="number" data-pr-y value="${shown(bb.y)}"></label></div>`;
-    } else {
-      extra = `<p class="muted">Bounding box ${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}. Use Nodes tool for paths.</p>`;
-    }
+      extra = el.old ? reading ? '<p class="muted" data-still-reading>This shape is still being read.</p>' : '<p class="muted">This shape cannot be read. The exported SVG still has it.</p>' : el.hidden ? `<p class="muted">Hidden in the opened file (${esc(el.rawTag)}). It stays hidden in the exported SVG until you delete it.</p>` : `<p class="muted">Kept as it was in the opened file (${esc(el.rawTag)}). Move it with Select, change its opacity, or delete it.</p>`;
+    } else if (el === shapingEl()) extra = `<p class="muted">Bounding box ${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}.</p>`;
+    else if (el.points) extra = `<p class="muted">${el.type === 'path' ? 'Use the Nodes tool to change its anchors.' : 'Convert it to a path to change its corners with the Nodes tool.'}</p>`;
+    // A line that is upright has no width to change.
+    const place = el.hidden || el === shapingEl() ? [] : placeOf(el).map(([label, key, value]) => `<label>${label} <input type="number" step="any" data-pr-${key} value="${shown(value)}" ${el.points && /[wh]/.test(key) && !value ? 'disabled' : ''}></label>`);
+    for (let i = 0; i < place.length; i += 2) extra += `<div class="dock-pair">${place[i]}${place[i + 1]}</div>`;
     box.innerHTML = `<div class="dock-head"><span class="dock-title">Properties</span><span class="dock-sub">${esc(el.name)}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Properties panel">${icon('down', 15)}</button></div>
       <div class="dock-body">
       ${el.type === 'raw' ? '' : `${el.type === 'line' ? '' : paintControls(el, 'fill', 'Fill')}
@@ -750,7 +785,7 @@ export function mountVectorStudio(host) {
       </div>`;
     const on = (sel, fn) => box.querySelector(sel)?.addEventListener('input', fn);
     // The element as it is now: el is what it was when the panel was made.
-    const set = values => { const now = byId(el.id); if (now) { change(now, values); render(); } };
+    const set = values => { const now = byId(el.id); if (now) { change(now, values); render(); syncPlace(); } };
     // Choosing a color turns a fill or an outline on, and an outline needs a width as well as a color.
     const paint = (key, value) => {
       const now = byId(el.id);
@@ -777,17 +812,12 @@ export function mountVectorStudio(host) {
     on('[data-pr-text]', e => set({ str: withoutForbidden(e.target.value) }));
     on('[data-pr-size]', e => set({ size: textSize(e.target) }));
     on('[data-pr-bold]', e => set({ weight: e.target.checked ? 700 : 400 }));
-    for (const [key, axis] of [['x', 0], ['y', 1]]) on(`[data-pr-${key}]`, e => {
-      const now = byId(el.id), value = Number(e.target.value) || 0;
-      if (now?.type !== 'raw') { set({ [key]: value }); return; }
-      const by = value - now.bbox[key];
-      replace(now, moved(now, axis ? 0 : by, axis ? by : 0));
+    for (const [, key] of placeOf(el)) on(`[data-pr-${key}]`, e => {
+      const now = byId(el.id);
+      if (!now) return;
+      replace(now, placed(now, key, Number(e.target.value) || 0));
       render();
     });
-    on('[data-pr-w]', e => set({ w: Number(e.target.value) > 0 ? Number(e.target.value) : 1 }));
-    on('[data-pr-h]', e => set({ h: Number(e.target.value) > 0 ? Number(e.target.value) : 1 }));
-    on('[data-pr-x2]', e => set({ x2: Number(e.target.value) || 0 }));
-    on('[data-pr-y2]', e => set({ y2: Number(e.target.value) || 0 }));
     box.querySelector('[data-pr-topath]')?.addEventListener('click', () => convertSelected());
     box.querySelector('[data-pr-nodes]')?.addEventListener('click', () => {
       if (el.type !== 'path') { say('Select a path element for node editing.'); return; }
@@ -833,23 +863,25 @@ export function mountVectorStudio(host) {
     tool = next;
     host.querySelectorAll('[data-vector-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.vectorTool === tool)));
     $('[data-finish]').hidden = !(tool === 'polygon' || tool === 'pen');
+    $('[data-add]').hidden = !DRAWS[tool];
+    anchor = null;
     const group = toolGroup(next);
     host.querySelectorAll('[data-opt-vector]').forEach(elm => { elm.hidden = elm.dataset.optVector !== group; });
     // A line has one color, the one that is chosen for fills.
     $('[data-fill-name]').textContent = tool === 'line' ? 'Color' : 'Fill';
     $('[data-two-colors]').hidden = tool === 'line';
     const hints = {
-      select: 'Select tool: click an element, drag to move.',
-      hand: 'Hand tool: drag to pan the artboard.',
+      select: 'Select tool: click an element, drag to move. In the artboard, the arrow keys move it too.',
+      hand: 'Hand tool: drag to pan the artboard when zoomed past Fit.',
       rect: 'Drag to draw a rectangle.',
       ellipse: 'Drag to draw an ellipse.',
       line: 'Drag to draw a line.',
       polygon: 'Click the corners. A click on the first one, Enter or Finish shape ends the polygon.',
       pen: 'Pen: click for a corner, drag for a curve. Click the first point to close the path. Enter, Escape or a double-click ends it.',
-      nodes: 'Nodes: drag anchors to reshape. Alt-click an anchor deletes it. Double-click a segment splits it.',
+      nodes: 'Nodes: drag anchors to reshape. Double-click a segment to add an anchor. Delete or Alt-click removes one. In the artboard, Enter goes to the next anchor, and the arrow keys move it.',
       text: 'Click the artboard to place text.',
     };
-    $('[data-tool-hint]').textContent = hints[tool] || '';
+    $('[data-tool-hint]').textContent = hints[tool] + (DRAWS[tool] ? ' Add to artboard, or Enter in the artboard, puts one in the middle.' : '');
     // With the Hand tool, a finger scrolls the artboard and the page as everywhere else. With all others it draws.
     stage.style.touchAction = tool === 'hand' ? 'auto' : 'none';
     stage.style.cursor = tool === 'hand' ? 'grab' : tool === 'select' ? 'move' : 'crosshair';
@@ -939,6 +971,154 @@ export function mountVectorStudio(host) {
   };
   const finish = () => { endDrag(); finishShaping(); setTool('select'); };
   $('[data-finish]').addEventListener('click', finish);
+  // ---- Drawing and moving without a pointer ----
+  const DRAWS = { rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', polygon: 'Polygon', pen: 'Path', text: 'Text' };
+  // The part of the artboard that can be seen in its box, which is smaller when it is zoomed.
+  const visibleBoard = () => {
+    const rect = stage.getBoundingClientRect(), wrap = $('[data-stage-wrap]').getBoundingClientRect(), unit = screenPixel();
+    const left = Math.max(rect.left, wrap.left), top = Math.max(rect.top, wrap.top);
+    return { x: (left - rect.left) * unit, y: (top - rect.top) * unit, w: (Math.min(rect.right, wrap.right) - left) * unit, h: (Math.min(rect.bottom, wrap.bottom) - top) * unit };
+  };
+  // Puts what the chosen tool draws in the middle of the visible part, a quarter as wide and high. The next one goes a
+  // little further, so that it does not cover the last.
+  const addInMiddle = () => {
+    if (!DRAWS[tool]) { say('Choose a drawing tool first.'); return; }
+    endDrag();
+    finishShaping();
+    const seen = visibleBoard(), w = shown(seen.w / 4) || seen.w / 4, h = shown(seen.h / 4) || seen.h / 4, { fill, ...style } = baseStyle();
+    let made;
+    if (tool === 'text') {
+      made = textOf();
+      if (!made) return;
+    } else if (tool === 'line') made = lineOf(style, fill, { x: 0, y: 0, x2: w, y2: 0 });
+    else if (tool === 'polygon') made = { name: 'Polygon', type: 'polygon', points: polygonPoints(0, 0, Math.min(w, h) / 2, 5), fill, ...style };
+    else if (tool === 'pen') made = { name: 'Path', type: 'path', closed: false, points: [{ x: 0, y: h / 2 }, { x: w / 2, y: h / 2, c1: { x: w / 6, y: 0 }, c2: { x: w / 3, y: 0 } }, { x: w, y: h / 2, c1: { x: w * 2 / 3, y: h }, c2: { x: w * 5 / 6, y: h } }], fill, ...style };
+    else made = { name: DRAWS[tool], type: tool, x: 0, y: 0, w, h, fill, ...style };
+    const box = bboxOf(made), next = Math.min(12, seen.w / 20, seen.h / 20), isNew = place => !elements.some(el => !el.hidden && Math.hypot(bboxOf(el).x - place.x, bboxOf(el).y - place.y) < next / 2);
+    const place = { x: shown(seen.x + (seen.w - box.w) / 2), y: shown(seen.y + (seen.h - box.h) / 2) };
+    for (let i = 0; i < 20 && !isNew(place); i++) { place.x += next; place.y += next; }
+    const el = addElement(moved(made, place.x - box.x, place.y - box.y));
+    history.commit(tool === 'text' ? 'Add text' : `Draw ${DRAWS[tool].toLowerCase()}`);
+    showAll();
+    if (TOOLS[el.type] || tool === 'text') setTool('select');
+    stage.focus();
+    say(`Added ${el.name} in the middle, ${whereIs(el)}. The arrow keys move it, with Shift ten times as far.`);
+  };
+  const whereIs = el => { const { x, y } = bboxOf(el); return `at ${shown(x)},${shown(y)}`; };
+  // An arrow key moves by one unit, or by a tenth of one on artboards such as those of icons.
+  const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  let nudged = null; // what is said when the key is let go
+  const nudge = event => {
+    const by = (event.shiftKey ? 10 : 1) * (places() > 3 ? .1 : 1), [dx, dy] = ARROWS[event.key].map(value => value * by);
+    endDrag();
+    const el = selected();
+    if (!el) return;
+    if (tool === 'nodes') {
+      if (moveAnchor(dx, dy)) nudged = () => sayAnchor();
+      return;
+    }
+    if (el.hidden) { say(`${el.name} is hidden, so nobody can tell where it is. It was not moved.`); return; }
+    replace(el, moved(el, dx, dy));
+    // What a held key does is one step.
+    history.commit('Move element', { merge: `nudge ${el.id}` });
+    render();
+    syncPlace();
+    nudged = () => { const now = selected(); if (now) say(`${now.name} moved, ${whereIs(now)}.`); };
+  };
+  const endNudge = () => { const tell = nudged; nudged = null; if (tell) { history.seal(); tell(); } };
+  stage.addEventListener('keyup', event => { if (ARROWS[event.key]) endNudge(); });
+  stage.addEventListener('blur', endNudge);
+  $('[data-add]').addEventListener('click', addInMiddle);
+  onEnter($('[data-opt-vector=text]'), addInMiddle);
+  // ---- Anchors ----
+  // Which anchor of an element is chosen, or -1.
+  const anchorOf = el => tool === 'nodes' && el?.type === 'path' && anchor?.id === el.id && anchor.index < el.points.length ? anchor.index : -1;
+  // The selected path, or a message and null. With `needsAnchor`, one of its anchors has to be chosen as well.
+  const nodesPath = (needsAnchor = true) => {
+    const el = selected();
+    if (el?.type !== 'path') say('Select a path element first (Select tool), then use Nodes.');
+    else if (needsAnchor && anchorOf(el) < 0) say('Choose an anchor first: click it, or use Next anchor.');
+    else return el;
+    return null;
+  };
+  const syncAnchor = () => {
+    if (tool !== 'nodes') return;
+    const el = selected(), index = anchorOf(el), point = el?.points?.[index];
+    $('[data-anchor-readout]').textContent = el?.type !== 'path' ? 'No path is selected.' : point ? `Anchor ${index + 1} of ${el.points.length}` : `${count(el.points.length, 'anchor')}, none chosen.`;
+    for (const key of ['x', 'y']) {
+      const field = $(`[data-anchor-${key}]`);
+      field.disabled = !point;
+      if (field !== document.activeElement || !point) field.value = point ? shown(point[key]) : '';
+    }
+  };
+  const sayAnchor = (what = '') => {
+    const el = selected(), index = anchorOf(el), point = el?.points?.[index];
+    if (point) say(`${what}Anchor ${index + 1} of ${el.points.length} at ${shown(point.x)},${shown(point.y)}.`);
+  };
+  const stepAnchor = by => {
+    endDrag();
+    const el = nodesPath(false), total = el?.points.length;
+    if (!total) return;
+    const now = anchorOf(el);
+    anchor = { id: el.id, index: now < 0 ? by > 0 ? 0 : total - 1 : (now + by + total) % total };
+    render();
+    sayAnchor();
+  };
+  const moveAnchor = (dx, dy) => {
+    const el = nodesPath();
+    if (!el) return false;
+    change(el, { points: movedPoint(el.points, el.closed, anchor.index, dx, dy) });
+    history.commit('Move anchor', { merge: `anchor ${el.id} ${anchor.index}` });
+    render();
+    syncPlace();
+    return true;
+  };
+  const splitAt = (el, segment) => {
+    change(el, { points: splitSegment(el.points, segment) });
+    anchor = { id: el.id, index: segment[0] + 1 };
+    history.commit('Split segment');
+    renderProps();
+    render();
+  };
+  // A new anchor in the middle of the segment behind the chosen one. The last one of an open path has only one before it.
+  const addAnchor = () => {
+    endDrag();
+    const el = nodesPath();
+    if (!el) return;
+    const segments = segmentsOf(el.points, el.closed), segment = segments.find(([from]) => from === anchor.index) ?? segments.find(([, to]) => to === anchor.index);
+    if (!segment) { say('This anchor has no segment beside it.'); return; }
+    splitAt(el, segment);
+    sayAnchor('Anchor added. ');
+  };
+  const deleteAnchor = () => {
+    endDrag();
+    const el = nodesPath();
+    if (!el) return;
+    if (el.points.length <= 2) { say('A path needs two anchors. To remove all of it, delete the element.'); return; }
+    change(el, { points: withoutPoint(el.points, el.closed, anchor.index) });
+    // The next one takes its place, or the one before the last.
+    anchor = { id: el.id, index: Math.min(anchor.index, el.points.length - 2) };
+    history.commit('Delete anchor');
+    renderProps();
+    render();
+    sayAnchor('Anchor deleted. ');
+  };
+  // The commands of the Element menu work with any tool.
+  const withNodes = run => { if (tool !== 'nodes') setTool('nodes'); run(); };
+  host.querySelectorAll('[data-anchor-step]').forEach(b => b.addEventListener('click', () => stepAnchor(Number(b.dataset.anchorStep))));
+  $('[data-anchor-add]').addEventListener('click', addAnchor);
+  $('[data-anchor-delete]').addEventListener('click', deleteAnchor);
+  for (const key of ['x', 'y']) {
+    const field = $(`[data-anchor-${key}]`);
+    field.addEventListener('input', () => {
+      const point = selected()?.points?.[anchorOf(selected())];
+      if (!point) return;
+      const by = (Number(field.value) || 0) - point[key];
+      moveAnchor(key === 'x' ? by : 0, key === 'y' ? by : 0);
+    });
+    field.addEventListener('change', () => history.seal());
+  }
+  const onStage = () => document.activeElement === stage;
   const shortcuts = bindShortcuts(host, [
     { keys: 'V', label: 'Select', run: () => setTool('select') },
     { keys: 'H', label: 'Hand', run: () => setTool('hand') },
@@ -950,6 +1130,10 @@ export function mountVectorStudio(host) {
     { keys: 'T', label: 'Text', run: () => setTool('text') },
     { keys: 'Escape', when: () => drag, run: () => { restoreSnap(history.state); showAll(); } },
     { keys: ['Enter', 'Escape'], label: 'Finish the shape', when: () => shaping, run: finish },
+    { keys: 'Enter', label: 'Add a shape in the middle, or go to the next anchor', hold: false, when: () => DRAWS[tool] || (tool === 'nodes' && selected()?.type === 'path'), run: event => { if (tool === 'nodes') { stage.focus(); stepAnchor(event.shiftKey ? -1 : 1); } else addInMiddle(); } },
+    // With the Hand tool, and without a selection, they scroll as everywhere else.
+    { keys: Object.keys(ARROWS), label: 'Move the selection, with Shift ten times as far', when: () => onStage() && tool !== 'hand' && !shaping && selected(), run: nudge },
+    { keys: ['Delete', 'Backspace'], when: () => anchorOf(selected()) >= 0, run: deleteAnchor },
     { keys: ['Delete', 'Backspace'], label: 'Remove the selection', when: () => selectedId, run: () => deleteElement(selectedId) },
     ...undoKeys(undo, redo),
   ]);
@@ -957,6 +1141,16 @@ export function mountVectorStudio(host) {
   const reach = (event, pixels) => pixels * (event.pointerType === 'touch' ? 2 : 1) * screenPixel();
   const isNear = (event, p, point, pixels) => Math.hypot(p.x - point.x, p.y - point.y) < reach(event, pixels);
   const at = ({ x, y }) => ({ x, y });
+  const lineOf = (style, color, place) => ({ name: 'Line', type: 'line', ...style, stroke: color, fill: 'none', strokeW: Math.max(1, style.strokeW), cap: 'round', ...place });
+  // The text of the tool at 0,0, or a message and null.
+  const textOf = () => {
+    const str = withoutForbidden($('[data-text-value]').value);
+    if (!str.trim()) { say('Type text in the Text field first.'); return null; }
+    return {
+      name: 'Text: ' + characters(str).slice(0, 16).join(''), type: 'text', str, x: 0, y: 0, size: textSize($('[data-text-size]')),
+      font: $('[data-text-font]').value, weight: 700, fill: $('[data-text-fill]').value, stroke: $('[data-stroke]').value, strokeW: 0, opacity: 1,
+    };
+  };
   const addElement = values => {
     const el = { id: ++elSeq, ...values };
     elements.push(el);
@@ -1033,29 +1227,21 @@ export function mountVectorStudio(host) {
       if (!el || el.type !== 'path') { say('Select a path element first (Select tool), then use Nodes.'); return; }
       let best = 0, bestD = Infinity;
       el.points.forEach((pt, i) => { const d = Math.hypot(p.x - pt.x, p.y - pt.y); if (d < bestD) { bestD = d; best = i; } });
-      if (!el.points.length || !isNear(event, p, el.points[best], 12)) return;
-      if (event.altKey) {
-        if (el.points.length <= 2) return;
-        change(el, { points: withoutPoint(el.points, el.closed, best) });
-        history.commit('Delete anchor');
-        renderProps();
-        say('Anchor deleted.');
-      } else drag = { mode: 'node', label: 'Move anchor', id: el.id, index: best, orig: el };
+      const isOnOne = el.points.length && isNear(event, p, el.points[best], 12);
+      anchor = isOnOne ? { id: el.id, index: best } : null;
+      if (isOnOne && event.altKey) deleteAnchor();
+      else if (isOnOne) drag = { mode: 'node', label: 'Move anchor', id: el.id, index: best, orig: el };
     } else if (tool === 'text') {
-      const str = withoutForbidden($('[data-text-value]').value);
-      if (!str.trim()) { say('Type text in the Text field first.'); return; }
-      addElement({
-        name: 'Text: ' + characters(str).slice(0, 16).join(''), type: 'text', str,
-        x: p.x, y: p.y, size: textSize($('[data-text-size]')),
-        font: $('[data-text-font]').value, weight: 700, fill: $('[data-text-fill]').value, stroke: $('[data-stroke]').value, strokeW: 0, opacity: 1,
-      });
+      const made = textOf();
+      if (!made) return;
+      addElement({ ...made, x: p.x, y: p.y });
       history.commit('Add text');
       renderElements();
       renderProps();
       setTool('select');
     }
     if (drag) Object.assign(drag, { pointer: event.pointerId, from: p, clientX: event.clientX, clientY: event.clientY });
-    if (drag?.mode !== 'node') render();
+    render();
   });
   stage.addEventListener('pointermove', event => {
     if (panDrag?.pointer === event.pointerId) {
@@ -1072,7 +1258,7 @@ export function mountVectorStudio(host) {
     if (!drag.id) {
       const { fill, ...style } = baseStyle();
       drag.id = addElement(mode === 'shape' ? { name: tool === 'rect' ? 'Rectangle' : 'Ellipse', type: tool, fill, ...style }
-        : { name: 'Line', type: 'line', ...style, stroke: fill, fill: 'none', strokeW: Math.max(1, style.strokeW), cap: 'round' }).id;
+        : lineOf(style, fill)).id;
     }
     const el = byId(drag.id);
     if (!el) return;
@@ -1118,9 +1304,7 @@ export function mountVectorStudio(host) {
         }
       }
       if (!best) return;
-      change(el, { points: splitSegment(el.points, best) });
-      history.commit('Split segment');
-      render();
+      splitAt(el, best);
       say('Segment split. Drag the new anchor.');
     }
   });
@@ -1358,6 +1542,9 @@ export function mountVectorStudio(host) {
     else if (act === 'forward' || act === 'backward') reorder(selectedId, act === 'forward' ? 1 : -1);
     else if (act === 'topath') convertSelected();
     else if (act === 'finish') finish();
+    else if (act === 'add') addInMiddle();
+    else if (act === 'anchor-add') withNodes(addAnchor);
+    else if (act === 'anchor-del') withNodes(deleteAnchor);
     else if (act.startsWith('tool:')) setTool(act.slice(5));
     else if (act === 'zoom-fit') { zoomFit = true; render(); }
     else if (act === 'zoom-100') { zoomFit = false; zoomScale = 1; render(); }

@@ -244,7 +244,7 @@ export const checks = [
       await page.mouse.down();
       await page.mouse.move(box.x + 160, box.y + 140, { steps: 4 });
       await page.mouse.up();
-      assert.equal(await page.evaluate(() => document.activeElement.id), 'main', 'a click on the canvas moves the focus to the page');
+      assert.ok(await page.evaluate(() => document.activeElement.matches('canvas[data-stage]')), 'a click on the canvas moves the focus there');
       await page.keyboard.press('Control+z');
       assert.match(await status(page), /^Undo/);
       await page.keyboard.press('Control+Shift+Z');
