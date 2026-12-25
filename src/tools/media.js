@@ -1,15 +1,25 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, basename, clamp, precision } from './schema.js';
 import { canvasOf, imageOf, imageBlob } from './images.js';
 import { packageFiles } from './files.js';
-import { audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, stopped, tempoFilter, tracksOf, videoArgs, videoTypes } from '../shared/media.js';
-import { encodingNote } from '../shared/decode.js';
-import { contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } from '../shared/pictures.js';
-import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
-import { bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles } from '../shared/subtitle-files.js';
-import { channelWeights, decodeSound, levels, loudness, pauses, wavFile } from '../shared/sound.js';
-import { bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, subtitleEncodings, withoutJoiners } from '../shared/subtitles.js';
+import { encodingNote, subtitleEncodings } from '../shared/decode.js';
 import { drawSmooth } from '../shared/canvas.js';
-import { gifColors, hasClearPixels, readGif, softShare, solidOnWhite } from '../shared/gif.js';
+import { isMissingPart } from '../shared/loading.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, stopped, tempoFilter, tracksOf, videoArgs, videoTypes;
+const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, stopped, tempoFilter, tracksOf, videoArgs, videoTypes } = await import('../shared/media.js')); };
+let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
+const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
+let flattenLayers, psdNotes, readPsdFile;
+const needPsd = async () => { ({ flattenLayers, psdNotes, readPsdFile } = await import('../shared/psd.js')); };
+let bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles;
+const needSubtitleFiles = async () => { ({ bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles } = await import('../shared/subtitle-files.js')); };
+let channelWeights, decodeSound, levels, loudness, pauses, wavFile;
+const needSound = async () => { ({ channelWeights, decodeSound, levels, loudness, pauses, wavFile } = await import('../shared/sound.js')); };
+let bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, withoutJoiners;
+const needSubtitles = async () => { ({ bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, withoutJoiners } = await import('../shared/subtitles.js')); };
+let gifColors, hasClearPixels, readGif, softShare, solidOnWhite;
+const needGif = async () => { ({ gifColors, hasClearPixels, readGif, softShare, solidOnWhite } = await import('../shared/gif.js')); };
 
 export const tools = {};
 const video = files('video/*,.mkv,.mov,.avi,.m4v', false, 'Choose video');
@@ -23,7 +33,6 @@ const span = [start, duration];
 const percent = (key, label, value) => dec(key, label, value, 0, 500);
 const audioFormat = choice('format', 'Output format', ['WAV', 'MP3', 'FLAC', 'OGG', 'M4A', 'OPUS']);
 const videoFormat = choice('format', 'Output format', ['MP4', 'WebM', 'MKV']);
-export { engineTask };
 const timeline = values => [...(values.start ? ['-ss', String(values.start)] : []), ...(values.duration ? ['-t', String(values.duration)] : [])];
 // afade treats a length of 0 as its default of one second, so a fade of 0 is left out.
 const fades = (from, to, seconds) => [from > 0 && `afade=t=in:d=${from}`, to > 0 && `afade=t=out:st=${Math.max(0, seconds - to)}:d=${to}`].filter(Boolean).join(',');
@@ -39,13 +48,13 @@ const mediaAudio = {
     return `aresample=48000,asetrate=${Math.round(48000 * factor)},aresample=48000,${tempoFilter(1 / factor)}`;
   }],
   'reverse-audio': ['Play samples in reverse and export the result.', [], () => 'areverse'],
-  'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], async ({ level }, { probe }) => `loudnorm=I=${level}:LRA=11:TP=-1.5,aformat=sample_rates=${needTrack(await probe(), 'audio').sample_rate}`],
+  'normalize-audio': ['Normalize audio loudness to a target LUFS value.', [dec('level', 'Target LUFS', -16, -70, -5)], async ({ level }, { probe }) => { await needMedia(); return `loudnorm=I=${level}:LRA=11:TP=-1.5,aformat=sample_rates=${needTrack(await probe(), 'audio').sample_rate}`; }],
   'remove-silence': ['Remove quiet sections from an audio recording.', [dec('threshold', 'Silence threshold (dB)', -45, -100, -1), dec('seconds', 'Minimum silence (seconds)', .5, .01, 30)], ({ threshold, seconds }) => `silenceremove=start_periods=1:start_duration=${seconds}:start_threshold=${threshold}dB:stop_periods=-1:stop_duration=${seconds}:stop_threshold=${threshold}dB`],
   'stereo-to-mono': ['Mix audio down to one channel, or make two channels from it.', [choice('channels', 'Output channels', ['Mono', 'Stereo'])], () => ''],
   'audio-converter': ['Convert audio to WAV, MP3, FLAC, Ogg, AAC or Opus.', [], () => ''],
 };
 for (const [id, [description, fields, filter]] of Object.entries(mediaAudio)) {
-  tools[id] = tool(description, [id === 'extract-audio' ? video : audio, ...fields, audioFormat], (values, context) => engineTask(values.files, async job => {
+  tools[id] = tool(description, [id === 'extract-audio' ? video : audio, ...fields, audioFormat], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
     const output = 'audio.' + values.format.toLowerCase();
     const track = needTrack(await job.probe(), 'audio');
     const rest = values.start ? await lengthFrom(job, values.start, 'audio') : undefined;
@@ -55,10 +64,10 @@ for (const [id, [description, fields, filter]] of Object.entries(mediaAudio)) {
     await job.exec(['-i', job.names[0], ...timeline(values), '-map', '0:a:0', '-vn', ...(af ? ['-af', af] : []), ...(channels ? ['-ac', String(channels)] : []), ...audioArgs(values.format, channels ? { channels } : { channels: track.channels, layout: track.channel_layout }), output], { seconds: values.duration || rest });
     const bytes = await job.result(output, { audio: true, empty: id === 'remove-silence' ? 'The whole recording is quieter than the threshold, so nothing would be left. Choose a lower threshold.' : undefined });
     return { files: [download(basename(values.files[0].name) + '-' + output, bytes, audioTypes[values.format])] };
-  }, context));
+  }, context); });
 }
 tools['stereo-to-mono'].upgrade = values => ({ channels: 'Mono', ...values });
-tools['audio-joiner'] = tool('Join audio files in selection order and export a single recording.', [{ ...audio, multiple: true, label: 'Choose audio files' }, audioFormat], (values, context) => engineTask(values.files, async job => {
+tools['audio-joiner'] = tool('Join audio files in selection order and export a single recording.', [{ ...audio, multiple: true, label: 'Choose audio files' }, audioFormat], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   let seconds = 0;
   for (const [i, name] of job.names.entries()) {
     if (!tracksOf(await job.probe(name)).audio.length) throw new Error(`"${values.files[i].name}" has no sound.`);
@@ -70,7 +79,7 @@ tools['audio-joiner'] = tool('Join audio files in selection order and export a s
   const filename = 'joined.' + values.format.toLowerCase();
   await job.exec([...inArgs, '-filter_complex', normalization + ';' + join, '-map', '[out]', ...audioArgs(values.format), filename], { seconds });
   return { files: [download(filename, await job.result(filename, { audio: true }), audioTypes[values.format])] };
-}, context));
+}, context); });
 
 const videoOps = {
   'video-trim': ['Cut a segment from a video file.', span, () => ''],
@@ -86,7 +95,7 @@ const videoOps = {
   'video-converter': ['Convert a video file to MP4, WebM or Matroska.', [], () => ''],
 };
 for (const [id, [description, fields, filter]] of Object.entries(videoOps)) {
-  tools[id] = tool(description, [video, ...fields, videoFormat, integer('quality', 'Compression level (0–51)', id === 'video-compress' ? 33 : 24, 0, 51)], (values, context) => engineTask(values.files, async job => {
+  tools[id] = tool(description, [video, ...fields, videoFormat, integer('quality', 'Compression level (0–51)', id === 'video-compress' ? 33 : 24, 0, 51)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
     const target = values.format;
     const output = 'video.' + target.toLowerCase();
     const info = await job.probe();
@@ -106,16 +115,16 @@ for (const [id, [description, fields, filter]] of Object.entries(videoOps)) {
     }
     await job.exec([...args, ...videoArgs(target, { quality: values.quality, audio: sound }), output], { seconds: values.duration || rest || (await job.duration('video')) / (values.speed || 1) });
     return { files: [download(basename(values.files[0].name) + '-' + output, await job.result(output, { video: true }), videoTypes[target])] };
-  }, context));
+  }, context); });
 }
 tools['video-rotate'].upgrade = values => ({ flip: 'No flip', ...values });
 for (const [id, kind] of [['audio-inspector', 'audio'], ['video-inspector', 'video']]) {
-  tools[id] = tool('Inspect media streams, codecs, dimensions and available tags.', [kind === 'audio' ? audio : video], ({ files }, context) => engineTask(files, async job => {
+  tools[id] = tool('Inspect media streams, codecs, dimensions and available tags.', [kind === 'audio' ? audio : video], async ({ files }, context) => { await needMedia(); return engineTask(files, async job => {
     const info = await job.probe();
     const common = { Name: files[0].name, Format: info.format.format_long_name || info.format.format_name, 'Duration (s)': precision(await job.duration().catch(() => NaN)) || '—', Bytes: files[0].size, 'Bit rate': info.format.bit_rate || '—' };
     const rows = info.streams.map(stream => [stream.index, stream.codec_type, stream.codec_name, stream.width ? `${stream.width} × ${stream.height}` : '—', stream.sample_rate || '—', stream.channels || '—', stream.avg_frame_rate || '—']);
     return { stats: common, table: { headers: ['Index', 'Type', 'Codec', 'Resolution', 'Sample rate', 'Channels', 'FPS'], rows }, ...(info.format.tags ? { tree: info.format.tags } : {}) };
-  }, context));
+  }, context); });
 }
 const frameCount = integer('count', 'Frames', 12, 1, 100);
 const frameFields = [video, start, frameCount, dec('interval', 'Seconds between frames', 1, .01, 10000), integer('width', 'Maximum width', 720, 16, 4096)];
@@ -145,11 +154,11 @@ async function collectFrames(values, job) {
   for (const entry of list) results.push(download(entry.name, await job.ffmpeg.readFile(entry.name), 'image/png'));
   return results;
 }
-tools['video-frames'] = tool('Save still frames at the selected time and interval.', frameFields, (values, context) => engineTask(values.files, async job => {
+tools['video-frames'] = tool('Save still frames at the selected time and interval.', frameFields, async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const results = await collectFrames(values, job);
   return { stats: { Frames: results.length }, files: results.length > 3 ? [await packageFiles(results, 'frames')] : results };
-}, context));
-tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video frames.', [...frameFields, integer('columns', 'Columns', 4, 1, 12)], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video frames.', [...frameFields, integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const frames = await collectFrames(values, job);
   const columns = Math.min(values.columns, frames.length);
   const first = await imageOf(frames[0].blob);
@@ -164,15 +173,16 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
     finally { image.close?.(); }
   }
   return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))] };
-}, context));
-tools['video-to-gif'] = tool('Encode a local video clip as an animated GIF.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['video-to-gif'] = tool('Encode a local video clip as an animated GIF.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const { before, filter } = await picturesFrom(job, values.start);
   const animated = `${filter}fps=${values.fps},scale='min(${values.width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`;
   await job.exec([...before, '-i', job.names[0], '-t', String(values.duration), '-filter_complex', animated, '-an', '-loop', '0', 'clip.gif'], { seconds: values.duration });
   return { files: [download(basename(values.files[0].name) + '.gif', await job.result('clip.gif', { video: true }), 'image/gif')] };
-}, context));
+}, context); });
 tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [files('image/gif,.gif', false, 'Choose GIF'), integer('count', 'Maximum frames', 100, 1, 500)], async ({ files, count }, { signal, progress }) => {
+  await Promise.all([needMedia(), needGif()]);
   // The media engine paints cleared parts in the background color of the file. Browsers show them transparent.
   const { width, height, frames, cut, pictures } = readGif(await bytesOf(requireFile(files, 'GIF')));
   const canvas = canvasOf(width, height), ctx = canvas.getContext('2d'), total = Math.min(count, frames.length), outputs = [];
@@ -186,6 +196,7 @@ tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [fil
   return { stats: { Frames: outputs.length }, files: [await packageFiles(outputs, 'gif-frames')], ...(cut ? { note: 'This GIF file ends too early, so frames or parts of the last one can be missing.' } : {}) };
 });
 for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine local images into an animated GIF.', [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { signal, progress }) => {
+  await Promise.all([needMedia(), needGif()]);
   requireFile(files, 'image');
   const module = await import('gifenc');
   const { GIFEncoder, quantize, applyPalette } = module.default || module;
@@ -193,7 +204,7 @@ for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine loc
   let height, soft = false;
   for (const [index, file] of files.entries()) {
     if (signal?.aborted) throw stopped();
-    const source = await imageOf(file).catch(error => { throw new Error(`${file.name}: ${error.message}`); });
+    const source = await imageOf(file).catch(error => { throw isMissingPart(error) ? error : new Error(`${file.name}: ${error.message}`); });
     try {
       height ??= Math.max(1, Math.round(width * source.height / source.width));
       const canvas = canvasOf(width, height);
@@ -222,6 +233,7 @@ for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine loc
 });
 
 tools['audio-waveform'] = tool('Render the peak amplitude over time as a waveform image.', [audio], async ({ files }, context) => {
+  await needSound();
   const source = requireFile(files, 'audio file');
   const { channels, sampleRate } = await decodeSound(source, context);
   const { length } = channels[0];
@@ -258,6 +270,7 @@ function fft(real, imaginary) {
   }
 }
 tools['audio-spectrogram'] = tool('Show how audio frequencies change over time using an FFT.', [audio, choice('fftSize', 'FFT resolution', ['256', '512', '1024', '2048'], '512')], async ({ files, fftSize }, context) => {
+  await needSound();
   const source = requireFile(files, 'audio file');
   const { channels, sampleRate } = await decodeSound(source, context);
   const n = Number(fftSize);
@@ -356,6 +369,7 @@ for (const [id, description] of Object.entries({
 const encodingField = choice('encoding', 'Text encoding of subtitle files that are not UTF-8', subtitleEncodings);
 const encodingHint = read => { const note = encodingNote(read); return note + (note && read.encoding === 'windows-1252' ? ' If letters are wrong, choose the text encoding of the file and run the tool again.' : ''); };
 tools['subtitle-studio'] = tool('Convert subtitles between SRT, VTT, and ASS, and shift all timings.', [files('.srt,.vtt,.ass', false, 'Choose a subtitle file'), choice('target', 'Convert to', ['SRT', 'VTT', 'ASS']), dec('shift', 'Shift all timings (seconds)', 0, -3600, 3600), encodingField], async ({ files, target, shift, encoding }) => {
+  await Promise.all([needSubtitleFiles(), needSubtitles()]);
   const file = requireFile(files, 'subtitle file');
   const source = readSubtitleText(await bytesOf(file), encoding), ms = Math.round(Number(shift) * 1000);
   const { text, count, dropped, unread, lost } = convertSubtitles(source.text, { name: file.name, target, shift: ms });
@@ -376,6 +390,7 @@ const subtitleCodec = (format, stream) => format === 'MP4' ? (stream?.codec_name
 const namesOf = (tags, track) => ['language', 'title'].flatMap(key => tags?.[key] ? ['-metadata:s:s:' + track, `${key}=${tags[key]}`] : []);
 // Text of a subtitle track, as it is stored where a subtitle file can hold it, or else as SRT.
 async function trackText(job, stream, name = job.names[0]) {
+  await needSubtitles();
   const kind = { subrip: 'srt', webvtt: 'vtt', ass: 'ass' }[stream.codec_name], output = 'track-text.' + (kind || 'srt');
   await job.exec(['-y', '-i', name, '-map', '0:' + stream.index, '-c', kind ? 'copy' : 'srt', output]);
   const text = await job.ffmpeg.readFile(output, 'utf8', { signal: job.signal });
@@ -386,6 +401,7 @@ async function trackText(job, stream, name = job.names[0]) {
 // the codec for it, with `missing`, the number of cues that the engine does not find in it. `given` is the name of a file
 // that the user chose. The engine writes no signs such as < into WebM as text, so WebVTT is made here and copied.
 async function storeSubtitles(job, source, format, name, given = '') {
+  await needSubtitles();
   const { format: from, cues, unread } = readSubtitles(source, given);
   const target = !cues.length ? from : format === 'WebM' ? 'VTT' : format === 'MP4' && from === 'VTT' ? 'SRT' : from;
   // The engine adds a cue whose times it cannot read to the text of the one before.
@@ -404,7 +420,7 @@ async function plainTrack(job, source, target) {
   await job.ffmpeg.writeFile(file, new TextEncoder().encode(target === 'ASS' ? plainBraces(engineText(source)) : bareBraces(source)), { signal: job.signal });
   return file;
 }
-tools['subtitle-extractor'] = tool('Extract a subtitle stream from a video file.', [video, integer('index', 'Subtitle stream index (0-based)', 0, 0, 30), choice('target', 'Output format', ['SRT', 'VTT', 'ASS'])], (values, context) => engineTask(values.files, async job => {
+tools['subtitle-extractor'] = tool('Extract a subtitle stream from a video file.', [video, integer('index', 'Subtitle stream index (0-based)', 0, 0, 30), choice('target', 'Output format', ['SRT', 'VTT', 'ASS'])], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const info = await job.probe();
   const tracks = info.streams.filter(stream => stream.codec_type === 'subtitle');
   if (!tracks.length) throw new Error('This video has no subtitle streams. Streams found: ' + info.streams.map(stream => stream.codec_type + ':' + (stream.codec_name || '?')).join(', '));
@@ -422,7 +438,7 @@ tools['subtitle-extractor'] = tool('Extract a subtitle stream from a video file.
     if (target === 'SRT') text = withoutJoiners(text);
   }
   return { stats: { Track: chosen.codec_name || chosen.index, Language: chosen.tags?.language || '—' }, files: [download(basename(values.files[0].name) + '-' + (chosen.tags?.language || 'sub') + '.' + target.toLowerCase(), text, 'text/plain')] };
-}, context));
+}, context); });
 const coverName = count => count > 1 ? `${count} cover pictures` : 'the cover picture';
 // Note about parts of the source that the output format cannot hold, after other notes.
 const leftOut = (format, parts, notes = []) => {
@@ -432,7 +448,7 @@ const leftOut = (format, parts, notes = []) => {
 const styleNote = (source, name) => hasStyleBlocks(source, name) && 'The colors and places that this WebVTT file sets in STYLE and REGION blocks were left out.';
 const cueNote = count => count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`;
 const subtitleFile = files('.srt,.vtt,.ass', false, 'Choose subtitle file', 'subs');
-tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectable track.', [video, subtitleFile, videoFormat, encodingField], (values, context) => engineTask(values.files, async job => {
+tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectable track.', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file');
   const { format } = values, output = 'output.' + format.toLowerCase();
   const info = await job.probe();
@@ -468,8 +484,8 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const count = tracksOf(await job.probe(output)).subtitle.length;
   if (count !== kept.length + 1) throw new Error('The subtitle track could not be stored in this file. Choose MKV as the output format.');
   return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)], [encodingHint(read), styleNote(source, subtitle.name), cueNote(added.missing + readSubtitles(source, subtitle.name).unread)]) };
-}, context));
-tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file'), read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text;
   const info = await job.probe();
   needTrack(info, 'video');
@@ -477,8 +493,8 @@ tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes
   for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), name: 'cue' + i, encoding: values.encoding }));
   const { bytes, left } = await filterVideo(job, filters, values.format, 'output.' + values.format.toLowerCase());
   return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left], [encodingHint(read), styleNote(source, subtitle.name), cueNote(readSubtitles(source, subtitle.name).unread)]) };
-}, context));
-tools['chapter-editor'] = tool('Embed chapters into a media file, or list the chapters already inside.', [files('video/*,audio/*,.mkv,.mov,.m4a,.mp4', false, 'Choose media'), choice('mode', 'Mode', ['Embed chapters', 'List chapters']), text('chapters', 'Chapters as HH:MM:SS Title per line', '00:00:00 Intro\n00:02:30 Main part\n00:05:00 Outro')], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['chapter-editor'] = tool('Embed chapters into a media file, or list the chapters already inside.', [files('video/*,audio/*,.mkv,.mov,.m4a,.mp4', false, 'Choose media'), choice('mode', 'Mode', ['Embed chapters', 'List chapters']), text('chapters', 'Chapters as HH:MM:SS Title per line', '00:00:00 Intro\n00:02:30 Main part\n00:05:00 Outro')], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const name = job.names[0];
   if (values.mode === 'List chapters') {
     const chapters = (await job.probe()).chapters || [];
@@ -532,11 +548,12 @@ tools['chapter-editor'] = tool('Embed chapters into a media file, or list the ch
   const lost = wanted.filter(stream => !kept.includes(stream)), data = lost.filter(stream => !covers.includes(stream)).length, pictures = lost.length - data + attached.lost;
   const left = [pictures && coverName(pictures), data && `${data} data track${data > 1 ? 's' : ''}`].filter(Boolean).join(', ');
   return { stats: { Chapters: count }, files: [download(basename(values.files[0].name) + '-chaptered.' + ext, bytes)], ...(left ? { note: `Left out, because this file format cannot be written with it: ${left}.` } : {}) };
-}, context));
+}, context); });
 // Joins the subtitles of all clips: the first tracks of the clips to one track, the second ones to another, and so on.
 // Clips without subtitles, or with a track that has no cues, leave a gap. Returns a file inside the engine for each
 // joined track.
 async function joinSubtitles(job, clips, format) {
+  await Promise.all([needSubtitleFiles(), needSubtitles()]);
   const joined = [];
   let lost = 0;
   for (let track = 0; track < Math.max(...clips.map(clip => tracksOf(clip.info).subtitle.length)); track++) {
@@ -604,7 +621,7 @@ async function playedSeconds(job, name) {
   }
   return Math.max(...ends);
 }
-tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when compatible, re-encode otherwise).', [{ ...video, multiple: true, label: 'Choose videos in order' }, videoFormat], (values, context) => engineTask(values.files, async job => {
+tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when compatible, re-encode otherwise).', [{ ...video, multiple: true, label: 'Choose videos in order' }, videoFormat], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const clips = [];
   for (const [i, name] of job.names.entries()) {
     const info = await job.probe(name), tracks = tracksOf(info);
@@ -651,8 +668,8 @@ tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when
     further && 'Only the first video and the first sound track of each clip are joined.',
   ].filter(Boolean).join(' ');
   return { stats: { Clips: clips.length, Method: method, ...(subtitles.joined.length ? { 'Subtitle tracks': subtitles.joined.length } : {}) }, files: [download(basename(values.files[0].name) + '-joined.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...(note ? { note } : {}) };
-}, context));
-tools['video-compare'] = tool('Place two videos side by side or stacked for comparison.', [video, { ...video, id: 'other', label: 'Choose second video' }, choice('layout', 'Layout', ['Side by side', 'Stacked']), videoFormat], (values, context) => engineTask([requireFile(values.files, 'media file'), requireFile(values.other, 'second video')], async job => {
+}, context); });
+tools['video-compare'] = tool('Place two videos side by side or stacked for comparison.', [video, { ...video, id: 'other', label: 'Choose second video' }, choice('layout', 'Layout', ['Side by side', 'Stacked']), videoFormat], async (values, context) => { await needMedia(); return engineTask([requireFile(values.files, 'media file'), requireFile(values.other, 'second video')], async job => {
   const infos = [];
   for (const name of job.names) infos.push(await job.probe(name));
   const pictures = infos.map(info => needTrack(info, 'video')), sizes = pictures.map(pictureSize);
@@ -667,8 +684,8 @@ tools['video-compare'] = tool('Place two videos side by side or stacked for comp
   const lengths = [await job.duration('video', job.names[0]), await job.duration('video', job.names[1])];
   await job.exec(['-i', job.names[0], '-i', job.names[1], '-filter_complex', [...parts, `[p0][p1]${stacked ? 'vstack' : 'hstack'}=inputs=2[v]`].join(';'), '-map', '[v]', ...sound.flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs('a:' + track, stream)]), ...videoArgs(values.format, { audio: sound }), '-shortest', output], { seconds: Math.max(...lengths) });
   return { files: [download(basename(values.files[0].name) + '-compare.' + values.format.toLowerCase(), await job.result(output, { video: true }), videoTypes[values.format])] };
-}, context));
-tools['filmstrip-sheet'] = tool('Tile frames sampled across a video into one contact sheet.', [video, integer('frames', 'Frames to sample', 12, 1, 96), integer('columns', 'Columns', 4, 1, 12)], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['filmstrip-sheet'] = tool('Tile frames sampled across a video into one contact sheet.', [video, integer('frames', 'Frames to sample', 12, 1, 96), integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const duration = await job.duration('video');
   const count = Math.min(Number(values.frames), 96);
@@ -695,8 +712,8 @@ tools['filmstrip-sheet'] = tool('Tile frames sampled across a video into one con
   }
   const blob = await imageBlob(canvas, 'PNG', 90);
   return { canvas, stats: { Frames: frameList.length, Duration: Math.round(duration) + ' s' }, files: [download(basename(values.files[0].name) + '-filmstrip.png', blob, 'image/png')] };
-}, context));
-tools['scene-detector'] = tool('List timestamps where the picture cuts (scene changes).', [video, dec('threshold', 'Scene threshold (0-1)', 0.4, 0.01, 1)], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['scene-detector'] = tool('List timestamps where the picture cuts (scene changes).', [video, dec('threshold', 'Scene threshold (0-1)', 0.4, 0.01, 1)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const times = [];
   const handler = ({ message }) => {
@@ -715,8 +732,8 @@ tools['scene-detector'] = tool('List timestamps where the picture cuts (scene ch
   const rows = unique.map((time, index) => [index + 1, Math.round(time * 10) / 10, formatAt(time)]);
   const text = rows.map(row => row[2] + '  (' + row[1] + 's)').join('\n') + '\n';
   return { stats: { 'Scene changes': unique.length }, table: rows.length ? { headers: ['#', 'Seconds', 'Time'], rows } : undefined, text: rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.', files: [download(basename(values.files[0].name) + '-scenes.txt', rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.\n', 'text/plain')] };
-}, context));
-tools['loudness-analyzer'] = tool('Measure integrated loudness (LUFS), true peak, and loudness range without changing audio.', [audio, dec('target', 'Reference target (LUFS)', -16, -70, -5)], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['loudness-analyzer'] = tool('Measure integrated loudness (LUFS), true peak, and loudness range without changing audio.', [audio, dec('target', 'Reference target (LUFS)', -16, -70, -5)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const { channels, channel_layout: layout } = needTrack(await job.probe(), 'audio');
   // loudnorm knows only these layouts. It counts the bass channel of 2.1 and ignores the last channels of 7.1.
   const other = channels > 2 && !/^(quad|5\.[01])/.test(layout);
@@ -739,14 +756,14 @@ tools['loudness-analyzer'] = tool('Measure integrated loudness (LUFS), true peak
   const note = silent ? 'This recording is silent or too quiet to measure, so no gain is shown.'
     : peak + gain > 0 ? `With this gain the true peak would reach +${(peak + gain).toFixed(1)} dBTP, which distorts. Use Normalize Audio, which keeps peaks below the limit, or choose a lower target.` : '';
   return { stats: { 'Integrated loudness (LUFS)': silent ? '—' : integrated, 'True peak (dBTP)': Number.isFinite(peak) ? measured.input_tp : '—', 'Loudness range (LU)': range, 'Gating threshold (LUFS)': gate, 'Gain to apply (dB)': silent ? '—' : gain }, text: JSON.stringify(shown, null, 2), ...(note ? { note } : {}) };
-}, context));
-tools['vocal-remover'] = tool('Reduce vocals with a mid-side channel subtraction (works best on centered mixes).', [audio, audioFormat], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['vocal-remover'] = tool('Reduce vocals with a mid-side channel subtraction (works best on centered mixes).', [audio, audioFormat], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   if (needTrack(await job.probe(), 'audio').channels < 2) throw new Error('This recording is mono. Removing vocals compares the left and right channels, so a stereo mix is needed.');
   const output = 'no-vocals.' + values.format.toLowerCase();
   await job.exec(['-i', job.names[0], '-map', '0:a:0', '-vn', '-af', 'pan=stereo|c0=0.5*c0-0.5*c1|c1=0.5*c0-0.5*c1', ...audioArgs(values.format), output], { seconds: await job.duration('audio') });
   const bytes = await job.result(output, { audio: true });
   return { files: [download(basename(values.files[0].name) + '-no-vocals.' + values.format.toLowerCase(), bytes, audioTypes[values.format])], note: 'Centered vocals cancel out; bass and kick usually sit in the center too and will thin out.' };
-}, context));
+}, context); });
 // Runs one picture filter, or a list with one for each video track, over a whole video and keeps all its tracks.
 async function filterVideo(job, filter, format, output) {
   const info = await job.probe();
@@ -763,23 +780,24 @@ for (const [id, description, filterOf] of [
 ]) {
   const fields = [video, videoFormat];
   if (id === 'video-enhance') fields.splice(1, 0, choice('preset', 'Preset', ['Denoise', 'Sharpen', 'Denoise and sharpen']));
-  tools[id] = tool(description, fields, (values, context) => engineTask(values.files, async job => {
+  tools[id] = tool(description, fields, async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
     const output = 'enhanced.' + values.format.toLowerCase();
     const { bytes, left } = await filterVideo(job, filterOf(values.preset), values.format, output);
     return { files: [download(basename(values.files[0].name) + '-enhanced.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left]) };
-  }, context));
+  }, context); });
 }
-tools['video-to-webp'] = tool('Convert a video clip to a looping animated WebP.', [video, dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Width (px)', 480, 16, 1920), integer('quality', 'Quality (0-100)', 80, 1, 100)], (values, context) => engineTask(values.files, async job => {
+tools['video-to-webp'] = tool('Convert a video clip to a looping animated WebP.', [video, dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Width (px)', 480, 16, 1920), integer('quality', 'Quality (0-100)', 80, 1, 100)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   await job.exec(['-i', job.names[0], '-vf', `fps=${values.fps},scale=${values.width}:-2`, '-c:v', 'libwebp', '-quality', String(values.quality), '-loop', '0', 'output.webp']);
   const bytes = await job.ffmpeg.readFile('output.webp');
   return { files: [download(basename(values.files[0].name) + '.webp', bytes, 'image/webp')] };
-}, context));
+}, context); });
 // Pictures that the media engine opens and browsers do not.
 const RARE = /^(?:TGA|JP2|J2K|J2C|JPC|JPX|PCX|P[ABGNPF]M|PGMYUV|EXR|DDS|QOI|SGI|RGB|BW|RAS|SUN|XBM|XPM|XWD|DPX|HDR)$/;
 // A picture that pictureOf() does not open. Photoshop files have a reader of their own, and the media engine knows
 // TGA, JPEG 2000, PCX, PPM, EXR, DDS, QOI and more kinds of TIFF. It returns the middle square, `side` pixels wide.
 async function rarePicture(job, file, side, refusal) {
+  await needPsd();
   if (await contentFormat(file) === 'PSD') {
     try {
       const { width, height, layers, merged, notes, depth } = await readPsdFile(await bytesOf(file), { need: 'picture' });
@@ -792,13 +810,13 @@ async function rarePicture(job, file, side, refusal) {
     await job.exec(['-i', job.names[0], '-frames:v', '1', '-vf', `crop='min(iw,ih)':'min(iw,ih)',scale=${side}:${side}`, '-pix_fmt', 'rgba', 'square.png']);
     return await imageOf(new Blob([await job.ffmpeg.readFile('square.png', undefined, { signal: job.signal })], { type: 'image/png' }));
   } catch (error) {
-    if (job.signal?.aborted) throw error;
+    if (job.signal?.aborted || isMissingPart(error)) throw error;
     // The refusal of pictureOf() names these formats as ones that never open.
     const kind = pictureFormat(file);
     throw RARE.test(kind) && / files cannot be opened here/.test(refusal.message) ? new Error(`This ${kind} file could not be read. It may be damaged.`) : refusal;
   }
 }
-tools['sticker-maker'] = tool('Turn a short clip or still image into a square sticker (WebP or GIF).', [files('video/*,.mkv,.mov,.avi,.m4v,image/*,.heic,.heif', false, 'Choose video or image'), choice('format', 'Sticker format', ['WebP', 'GIF']), dec('seconds', 'Duration from stills/clips (s)', 3, 0.5, 15)], (values, context) => engineTask(values.files, async job => {
+tools['sticker-maker'] = tool('Turn a short clip or still image into a square sticker (WebP or GIF).', [files('video/*,.mkv,.mov,.avi,.m4v,image/*,.heic,.heif', false, 'Choose video or image'), choice('format', 'Sticker format', ['WebP', 'GIF']), dec('seconds', 'Duration from stills/clips (s)', 3, 0.5, 15)], async (values, context) => { await Promise.all([needMedia(), needPictures(), needGif()]); return engineTask(values.files, async job => {
   const file = values.files[0], output = values.format === 'WebP' ? 'sticker.webp' : 'sticker.gif';
   const kind = await contentFormat(file);
   // Browsers have no type for some pictures. The engine opens those as "image2" or, for example, "pam_pipe".
@@ -867,8 +885,8 @@ tools['sticker-maker'] = tool('Turn a short clip or still image into a square st
   const bytes = await job.ffmpeg.readFile(output);
   if (!bytes.length) throw new Error('This clip is too short for a sticker.');
   return { files: [download(basename(file.name) + '-sticker.' + values.format.toLowerCase(), bytes, values.format === 'WebP' ? 'image/webp' : 'image/gif')], ...(note ? { note } : {}) };
-}, context));
-tools['ringtone-maker'] = tool('Cut a ringtone-length clip with fade in and out.', [audio, dec('start', 'Start (seconds)', 0), dec('duration', 'Length (seconds)', 30, 1, 120), dec('fade', 'Fade (seconds)', 2, 0, 10), choice('format', 'Output format', ['MP3', 'M4A', 'OGG'])], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['ringtone-maker'] = tool('Cut a ringtone-length clip with fade in and out.', [audio, dec('start', 'Start (seconds)', 0), dec('duration', 'Length (seconds)', 30, 1, 120), dec('fade', 'Fade (seconds)', 2, 0, 10), choice('format', 'Output format', ['MP3', 'M4A', 'OGG'])], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const { channels } = needTrack(await job.probe(), 'audio');
   const start = Number(values.start), length = Math.min(Number(values.duration), await lengthFrom(job, start, 'audio'));
   const fade = Math.min(Number(values.fade), length / 2);
@@ -877,8 +895,8 @@ tools['ringtone-maker'] = tool('Cut a ringtone-length clip with fade in and out.
   await job.exec(['-ss', String(start), '-i', job.names[0], '-t', String(length), '-map', '0:a:0', '-vn', ...(af ? ['-af', af] : []), ...audioArgs(values.format, { channels }), output], { seconds: length });
   const bytes = await job.result(output, { audio: true });
   return { stats: { Length: Math.round(length * 10) / 10 + ' s' }, files: [download(basename(values.files[0].name) + '-ringtone.' + values.format.toLowerCase(), bytes, audioTypes[values.format])] };
-}, context));
-tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as a ZIP of playlists and segments.', [video, choice('ladder', 'Ladder', ['720p + 480p + 360p', '720p only', '480p + 360p'])], (values, context) => engineTask(values.files, async job => {
+}, context); });
+tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as a ZIP of playlists and segments.', [video, choice('ladder', 'Ladder', ['720p + 480p + 360p', '720p only', '480p + 360p'])], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles()]); return engineTask(values.files, async job => {
   const { ffmpeg, exec, probe, names, signal, progress } = job;
   const heights = { '720p + 480p + 360p': [720, 480, 360], '720p only': [720], '480p + 360p': [480, 360] }[values.ladder];
   const items = [], variants = [];
@@ -925,8 +943,9 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
   items.push({ name: 'master.m3u8', blob: new Blob([master], { type: 'application/vnd.apple.mpegurl' }) });
   const packed = await packageFiles(items, 'hls-ladder');
   return { stats: { Variants: heights.length, Segments: segments }, text: master, files: [packed] };
-}, context));
+}, context); });
 tools['loudness-meter'] = tool('Measure integrated loudness (BS.1770 LUFS) and peak level of an audio file.', [audio], async ({ files }, context) => {
+  await needSound();
   const file = requireFile(files, 'audio file');
   let sound = await decodeSound(file, context);
   const { peak, rms } = levels(sound.channels);
@@ -938,6 +957,7 @@ tools['loudness-meter'] = tool('Measure integrated loudness (BS.1770 LUFS) and p
   return { stats: { 'Integrated LUFS': fmt(integrated), 'Momentary max LUFS': fmt(momentary), 'Peak dBFS': fmt(Math.max(-180, peak)), 'RMS dBFS': fmt(Math.max(-120, rms)) } };
 });
 tools['silence-splitter'] = tool('Split audio into segments at silences and download them as a ZIP of WAV files.', [audio, dec('threshold', 'Silence threshold (dB)', -50, -120, 0), dec('minSilence', 'Minimum silence (seconds)', 0.5, 0.01, 3600)], async ({ files, threshold, minSilence }, context) => {
+  await needSound();
   const source = requireFile(files, 'audio file');
   const sound = await decodeSound(source, context);
   const { sampleRate, channels } = sound;
@@ -948,6 +968,7 @@ tools['silence-splitter'] = tool('Split audio into segments at silences and down
   return { stats: { Segments: items.length, 'Sample rate': sampleRate }, files: [archive] };
 });
 tools['deshake'] = tool('Stabilize a shaky video with the ffmpeg deshake filter.', [video, integer('block', 'Search block size (px)', 16, 8, 64)], async ({ files, block }, context) => {
+  await needMedia();
   const source = requireFile(files, 'video file');
   return engineTask([source], async job => {
     const { bytes, left } = await filterVideo(job, `deshake=rx=${block}:ry=${block}`, 'MP4', 'output.mp4');
@@ -955,6 +976,7 @@ tools['deshake'] = tool('Stabilize a shaky video with the ffmpeg deshake filter.
   }, context);
 });
 tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frames ordered by filename.', [image, dec('fps', 'Frames per second', 5, 1, 120)], async ({ files, fps }, context) => {
+  await needMedia();
   const list = [...(Array.isArray(files) ? files : files ? [files] : [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   if (!list.length) throw new Error('Choose at least one image.');
   return engineTask(list, async job => {

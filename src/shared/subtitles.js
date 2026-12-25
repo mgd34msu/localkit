@@ -1,7 +1,7 @@
 // Subtitles in the picture. The media engine has no fonts of its own, so this gives it Noto Sans for
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
 // fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
-import { decodeText, isUtf8 } from './decode.js';
+import { decodeText, isUtf8, subtitleEncodings } from './decode.js';
 import { UNSPACED } from './words.js';
 
 const fontFiles = [
@@ -27,12 +27,7 @@ const loadFonts = () => Promise.all(fontFiles.map(async ([subset, weight, load])
   return { name: `${subset}-${weight}.woff`, subset, weight, bytes: new Uint8Array(await response.arrayBuffer()) };
 }));
 
-// Encodings of old subtitle files, for a list to choose from. The files do not name theirs.
-export const subtitleEncodings = [
-  ['Automatic', 'Western European (Windows-1252)'], ['windows-1250', 'Central European (Windows-1250)'], ['windows-1251', 'Cyrillic (Windows-1251)'], ['koi8-r', 'Cyrillic (KOI8-R)'],
-  ['windows-1253', 'Greek (Windows-1253)'], ['windows-1254', 'Turkish (Windows-1254)'], ['windows-1255', 'Hebrew (Windows-1255)'], ['windows-1256', 'Arabic (Windows-1256)'], ['windows-1257', 'Baltic (Windows-1257)'],
-  ['windows-1258', 'Vietnamese (Windows-1258)'], ['windows-874', 'Thai (Windows-874)'], ['gbk', 'Simplified Chinese (GBK)'], ['big5', 'Traditional Chinese (Big5)'], ['shift_jis', 'Japanese (Shift JIS)'], ['euc-kr', 'Korean (EUC-KR)'],
-];
+export { subtitleEncodings };
 // Reads the text of a subtitle file, as decodeText() returns it: UTF-8, UTF-16, or else one of these encodings. The choice
 // stays in the form for the next file, so a file that is UTF-8 is read as such whatever is chosen.
 export const readSubtitleText = (bytes, encoding = '') => decodeText(bytes, isUtf8(bytes) ? '' : encoding);

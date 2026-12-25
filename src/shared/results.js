@@ -16,6 +16,9 @@ export function resultText(result) {
   return null;
 }
 
+// Something like a date. holdsDates() in ics.js reads the text and says whether it is one.
+export const anyDate = /\d{4}-\d\d-\d\d|\d{1,2}([/-])\d{1,2}\1\d{2}|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}/i;
+
 // Decrypted and unpacked files often come without a type. Tools and Studios choose what they accept by it.
 const TYPES = {
   __proto__: null,

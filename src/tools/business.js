@@ -1,12 +1,19 @@
-import { text, field, number, files, choice, color, toggle, tool, download, basename, requireFile, freshField, localDate, todayField } from './schema.js';
-import { beginning, breather, expandTabs, lineHeight, pdfText, splitLines } from '../shared/pdf-text.js';
-import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
-import { numberWordLists, roman, wordMarker } from '../shared/word-lists.js';
-import { CURRENCIES, csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList } from '../shared/invoice.js';
+import { CURRENCIES, text, field, number, files, choice, color, toggle, tool, download, basename, requireFile, freshField, localDate, todayField } from './schema.js';
 import { decimalUnits, fromUnits, readAmounts, sumDecimals, tidyNumber, toDecimal } from '../shared/numbers.js';
-import { showMarkdown } from '../shared/render.js';
 import { withFileText } from '../shared/decode.js';
 import { fileName } from '../shared/words.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let beginning, breather, expandTabs, lineHeight, pdfText, splitLines;
+const needPdfText = async () => { ({ beginning, breather, expandTabs, lineHeight, pdfText, splitLines } = await import('../shared/pdf-text.js')); };
+let embedPicture, pictureForPDF;
+const needPdfImage = async () => { ({ embedPicture, pictureForPDF } = await import('../shared/pdf-image.js')); };
+let numberWordLists, roman, wordMarker;
+const needWordLists = async () => { ({ numberWordLists, roman, wordMarker } = await import('../shared/word-lists.js')); };
+let csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList;
+const needInvoice = async () => { ({ csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList } = await import('../shared/invoice.js')); };
+let showMarkdown;
+const needRender = async () => { ({ showMarkdown } = await import('../shared/render.js')); };
 
 export const tools = {};
 const num = (id, label, value, min = 0) => number(id, label, value, { min, step: 'any' });
@@ -48,6 +55,7 @@ const paperSizes = { Letter: [612, 792], A4: [595.28, 841.89], A5: [419.53, 595.
 // { type: 'table', headers, rows, widths? } where a cell is a value or { text, span, align } with align 'right' or 'center'.
 // `warn` receives a sentence when something could not be printed as entered.
 export async function documentPDF(blocks, { paper = 'Letter', title = '', margin = 48, landscape = false, brand = null, warn, signal } = {}) {
+  await Promise.all([needPdfText(), needPdfImage()]);
   const { PDFDocument, rgb } = await import('pdf-lib');
   const document = await PDFDocument.create();
   const breathe = breather(signal);
@@ -286,6 +294,7 @@ export const brandFields = [
   color('accent', 'Accent color', '#2f5d3a'),
 ];
 export async function brandFrom(values) {
+  await needPdfImage();
   const image = async (list, name) => list?.[0] ? pictureForPDF(list[0], name) : null;
   const opacity = values.watermarkOpacity, given = !['', null, undefined].includes(opacity) && Number.isFinite(Number(opacity));
   return {
@@ -313,6 +322,7 @@ for (const [id, title] of Object.entries(docTypes)) {
     text('notes', 'Notes or payment terms'),
     ...brandFields,
   ], async ({ docTitle, identifier, date, sender, recipient, items, currency = 'USD', tax = 0, discount = 0, notes, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+    await needInvoice();
     if (discount > 100) throw new Error('Discount must be at most 100%.');
     const rows = await readItemList(items, priced), name = (docTitle || '').trim() || title;
     const { blocks, totals } = documentBlocks({ title: name, number: [identifier && '#' + identifier, date].filter(Boolean).join(' · '), headerText, sender, recipient, notes, items: rows, priced, currency, discount, tax });
@@ -321,7 +331,8 @@ for (const [id, title] of Object.entries(docTypes)) {
     return { ...(note ? { note } : {}), stats: { Items: rows.length, ...(priced ? { Total: moneyText(totals.total, currency) } : {}) }, files: [download(id + '.pdf', pdf, 'application/pdf')] };
   }, { action: 'Create PDF' });
 }
-tools['late-fee-calculator'] = tool('Estimate late fees and interest on an overdue invoice.', [num('amount', 'Invoice amount', 1200), num('days', 'Days overdue', 45), num('rate', 'Annual rate (%)', 8), num('grace', 'Grace days', 0), choice('mode', 'Accrual', ['Simple', 'Daily compounding'])], ({ amount, days, rate, grace, mode }) => {
+tools['late-fee-calculator'] = tool('Estimate late fees and interest on an overdue invoice.', [num('amount', 'Invoice amount', 1200), num('days', 'Days overdue', 45), num('rate', 'Annual rate (%)', 8), num('grace', 'Grace days', 0), choice('mode', 'Accrual', ['Simple', 'Daily compounding'])], async ({ amount, days, rate, grace, mode }) => {
+  await needInvoice();
   const overdue = Math.max(0, tidyNumber(days - grace));
   const compounded = tidyNumber(amount * ((1 + rate / 36500) ** overdue - 1));
   if (!Number.isFinite(compounded)) throw new Error('The fee is too large to calculate. Check the rate and the days.');
@@ -329,6 +340,7 @@ tools['late-fee-calculator'] = tool('Estimate late fees and interest on an overd
   return { stats: { 'Days charged': overdue, 'Late fee': fromUnits(fee, 2), Total: fromUnits(moneyUnits('USD', [amount]) + fee, 2), 'Fee text': `${moneyText(fee, 'USD')} at ${rate}% per year` } };
 });
 tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), num('amount', 'Monthly amount', 150), num('tax', 'Tax (%)', 0), freshField('startMonth', 'Start month (YYYY-MM)', () => localDate().slice(0, 7)), num('count', 'Invoices to generate', 6, 1), choice('currency', 'Currency', CURRENCIES), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount, tax, startMonth, count, currency, prefix, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+  await needInvoice();
   const [, startYear, startMo] = /^\s*(\d{4})-(0?[1-9]|1[0-2])(?:-\d{1,2})?\s*$/.exec(startMonth) || [];
   if (!startYear) throw new Error('Start month must look like 2026-01.');
   const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
@@ -354,6 +366,7 @@ tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, 
   field('balanceCol', 'Balance column (optional)'),
   choice('decimal', 'Decimal separator', [['', 'Detect from the amounts'], ['.', 'Point, as in 1,234.56'], [',', 'Comma, as in 1.234,56']]),
 ], async ({ input, dateCol, descCol, amountCol, creditCol = 'Credit', balanceCol, debitCredit, decimal = '' }) => {
+  await needInvoice();
   const { headers, rows, column, delimiter } = await csvTable(input);
   if (!rows.length) throw new Error('No data rows were found.');
   const wanted = [[dateCol, 'date'], [descCol, 'description'], [amountCol, debitCredit ? 'debit' : 'amount'], ...(debitCredit ? [[creditCol, 'credit']] : []), ...((balanceCol || '').trim() ? [[balanceCol, 'balance']] : [])];
@@ -402,6 +415,7 @@ tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, 
   upgrade: values => values.debitCredit && !('creditCol' in values) && values.balanceCol && !/balance|saldo/i.test(values.balanceCol) ? { ...values, creditCol: values.balanceCol, balanceCol: '' } : values,
 });
 tools['billable-report'] = tool('Summarize billable time by client from a Client,Date,Hours,Rate CSV.', [text('input', 'Billable CSV', 'Client,Date,Hours,Rate\nAda,2026-01-05,2,80\nAda,2026-01-06,1.5,80\nLin,2026-01-05,3,65'), choice('currency', 'Currency', CURRENCIES)], async ({ input, currency }) => {
+  await needInvoice();
   const { headers, rows, column, delimiter } = await csvTable(input);
   const [client, hours, rate] = ['Client', 'Hours', 'Rate'].map(name => {
     if (column(name) < 0) throw new Error(`There is no ${name} column. Expected a CSV with the columns Client, Date, Hours, Rate. Found: ${headers.join(', ') || 'nothing'}`);
@@ -435,6 +449,7 @@ tools['billable-report'] = tool('Summarize billable time by client from a Client
   };
 });
 tools['address-labels'] = tool('Lay out address blocks on a printable label sheet (3 x 10 per Letter page).', [text('input', 'Addresses, blocks separated by blank lines', 'Ada Lovelace\n12 Analytical Way\nLondon\n\nLin Tech\nPO Box 4\nOslo'), field('footerText', 'Footer text (optional)')], async ({ input, footerText }, { signal } = {}) => {
+  await needPdfText();
   const { PDFDocument, rgb } = await import('pdf-lib');
   const addresses = splitLines(input).map(line => line.trim()).join('\n').split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
   if (!addresses.length) throw new Error('Enter at least one address block.');
@@ -504,7 +519,7 @@ function standsApart(node, tag) {
   return (tag === 'LABEL' || tag.includes('-') || tag === 'A' && node.previousSibling?.nodeName === 'A') && isRow(parent);
 }
 function letters(value) { let out = ''; for (; value > 0; value = Math.floor((value - 1) / 26)) out = String.fromCharCode(97 + (value - 1) % 26) + out; return out; }
-const listStyles = { a: letters, i: roman, A: count => letters(count).toUpperCase(), I: count => roman(count).toUpperCase(), 0: count => String(count).padStart(2, '0') };
+const listStyles = { a: letters, i: count => roman(count), A: count => letters(count).toUpperCase(), I: count => roman(count).toUpperCase(), 0: count => String(count).padStart(2, '0') };
 // The type attribute, or else the letter that stands for a CSS list style.
 function listStyle(node) {
   const style = node.style?.listStyleType;
@@ -618,7 +633,7 @@ const blocksText = blocks => blocks.map(block => block.type === 'image' ? null
   : ' '.repeat(Math.max(0, (block.depth || 0) - (block.marker ? 1 : 0)) * 2) + (block.marker ? block.marker + ' ' : '') + block.text).filter(text => text !== null).join('\n');
 // `spaces` keeps tabs and repeated spaces, which are visible in a Word document but not in a page.
 // `left` counts what the document does not get: pictures that are only linked, those of them without a description, and hidden parts.
-export const htmlBlocks = (markup, { spaces = false, left = { pictures: 0, nameless: 0, hidden: 0 } } = {}) => blocksIn(blankInvisible(new DOMParser().parseFromString(markup, 'text/html').body, left), spaces, left);
+const htmlBlocks = (markup, { spaces = false, left = { pictures: 0, nameless: 0, hidden: 0 } } = {}) => blocksIn(blankInvisible(new DOMParser().parseFromString(markup, 'text/html').body, left), spaces, left);
 function blocksIn(root, spaces, left) {
   const blocks = [];
   let inline = '', pictures = [], marker = '', style = {}, indent = 0, depth = 0;
@@ -763,6 +778,7 @@ const documentTypes = {
 for (const [id, [format, mime]] of Object.entries(documentTypes)) {
   const office = format === 'DOCX' || format === 'PPTX';
   tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], (office ? run => run : withFileText)(async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+    await Promise.all([needWordLists(), needRender()]);
     let blocks, note;
     const file = files[0], left = { pictures: 0, nameless: 0, hidden: 0 };
     if (format === 'DOCX') {

@@ -2,12 +2,12 @@
 //
 // showMarkdown() and showHtml() return HTML for an element with the class "shown-document". The
 // document's buttons, forms, classes and stylesheets are left out, its ids get the prefix "doc-",
-// and openShownLink(), which src/main.js registers once, handles every click inside it.
+// and openShownLink() in shown-links.js handles every click inside it.
 // exportMarkdown() and exportMarkdownParts() return HTML for a separate file and keep everything except scripts.
 // Only headingIds(), markdownTable() and htmlToMarkdown() for text without tables work without a browser.
 import { splitFrontmatter } from './frontmatter.js';
+import { linkOf, PREFIX } from './shown-links.js';
 
-const PREFIX = 'doc-';
 const inert = html => new DOMParser().parseFromString(html, 'text/html');
 const name = node => node.localName?.toLowerCase();
 
@@ -104,7 +104,6 @@ const svgAddress = svg => {
   if (!svg.hasAttribute('xmlns')) svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 };
-const linkOf = node => node.getAttribute('href') ?? node.getAttribute('xlink:href') ?? '';
 
 // source: HTML text or an element of an inert document, which is changed.
 // options.ids      prefix for this part's ids, needed when several parts are shown together
@@ -198,36 +197,6 @@ export async function exportMarkdownParts(parts) {
   const nextId = headingIds(), shown = [];
   for (const part of parts) shown.push(await exportBody(marked.parser(read(part)), nextId));
   return shown.filter(html => html.trim());
-}
-
-// Click handler for the whole page. Nothing outside a shown document learns about clicks inside it.
-// "#" links scroll to their target, web links open in a new tab, all other links do nothing.
-export function openShownLink(event) {
-  const shown = event.target.closest?.('.shown-document');
-  if (!shown) return;
-  const anchor = event.target.closest('a');
-  if (!anchor && event.target.closest('th[data-sortable]')) return; // The app itself makes result tables sortable.
-  event.stopImmediatePropagation();
-  // "auxclick" also reports the right button, which only opens the context menu.
-  if (!anchor || !shown.contains(anchor) || event.type === 'auxclick' && event.button !== 1) return;
-  const href = linkOf(anchor).trim();
-  if (!href.startsWith('#')) {
-    if (/^(?:mailto|tel|sms):/i.test(href) || /^https?:/i.test(href) && anchor.getAttribute('target') === '_blank') return;
-    event.preventDefault();
-    if (/^https?:/i.test(href)) window.open(href, '_blank', 'noopener,noreferrer');
-    return;
-  }
-  event.preventDefault();
-  let id = href.slice(1);
-  try { id = decodeURIComponent(id); } catch { /* A plain "%" in the address. */ }
-  const find = value => value && shown.querySelector('#' + CSS.escape(PREFIX + value));
-  const target = find(id) || find(id.toLowerCase()) || (/^(?:top)?$/i.test(id) ? shown : null);
-  if (!target) return;
-  for (let box = target.closest('details:not([open])'); box; box = box.parentElement?.closest('details:not([open])')) box.open = true;
-  if (target === shown) shown.scrollTop = 0;
-  target.scrollIntoView({ block: 'start' });
-  if (!target.matches('a[href], summary')) target.tabIndex = -1;
-  target.focus({ preventScroll: true });
 }
 
 const SKIPPED = new Set(['script', 'style', 'noscript', 'template', 'head', 'title']);

@@ -161,7 +161,7 @@ test('LK-231 LK-232 phone numbers side by side are not taken for a card, and car
     const { stats, text } = await scan(row);
     assert.match(text, /^\[PHONE\](?: \[PHONE\])+$/, row);
     assert.equal(stats['Credit card'], undefined);
-    assert.equal(redactor(row), text.toLowerCase());
+    assert.equal(await redactor(row), text.toLowerCase());
   }
   // Two and three numbers in a row, written in four ways. 1.1.0 and the first version of this fix left digits of about a third of them.
   let state = 11;
@@ -178,8 +178,8 @@ test('LK-231 LK-232 phone numbers side by side are not taken for a card, and car
     '4111 1111 11111111 12/27': '[CARD] 12/27', '41111 11111 111111 123': '[CARD] 123', '4111 111 111 111 111 12/27': '[CARD] 12/27', '41 11 11 11 11 11 11 11 12/27': '[CARD] 12/27',
   };
   for (const [input, wanted] of Object.entries(cards)) assert.equal((await scan(input)).text, wanted);
-  assert.equal(redactor('Ada (+1 (312) 555-0147)'), 'Ada ([phone])');
-  assert.equal(texts['extract-phone-numbers'].run({ input: 'Ada (+1 (312) 555-0147), Bob (+49 (0)89 123456, home)' }), '+1 (312) 555-0147\n+49 (0)89 123456');
+  assert.equal(await redactor('Ada (+1 (312) 555-0147)'), 'Ada ([phone])');
+  assert.equal(await texts['extract-phone-numbers'].run({ input: 'Ada (+1 (312) 555-0147), Bob (+49 (0)89 123456, home)' }), '+1 (312) 555-0147\n+49 (0)89 123456');
 });
 test('LK-231 LK-232 phone numbers of many countries are hidden next to house numbers, postcodes and dates, and cards of 18 digits', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
@@ -200,9 +200,9 @@ test('LK-231 LK-232 phone numbers of many countries are hidden next to house num
     const start = fill('6759############'), card = Array.from({ length: 10 }, (_, last) => `${start}9${last}`).find((digits) => !check(digits));
     const text = `Card ${card.match(/.{1,4}/g).join(gap)}`;
     assert.equal((await scan(text)).text, 'Card [CARD]', text);
-    assert.equal(redactor(text), 'Card [card]', text);
+    assert.equal(await redactor(text), 'Card [card]', text);
   }
-  assert.equal(redactor('020 7305 8813 12345 Berlin'), '[phone] 12345 Berlin');
+  assert.equal(await redactor('020 7305 8813 12345 Berlin'), '[phone] 12345 Berlin');
   assert.equal((await scan('(312) 404-4123 4111 1111 1111 1111')).text, '[PHONE] [CARD]');
 });
 test('LK-231 LK-232 PII Scanner leaves other numbers and ordinary logs alone', async () => {
@@ -279,35 +279,35 @@ test('LK-232 a phone number keeps its country code, and an amount in the next ce
   const { tools: security } = await import('../../src/tools/security.js');
   const extract = (input) => texts['extract-phone-numbers'].run({ input }), redactor = (input) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true });
   const abroad = ['+49 151 6468 3312', '+49 171 1234 5678', '+49 (0)160 9876 5432', '+20 150 4595 3676', '+44 131 4960 1234', '+61 131 1234 5679', '+86 139 1234 5678', '0049 151 1234 5678', '0086 138 1234 5678', '+90 0 532 410 14 81'];
-  assert.equal(extract(abroad.map((phone) => `Ada ${phone}`).join('\n')), abroad.join('\n'));
+  assert.equal(await extract(abroad.map((phone) => `Ada ${phone}`).join('\n')), abroad.join('\n'));
   for (const phone of abroad) {
-    assert.equal(redactor(`Ada ${phone}, Bob`), 'Ada [phone], Bob');
+    assert.equal(await redactor(`Ada ${phone}, Bob`), 'Ada [phone], Bob');
     assert.equal((await security['pii-scanner'].run({ input: `Ada ${phone}, Bob`, redact: true }, { progress() {} })).text, 'Ada [PHONE], Bob');
   }
-  assert.equal(extract('+44 20 7807 2257 0 532 410 14 81\nLi 138 0013 8000 12345'), '+44 20 7807 2257\n0 532 410 14 81\n138 0013 8000');
-  assert.equal(extract('Ada,$450,312-555-0147\nBob,$1,200,415.555.0132\nEve,€45,612 34 56 78\n06 84 71 96 20,159.23\nZoe,0532 279 99 51,714.10\n0171 1234567 20,159.23\nLi,$47,8 916 129-20-17\nMia,€22,079 346 14 95'), '312-555-0147\n415.555.0132\n612 34 56 78\n06 84 71 96 20\n0532 279 99 51\n0171 1234567\n8 916 129-20-17\n079 346 14 95');
-  for (const amounts of ['$1,234,567.89', '$450,312', '$1,500-2,000', '12 345 678,159.23', '05 12 30 45,159.23', '1,234.50 20,159.23']) assert.equal(extract(amounts), '', amounts);
+  assert.equal(await extract('+44 20 7807 2257 0 532 410 14 81\nLi 138 0013 8000 12345'), '+44 20 7807 2257\n0 532 410 14 81\n138 0013 8000');
+  assert.equal(await extract('Ada,$450,312-555-0147\nBob,$1,200,415.555.0132\nEve,€45,612 34 56 78\n06 84 71 96 20,159.23\nZoe,0532 279 99 51,714.10\n0171 1234567 20,159.23\nLi,$47,8 916 129-20-17\nMia,€22,079 346 14 95'), '312-555-0147\n415.555.0132\n612 34 56 78\n06 84 71 96 20\n0532 279 99 51\n0171 1234567\n8 916 129-20-17\n079 346 14 95');
+  for (const amounts of ['$1,234,567.89', '$450,312', '$1,500-2,000', '12 345 678,159.23', '05 12 30 45,159.23', '1,234.50 20,159.23']) assert.equal(await extract(amounts), '', amounts);
 });
 test('LK-232 an international number ends in front of a year or another number of four digits', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
   const extract = (input) => texts['extract-phone-numbers'].run({ input });
   const phones = ['+971 52 197 1931', '+971 50 123 4567', '+20 100 138 2222', '+49 151 6468 3312', '+44 131 4960 1234', '+1 312 555 0147', '+55 11 91234 5678', '+39 333 123 4567', '+81 90 1234 5678', '+62 812 3456 7890', '+86 138 1234 5678', '0049 151 6468 3312'];
   for (const phone of phones) for (const place of ['#', 'Ada # 2024', '# 5555', '#, 2024']) {
-    assert.equal(extract(place.replace('#', phone)), phone, place.replace('#', phone));
+    assert.equal(await extract(place.replace('#', phone)), phone, place.replace('#', phone));
     assert.equal((await scan(place.replace('#', phone))).text, place.replace('#', '[PHONE]'), place.replace('#', phone));
   }
   // A complete number also ends at a hyphen. A short extension belongs to it.
   for (const [text, phone] of [['0043 1 638812-97648380', '0043 1 638812'], ['+49 171 0659669-41.71', '+49 171 0659669'], ['0033 6 15 83 63 06-200', '0033 6 15 83 63 06'], ['+49 30 123456-78', '+49 30 123456-78']]) {
-    assert.equal(extract(text), phone, text);
-    assert.equal(texts['text-redactor'].run({ input: text, names: '', emails: true, phones: true, cards: false }), text.replace(phone, '[phone]'), text);
+    assert.equal(await extract(text), phone, text);
+    assert.equal(await texts['text-redactor'].run({ input: text, names: '', emails: true, phones: true, cards: false }), text.replace(phone, '[phone]'), text);
   }
   // So does a version behind a complete number belong to nothing in front of it.
   for (const [text, phone] of [['+49 155 7537 3987 5.0.22', '+49 155 7537 3987'], ['+44 20 3818 9366 3.12.3', '+44 20 3818 9366'], ['+33 6 12 34 56 78 1.2.3', '+33 6 12 34 56 78'], ['+971 50 123 4567 1.2.3', '+971 50 123 4567'], ['0049 151 1234 5678 5.0.22', '0049 151 1234 5678'], ['+49 155 7537 3987 10.0.19041', '+49 155 7537 3987'], ['+43 1 23.45.67', '+43 1 23.45.67'], ['+49 30 12.34.56', '+49 30 12.34.56'], ['+49 155.7537.3987', '+49 155.7537.3987']]) {
-    assert.equal(extract(text), phone, text);
+    assert.equal(await extract(text), phone, text);
     assert.equal((await scan(text)).text, text.replace(phone, '[PHONE]'), text);
   }
   // Two numbers in a row stay two.
-  for (const two of [['+49 30 123456', '0171 1234567'], ['+43 1 234567', '0664 1234567'], ['+43 1 234567', '(312) 555-0147'], ['0043 1 234567', '(312) 555-0147'], ['+47 22 12 34 56', '22 12 34 57'], ['+44 20 7807 2257', '0 532 410 14 81'], ['+1 312 555 0147', '415 555 0132'], ['+49 5021 123', '0171 1234567'], ['174 5885', '0165 9286014']]) assert.equal(extract(two.join(' ')), two.join('\n'));
+  for (const two of [['+49 30 123456', '0171 1234567'], ['+43 1 234567', '0664 1234567'], ['+43 1 234567', '(312) 555-0147'], ['0043 1 234567', '(312) 555-0147'], ['+47 22 12 34 56', '22 12 34 57'], ['+44 20 7807 2257', '0 532 410 14 81'], ['+1 312 555 0147', '415 555 0132'], ['+49 5021 123', '0171 1234567'], ['174 5885', '0165 9286014']]) assert.equal(await extract(two.join(' ')), two.join('\n'));
 });
 test('LK-232 a card or phone number next to an address or social security number never takes a part of it', async () => {
   const texts = {
@@ -341,7 +341,7 @@ test('LK-231 LK-232 the Text Redactor hides whole cards behind other digits and 
   for (const [text, wanted] of Object.entries({
     '866-61-7507 6304 3317 1246 07008': '[phone] [card]', '7507 6304 3317 1246 07008': '7507 [card]', '66-6212 0837 3261 1375 190 x': '66-[card] x', '312-555-4123 4111 1111 1111 1112': '[phone] [card]', '08/20/2013\\n6759-7725-3848-4980-88:85.234': '08/20/2013\\n[card]:85.234', '9792591700219307 GB72 WEST': '[card] GB72 WEST',
     '5384 1991-06-10 14': '5384 1991-06-10 14', '138 0013 0800 100000': '[phone] 100000',
-  })) assert.equal(redactor(text), wanted, text);
+  })) assert.equal(await redactor(text), wanted, text);
 });
 // [text, what Extract Phone Numbers gives, the Text Redactor, the PII Scanner]. Without the last one it is the same as the Text Redactor.
 const besideNumbers = [
@@ -372,8 +372,8 @@ test('LK-232 LK-658 amounts, row numbers, postcodes and years beside a phone num
   const { tools: texts } = await import('../../src/tools/text.js');
   const redactor = (input, options) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true, ...options });
   for (const [text, phones, hidden, scanned = hidden.replaceAll('[phone]', '[PHONE]')] of besideNumbers) {
-    assert.equal(texts['extract-phone-numbers'].run({ input: text }), phones, text);
-    assert.equal(redactor(text), hidden, text);
+    assert.equal(await texts['extract-phone-numbers'].run({ input: text }), phones, text);
+    assert.equal(await redactor(text), hidden, text);
     // null: written like other numbers too, so the PII Scanner wants a word such as "phone" in front.
     if (scanned) assert.equal((await scan(text)).text, scanned, text);
   }
@@ -388,7 +388,7 @@ test('LK-232 LK-658 amounts, row numbers, postcodes and years beside a phone num
     if (amount === '$N##' && shape === '6## ### ###') break;
     const front = fill(amount), phone = fill(shape), text = `Ada ${front} ${phone}`;
     const { text: scanned } = await scan(text);
-    for (const result of [redactor(text), scanned]) if (result !== scanned || scanned !== text) assert.doesNotMatch(result.slice('Ada '.length + front.length), /\d/, `${text} gives ${result}`);
+    for (const result of [await redactor(text), scanned]) if (result !== scanned || scanned !== text) assert.doesNotMatch(result.slice('Ada '.length + front.length), /\d/, `${text} gives ${result}`);
     rows++;
     scannedWhole += scanned !== text;
   }
@@ -401,9 +401,9 @@ test('LK-231 LK-658 a phone number that has the check digit of a card together w
     '61 412 345 678 2024': '[card]', '+44 7318 739771 2024': '[phone] 2024', 'Fax 512 345 610 98765 43432': 'Fax [card]', '9123 4552 07700 905129 10115 Berlin': '[card] 10115 Berlin', '44 7700 943363 68049': '[card]',
     // Those with the first digits and the layout of a card take nothing along.
     '0170 4111 1111 1111 1111': '0170 [card]', '2024 4111 1111 1111 1112': '2024 [card]', '2024 3782 822463 10005': '2024 [card]',
-  })) assert.equal(redactor(text), wanted, text);
+  })) assert.equal(await redactor(text), wanted, text);
   // Without phone numbers, only the card is hidden.
-  assert.equal(redactor('9123 4552 07700 905129 10115 Berlin', { phones: false }), '9123 [card] 10115 Berlin');
+  assert.equal(await redactor('9123 4552 07700 905129 10115 Berlin', { phones: false }), '9123 [card] 10115 Berlin');
 });
 test('LK-232 10,000 rows with phone numbers beside other numbers are read quickly', async () => {
   const { findPhones, redact } = await import('../../src/shared/extract.js'), { findPersonalData } = await import('../../src/shared/personal-data.js');

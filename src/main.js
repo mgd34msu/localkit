@@ -15,24 +15,26 @@ import { customToolName, readCustomTool } from './shared/custom-tools.js';
 import { textKind } from './shared/text-kind.js';
 import { readText } from './shared/decode.js';
 import { imageBlob } from './shared/canvas.js';
-import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { base64url, localDateTime, utf8 } from './tools/schema.js';
-import { openShownLink } from './shared/render.js';
+import { openShownLink } from './shared/shown-links.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
-import { withRemovedNotes } from './shared/svg.js';
+import { withRemovedNotes } from './shared/removed-notes.js';
+import { once } from './shared/once.js';
 import { diffTextLines } from './shared/diff.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
-import { resultText, resultNotes, handover } from './shared/results.js';
+import { anyDate, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
-import { loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
+import { isMissingPart, loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
 
+// Counts the parts that load without a wish of the user. When one of them is missing, the page stays as it is.
+let loadsUnasked = 0;
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
 // The id of a removed tool still leads to its successor.
@@ -295,7 +297,7 @@ async function exportProfile(passphrase) {
     toast((missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.') + more, missing || more ? Math.min(Math.max(12000, (missing + more).length * 60), 60000) : undefined);
   } catch (error) {
     console.error('Profile export failed', error);
-    toast('The profile could not be exported. Try again without the stored files.', 8000);
+    toast(isMissingPart(error) ? explainFailure(error) : 'The profile could not be exported. Try again without the stored files.', 8000);
   }
 }
 // The storage notice stays, so pages and the side menu end above it (--notice-room in src/style.css).
@@ -647,7 +649,7 @@ function dropBanner(item) {
   const files = dropState.files;
   const label = files.length === 1 ? `${esc(files[0].name)} (${size(files[0].size)})` : `${files.length} files`;
   const alternatives = dropState.candidates.filter(id => id !== item.id && byID.has(id)).slice(0, 6);
-  const ext = router.type(files[0], typesOf(files[0]));
+  const ext = router().type(files[0], typesOf(files[0]));
   const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
   const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
   const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? ` Last opened in ${esc(byID.get(seen.tool).name)}.` : '';
@@ -1597,7 +1599,7 @@ function pipelineBar({ pipeline: { title, steps, index }, item }) {
   return bar;
 }
 const catalogOrder = new Map(catalog.map((entry, index) => [entry.id, index]));
-const router = fileRouter(catalog, aliases);
+const router = once(() => fileRouter(catalog, aliases));
 // What the content of a file shows about its type. Learned once, before a file is routed.
 const typesOf = file => sniffedExts.get(file) || [];
 async function learnTypes(file) { if (!sniffedExts.has(file)) sniffedExts.set(file, await typesInFile(file)); }
@@ -1611,7 +1613,7 @@ function numberProblem(field, value) {
   input.value = value;
   return input.validationMessage;
 }
-const dropCandidates = files => router.candidates(files, { rules: state.prefs.dropRules, defaults: state.prefs.defaultTools, usage: state.usage, typesOf });
+const dropCandidates = files => router().candidates(files, { rules: state.prefs.dropRules, defaults: state.prefs.defaultTools, usage: state.usage, typesOf });
 async function intake(input) {
   const files = Array.from(input || []);
   if (!files.length) return;
@@ -1643,7 +1645,7 @@ async function sendToTabs(files) {
 }
 // `work` is aborted when watching ends, also while the folder or one of its files is still being read.
 const watchState = { handle: null, watcher: null, work: null, release: null, queued: null, other: false, waiting: '', done: [] };
-const watchRuleFor = file => router.matching(file, typesOf(file), (state.prefs.watchRules || []).filter(rule => rule.ext).map(rule => [String(rule.ext).toLowerCase().replace(/^\./, ''), rule.action || 'drop']));
+const watchRuleFor = file => router().matching(file, typesOf(file), (state.prefs.watchRules || []).filter(rule => rule.ext).map(rule => [String(rule.ext).toLowerCase().replace(/^\./, ''), rule.action || 'drop']));
 const watchStatus = () => watchState.handle ? `watching "${esc(watchState.handle.name)}"${watchState.waiting ? `, ${watchState.waiting}` : ''}`
   : watchState.other ? 'another LocalKit tab is watching' : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching';
 function showWatchStatus() {
@@ -2022,7 +2024,7 @@ function defaultEditorFor(entry) {
 function compatibleTools(entry) {
   const ids = new Set();
   for (const [toolId, test] of Object.entries(STUDIO_ACCEPTS)) if (test(entry)) ids.add(toolId);
-  for (const type of [entry.mime, ...nameTypes(entry.name)]) for (const id of type ? router.toolsFor(type) : []) ids.add(id);
+  for (const type of [entry.mime, ...nameTypes(entry.name)]) for (const id of type ? router().toolsFor(type) : []) ids.add(id);
   ids.add('file-inspector');
   const studioIds = new Set(Object.keys(STUDIO_ACCEPTS));
   return [...ids].map(id => byID.get(id)).filter(Boolean).sort((a, b) => {
@@ -2226,9 +2228,18 @@ function notesMarkup(result) {
   return notes.map(note => `<p class="result-note">${esc(note)}</p>`).join('') + (skipped.length
     ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '');
 }
-function offerCalendar(pane, text) {
+// The part that reads dates loads for the first result that seems to hold one, so the button may appear a moment later.
+async function offerCalendar(pane, text) {
   const button = pane.root.querySelector('.result-tools [data-action="ics-export"]');
-  if (button) button.hidden = !(text && holdsDates(text));
+  if (!button) return;
+  const { output } = pane;
+  let found = false;
+  if (text && anyDate.test(text)) {
+    loadsUnasked++;
+    try { found = (await import('./shared/ics.js')).holdsDates(text); } catch { /* The result itself is there. */ }
+    loadsUnasked--;
+  }
+  if (pane.output === output) button.hidden = !found;
 }
 function updateResultButtons(pane) {
   const text = resultText(pane.output);
@@ -3521,6 +3532,7 @@ app.addEventListener('click', async event => {
     }
     case 'ics-export': {
       const text = resultText(paneOf(control)?.output);
+      const { datesToEvents, writeCalendar } = await import('./shared/ics.js');
       const { events, skipped, unclear, unzoned, shifted, endless } = datesToEvents(text || '');
       const left = skipped.length ? ` Left out, because the calendar has no such date or time: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ''}.` : '';
       if (!events.length) { toast('No dates found in the result.' + left); break; }
@@ -4392,7 +4404,9 @@ async function isReplaced() {
   return Boolean(offered && offered !== version);
 }
 // Vite reports every import that fails here before the code that asked for it gets the error.
+// What the user did not ask for must not load the page again.
 window.addEventListener('vite:preloadError', ({ payload }) => {
+  if (loadsUnasked) return;
   const message = explainFailure(payload);
   try { payload.message = message; } catch { /* the original text stays */ }
 });

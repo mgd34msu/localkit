@@ -14,7 +14,7 @@ import { tools as textkit } from '../../src/tools/textkit.js';
 import { processorTime } from './processor-time.mjs';
 
 const run = (tools, id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...values }, { progress() {} });
-const redacted = (input) => { const result = run(text, 'text-redactor', { input }); return result.text ?? result; };
+const redacted = async (input) => { const result = await run(text, 'text-redactor', { input }); return result.text ?? result; };
 const texts = (found) => found.map((item) => item.text);
 
 // The same numbers in every run.
@@ -33,20 +33,20 @@ function card() {
 const area = () => `${2 + random(8)}${digits(2)}`;
 const phone = () => pick([() => `${area()}-${area()}-${digits(4)}`, () => `(${area()}) ${area()}-${digits(4)}`, () => `${area()} ${area()} ${digits(4)}`, () => `+1 ${area()} ${area()} ${digits(4)}`, () => `+44 20 ${digits(4)} ${digits(4)}`, () => `+49 30 ${digits(4)} ${digits(4)}`])();
 
-test('Text Redactor takes digits of two phone numbers for no card', () => {
-  assert.equal(redacted('337-883-9510 874-670-6059'), '[phone] [phone]');
-  assert.equal(redacted('576 972 0957 407 724 7192 272 844 6625'), '[phone] [phone] [phone]');
-  assert.equal(redacted('card 4111 1111 1111 1111 or 337-883-9510'), 'card [card] or [phone]');
-  assert.equal(redacted('5500 0000 0000 0004 4111-1111-1111-1111'), '[card] [card]');
-  assert.equal(redacted('3782 822463 10005'), '[card]');
+test('Text Redactor takes digits of two phone numbers for no card', async () => {
+  assert.equal(await redacted('337-883-9510 874-670-6059'), '[phone] [phone]');
+  assert.equal(await redacted('576 972 0957 407 724 7192 272 844 6625'), '[phone] [phone] [phone]');
+  assert.equal(await redacted('card 4111 1111 1111 1111 or 337-883-9510'), 'card [card] or [phone]');
+  assert.equal(await redacted('5500 0000 0000 0004 4111-1111-1111-1111'), '[card] [card]');
+  assert.equal(await redacted('3782 822463 10005'), '[card]');
 });
 
-test('Text Redactor hides phone numbers and cards in 3,000 lines of both', () => {
+test('Text Redactor hides phone numbers and cards in 3,000 lines of both', async () => {
   // Version 1.1.0 left digits readable in 161 of these lines.
   let phones = 0, cards = 0, seen = 0;
   for (let i = 0; i < 3000; i++) {
     const parts = Array.from({ length: 2 + random(2) }, () => (random(4) ? ['phone', phone()] : ['card', card()]));
-    const shown = redacted(parts.map(([, value]) => value).join(pick([' ', '  ', ', ', ' / ', '; ', '\t'])));
+    const shown = await redacted(parts.map(([, value]) => value).join(pick([' ', '  ', ', ', ' / ', '; ', '\t'])));
     for (const [kind] of parts) if (kind === 'phone') phones++; else cards++;
     if (/\d{3}/.test(shown)) seen++;
   }
@@ -62,31 +62,31 @@ const LAYOUTS = `8312 3456|628 123 456|27 12 34 56|611 1234|512 3456|21 234 567|
   39 347 123 4567|347 1234567|347 12 34 567|612 345 678|612 34 56 78|91 1234567|93 412 34 56|351 912 345 678|31 6 12345678|6 12345678|32 470 12 34 56|2 512 34 56|79 123 45 67|43 664 1234560|2030 4050|45 20 30 40 50
   912 34 567|8 123 456 78|12 345 67 89|61 23 45 678|420 777 123 456|1 234 5678|694 123 4567|6941 234567|210 12 34 567|555 123 4567|1 800 555 0199|375 29 123 45 67|6 12 34567|212 612 345678`.split(/[|\n]/).map((layout) => layout.trim());
 
-test('phone numbers in the layout of any country are hidden whole', () => {
+test('phone numbers in the layout of any country are hidden whole', async () => {
   assert.ok(LAYOUTS.length > 90);
   for (const phone of LAYOUTS) {
     assert.deepEqual(texts(X.findPhones(phone)), [phone]);
     // An age, a year or a house number behind it, with one space or as the next column of a table, never uncovers a part of it.
     for (const line of [phone, `My number is ${phone}.`, `| Anna | ${phone} | 42 |`, `${phone} 2024`, `${phone} 42`, `42 ${phone}`, `Anna  ${phone}  42`, `Anna   12   ${phone}   1800`, `Anna  ${phone}  2024`, `${phone} notes/a.txt`]) {
-      const rest = redacted(line).replace(/ (?:42|1800|2024)\b|^42 | 12 /g, '');
-      assert.doesNotMatch(rest, /\d/, `${line} -> ${redacted(line)}`);
+      const rest = (await redacted(line)).replace(/ (?:42|1800|2024)\b|^42 | 12 /g, '');
+      assert.doesNotMatch(rest, /\d/, `${line} -> ${await redacted(line)}`);
     }
   }
   // With the code of the country, or with the last digits next to an amount.
-  for (const phone of ['+49 151 6468 3312', '0049 151 6468 3312', '+20 150 4595 3676', '+44 20 7946 0958', '49 151 1234 5679']) { assert.equal(redacted(phone), '[phone]', phone); assert.deepEqual(texts(X.findPhones(phone)), [phone]); }
-  assert.equal(redacted('eth0: 3125550147 4155550132 0 0 0 0 0 0'), 'eth0: [phone] [phone] 0 0 0 0 0 0');
-  assert.equal(redacted('Anna  161 496 0000  42\nBob   6 12 34 56 78  42\nCid   49 171 1234567  42'), 'Anna  [phone]  42\nBob   [phone]  42\nCid   [phone]  42');
+  for (const phone of ['+49 151 6468 3312', '0049 151 6468 3312', '+20 150 4595 3676', '+44 20 7946 0958', '49 151 1234 5679']) { assert.equal(await redacted(phone), '[phone]', phone); assert.deepEqual(texts(X.findPhones(phone)), [phone]); }
+  assert.equal(await redacted('eth0: 3125550147 4155550132 0 0 0 0 0 0'), 'eth0: [phone] [phone] 0 0 0 0 0 0');
+  assert.equal(await redacted('Anna  161 496 0000  42\nBob   6 12 34 56 78  42\nCid   49 171 1234567  42'), 'Anna  [phone]  42\nBob   [phone]  42\nCid   [phone]  42');
   assert.deepEqual(texts(X.findPhones('Anna  161 496 0000  42\n302  812 3456 9009\n612 345 678 652 164 131')), ['161 496 0000', '812 3456 9009', '612 345 678', '652 164 131']);
 });
 
-test('rows of ordinary numbers are no phone numbers', () => {
+test('rows of ordinary numbers are no phone numbers', async () => {
   const rows = [
     '8080 8443 9090', 'ports 8080 8443 9090', 'ports 8080 8443 9090 9091', 'size 1024 2048 4096 8192', '1024 2048 4096 8192', '512 1024 2048', '16 32 64 128 256', '100 200 300 400 500', '8 16 24 32 40 48', '1 2 3 4 5 6 7 8 9 10 11 12',
     // Lines that "wc" writes.
     '  415  1402 10253 src/app.js', '   57   512  2891 src/b.js', '    172    1105    7622 src/autosave.js', '   1805   11248  100494 src/image-editor.js', '  17904  114832 1073775 total', '325  2399 19113 words.js', '1805 11248 100494 src/image-editor.js', '   4137  276075 main.js', '   1105    7622     171 autosave.js',
   ];
   for (const line of [...rows, rows.join('\n')]) {
-    assert.equal(redacted(line), line);
+    assert.equal(await redacted(line), line);
     assert.deepEqual(X.findPhones(line), [], line);
   }
   // The same numbers behind the word "Tel", and a phone number in front of the name of a file, are phone numbers.
@@ -95,33 +95,33 @@ test('rows of ordinary numbers are no phone numbers', () => {
 
 // Phone numbers of one layout with other digits, none of which begins a group with a zero.
 const other = (layout) => layout.split(' ').map((group, i) => (i ? `${1 + random(9)}${digits(group.length - 1)}` : group)).join(' ');
-test('a word such as "ports" uncovers lists, but no phone numbers and cards behind it', () => {
+test('a word such as "ports" uncovers lists, but no phone numbers and cards behind it', async () => {
   for (const line of ['ports 8080 8443 9090', 'ports 3000 5173 8080 9090', 'ports 80 443 3306 5432 8080', 'sizes 256 512 1024', 'Size: 640 1280 2560', 'offsets 1024 5120 9216 20480', 'rgb 255 255 255 128', 'rgba 255 128 0 200', 'RGB: 255 87 51']) {
-    assert.equal(redacted(line), line);
+    assert.equal(await redacted(line), line);
     assert.deepEqual(X.findPhones(line), [], line);
   }
   for (const line of ['True Colors 555 123 4567', 'Anna, shirt size 38 555 123 4567', 'Port 6 12 34 56 78', 'Pixel 8 612 345 678', 'Color 49 171 1234567', 'tel size 555 123 4567', 'Tel. ports 8080 8443 9090', 'sizes 8 10 213 456 789', 'rgb 20 30 40 51']) {
-    assert.doesNotMatch(redacted(line), /\d/, line);
+    assert.doesNotMatch(await redacted(line), /\d/, line);
     assert.equal(X.findPhones(line).length, 1, line);
   }
-  for (const line of ['color 4111 1111 1111 1112', 'size 4000 1234 5678 9017', 'Port 9123 4567 8123 4568']) assert.match(redacted(line), /^\w+ \[card\]$/);
+  for (const line of ['color 4111 1111 1111 1112', 'size 4000 1234 5678 9017', 'Port 9123 4567 8123 4568']) assert.match(await redacted(line), /^\w+ \[card\]$/);
   // The first digits of 555 12 34, 612 34567 and so on are fixed, the others change.
   let open = 0;
-  for (const word of ['True Colors', 'First Steps', 'Power Grid', 'Port', 'size 38', 'Port 22', 'size:']) for (let i = 0; i < 5; i++) for (const layout of LAYOUTS) if (/\d{5}/.test(redacted(`${word} ${other(layout)}`).replace(/\D/g, ''))) open++;
+  for (const word of ['True Colors', 'First Steps', 'Power Grid', 'Port', 'size 38', 'Port 22', 'size:']) for (let i = 0; i < 5; i++) for (const layout of LAYOUTS) if (/\d{5}/.test((await redacted(`${word} ${other(layout)}`)).replace(/\D/g, ''))) open++;
   // Version 1.1.0 hid all of them. Two short numbers in front of eight digits may still be read another way.
   assert.ok(open < 5, `${open} of ${35 * LAYOUTS.length} phone numbers behind such a word stay readable`);
 });
 
-test('the cents of an amount are not the beginning of a phone number', () => {
+test('the cents of an amount are not the beginning of a phone number', async () => {
   for (const [line, shown] of [
     ['$45.00 612 345 625  07700 978047', '$45.00 [phone]  [phone]'], ['$45.00 9123 4548  612 345 667', '$45.00 [phone]  [phone]'], ['$45.00 912 34 577  612 34 56 81', '$45.00 [phone]  [phone]'],
     ['$45.00 612 345 678', '$45.00 [phone]'], ['€45,00 612 345 678', '€45,00 [phone]'], ['$1,234.06 12 34 56 78', '$1,234.06 [phone]'], ['£5.99 0171 1234568', '£5.99 [phone]'],
     // The comma begins the next cell of a table, and a number of its own may follow a full stop.
     ['Ada,$450,312-555-0147', 'Ada,$450,[phone]'], ['Ada,$450,06 12 34 56 78', 'Ada,$450,[phone]'], ['It costs $20.0171 1234567 is my number', 'It costs $20.[phone] is my number'],
-  ]) assert.equal(redacted(line), shown);
+  ]) assert.equal(await redacted(line), shown);
 });
 
-test('the end of an amount, a room number and a year are no part of the phone number beside them', () => {
+test('the end of an amount, a room number and a year are no part of the phone number beside them', async () => {
   const cases = {
     // Thousands, and cents behind a comma, with and without a sign in front.
     'Paid $1,050 415 555 0132': 'Paid $1,050 [phone]', 'Paid $2,000 212 555 0132': 'Paid $2,000 [phone]', 'Paid $26,050 469 925 4423': 'Paid $26,050 [phone]', '$8,011 336 508 6504': '$8,011 [phone]', '$12,500 812 3456 7890': '$12,500 [phone]', '$5,180 0812 7281 7242': '$5,180 [phone]',
@@ -137,8 +137,8 @@ test('the end of an amount, a room number and a year are no part of the phone nu
     // Eight digits in two groups, but not in two columns.
     'Tel. 612 34567': 'Tel. [phone]', 'Tel. 500 12345': 'Tel. [phone]', '21 234567': '[phone]', '325  19113': '325  19113', '52.520008 13.404954': '52.520008 13.404954',
   };
-  for (const [line, shown] of Object.entries(cases)) assert.equal(redacted(line), shown, line);
-  for (const [line, phone] of [['Paid $1,050 415 555 0132', '415 555 0132'], ['Paid $2,000 212 555 0132', '212 555 0132'], ['EUR 37,02 07 33 80 70 55', '07 33 80 70 55'], ['Room 5 9 1234 5678', '9 1234 5678'], ['Tel. 612 34567', '612 34567']]) assert.equal(run(text, 'extract-phone-numbers', { input: line }).text ?? run(text, 'extract-phone-numbers', { input: line }), phone);
+  for (const [line, shown] of Object.entries(cases)) assert.equal(await redacted(line), shown, line);
+  for (const [line, phone] of [['Paid $1,050 415 555 0132', '415 555 0132'], ['Paid $2,000 212 555 0132', '212 555 0132'], ['EUR 37,02 07 33 80 70 55', '07 33 80 70 55'], ['Room 5 9 1234 5678', '9 1234 5678'], ['Tel. 612 34567', '612 34567']]) assert.equal((await run(text, 'extract-phone-numbers', { input: line })).text ?? await run(text, 'extract-phone-numbers', { input: line }), phone);
 });
 
 // Phone numbers as they are written in the country itself, N for 2 to 9 and X for any digit.
@@ -147,14 +147,14 @@ const NATIONAL = `NXX-NXX-XXXX|(NXX) NXX-XXXX|NXX.NXX.XXXX|1-800-NXX-XXXX|07XXX 
   NXX NXX XXXX|812 XXXX XXXX|62 812 XXXX XXXX|91 9NXXX XXXXX|65 9XXX XXXX|44 7XXX XXXXXX|254 712 XXX XXX|380 67 XXX XX XX|54 9 11 NXXX XXXX|56 9 XXXX XXXX|9 XXXX XXXX|33 6 XX XX XX XX|6 XX XX XX XX|6 NXXXXXXX|8 6XX XXXXX|8 XXX XX XX|6XX XXXXX|5XX XXX XXX|NX XX XX XX|138 XXXX XXXX|3XX XXX XXXX|39 3XX XXX XXXX`.split(/[|\n]/).map((layout) => layout.trim());
 const written = (layout) => layout.replace(/[XN]/g, (sign) => (sign === 'N' ? 2 + random(8) : random(10)));
 // What is left of a phone number that stands in a line between two texts.
-function leftOpen(before, phone, after) {
-  const line = before + phone + after, shown = redacted(line);
+async function leftOpen(before, phone, after) {
+  const line = before + phone + after, shown = await redacted(line);
   let from = 0, end = 0;
   while (from < before.length && shown[from] === line[from]) from++;
   while (end < after.length && shown.at(-1 - end) === line.at(-1 - end)) end++;
   return shown.slice(from, shown.length - end).match(/\d/g)?.length ?? 0;
 }
-test('every phone number behind words, names and amounts is hidden whole in 4,000 lines', () => {
+test('every phone number behind words, names and amounts is hidden whole in 4,000 lines', async () => {
   // Version 1.1.0 hid all of them, apart from those with letters or commas inside.
   const words = 'the my new our main office hotel doctor taxi room floor flat street unit table line page level build model group set box seat gate track bus port ports size sizes step grid pixel colors offset bytes rgb score total sum count number zip age weight speed price tax rent about from to until at call text ask find'.split(' ');
   const names = ['Anna', 'Dr. Lee', 'True Colors', 'First Steps', 'Power Grid', 'Tom & Co.', 'Night Shift 2', 'Studio 54', 'Room 12', 'Suite 300', 'Unit 7', 'Apt. 4', 'Pixel 8', 'Size 38', 'Port 3', 'Level 9', 'Bus 100', 'Building 5'];
@@ -163,49 +163,49 @@ test('every phone number behind words, names and amounts is hidden whole in 4,00
   for (let i = 0; i < 4000; i++) {
     const lead = pick([() => Array.from({ length: 1 + random(3) }, () => pick(words)).join(' '), () => pick(names), () => pick(['$', '€', '£', 'US$', 'CHF ', 'EUR ']) + written(pick(amounts)), () => written(pick(['NX €', 'NXX EUR', 'NX,XX €', 'NX kg', 'NX min']))])();
     const gap = pick([' ', ' ', ' ', ': ', ', ', ' - ', '  ', '\t', ' (']), phone = written(pick(pick([NATIONAL, LAYOUTS])));
-    if (leftOpen(lead + gap, phone, gap === ' (' ? ')' : pick(['', '', ' ', ', thanks', '.', ' after 6 pm']))) open.push(lead + gap + phone);
+    if (await leftOpen(lead + gap, phone, gap === ' (' ? ')' : pick(['', '', ' ', ', thanks', '.', ' after 6 pm']))) open.push(lead + gap + phone);
   }
   assert.deepEqual(open, []);
 });
-test('phone numbers in the cells of a table are hidden whole, also behind an amount', () => {
+test('phone numbers in the cells of a table are hidden whole, also behind an amount', async () => {
   const open = [];
   for (const cells of ['Ada,%', 'Ada,42,%,Berlin', '5,%', 'Ada;5;%', '2024-01-05,%', 'Ada,$450,%,x', '€5,%', '$20 %', 'EUR 1.250 %', '1,250.50 %', '25,50 %', '%, 25,50', '5 %', '% 5', '5 % 5', '5) %', '7\t%\t8', '7  %  8'])
-    for (const layout of [...NATIONAL, ...LAYOUTS]) { const [before, after] = cells.split('%'), phone = written(layout); if (leftOpen(before, phone, after)) open.push(before + phone + after); }
+    for (const layout of [...NATIONAL, ...LAYOUTS]) { const [before, after] = cells.split('%'), phone = written(layout); if (await leftOpen(before, phone, after)) open.push(before + phone + after); }
   assert.deepEqual(open, []);
 });
 
-test('bank account numbers are hidden as one piece', () => {
+test('bank account numbers are hidden as one piece', async () => {
   // The examples of the IBAN registry.
   const accounts = ['GB29 NWBK 6016 1331 9268 19', 'DE89 3704 0044 0532 0130 00', 'FR14 2004 1010 0505 0001 3M02 606', 'NL91 ABNA 0417 1643 00', 'BE68 5390 0754 7034', 'NO93 8601 1117 947', 'CH93 0076 2011 6238 5295 7', 'ES91 2100 0418 4502 0005 1332', 'MT84 MALT 0110 0001 2345 MTLC AST0 01S', 'SE45 5000 0000 0583 9825 7466'];
   for (const account of accounts) {
     for (const written of [account, account.replaceAll(' ', ''), account.replaceAll(' ', '-'), account.replaceAll(' ', '\u00a0'), account.toLowerCase(), account.replace(/^(..)/, '$1 ')]) {
-      assert.equal(redacted(`IBAN: ${written}, Tel 0171 1234567`), 'IBAN: [account], Tel [phone]');
-      assert.equal(redacted(`Pay ${written} 0171 1234567`), 'Pay [account] [phone]');
+      assert.equal(await redacted(`IBAN: ${written}, Tel 0171 1234567`), 'IBAN: [account], Tel [phone]');
+      assert.equal(await redacted(`Pay ${written} 0171 1234567`), 'Pay [account] [phone]');
       assert.deepEqual(texts(X.findPhones(`${written} 0171 1234567`)), ['0171 1234567']);
     }
     // One wrong digit: still an account when it is written in groups of four.
-    assert.equal(redacted(account.replace(/\d(?=\D*$)/, (digit) => (Number(digit) + 1) % 10)), '[account]', account);
+    assert.equal(await redacted(account.replace(/\d(?=\D*$)/, (digit) => (Number(digit) + 1) % 10)), '[account]', account);
   }
   // More examples of the registry: countries with only digits, and with a fixed start.
   for (const account of ['AT61 1904 3002 3457 3201', 'AL47 2121 1009 0000 0002 3569 8741', 'BY13 NBRB 3600 9000 0000 2Z00 AB00', 'DO28 BAGR 0000 0001 2124 5361 1324', 'IS14 0159 2600 7654 5510 7303 39', 'IT60 X054 2811 1010 0000 0123 456', 'QA58 DOHB 0000 1234 5678 90AB CDEF G', 'RO49 AAAA 1B31 0075 9384 0000', 'KW81 CBKU 0000 0000 0000 1234 5601 01'])
-    for (const written of [account, account.replaceAll(' ', ''), account.toLowerCase(), account.replace(/^(..)/, '$1 ')]) assert.equal(redacted(`Pay ${written}, please`), 'Pay [account], please');
+    for (const written of [account, account.replaceAll(' ', ''), account.toLowerCase(), account.replace(/^(..)/, '$1 ')]) assert.equal(await redacted(`Pay ${written}, please`), 'Pay [account], please');
   // Words that are also codes of countries. These lines have the length of an account, and most of them its check digits by chance.
   for (const line of ['We live at 10 Park Road on Monday', 'We live at 10 Hill Lane on Monday', 'We live at 10 East Road in Boston', 'We meet at 13 Hill Lane 1848 1376', 'We live at 53 Baker St 07455-8260', 'We can do 99 Station Lane in 2018 and 1993', 'We found it 81 Hill St Boston 35627 from 10', 'It is by 79 Queen Street in 2019 and 2029'])
     assert.equal(X.findAccounts(line).length, 0, line);
-  for (const line of ['We live at 10 Park Road on Monday', 'AT20 FOUR CHAR WORD HERE', 'Order GB22 1234', 'commit de89370400440532013001', 'SE24 is a model']) assert.equal(redacted(line), line);
-  assert.equal(run(text, 'text-redactor', { input: 'GB29 NWBK 6016 1331 9268 19 and 0171 1234567', cards: false }), 'GB29 NWBK 6016 1331 9268 19 and [phone]');
+  for (const line of ['We live at 10 Park Road on Monday', 'AT20 FOUR CHAR WORD HERE', 'Order GB22 1234', 'commit de89370400440532013001', 'SE24 is a model']) assert.equal(await redacted(line), line);
+  assert.equal(await run(text, 'text-redactor', { input: 'GB29 NWBK 6016 1331 9268 19 and 0171 1234567', cards: false }), 'GB29 NWBK 6016 1331 9268 19 and [phone]');
 });
 
-test('four groups of four digits are hidden as a card with any first digit', () => {
-  for (const line of ['Kartennummer %', 'Kreditkartennummer: %', 'card %', '%', '42 %', 'Membership %']) for (const number of ['1234 5678 9012 3456', '7000 1234 5678 9012', '4111 1111 1111 1112', '1111 2222 3333 4444']) assert.equal(redacted(line.replace('%', number)), line.replace('%', '[card]'));
+test('four groups of four digits are hidden as a card with any first digit', async () => {
+  for (const line of ['Kartennummer %', 'Kreditkartennummer: %', 'card %', '%', '42 %', 'Membership %']) for (const number of ['1234 5678 9012 3456', '7000 1234 5678 9012', '4111 1111 1111 1112', '1111 2222 3333 4444']) assert.equal(await redacted(line.replace('%', number)), line.replace('%', '[card]'));
 });
 
-test('lines with phone numbers, cards, accounts, dates and ordinary numbers side by side', () => {
+test('lines with phone numbers, cards, accounts, dates and ordinary numbers side by side', async () => {
   const sample = () => pick([['phone', () => pick(LAYOUTS)], ['phone', phone], ['card', card], ['account', () => `GB${digits(2)} NWBK ${digits(4)} ${digits(4)} ${digits(4)} ${digits(2)}`], ['date', () => `202${random(10)}-0${1 + random(9)}-1${random(10)}`], ['number', () => String(2 + random(9998))], ['number', () => `${2 + random(8)}.${digits(2)}`]]);
   let hidden = 0, numbers = 0, open = 0;
   for (let i = 0; i < 3000; i++) {
     const parts = Array.from({ length: 1 + random(4) }, () => { const [kind, make] = sample(); return [kind, make()]; });
-    const shown = redacted(parts.map(([, value]) => value).join(pick(['  ', ', ', ' / ', '; ', '\t', ' | ', ' and '])));
+    const shown = await redacted(parts.map(([, value]) => value).join(pick(['  ', ', ', ' / ', '; ', '\t', ' | ', ' and '])));
     const ordinary = parts.filter(([kind]) => kind === 'number' || kind === 'date').map(([, value]) => value);
     const left = shown.match(/\d[\d.-]*/g) ?? [];
     numbers += ordinary.length;
@@ -217,9 +217,9 @@ test('lines with phone numbers, cards, accounts, dates and ordinary numbers side
   assert.ok(open < 3, `${open} of 3000 lines have readable digits of a phone number, card or account`);
 });
 
-test('the search for numbers stays fast in long rows and lines', () => {
+test('the search for numbers stays fast in long rows and lines', async () => {
   const start = processorTime();
-  for (const input of ['612 345 678 '.repeat(3000), '612 345 678, '.repeat(3000), '1 2 34567 a/b, '.repeat(3000), Array.from({ length: 6000 }, (_, i) => 1000 + i * 7).join(' '), 'DE89 '.repeat(9000), 'DE89 3704 0044 0532 0130 00 '.repeat(2000), '  325  2399 19113 src/words.js\n'.repeat(2000), `$1${'.612'.repeat(20000)} 5`, `EUR ${'612 '.repeat(20000)}`, '404 812 4410 1400 '.repeat(2000)]) redacted(input);
+  for (const input of ['612 345 678 '.repeat(3000), '612 345 678, '.repeat(3000), '1 2 34567 a/b, '.repeat(3000), Array.from({ length: 6000 }, (_, i) => 1000 + i * 7).join(' '), 'DE89 '.repeat(9000), 'DE89 3704 0044 0532 0130 00 '.repeat(2000), '  325  2399 19113 src/words.js\n'.repeat(2000), `$1${'.612'.repeat(20000)} 5`, `EUR ${'612 '.repeat(20000)}`, '404 812 4410 1400 '.repeat(2000)]) await redacted(input);
   const time = processorTime() - start;
   assert.ok(time < 8000, `${Math.round(time)} ms`);
   // A row of 150,000 groups does not end in an error.
@@ -252,22 +252,22 @@ test('mail addresses: pictures are none, and the letter of a written line break 
   assert.deepEqual(found("b's DOMAIN\\nina@corp.com and f's"), ['nina@corp.com']);
 });
 
-test('Recipe Scaler scales both numbers of a range or names the line', () => {
+test('Recipe Scaler scales both numbers of a range or names the line', async () => {
   const scale = (recipe) => run(text, 'recipe-scaler', { recipe, factor: 2 });
   for (const [line, expected] of [
     ['1 cup to 2', '2 cup to 4'], ['1 cup or 2', '2 cup or 4'], ['1 1/2 cups to 2', '3 cups to 4'], ['1 tbsp to 3, chopped', '2 tbsp to 6, chopped'], ['1 egg to 2 eggs', '2 egg to 4 eggs'],
     ['1 large egg to 2 large eggs', '2 large egg to 4 large eggs'], ['1 Ei bis 2 Eier', '2 Ei bis 4 Eier'], ["1 gousse à 2 gousses d'ail", "2 gousse à 4 gousses d'ail"], ['1 egg – 2 eggs, beaten', '2 egg – 4 eggs, beaten'], ['200 g to 250 g flour', '400 g to 500 g flour'],
-  ]) { const { text: scaled, note } = scale(line); assert.deepEqual([scaled, note], [expected, undefined], line); }
-  for (const [line, expected] of [['1 cup to 2.', '2 cup to 4.'], ['1 cup to 2 (heaped)', '2 cup to 4 (heaped)'], ['1 cup to 1 1/2', '2 cup to 3']]) assert.equal(scale(line).text, expected);
+  ]) { const { text: scaled, note } = await scale(line); assert.deepEqual([scaled, note], [expected, undefined], line); }
+  for (const [line, expected] of [['1 cup to 2.', '2 cup to 4.'], ['1 cup to 2 (heaped)', '2 cup to 4 (heaped)'], ['1 cup to 1 1/2', '2 cup to 3']]) assert.equal((await scale(line)).text, expected);
   // A number in front of another word may be something else than an amount.
-  for (const [line, expected] of [['1 cup to 4 people', '2 cup to 4 people'], ['10 g to 12 minutes', '20 g to 12 minutes'], ['1 EL bis 3 Personen', '2 EL bis 3 Personen'], ['1 cup to 2 sugar', '2 cup to 2 sugar']]) assert.deepEqual([scale(line).text, scale(line).note], [expected, `Only the first amount was scaled in “${line}”. Check the others.`]);
-  for (const line of ['1 onion or 2 shallots', '1 cup sugar or 2 tablespoons honey', '1 egg to 2']) assert.match(scale(line).note, /Only the first amount was scaled/, line);
-  for (const [line, expected] of [['1 l à 20 °C', '2 l à 20 °C'], ['200 g butter, cut in 1 cm cubes', '400 g butter, cut in 1 cm cubes'], ['1 T-bone steak', '2 T-bone steak']]) { const { text: scaled, note } = scale(line); assert.deepEqual([scaled, note], [expected, undefined], line); }
+  for (const [line, expected] of [['1 cup to 4 people', '2 cup to 4 people'], ['10 g to 12 minutes', '20 g to 12 minutes'], ['1 EL bis 3 Personen', '2 EL bis 3 Personen'], ['1 cup to 2 sugar', '2 cup to 2 sugar']]) assert.deepEqual([(await scale(line)).text, (await scale(line)).note], [expected, `Only the first amount was scaled in “${line}”. Check the others.`]);
+  for (const line of ['1 onion or 2 shallots', '1 cup sugar or 2 tablespoons honey', '1 egg to 2']) assert.match((await scale(line)).note, /Only the first amount was scaled/, line);
+  for (const [line, expected] of [['1 l à 20 °C', '2 l à 20 °C'], ['200 g butter, cut in 1 cm cubes', '400 g butter, cut in 1 cm cubes'], ['1 T-bone steak', '2 T-bone steak']]) { const { text: scaled, note } = await scale(line); assert.deepEqual([scaled, note], [expected, undefined], line); }
 });
 
-test('Recipe Scaler and the search for addresses stay fast in long lines', () => {
+test('Recipe Scaler and the search for addresses stay fast in long lines', async () => {
   const start = processorTime();
-  for (const line of ['1 ' + 'egg '.repeat(20000), '1 ' + 'egg to '.repeat(20000), '1 egg to 2 '.repeat(20000), '1 a' + ' -'.repeat(20000)]) run(text, 'recipe-scaler', { recipe: line, factor: 2 });
+  for (const line of ['1 ' + 'egg '.repeat(20000), '1 ' + 'egg to '.repeat(20000), '1 egg to 2 '.repeat(20000), '1 a' + ' -'.repeat(20000)]) await run(text, 'recipe-scaler', { recipe: line, factor: 2 });
   for (const input of ['f"'.repeat(100000), '"x C:\\nbob@x.com" '.repeat(5000), 'a@b.png '.repeat(20000)]) X.findEmails(input);
   assert.ok(processorTime() - start < 4000, `${processorTime() - start} ms`);
 });
@@ -345,14 +345,14 @@ test('Tailwind Class Sorter writes the side of a margin behind a hyphen', async 
   assert.deepEqual(table.rows.map((row) => row[0]), ['margin-t', 'padding-x', 'margin', 'gap-x']);
 });
 
-test('Phone Formatter keeps the groups that were typed and makes up none', () => {
-  const groups = (input, country = 'US / Canada (+1)') => run(textkit, 'phone-formatter', { input, defaultCountry: country }).text.match(/^International: (.*)$/m)[1];
+test('Phone Formatter keeps the groups that were typed and makes up none', async () => {
+  const groups = async (input, country = 'US / Canada (+1)') => (await run(textkit, 'phone-formatter', { input, defaultCountry: country })).text.match(/^International: (.*)$/m)[1];
   for (const [input, expected] of [
     ['+55 11 91234-5678', '+55 11 91234-5678'], ['+5511912345678', '+55 11 91234-5678'], ['+44 (0)20 7946 0958', '+44 20 7946 0958'], ['+39 06 69821234', '+39 06 69821234'], ['+39 (0)6 6982 1234', '+39 06 6982 1234'], ['+39 (0) 347 1234567', '+39 347 1234567'],
     ['+33 1 42 68 53 00', '+33 1 42 68 53 00'], ['+442079460958', '+44 2079460958'], ['212.555.0123', '+1 212 555 0123'], ['+1 2125550123 ext. 5', '+1 212 555 0123'], ['+7 (912) 345-67-89', '+7 912 345 67 89'],
-  ]) assert.equal(groups(input), expected, input);
-  assert.equal(groups('020 7946 0958', 'United Kingdom (+44)'), '+44 20 7946 0958');
-  assert.equal(groups('Fax: 22 33 44 55', 'Norway (+47)'), '+47 22 33 44 55');
+  ]) assert.equal(await groups(input), expected, input);
+  assert.equal(await groups('020 7946 0958', 'United Kingdom (+44)'), '+44 20 7946 0958');
+  assert.equal(await groups('Fax: 22 33 44 55', 'Norway (+47)'), '+47 22 33 44 55');
 });
 
 test('a tap on a notification shows the tab of its tool', async () => {

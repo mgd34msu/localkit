@@ -1,10 +1,14 @@
 import { text, field, files, number, choice, toggle, tool, download, parseList, randomInt, requireFile, freshField, localDate, todayField } from './schema.js';
 import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
-import { pdfText } from '../shared/pdf-text.js';
 import { decimalUnits, extent, fromUnits, isBlank, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
-import { localZone, readCalendar, readLocal, toLocal, writeCalendar } from '../shared/ics.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let pdfText;
+const needPdfText = async () => { ({ pdfText } = await import('../shared/pdf-text.js')); };
+let localZone, readCalendar, readLocal, toLocal, writeCalendar;
+const needIcs = async () => { ({ localZone, readCalendar, readLocal, toLocal, writeCalendar } = await import('../shared/ics.js')); };
 
 export const tools = {};
 const num = (key, label, value, min, max) => number(key, label, value, { min, max, step: 'any' });
@@ -474,7 +478,8 @@ for (const [id, mode] of [['barcode-generator', 'code128'], ['ean-barcode', 'ean
   });
 }
 
-tools['ics-generator'] = tool('Generate an iCalendar (.ics) event file.', [field('title', 'Title', 'Team sync'), field('start', 'Start', '2026-01-15T09:00', 'datetime-local'), field('end', 'End', '2026-01-15T10:00', 'datetime-local'), field('location', 'Location'), text('description', 'Description', 'Weekly sync.'), toggle('allDay', 'All day'), choice('repeat', 'Repeat', ['None', 'Daily', 'Weekly', 'Monthly', 'Yearly'])], ({ title, start, end, location, description, allDay, repeat }) => {
+tools['ics-generator'] = tool('Generate an iCalendar (.ics) event file.', [field('title', 'Title', 'Team sync'), field('start', 'Start', '2026-01-15T09:00', 'datetime-local'), field('end', 'End', '2026-01-15T10:00', 'datetime-local'), field('location', 'Location'), text('description', 'Description', 'Weekly sync.'), toggle('allDay', 'All day'), choice('repeat', 'Repeat', ['None', 'Daily', 'Weekly', 'Monthly', 'Yearly'])], async ({ title, start, end, location, description, allDay, repeat }) => {
+  await needIcs();
   const first = readLocal(start), last = readLocal(end);
   if (!first || !last || !allDay && (first.allDay || last.allDay)) throw new Error(allDay ? 'Enter valid start and end dates.' : 'Enter valid start and end times.');
   let times, zone;
@@ -497,6 +502,7 @@ tools['ics-generator'] = tool('Generate an iCalendar (.ics) event file.', [field
   return { text: ics, files: [download('event.ics', ics, 'text/calendar')], ...(notes.length ? { note: notes.join(' ') } : {}) };
 });
 tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input', 'iCalendar text', 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1@localkit\r\nSUMMARY:Team sync\r\nDTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR'), files('.ics', false, 'Open .ics file')], withFileText(async ({ input }) => {
+  await needIcs();
   const events = readCalendar(input);
   if (!events.length) throw new Error('No VEVENT entries were found.');
   const time = at => at ? at.value + (at.zone ? ` (${at.zone})` : '') : '—';
@@ -505,7 +511,8 @@ tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input'
   return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${line(row[0])}${row[3] !== '—' ? ' @ ' + line(row[3]) : ''}`).join('\n') };
 }));
 const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
-tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour, 8.5 for 8:30)', 9, { min: 0, max: 23.75, step: 0.25 }), number('endHour', 'Workday ends (local hour)', 17, { min: 0.25, max: 24, step: 0.25 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour, 8.5 for 8:30)', 9, { min: 0, max: 23.75, step: 0.25 }), number('endHour', 'Workday ends (local hour)', 17, { min: 0.25, max: 24, step: 0.25 })], async ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+  await needIcs();
   const zones = [zoneA, zoneB, zoneC];
   const from = Number(startHour), to = Number(endHour);
   if (to <= from) throw new Error('Set the end of the workday after its start.');
@@ -623,6 +630,7 @@ for (const id of ['shoe-size-converter', 'clothing-size-converter']) {
   });
 }
 tools['qr-label-sheet'] = tool('Print a sheet of QR labels from a list of values.', [text('input', 'Values, one per line', 'https://example.local/a\nhttps://example.local/b'), field('caption', 'Label under each QR (optional)'), integer('columns', 'Columns per row', 4, 1, 8), field('footerText', 'Footer text (optional)')], async ({ input, caption, columns, footerText }) => {
+  await needPdfText();
   const { default: QRCode } = await import('qrcode');
   const { PDFDocument, rgb } = await import('pdf-lib');
   const values = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);

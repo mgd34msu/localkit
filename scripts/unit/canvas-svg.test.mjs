@@ -5,7 +5,8 @@ import { removeImageMetadata } from '../../src/image-metadata.js';
 
 const load = path => import(path).catch(() => ({}));
 const { filterPixels, flattenPixels, formatOf, isOpaque, parseFilter } = await load('../../src/shared/canvas.js');
-const { cleanCSS, declarations, rememberRemoved, specificity, styleRules, withRemovedNotes } = await load('../../src/shared/svg.js');
+const { cleanCSS, declarations, specificity, styleRules } = await load('../../src/shared/svg.js');
+const { rememberRemoved, withRemovedNotes } = await load('../../src/shared/removed-notes.js');
 
 const bytesOf = async result => Buffer.from(await result.blob.arrayBuffer());
 const segment = (marker, data) => Buffer.concat([Buffer.from([255, marker, data.length + 2 >> 8, data.length + 2 & 255]), Buffer.from(data)]);

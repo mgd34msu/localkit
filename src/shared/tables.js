@@ -1,6 +1,7 @@
 // Result tables: the order of a column with numbers, sizes, times or dates, and tables as text and markup for other programs.
 import { readAmounts, readColumn, readNumber } from './numbers.js';
 import { esc } from './studio.js';
+import { once } from './once.js';
 
 const PREFIXES = ['', 'k', 'm', 'g', 't', 'p', 'e'];
 const TIMES = Object.fromEntries([[0.001, 'ms'], [1, 's sec secs second seconds'], [60, 'm min mins minute minutes'], [3600, 'h hr hrs hour hours'], [86400, 'd day days']]
@@ -13,7 +14,7 @@ const SCALE = new RegExp(`(\\d[.,]?)\\s*(${Object.keys(SCALES).join('|')})\\.?(?
 // TOP-1 and CAD - 101 are numbers of tickets or parts. As a sign, the line stands in front of the digits only: USD -5.
 const HYPHENATED = /\p{L}(?:\p{Pd}|\s+\p{Pd}\s)\s*\d|[\p{L}\d](?:\p{Pd}|\s+\p{Pd}\s*)\p{L}/u;
 const number = cell => readNumber(cell, { formatted: true });
-const naturalOrder = new Intl.Collator(undefined, { numeric: true });
+const naturalOrder = once(() => new Intl.Collator(undefined, { numeric: true }));
 const missing = /^(?:n\/?a|null|none|nan|-|–|—)?$/i;
 
 // 0,5 and 1.234,50 where the comma is the decimal separator.
@@ -156,7 +157,7 @@ export function sortedIndexes(cells, { descending = false, comma = false, dayFir
       if (found && !found.includes(null)) { keys = found; break; }
     }
   }
-  const byText = (a, b) => naturalOrder.compare(texts[a], texts[b]) * direction;
+  const byText = (a, b) => naturalOrder().compare(texts[a], texts[b]) * direction;
   if (!keys) return order.sort(byText);
   const key = new Map(filled.map((index, i) => [index, keys[i]]));
   filled.sort((a, b) => { const left = key.get(a), right = key.get(b); return (left < right ? -1 : left > right ? 1 : 0) * direction; });

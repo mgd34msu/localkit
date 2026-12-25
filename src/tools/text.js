@@ -1,13 +1,21 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
-import { exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } from '../shared/render.js';
 import { withFileText } from '../shared/decode.js';
-import { markdownToDocx, xmlText } from '../shared/docx.js';
 import { splitFrontmatter } from '../shared/frontmatter.js';
 import { diffTextLines } from '../shared/diff.js';
-import { beginning, breather, pdfText } from '../shared/pdf-text.js';
-import { findHashtags } from '../shared/social-text.js';
 import { characters, countCharacters, words, countWords, READING_RATE, readingMinutes, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
-import { findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact } from '../shared/extract.js';
+import { once } from '../shared/once.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid;
+const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } = await import('../shared/render.js')); };
+let markdownToDocx, xmlText;
+const needDocx = async () => { ({ markdownToDocx, xmlText } = await import('../shared/docx.js')); };
+let beginning, breather, pdfText;
+const needPdfText = async () => { ({ beginning, breather, pdfText } = await import('../shared/pdf-text.js')); };
+let findHashtags;
+const needSocialText = async () => { ({ findHashtags } = await import('../shared/social-text.js')); };
+let findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact;
+const needExtract = async () => { ({ findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact } = await import('../shared/extract.js')); };
 
 export const tools = {};
 const input = text();
@@ -57,7 +65,7 @@ const transforms = {
   'remove-empty-lines': ['Remove blank and whitespace-only lines.', value => lines(value).filter(line => line.trim()).join('\n')],
   'trim-whitespace': ['Trim whitespace from the edges of each line.', value => lines(value).map(line => line.trim()).join('\n')],
   'remove-extra-spaces': ['Collapse repeated horizontal whitespace.', value => value.replace(/[\t ]+/g, ' ')],
-  'strip-html-tags': ['Extract readable text from HTML markup.', readableText],
+  'strip-html-tags': ['Extract readable text from HTML markup.', async value => { await needRender(); return readableText(value); }],
   'line-numbers': ['Prefix every line with its line number.', value => lines(value).map((line, i) => `${i + 1}  ${line}`).join('\n')],
   'whitespace-visualizer': ['Reveal spaces, tabs, and line endings.', value => value.replaceAll(' ', '·').replaceAll('\t', '⇥').replaceAll('\r', '␍').replaceAll('\n', '↵\n')],
   'smart-quotes': ['Replace typographic quotes and apostrophes with straight ones.', value => value.replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"')],
@@ -69,13 +77,13 @@ const transforms = {
     }
     return result.join('\n');
   }],
-  'extract-urls': ['Collect web links from text.', value => unique(findLinks(value))],
-  'extract-emails': ['Collect email addresses from text.', value => unique(findEmails(value))],
-  'extract-hashtags': ['Collect hashtags from text.', value => unique(findHashtags(value.normalize('NFC')))],
+  'extract-urls': ['Collect web links from text.', async value => { await needExtract(); return unique(findLinks(value)); }],
+  'extract-emails': ['Collect email addresses from text.', async value => { await needExtract(); return unique(findEmails(value)); }],
+  'extract-hashtags': ['Collect hashtags from text.', async value => { await needSocialText(); return unique(findHashtags(value.normalize('NFC'))); }],
   'extract-mentions': ['Collect usernames marked with @.', value => [...new Set(value.normalize('NFC').match(/(?<![^\s([{"'“‘«,;:])@[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:\.[\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n')],
-  'extract-numbers': ['Collect signed numbers and decimals.', value => values(findNumbers(value)).join('\n')],
-  'extract-phone-numbers': ['Collect phone-like strings from text.', value => values(findPhones(value)).join('\n')],
-  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', value => markdownLinks(value).map(({ label, url }) => `${label}\t${url}`).join('\n')],
+  'extract-numbers': ['Collect signed numbers and decimals.', async value => { await needExtract(); return values(findNumbers(value)).join('\n'); }],
+  'extract-phone-numbers': ['Collect phone-like strings from text.', async value => { await needExtract(); return values(findPhones(value)).join('\n'); }],
+  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => { await needExtract(); return markdownLinks(value).map(({ label, url }) => `${label}\t${url}`).join('\n'); }],
 };
 for (const [id, [description, run]] of Object.entries(transforms)) tools[id] = tool(description, [input], ({ input }) => run(input), { live: id !== 'shuffle-lines' });
 // The number a line starts with, or nothing. Accepts thousands separators and a currency sign.
@@ -154,14 +162,14 @@ const plainSmallCaps = reverseLetters(smallCaps).set('ғ', 'f'), plainUpsideDown
 const styledLetters = /[\u{1d400}-\u{1d7ff}\u{1ee00}-\u{1eeff}\u{1f130}-\u{1f149}\u{1ccd6}-\u{1ccf9}\u{1fbf0}-\u{1fbf9}\u2460-\u24ea\u2102\u210a-\u2113\u2115\u2119-\u211d\u2124\u2128\u212c\u212d\u212f-\u2134\u213c-\u213f\u2145-\u2149\ufb00-\ufb06\ufb20-\ufb28]/gu;
 const wideText = /[\uff01-\uff5e\u3000]+/g, wideLetter = /[\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/;
 const raisedWord = /[\u02b0-\u02b8\u02e0-\u02e4\u1d2c-\u1d6a\u1d78\u1d9b-\u1dbf\u2071\u207f\u2090-\u209c]{2,}/g;
-const smallCapsWord = new RegExp(`(?<![\\p{L}\\p{M}])[A-Zsxq${smallCaps}ғ]+(?![\\p{L}\\p{M}])`, 'gu');
+const smallCapsWord = once(() => new RegExp(`(?<![\\p{L}\\p{M}])[A-Zsxq${smallCaps}ғ]+(?![\\p{L}\\p{M}])`, 'gu'));
 function plainLetters(value) {
   const compatible = found => found.normalize('NFKC');
   return value.replace(/[\u0335\u0336]/g, '')
     .replace(styledLetters, compatible).replace(wideText, found => wideLetter.test(found) ? compatible(found) : found).replace(raisedWord, compatible)
     // White letters in dark circles and squares. With U+FE0F they are emoji such as 🅰️.
     .replace(/[\u{1f150}-\u{1f169}\u{1f170}-\u{1f189}](?!\ufe0f)/gu, char => abc[(char.codePointAt(0) - 0x1f150) % 32])
-    .replace(smallCapsWord, found => /[ᴀʙᴄᴅᴇꜰғɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/.test(found) ? Array.from(found, char => plainSmallCaps.get(char) ?? char).join('') : found);
+    .replace(smallCapsWord(), found => /[ᴀʙᴄᴅᴇꜰғɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/.test(found) ? Array.from(found, char => plainSmallCaps.get(char) ?? char).join('') : found);
 }
 tools['fancy-to-plain-text'] = tool('Turn styled Unicode letters back into plain ones and remove strike marks.', [input, toggle('upsideDown', 'Turn upside-down text back')], ({ input, upsideDown: flip }) => {
   const plain = plainLetters(input);
@@ -171,6 +179,7 @@ tools['fancy-to-plain-text'] = tool('Turn styled Unicode letters back into plain
 const markdownFields = [text('input', 'Markdown', '# Hello\n\nWrite **Markdown** here.'), files('.md,.markdown,.txt', false, 'Open Markdown file')];
 for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
   tools[id] = tool('Render Markdown and export a standalone HTML document.', markdownFields, withFileText(async ({ input: source, files }) => {
+    await Promise.all([needRender(), needDocx()]);
     const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
     const [data, body] = await splitFrontmatter(source);
     const titleText = (typeof data?.title === 'string' && data.title.trim()) || (body.match(/^#\s+(.+)$/m)?.[1] || '').trim() || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
@@ -178,12 +187,13 @@ for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
     return { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') + '.html' : 'document.html', standalone, 'text/html')] };
   }), { live: true });
 }
-tools['html-to-markdown'] = tool('Convert headings, lists, links and tables into Markdown.', [input], ({ input }) => htmlToMarkdown(input));
+tools['html-to-markdown'] = tool('Convert headings, lists, links and tables into Markdown.', [input], async ({ input }) => { await needRender(); return htmlToMarkdown(input); });
 tools['markdown-formatter'] = tool('Format Markdown consistently using Prettier.', [input], async ({ input }) => {
   const [prettier, markdown] = await Promise.all([import('prettier/standalone'), import('prettier/plugins/markdown')]);
   return prettier.format(input, { parser: 'markdown', plugins: [markdown] });
 });
 tools['markdown-toc'] = tool('Build a linked table of contents from Markdown headings.', [input], async ({ input }) => {
+  await needRender();
   const open = [];
   const [, body] = await splitFrontmatter(input);
   return (await markdownHeadings(body)).map(({ level, id, label }) => {
@@ -199,8 +209,7 @@ export const diffTool = tool('Compare two versions and see additions and removal
 });
 for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) tools[id] = diffTool;
 
-tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers. Names match as whole words in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true)], ({ input, names, emails, phones, cards }) =>
-  redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }), { live: true });
+tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers. Names match as whole words in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true)], async ({ input, names, emails, phones, cards }) => { await needExtract(); return redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }); }, { live: true });
 
 tools['character-metrics'] = tool('Count graphemes, code points, UTF-16 units, and UTF-8 bytes.', [input], ({ input: value }) => {
   const codePoints = [...value].length;
@@ -224,11 +233,11 @@ const invisibleName = code => invisibleNames[code] || (code < 32 || code >= 0x7f
 // Joiners that belong to the text: inside joined emoji, and between letters of scripts whose spelling needs them.
 const JOINING = '[\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Mongolian}\\p{Script=Nko}\\p{Script=Devanagari}\\p{Script=Bengali}\\p{Script=Gurmukhi}\\p{Script=Gujarati}\\p{Script=Oriya}\\p{Script=Tamil}\\p{Script=Telugu}\\p{Script=Kannada}\\p{Script=Malayalam}\\p{Script=Sinhala}\\p{Script=Khmer}\\p{Script=Myanmar}\\p{Script=Tibetan}]';
 const VIRAMA = '[\\u094d\\u09cd\\u0a4d\\u0acd\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca]';
-const joiner = new RegExp(`(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]\\ufe0f?)\\u200d(?=\\p{Extended_Pictographic})|[\\u200c\\u200d](?<=${JOINING}\\p{M}*.)(?=${JOINING})|(?<=${VIRAMA})\\u200d`, 'gu');
+const joiner = once(() => new RegExp(`(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]\\ufe0f?)\\u200d(?=\\p{Extended_Pictographic})|[\\u200c\\u200d](?<=${JOINING}\\p{M}*.)(?=${JOINING})|(?<=${VIRAMA})\\u200d`, 'gu'));
 // One variation selector after a character chooses how it looks, and the flags of England, Scotland and Wales are spelled with tags.
 const wanted = /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}])[\ufe0e\ufe0f]|(?<=[\d#*])\ufe0f(?=\u20e3)|(?<=[\p{Script=Han}\p{Sm}])[\ufe00-\ufe0f]|(?<=\p{Script=Han})[\u{e0100}-\u{e01ef}]|(?<=\p{Script=Mongolian})[\u180b-\u180d\u180f]|(?<=\u{1f3f4})\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/gu;
 tools['invisible-char-inspector'] = tool('Find invisible and format characters, and download a cleaned copy.', [input], ({ input: value }) => {
-  const joiners = new Set(Array.from(value.matchAll(joiner), match => match.index));
+  const joiners = new Set(Array.from(value.matchAll(joiner()), match => match.index));
   const hidden = new Set();
   for (const match of value.matchAll(wanted)) for (let i = 0; i < match[0].length; i++) hidden.add(match.index + i);
   const rows = [];
@@ -319,16 +328,16 @@ tools['keyword-extractor'] = tool('Rank keywords by TF in one text, or TF-IDF ac
 });
 const matching = pattern => value => value.match(pattern) || [];
 const extractorSpecs = [
-  ['extract-dates', 'Find dates (ISO and common written forms) in text.', value => values(findDates(value)), 'Date', 'Dates'],
-  ['extract-ips', 'Extract IPv4 and IPv6 addresses from text.', value => values(findIPs(value)), 'Address', 'Addresses'],
-  ['extract-mac-addresses', 'Extract MAC addresses from text.', value => values(findMACs(value)), 'MAC address', 'MAC addresses'],
+  ['extract-dates', 'Find dates (ISO and common written forms) in text.', async value => { await needExtract(); return values(findDates(value)); }, 'Date', 'Dates'],
+  ['extract-ips', 'Extract IPv4 and IPv6 addresses from text.', async value => { await needExtract(); return values(findIPs(value)); }, 'Address', 'Addresses'],
+  ['extract-mac-addresses', 'Extract MAC addresses from text.', async value => { await needExtract(); return values(findMACs(value)); }, 'MAC address', 'MAC addresses'],
   ['extract-uuids', 'Extract UUIDs from text.', matching(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi), 'UUID', 'UUIDs'],
   ['extract-hex-colors', 'Extract hex color codes (#RGB, #RRGGBB, #RGBA, #RRGGBBAA) from text.', matching(/#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b/gi), 'Color', 'Colors'],
 ];
 for (const [id, description, find, label, plural] of extractorSpecs) {
-  tools[id] = tool(description, [input], ({ input: value }) => {
+  tools[id] = tool(description, [input], async ({ input: value }) => {
     const counts = new Map();
-    for (const item of find(value)) counts.set(item, (counts.get(item) || 0) + 1);
+    for (const item of await find(value)) counts.set(item, (counts.get(item) || 0) + 1);
     const none = 'No ' + (/^[A-Z]{2}/.test(plural) ? plural : plural.toLowerCase()) + ' were found.';
     return { stats: { [plural + ' found']: counts.size }, table: counts.size ? { headers: [label, 'Count'], rows: [...counts] } : undefined, text: counts.size ? [...counts.keys()].join('\n') : none };
   }, { live: true });
@@ -351,7 +360,8 @@ function replacePair(line) {
   const pair = fields ? fields.length === 2 && fields : arrow >= 0 && [line.slice(0, arrow).trim(), line.slice(arrow + 2).trim()];
   return pair && pair[0] ? pair : null;
 }
-tools['bulk-replace-csv'] = tool('Apply many find-and-replace pairs (one "find => replacement" per line, or CSV pairs).', [input, text('pairs', 'Pairs, one per line', 'LocalKit => LocalKit Pro\nfast => rapid')], ({ input: value, pairs }) => {
+tools['bulk-replace-csv'] = tool('Apply many find-and-replace pairs (one "find => replacement" per line, or CSV pairs).', [input, text('pairs', 'Pairs, one per line', 'LocalKit => LocalKit Pro\nfast => rapid')], async ({ input: value, pairs }) => {
+  await needPdfText();
   let output = value;
   const rows = [], unused = [];
   for (const [index, raw] of lines(pairs).entries()) {
@@ -452,6 +462,7 @@ tools['nato-phonetic'] = tool('Spell text with the NATO phonetic alphabet, or de
   return lines(value.toLowerCase()).map(line => characters(line).map(char => /^(?!\ufeff)\s$/.test(char) ? '/' : char === '/' ? 'Slash' : Object.hasOwn(natoWords, char) ? natoWords[char] : char).join(' ')).join(' \n ').replace(/\n  /g, '\n ');
 });
 tools['markdown-table-generator'] = tool('Turn CSV or TSV into an aligned Markdown table.', [text('input', 'CSV or TSV', 'Name,City,Score\nAda,London,8\nLin,Oslo,12'), choice('delimiter', 'Delimiter', ['Auto', 'Comma', 'Tab']), toggle('header', 'First row is a header', true)], async ({ input, delimiter, header }) => {
+  await needRender();
   const delimiterChar = delimiter === 'Comma' ? ',' : delimiter === 'Tab' ? '\t' : (input.split('\n')[0]?.includes('\t') ? '\t' : ',');
   const { default: Papa } = await import('papaparse');
   const { data, errors } = Papa.parse(input.replace(/^\uFEFF/, ''), { delimiter: delimiterChar });
@@ -476,6 +487,7 @@ tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter i
   return `---\n${await writeYAML(data)}---\n${body}`;
 });
 tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
+  await needRender();
   const doc = new DOMParser().parseFromString(input, 'text/html');
   doc.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, svg, button, input, select, textarea, datalist').forEach(node => node.remove());
   // Some sites wrap the whole page in one form. Search, comment and sign-up forms are not part of the article.
@@ -509,6 +521,7 @@ tools['html-article-extractor'] = tool('Extract the main article from a saved HT
   return { text: markdown, files: [download('article.md', markdown, 'text/markdown')], stats: { 'Article words': countWords(markdown) } };
 }));
 tools['html-table-extractor'] = tool('Extract every table from a saved HTML page as CSV files.', [text('input', 'HTML', '<table><tr><th>Name</th><th>Score</th></tr><tr><td>Ada</td><td>8</td></tr></table>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
+  await needRender();
   const doc = new DOMParser().parseFromString(input, 'text/html');
   const tables = [...doc.querySelectorAll('table')];
   if (!tables.length) throw new Error('No tables were found in this HTML.');
@@ -523,6 +536,7 @@ tools['html-table-extractor'] = tool('Extract every table from a saved HTML page
   return { stats: { Tables: tables.length }, table: { headers: ['Table', 'Rows', 'Columns'], rows: tables.map((table, index) => [index + 1, table.rows.length, grids[index][0]?.length || 0]) }, files: outputs.length > 1 ? [await packageFiles(outputs, 'tables')] : outputs };
 }));
 tools['text-pagination'] = tool('Lay long text out as numbered pages in a printable PDF.', [text('input', 'Text to paginate', 'LocalKit prints this page.\n\nSecond paragraph stays together where possible.\n\n' + 'Pack my box with five dozen liquor jugs. '.repeat(4)), field('title', 'Title', 'Notes'), text('headerText', 'Header text (shown under the title)'), field('watermarkText', 'Watermark text (optional)'), field('footerText', 'Footer text (every page)'), number('lines', 'Lines per page', 45, { min: 10, max: 120 }), toggle('join', 'Join wrapped lines into paragraphs')], async ({ input, title, headerText, watermarkText, footerText, lines: linesPerPage, join }, { signal } = {}) => {
+  await needPdfText();
   const { PDFDocument, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
   const heading = title || 'Notes', watermark = watermarkText?.trim() || '', footer = footerText?.trim() || '';
@@ -582,6 +596,7 @@ function slideSections(source) {
   return sections.map(rows => rows.join('\n').trim()).filter(Boolean);
 }
 tools['markdown-slides'] = tool('Turn Markdown sections into a self-contained HTML slide deck.', [text('input', 'Markdown (# headings start slides)', '# Title slide\n\nWelcome.\n\n---\n\n## Agenda\n\n- One\n- Two'), field('accent', 'Accent color', '#7c5cff', 'color'), field('footerText', 'Footer text (optional)')], async ({ input, accent, footerText }) => {
+  await Promise.all([needRender(), needDocx()]);
   const accentValue = /^#[0-9a-f]{6}$/i.test(accent || '') ? accent : '#7c5cff';
   const [data, body] = await splitFrontmatter(input);
   const slides = await exportMarkdownParts(slideSections(body));
@@ -594,6 +609,7 @@ tools['markdown-slides'] = tool('Turn Markdown sections into a self-contained HT
 });
 
 tools['markdown-to-docx'] = tool('Convert Markdown to a basic DOCX document with heading styles.', [text('input', 'Markdown', '# Project notes\n\nLocalKit runs **offline**.\n\n- Fast\n- Private\n\n## Code\n\n```\nconst local = true;\n```')], async ({ input }) => {
+  await needDocx();
   const { files: parts, paragraphs } = await markdownToDocx(input);
   const { ZipWriter, BlobWriter, TextReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
@@ -616,9 +632,9 @@ const unit = `(?:${unitWord}|x(?![\\p{L}\\p{N}]| ?\\d)|(?=[\\p{Script=Han}\\p{Sc
 // What stands between the two amounts of a range.
 const rangeJoint = '\\s*(?:[-‒–—―~〜]|(?:to|or|oder|ou|o|bis|à|a\\u0300)(?![\\p{L}]))\\s*|\\s+a\\s+';
 const lineStart = '^(\\s*(?:[-*•‣▪◦]\\s+)?)';
-const amountLine = new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit})(.*)$`, 'iu');
+const amountLine = once(() => new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit})(.*)$`, 'iu'));
 // A range that repeats the unit, as in "200 g to 250 g". The first unit is part of what stands between the amounts.
-const unitRangeLine = new RegExp(`${lineStart}(${amount})(\\s?${unitWord}\\.?(?:${rangeJoint}))(${amount})(?=\\s?${unitWord})(.*)$`, 'iu');
+const unitRangeLine = once(() => new RegExp(`${lineStart}(${amount})(\\s?${unitWord}\\.?(?:${rangeJoint}))(${amount})(?=\\s?${unitWord})(.*)$`, 'iu'));
 // A range with the unit behind its first number only, as in "1 cup to 2", or with a thing behind both, as in "1 egg to 2 eggs".
 // A word behind the second number may say something else: "1 cup to 4 people", "10 g to 12 minutes".
 const spokenJoint = rangeJoint.replace('[-‒–—―~〜]|', '').replace('^\\s*', '');
@@ -635,8 +651,8 @@ function sameThing(before, after) {
   });
 }
 // What follows shows that only a part of an amount was read: a fraction, as in "1 1/2-pound", or the end of a range.
-const cutShort = new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fractionJoint})\\s*|-\\s*)?(?:\\d+\\s*[/⁄]\\s*\\d|${sign})|(?:${rangeJoint})[\\s-]*(?:\\d|${sign}))`, 'iu');
-const laterAmount = new RegExp(`(?<![\\p{L}\\p{N}])(?:${amount})\\s?${unit}`, 'iu');
+const cutShort = once(() => new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fractionJoint})\\s*|-\\s*)?(?:\\d+\\s*[/⁄]\\s*\\d|${sign})|(?:${rangeJoint})[\\s-]*(?:\\d|${sign}))`, 'iu'));
+const laterAmount = once(() => new RegExp(`(?<![\\p{L}\\p{N}])(?:${amount})\\s?${unit}`, 'iu'));
 function parseAmount(token) {
   let match = token.match(new RegExp(`^(\\d*)(?:${fractionJoint}|\\s*)(${sign})$`, 'iu'));
   if (match) return Number(match[1]) + fractionSigns[match[2]];
@@ -676,7 +692,8 @@ function formatAmount(value, original) {
   if (grouped) return rounded.toLocaleString('en-US').replaceAll(',', grouped);
   return comma ? String(rounded).replace('.', ',') : String(rounded);
 }
-tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a factor, keeping fractions exact.', [text('recipe', 'Ingredients, one per line', '3/4 cup sugar\n1 1/2 cups flour\n2 eggs\n½ tsp salt'), number('factor', 'Scale factor', 2, { min: 0.01, max: 100, step: 'any' })], ({ recipe, factor }) => {
+tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a factor, keeping fractions exact.', [text('recipe', 'Ingredients, one per line', '3/4 cup sugar\n1 1/2 cups flour\n2 eggs\n½ tsp salt'), number('factor', 'Scale factor', 2, { min: 0.01, max: 100, step: 'any' })], async ({ recipe, factor }) => {
+  await needPdfText();
   const scale = token => {
     const value = parseAmount(token);
     return value === null || !Number.isFinite(value) ? null : formatAmount(value * factor, token);
@@ -684,22 +701,22 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
   let scaled = 0;
   const skipped = [], partly = [];
   const out = lines(recipe).map(line => {
-    let match = line.match(unitRangeLine) ?? line.match(openRangeLine);
+    let match = line.match(unitRangeLine()) ?? line.match(openRangeLine);
     if (!match) {
       const [, start, first, joint, thing, second, rest] = line.match(thingRangeLine) ?? [];
-      match = thing && sameThing(thing, rest) ? [line, start, first, joint, second, rest] : line.match(amountLine);
+      match = thing && sameThing(thing, rest) ? [line, start, first, joint, second, rest] : line.match(amountLine());
     }
     const [, start, first, joint, second, rest] = match ?? [];
     const one = match && scale(first), two = match && second && scale(second);
     // "1 - 1/2 cups" is one and a half written with spaces, and no range.
     const backwards = second && /^\s*[-‒–—―]\s*$/.test(joint) && parseAmount(second) < 1 && parseAmount(first) >= 1;
-    if (!match || one === null || second && two === null || backwards || cutShort.test(rest)) {
+    if (!match || one === null || second && two === null || backwards || cutShort().test(rest)) {
       // Numbered steps of the method are not named.
       if (new RegExp(`\\d|${sign}`, 'u').test(line) && !/^\s*\d+[.)]\s/.test(line)) skipped.push(line.trim());
       return line;
     }
     scaled++;
-    if (laterAmount.test(rest) || laterRange.test(rest)) partly.push(line.trim());
+    if (laterAmount().test(rest) || laterRange.test(rest)) partly.push(line.trim());
     return start + one + (second ? joint + two : '') + rest;
   });
   const list = found => found.slice(0, 3).map(line => `“${line.length > 40 ? beginning(line, 40) + '…' : line}”`).join(', ') + (found.length > 3 ? ` and ${found.length - 3} more` : '');

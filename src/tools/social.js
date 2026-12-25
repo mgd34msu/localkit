@@ -1,12 +1,17 @@
 import { text, field, files, number, choice, toggle, tool, download, asHex } from './schema.js';
 import { digest } from '../shared/crypto.js';
-import { readLocal, writeCalendar } from '../shared/ics.js';
 import { withFileText } from '../shared/decode.js';
 import { countCharacters, countWords } from '../shared/words.js';
-import { findHashtags, limitsUsed, smsInfo, splitThread } from '../shared/social-text.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let readLocal, writeCalendar;
+const needIcs = async () => { ({ readLocal, writeCalendar } = await import('../shared/ics.js')); };
+let findHashtags, limitsUsed, smsInfo, splitThread;
+const needSocialText = async () => { ({ findHashtags, limitsUsed, smsInfo, splitThread } = await import('../shared/social-text.js')); };
 
 export const tools = {};
-tools['social-character-counter'] = tool('Compare copy length with common social post and title limits.', [text()], ({ input }) => {
+tools['social-character-counter'] = tool('Compare copy length with common social post and title limits.', [text()], async ({ input }) => {
+  await needSocialText();
   const sms = smsInfo(input);
   const rows = limitsUsed(input).map(([platform, used, limit]) => [platform, limit, limit - used]);
   // Text messages have their own way of counting.
@@ -14,7 +19,8 @@ tools['social-character-counter'] = tool('Compare copy length with common social
   return { stats: { Characters: countCharacters(input), Words: countWords(input), ...(sms.parts > 1 ? { 'SMS messages': sms.parts } : {}) }, table: { headers: ['Platform', 'Limit', 'Remaining'], rows } };
 }, { live: true });
 for (const id of ['caption-formatter', 'line-break-formatter']) {
-  tools[id] = tool('Clean captions and preserve intentional blank lines.', [text(), toggle('invisible', 'Protect blank lines with an invisible separator', id === 'line-break-formatter'), toggle('hashtags', 'Move hashtags to the bottom')], ({ input, invisible, hashtags }) => {
+  tools[id] = tool('Clean captions and preserve intentional blank lines.', [text(), toggle('invisible', 'Protect blank lines with an invisible separator', id === 'line-break-formatter'), toggle('hashtags', 'Move hashtags to the bottom')], async ({ input, invisible, hashtags }) => {
+    await needSocialText();
     let output = input.trim().replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '');
     if (hashtags) {
       const found = findHashtags(output);
@@ -36,7 +42,8 @@ tools['hashtag-formatter'] = tool('Normalize a tag list and remove duplicate has
   const tags = (input.normalize('NFC').match(/[#\p{L}\p{N}_][#\p{L}\p{M}\p{N}_\u200c\u200d]*/gu) || []).map(value => value.replaceAll('#', '').replace(/^[\p{M}\u200c\u200d]+|[\u200c\u200d]+$/gu, '')).filter(Boolean);
   return [...new Map(tags.map(value => [value.toLowerCase(), '#' + (lowercase ? value.toLowerCase() : value)])).values()].join(separator === 'Spaces' ? ' ' : '\n');
 }, { live: true });
-tools['hashtag-analytics'] = tool('Rank hashtags by frequency in a block of social copy.', [text('input', 'Social copy', '#offline tools for #pdf and #images. More #offline notes and #privacy thoughts.')], ({ input }) => {
+tools['hashtag-analytics'] = tool('Rank hashtags by frequency in a block of social copy.', [text('input', 'Social copy', '#offline tools for #pdf and #images. More #offline notes and #privacy thoughts.')], async ({ input }) => {
+  await needSocialText();
   const tags = findHashtags(input.normalize('NFC')).map(tag => tag.text);
   const counts = new Map();
   for (const tag of tags) { const key = tag.toLowerCase(); counts.set(key, (counts.get(key) || 0) + 1); }
@@ -81,6 +88,7 @@ tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.'
   return { preview: html.replace('<head>', '<head><base target="_blank">'), text: html, files: [download('index.html', html, 'text/html')] };
 });
 tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a table and an .ics reminder file.', [text('input', 'Plan lines', '2026-01-05 | Instagram | Post the offline reel\n2026-01-07 | X | Thread: five tools\n2026-01-12 | LinkedIn | Launch note')], async ({ input }) => {
+  await needIcs();
   const rows = [], skipped = [];
   input.split(/\r?\n/).forEach((line, index) => {
     if (!line.trim()) return;
@@ -106,7 +114,8 @@ tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a tab
   return { stats: { Posts: rows.length, Platforms: new Set(rows.map(row => row[1])).size }, table: { headers: ['Date', 'Platform', 'Idea'], rows }, skipped, files: [download('content-calendar.ics', ics, 'text/calendar')] };
 });
 
-tools['thread-splitter'] = tool('Break a long post into a numbered thread with a chosen limit.', [text(), number('limit', 'Characters per post', 280, { min: 16, max: 10000 }), toggle('numbered', 'Number each post', true), toggle('weighted', 'Count as X does: Chinese and emoji 2, each link 23', true)], ({ input, limit, numbered, weighted }) => {
+tools['thread-splitter'] = tool('Break a long post into a numbered thread with a chosen limit.', [text(), number('limit', 'Characters per post', 280, { min: 16, max: 10000 }), toggle('numbered', 'Number each post', true), toggle('weighted', 'Count as X does: Chinese and emoji 2, each link 23', true)], async ({ input, limit, numbered, weighted }) => {
+  await needSocialText();
   const posts = splitThread(input, limit, { numbered, weighted });
   return { stats: { Posts: posts.length }, text: posts.join('\n\n---\n\n') };
 }, { live: true });

@@ -1,7 +1,11 @@
 import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, dayExists } from './schema.js';
 import { parseJSON, stringifyJSON, isNested, readYAMLStream, shortIntegers, ExactNumber, exactNumber } from '../shared/numbers.js';
-import { cronFields, formatIPv6, readCidr, readCronField, readIPv4 } from '../shared/readers.js';
-import { YAMLText, commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML, isTime, leadingZeros, readTOML, readYAMLValues, writeYAML, yamlDecimal } from '../shared/config-text.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let cronFields, formatIPv6, readCidr, readCronField, readIPv4;
+const needReaders = async () => { ({ cronFields, formatIPv6, readCidr, readCronField, readIPv4 } = await import('../shared/readers.js')); };
+let YAMLText, commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML, isTime, leadingZeros, readTOML, readYAMLValues, writeYAML, yamlDecimal;
+const needConfigText = async () => { ({ YAMLText, commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML, isTime, leadingZeros, readTOML, readYAMLValues, writeYAML, yamlDecimal } = await import('../shared/config-text.js')); };
 
 export const tools = {};
 
@@ -46,7 +50,8 @@ tools['ascii-art'] = tool('Draw text as block-letter banner art.', [
 tools['basic-auth-header'] = tool('Build an HTTP Basic authorization header from a username and password.', [
   // Empty, because a password that shows as dots and was never typed would go into the header unnoticed.
   field('username', 'Username', 'user'), field('password', 'Password', '', 'password'),
-], ({ username, password }) => {
+], async ({ username, password }) => {
+  await needConfigText();
   const header = 'Basic ' + toBase64(utf8(`${username}:${password}`));
   return {
     text: `Authorization: ${header}\n\ncurl example:\ncurl -H "Authorization: ${header}" https://example.com`,
@@ -82,7 +87,8 @@ function cronNext(parts, count = 5) {
 tools['crontab-generator'] = tool('Build a cron expression from fields and preview its next run times.', [
   field('minute', 'Minute', '0'), field('hour', 'Hour', '9'), field('dom', 'Day of month', '*'),
   field('month', 'Month', '*'), field('dow', 'Day of week', '1-5'),
-], v => {
+], async v => {
+  await needReaders();
   const parts = [v.minute, v.hour, v.dom, v.month, v.dow].map(x => String(x).trim()), expr = parts.join(' ');
   const next = cronNext(parts);
   const aliases = { '0 0 * * *': '@daily', '0 0 * * 0': '@weekly', '0 0 1 * *': '@monthly', '0 0 1 1 *': '@yearly', '*/5 * * * *': 'every 5 minutes' };
@@ -199,7 +205,8 @@ function ipv4Span(value) {
 }
 tools['ipv4-range-expander'] = tool('Expand IPv4 CIDR or start-end ranges into individual addresses.', [
   text('input', 'CIDR or range, one per line', '192.168.1.0/30'),
-], ({ input }) => {
+], async ({ input }) => {
+  await needReaders();
   const rows = lines(input).flatMap((row, i) => row.split(/[,;]/).map(entry => ({ entry: entry.trim(), line: i + 1 }))).filter(({ entry }) => entry);
   if (!rows.length) throw new Error('Enter a range, such as 192.168.1.0/24 or 192.168.1.10-20.');
   const spans = rows.map(({ entry, line }) => {
@@ -220,7 +227,8 @@ tools['ipv4-range-expander'] = tool('Expand IPv4 CIDR or start-end ranges into i
 // --- IPv6 ULA generator ---
 tools['ipv6-ula-generator'] = tool('Generate random IPv6 Unique Local Addresses (fd00::/8).', [
   choice('prefixBits', 'Generated prefix length', ['48', '56', '64']), number('count', 'How many', 5, { min: 1, max: 100 }),
-], ({ prefixBits, count }) => {
+], async ({ prefixBits, count }) => {
+  await needReaders();
   const bits = Number(prefixBits);
   const out = [];
   for (let i = 0; i < count; i++) {
@@ -439,7 +447,8 @@ const autoValue = s => {
 const elements = names => listNames([...names].map(name => `<${name}>`));
 tools['xml-to-json'] = tool('Convert XML to JSON (attributes become @name keys).', [
   text('input', 'XML', '<person id="1"><name>Ada</name><tags><tag>x</tag><tag>y</tag></tags></person>'),
-], ({ input }) => {
+], async ({ input }) => {
+  await needConfigText();
   const doc = new DOMParser().parseFromString(input, 'text/xml');
   const err = doc.querySelector('parsererror');
   if (err) throw new Error('XML parse error: ' + err.textContent.slice(0, 200));
@@ -601,7 +610,8 @@ function valueToXml(name, value, state, path, prefixes) {
 }
 tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attributes, #text for text).', [
   text('input', 'JSON', '{"person":{"@id":"1","name":"Ada"}}'), field('root', 'Root element (when JSON is not an object with one key)', 'root'),
-], ({ input, root }) => {
+], async ({ input, root }) => {
+  await needConfigText();
   // Numbers are written as they were typed, so that 1.50 and very long ones keep all their digits.
   let data = parseJSON(input, { written: true });
   const keys = isNested(data) && !Array.isArray(data) ? Object.keys(data) : [];
@@ -631,6 +641,7 @@ tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attr
 tools['toml-to-yaml'] = tool('Convert TOML to YAML.', [
   text('input', 'TOML', '[owner]\nname = "Ada"\n'),
 ], async ({ input }) => {
+  await needConfigText();
   // Refuses days that do not exist, which the reader takes for days of the next month.
   const parsed = await readTOML(input), { comments } = formatTOML(input);
   // Times of day are text: unquoted, readers of YAML 1.1 take 12:30:00 for a number.
@@ -651,6 +662,7 @@ const leftOutComments = count => count ? `${count} ${count === 1 ? 'comment was'
 tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', [
   text('input', 'YAML', 'owner:\n  name: Ada\nport: 8080\n'),
 ], async ({ input }) => {
+  await needConfigText();
   const [{ stringify }, { values, tags, padded }] = await Promise.all([import('smol-toml'), readYAMLValues(input)]);
   if (values.length > 1) throw new Error(`This YAML has ${values.length} documents, and a TOML file holds one. Convert one at a time.`);
   const [value] = values;
@@ -671,6 +683,7 @@ tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', 
 tools['yaml-outline'] = tool('Show a YAML document as an indented outline of keys, types, and counts.', [
   text('input', 'YAML', 'server:\n  host: example.com\n  ports: [80, 443]\nusers:\n  - name: Ada\n'),
 ], async ({ input }) => {
+  await needConfigText();
   const documents = shortIntegers((await readYAMLValues(input)).values);
   const outLines = [], parents = new Set();
   // Line breaks in a text would break the outline, so such a text is shown in quotes.

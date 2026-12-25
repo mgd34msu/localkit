@@ -1,7 +1,11 @@
 import { text, field, number, files, choice, color, toggle, tool, download, asHex, clamp, precision, toBase64, requireFile } from './schema.js';
 import { canvasOf, imageResult } from './images.js';
 import { drawSmooth } from '../shared/canvas.js';
-import { readSVG, removedNote, shrinkSVG, svgText } from '../shared/svg.js';
+import { removedNote } from '../shared/removed-notes.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let readSVG, shrinkSVG, svgText;
+const needSvg = async () => { ({ readSVG, shrinkSVG, svgText } = await import('../shared/svg.js')); };
 
 export const tools = {};
 const num = (key, label, value, min = 0, max = 10000) => number(key, label, value, { min, max, step: 'any' });
@@ -188,6 +192,7 @@ for (const [id, description] of [
   ['svg-optimizer', 'Minify SVG markup and remove unnecessary markup.'],
   ['svg-inspector', 'Inspect the SVG view box, dimensions and element types.'],
 ]) tools[id] = tool(description, svgFields, async ({ input, files }) => {
+  await needSvg();
   const original = files.length ? await svgText(files[0]) : input;
   const clean = await readSVG(original);
   const markup = id === 'svg-optimizer' ? await shrinkSVG(clean.markup) : clean.markup;

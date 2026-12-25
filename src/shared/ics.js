@@ -1,6 +1,7 @@
 // Calendar files (.ics) as RFC 5545 describes them: writing and reading events, and the clock changes of time zones.
 // No page access.
 import { readDates } from './extract.js';
+import { anyDate } from './results.js';
 
 const DAY = 86400000, HOUR = 3600000;
 const pad = (value, length = 2) => String(value).padStart(length, '0');
@@ -254,7 +255,6 @@ export function readCalendar(text) {
 
 // ---- Dates in a text ----
 
-const anyDate = /\d{4}-\d\d-\d\d|\d{1,2}([/-])\d{1,2}\1\d{2}|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}/i;
 // Whether datesToEvents() is worth offering. In a text of several MB this only looks for something like a date.
 export const holdsDates = text => anyDate.test(text) && (text.length > 300000 || readDates(text).dates.length > 0);
 // One event for every date in a text: a time range as it is given, otherwise an hour from the time that is given, or from 09:00.

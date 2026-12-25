@@ -1,16 +1,20 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML } from '../shared/config-text.js';
-import { cborTags, messagePackTime, plainData, readAvro, readBSON } from '../shared/binary-records.js';
-import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { withFileText } from '../shared/decode.js';
 import { evenLineEnds } from '../shared/delimited.js';
-import { jsonRecords } from '../shared/table-files.js';
-import { readWorkbook } from '../shared/sheets.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
 import { sortedIndexes } from '../shared/tables.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML;
+const needConfigText = async () => { ({ commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML } = await import('../shared/config-text.js')); };
+let cborTags, messagePackTime, plainData, readAvro, readBSON;
+const needBinaryRecords = async () => { ({ cborTags, messagePackTime, plainData, readAvro, readBSON } = await import('../shared/binary-records.js')); };
+let readWorkbook;
+const needSheets = async () => { ({ readWorkbook } = await import('../shared/sheets.js')); };
 
 export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
@@ -597,11 +601,13 @@ tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath express
   const output = kept.map(record => stringifyJSON(record)).join('\n') + (kept.length ? '\n' : '');
   return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], ...(records.length === 1 && kept.length ? { tree: kept[0] } : {}) };
 }));
-tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas. Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], ({ input, mode }) => {
+tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas. Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], async ({ input, mode }) => {
+  await needConfigText();
   const { text, removed } = formatJSONC(input, { minify: mode === 'Minify' });
   return { text, note: removed ? `Minified JSON is one line, so ${removed} ${removed === 1 ? 'comment was' : 'comments were'} left out.` : undefined };
 });
 tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and re-emit it formatted. Comments stay when no path is given.', [text('input', 'YAML', 'project: LocalKit\nfeatures:\n  - offline\n  - fast\nowner:\n  name: Ada\n  team: core\n'), files('.yaml,.yml', false, 'Open YAML file'), field('query', 'Path (optional)', '', 'text', { placeholder: '$.owner.name' }), choice('indent', 'Indent', ['2', '4'])], withFileText(async (values, { signal } = {}) => {
+  await Promise.all([needConfigText(), needBinaryRecords()]);
   const { query, indent } = values;
   const { data, several, count, text: formatted, comments, lost } = await formatYAML(values.input, { indent: Number(indent) });
   let result = data, output = formatted, tree, note = lost ? `${lost} ${lost === 1 ? 'comment' : 'comments'} could not be kept.` : '';
@@ -618,6 +624,7 @@ tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and
   };
 }));
 tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML and keep its comments.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], withFileText(async values => {
+  await needConfigText();
   const { stringify } = await import('smol-toml');
   const source = values.input;
   const result = (name, output, type, more) => ({ text: output, files: [download(name, output, type)], ...more });
@@ -637,7 +644,8 @@ tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML an
     commentNote(formatted.comments, 'JSON'),
   ) });
 }));
-tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('input', 'INI', '[server]\nhost = 127.0.0.1\nport = 8080\n\n[ui]\ntheme = dark\n'), choice('mode', 'Mode', ['INI to JSON', 'JSON to INI'])], ({ input, mode }) => {
+tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('input', 'INI', '[server]\nhost = 127.0.0.1\nport = 8080\n\n[ui]\ntheme = dark\n'), choice('mode', 'Mode', ['INI to JSON', 'JSON to INI'])], async ({ input, mode }) => {
+  await needConfigText();
   if (mode === 'JSON to INI') {
     const { text: output, quoted, nulls } = writeINI(readJSON(input, { exact: true }));
     return { text: output, files: [download('config.ini', output, 'text/plain')], note: joinNotes(
@@ -653,11 +661,13 @@ tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('inpu
 });
 
 tools['avro-inspector'] = tool('Decode an Avro object container file (.avro) to JSON. Supports primitive, record, enum, array, map, and union schemas, and files packed with deflate, snappy or zstandard.', [files('.avro', false, 'Choose an Avro file')], async ({ files: chosen }) => {
+  await needBinaryRecords();
   const { schema, codec, records } = await readAvro(await bytesOf(requireFile(chosen, 'Avro file')));
   const type = Array.isArray(schema) ? 'union' : typeof schema === 'string' ? schema : typeof schema.type === 'string' ? schema.type : schema.type?.type;
   return { stats: { Records: records.length, 'Schema type': type, ...(codec === 'null' ? {} : { Compression: codec }) }, text: pretty(plainData(records)) };
 });
 tools['bson-viewer'] = tool('Decode a BSON file to JSON: one document, or several as mongodump writes them.', [files('.bson', false, 'Choose a BSON file')], async ({ files: chosen }) => {
+  await needBinaryRecords();
   const documents = readBSON(await bytesOf(requireFile(chosen, 'BSON file')));
   if (!documents.length) return { stats: { Documents: 0 }, note: 'This file is empty. It holds no documents.', text: '[]' };
   const single = documents.length === 1;
@@ -673,6 +683,7 @@ async function hexOrFile({ input, files: chosen }) {
   return bytes;
 }
 tools['msgpack-viewer'] = tool('Decode a MessagePack file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', '82a46e616d65a3416461a573636f726508'), files('.msgpack,.mp,.bin', false, 'Open MessagePack file')], async values => {
+  await needBinaryRecords();
   const { decode, ExtensionCodec, EXT_TIMESTAMP } = await import('@msgpack/msgpack');
   // The package cuts times to milliseconds.
   const extensionCodec = new ExtensionCodec();
@@ -692,6 +703,7 @@ tools['msgpack-viewer'] = tool('Decode a MessagePack file or hex string to JSON.
   return decodedResult(data, bytes);
 });
 tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', 'a2646e616d65634164616573636f726508'), files('.cbor,.bin', false, 'Open CBOR file')], async values => {
+  await needBinaryRecords();
   const { Decoder, addExtension } = await import('cbor-x');
   cborTags.forEach(addExtension);
   const bytes = await hexOrFile(values);
@@ -702,6 +714,7 @@ tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('
 const csvEscape = cell => cell !== '' && /[",\r\n]/.test(cell) ? '"' + String(cell).replaceAll('"', '""') + '"' : cell;
 const rowsToCsv = rows => rows.map(row => row.map(csvEscape).join(',')).join('\n') + '\n';
 tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and export sheets as CSV.', [files('.xlsx', false, 'Choose an Excel (.xlsx) file'), field('sheet', 'Sheet name (blank for first sheet)'), choice('mode', 'Export', ['Preview only', 'CSV for every sheet'])], async ({ files: chosen, sheet, mode }) => {
+  await needSheets();
   const file = requireFile(chosen, 'Excel file');
   const { sheets, uncomputed } = await readWorkbook(await file.arrayBuffer());
   for (const item of sheets) item.rows = item.rows.map(row => row.map(String));
@@ -722,6 +735,7 @@ tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and exp
   };
 });
 tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, and run a query.', [files('.sqlite,.db,.sqlite3', false, 'Choose a SQLite database'), text('query', 'SQL query (blank reads the first table)', '')], async ({ files: chosen, query }) => {
+  await needConfigText();
   const file = requireFile(chosen, 'SQLite database');
   const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([import('sql.js'), import('sql.js/dist/sql-wasm.wasm?url')]);
   const SQL = await initSqlJs({ locateFile: () => wasmUrl });
@@ -764,6 +778,7 @@ tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, 
   } finally { db.close(); }
 });
 tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV. Reads files without compression and with Snappy, GZIP, ZSTD or LZ4.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
+  await Promise.all([needConfigText(), needBinaryRecords()]);
   const file = requireFile(chosen, 'Parquet file');
   const { columns, count } = await (await import('../shared/parquet.js')).readParquet(file);
   const show = value => {
@@ -982,6 +997,7 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
 const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
 const skippedLines = (numbers, form) => `Skipped ${numbers.length === 1 ? 'line' : numbers.length + ' lines:'} ${numbers.slice(0, 12).join(', ')}${numbers.length > 12 ? ' and more' : ''}. A line needs ${form}.`;
 tools['word-cloud-generator'] = tool('Render a word cloud from text or word,count lines.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
+  await needConfigText();
   const frequencies = new Map(), skipped = [];
   let joined = '';
   if (mode === 'CSV counts') {

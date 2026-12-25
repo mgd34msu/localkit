@@ -1,16 +1,29 @@
-import { readImageMetadata, removeImageMetadata } from '../image-metadata.js';
 import { canvasOf, drawFiltered, drawSmooth, flattenCanvas, flattened, flattenPixels, imageBlob, sizeInFile } from '../shared/canvas.js';
-import { applyCube, parseCube } from '../shared/cube-lut.js';
-import { drawFrame, frameSize, isDevice } from '../shared/frames.js';
 import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
-import { readSVG, rememberNote, rememberRemoved, svgText, withSize } from '../shared/svg.js';
-import { iconImages } from '../shared/icons.js';
-import { contentFormat, pictureOf, tiffPage, tiffPages } from '../shared/pictures.js';
-import { compareContent, contentOnPlain } from '../shared/likeness.js';
-import { breather } from '../shared/pdf-text.js';
-import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
+import { rememberNote, rememberRemoved } from '../shared/removed-notes.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
 import { checkStop, untilStopped } from '../shared/stop.js';
+import { isMissingPart } from '../shared/loading.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let readImageMetadata, removeImageMetadata;
+const needMetadata = async () => { ({ readImageMetadata, removeImageMetadata } = await import('../image-metadata.js')); };
+let applyCube, parseCube;
+const needCubeLut = async () => { ({ applyCube, parseCube } = await import('../shared/cube-lut.js')); };
+let drawFrame, frameSize, isDevice;
+const needFrames = async () => { ({ drawFrame, frameSize, isDevice } = await import('../shared/frames.js')); };
+let readSVG, svgText, withSize;
+const needSvg = async () => { ({ readSVG, svgText, withSize } = await import('../shared/svg.js')); };
+let iconImages;
+const needIcons = async () => { ({ iconImages } = await import('../shared/icons.js')); };
+let contentFormat, pictureOf, tiffPage, tiffPages;
+const needPictures = async () => { ({ contentFormat, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
+let compareContent, contentOnPlain;
+const needLikeness = async () => { ({ compareContent, contentOnPlain } = await import('../shared/likeness.js')); };
+let breather;
+const needPdfText = async () => { ({ breather } = await import('../shared/pdf-text.js')); };
+let flattenLayers, psdNotes, readPsdFile;
+const needPsd = async () => { ({ flattenLayers, psdNotes, readPsdFile } = await import('../shared/psd.js')); };
 
 export const tools = {};
 const imageFiles = files('image/*,.heic,.heif,.avif,.svg,.ico');
@@ -28,6 +41,7 @@ const effects = [choice('filter', 'Filter', filterChoices), { ...strength, label
 
 export { canvasOf, imageBlob };
 export async function imageOf(file) {
+  await Promise.all([needSvg(), needPictures()]);
   let payload = file;
   if (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml') {
     const clean = await readSVG(await svgText(file), { still: true });
@@ -40,7 +54,7 @@ export async function imageOf(file) {
   }
   // Only a few browsers read TIFF files.
   if (await contentFormat(payload) === 'TIFF') {
-    const image = await pictureOf(payload).catch(error => { throw new Error(`"${file.name || 'This image'}" could not be opened. ${error.message}`); });
+    const image = await pictureOf(payload).catch(error => { throw isMissingPart(error) ? error : new Error(`"${file.name || 'This image'}" could not be opened. ${error.message}`); });
     if (image.incomplete) rememberNote(file, 'The file is cut off or damaged, so a part of the picture is missing.');
     return image;
   }
@@ -257,7 +271,10 @@ async function eachImage(selected, progress, work, signal) {
     checkStop(signal);
     progress?.(i);
     try { await work(file, i); }
-    catch (error) { failed.push([file.name, error.message]); }
+    catch (error) {
+      if (isMissingPart(error)) throw error;
+      failed.push([file.name, error.message]);
+    }
   }
   checkStop(signal);
   if (failed.length === selected.length) throw new Error(failed.length === 1 ? failed[0].join(': ') : `None of the ${failed.length} images could be processed. ` + failed.map(row => row.join(': ')).join(' '));
@@ -273,7 +290,7 @@ const withFailures = (result, failed) => failed.length ? {
 async function namedImage(file, signal) {
   checkStop(signal);
   try { return await imageOf(file); }
-  catch (error) { throw new Error(`${file.name}: ${error.message}`); }
+  catch (error) { throw isMissingPart(error) ? error : new Error(`${file.name}: ${error.message}`); }
 }
 // The `upgrade` option of a tool turns values that version 1.1.0 stored into today's. main.js calls it for those only.
 // Recipe steps hold only the fields that the user changed, all others hold every field. A value that is only the
@@ -304,6 +321,7 @@ for (const id of ['remove-metadata', 'exif-remover']) {
   tools[id] = tool('Remove EXIF and other metadata from JPEG, PNG and WebP without re-encoding image data.', [
     files('image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', true, 'Choose images'),
   ], async ({ files: selected }, { signal } = {}) => {
+    await needMetadata();
     requireFile(selected, 'JPEG, PNG or WebP image');
     const cleaned = [], repaired = [];
     let removed = 0;
@@ -347,9 +365,9 @@ for (const [id, frame, description, fields, options] of [
   ['phone-mockup', 'Phone', 'Show a screenshot on the screen of a phone. Wide pictures turn the phone on its side.', deviceFields, { upgrade: deviceUpgrade }],
   ['laptop-mockup', 'Laptop', 'Show a screenshot on the screen of a laptop.', deviceFields, { upgrade: deviceUpgrade }],
   ['image-border', 'Image', 'Put an image on a colored backdrop with rounded corners.', frameFields],
-]) imageTool(id, description, (image, values) => framed(image, { ...values, frame }), fields, 'PNG', options);
+]) imageTool(id, description, async (image, values) => { await needFrames(); return framed(image, { ...values, frame }); }, fields, 'PNG', options);
 imageTool('screenshot-studio', 'Put a screenshot in a browser, a window, a phone or a laptop on a colored backdrop.',
-  (image, values) => framed(image, { ...values, radius: isDevice(values.frame) ? 0 : values.radius }),
+  async (image, values) => { await needFrames(); return framed(image, { ...values, radius: isDevice(values.frame) ? 0 : values.radius }); },
   [choice('frame', 'Frame', [['Browser', 'Browser'], ['macOS', 'macOS window'], ['Windows', 'Windows window'], ['Phone', 'Phone'], ['Laptop', 'Laptop'], ['Image', 'No frame']]),
     frameFields[0], { ...frameFields[1], label: 'Corner radius of windows (px)' }, frameFields[2], { ...windowTitle, label: 'Title' }, { ...address, label: 'Address (for Browser)' }]);
 imageTool('rounded-corners', 'Round image corners and preserve transparent edges.', (image, { radius }) => {
@@ -577,6 +595,7 @@ for (const id of ['remove-background', 'remove-white-background', 'signature-ext
 }
 for (const id of ['image-viewer', 'image-dimensions', 'image-metadata', 'exif-viewer']) {
   tools[id] = tool(id.includes('metadata') || id.includes('exif') ? 'Read image dimensions and available EXIF metadata.' : 'Inspect local image dimensions and a preview.', [imageFiles], async ({ files }) => {
+    await needMetadata();
     const file = requireFile(files, 'source image');
     const image = await imageOf(file);
     try {
@@ -634,6 +653,7 @@ export function pixelsToCompare(image) {
   return ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
 }
 tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash across a set of images.', [multiple], async ({ files: list }, { signal, progress } = {}) => {
+  await Promise.all([needLikeness(), needPdfText()]);
   requireFile(list, 'photo');
   const entries = [];
   const failed = await eachImage(list, i => progress?.(`Reading image ${i + 1} of ${list.length}…`), async file => {
@@ -1075,6 +1095,7 @@ tools['scan-corrector'] = tool('Straighten a photographed document by warping fo
   } finally { image.close?.(); }
 });
 tools['lut-applier'] = tool('Apply a .cube color lookup table (3D, 1D or both) to an image.', [imageFiles, files('.cube', false, 'Choose a .cube LUT file', 'lut')], async ({ files, lut }) => {
+  await needCubeLut();
   const file = requireFile(files, 'image');
   const lutFile = requireFile(lut, 'LUT file');
   const table = parseCube(await lutFile.text());
@@ -1148,6 +1169,7 @@ tools['image-diff-heatmap'] = tool('Highlight pixel differences between two imag
 });
 
 tools['tiff-converter'] = tool('Convert TIFF pages to PNG images.', [files('.tiff,.tif', false, 'Choose a TIFF file')], async ({ files }, { signal, progress } = {}) => {
+  await needPictures();
   const file = requireFile(files, 'TIFF file');
   const UTIFModule = await import('utif');
   const UTIF = UTIFModule.default || UTIFModule;
@@ -1180,6 +1202,7 @@ tools['tiff-converter'] = tool('Convert TIFF pages to PNG images.', [files('.tif
   };
 });
 tools['ico-extractor'] = tool('Extract every image stored inside an .ico file as a PNG.', [files('.ico,.cur', false, 'Choose an ICO file')], async ({ files }) => {
+  await needIcons();
   const icons = iconImages(await bytesOf(requireFile(files, 'ICO file')));
   if (!icons.length) throw new Error('This file holds no icons.');
   const outputs = [], rows = [], names = new Set();
@@ -1906,6 +1929,7 @@ const psdField = files('.psd', false, 'Choose a PSD file');
 tools['psd-info'] = tool('Inspect a Photoshop PSD: dimensions, layer stack from bottom to top, groups, opacity, blend modes, masks, and visibility.', [
   psdField,
 ], async ({ files: chosen }) => {
+  await needPsd();
   const { width, height, depth, entries, merged, cut, notes } = await readPsdFile(await bytesOf(requireFile(chosen)), { need: 'list' });
   const layers = entries.filter(entry => !entry.group).length, groups = entries.length - layers, stored = cut ? 'Incomplete' : merged ? 'Yes' : 'No';
   const lines = [
@@ -1927,6 +1951,7 @@ tools['psd-info'] = tool('Inspect a Photoshop PSD: dimensions, layer stack from 
 tools['psd-to-png'] = tool('Flatten a Photoshop PSD to a PNG using its stored composite when present, otherwise compositing the visible layers in order.', [
   psdField,
 ], async ({ files: chosen }) => {
+  await needPsd();
   const file = requireFile(chosen), psd = await readPsdFile(await bytesOf(file), { need: 'picture' });
   if (psd.notes.nothing) throw new Error(psdNotes(psd).join(' '));
   const { width, height } = psd, { data } = psd.merged || flattenLayers(psd.layers, width, height);

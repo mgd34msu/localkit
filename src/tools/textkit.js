@@ -1,8 +1,12 @@
 import { text, field, files, number, choice, toggle, tool, download, lines, utf8, fromBase64, usedWith } from './schema.js';
-import { typed } from '../shared/quote.js';
-import { composeFile, readDockerRun } from '../shared/docker.js';
 import { characters, UNSPACED } from '../shared/words.js';
 import { decodeText, encodingNote } from '../shared/decode.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let typed;
+const needQuote = async () => { ({ typed } = await import('../shared/quote.js')); };
+let composeFile, readDockerRun;
+const needDocker = async () => { ({ composeFile, readDockerRun } = await import('../shared/docker.js')); };
 
 export const tools = {};
 
@@ -232,7 +236,8 @@ tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and int
 // --- Docker run to Compose converter ---
 tools['docker-compose-converter'] = tool('Convert a docker run command into a Docker Compose service.', [
   text('input', 'docker run command', 'docker run -d --name web -p 8080:80 -e NODE_ENV=production -v app-data:/data nginx:alpine'),
-], ({ input }) => {
+], async ({ input }) => {
+  await Promise.all([needQuote(), needDocker()]);
   const run = readDockerRun(input, { loose: true });
   if (!run) throw new Error('No docker run command was found. Paste a full docker run command.');
   if (!run.image) throw new Error('No image found in the command. Paste a full docker run command.');

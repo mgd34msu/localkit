@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex, usedWith } from './schema.js';
 import { pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
+import { isMissingPart } from '../shared/loading.js';
 
 export const tools = {};
 const single = files();
@@ -689,7 +690,10 @@ tools['perceptual-duplicate-finder'] = tool('Find visually similar images with a
   for (const [index, file] of files.entries()) {
     progress?.(`Fingerprinting ${index + 1} of ${files.length}…`);
     try { hashes.push({ name: relativePath(file), hash: await averageHash(file) }); }
-    catch { unread.push(relativePath(file)); }
+    catch (error) {
+      if (isMissingPart(error)) throw error;
+      unread.push(relativePath(file));
+    }
   }
   if (!hashes.length) throw new Error(`${unread.length === 1 ? 'This file' : 'These files'} could not be read as ${unread.length === 1 ? 'an image' : 'images'}: ${nameList(unread)}.`);
   const rows = [];

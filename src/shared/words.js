@@ -1,5 +1,6 @@
 // Words, sentences, visible characters, slugs and file names for text in any script.
 // Built on Intl.Segmenter, with a simpler fallback for browsers that lack it. No page access.
+import { once } from './once.js';
 
 const segmenters = {};
 function segments(text, granularity) {
@@ -47,21 +48,21 @@ export function displayWidth(text) {
 
 // ---- Words ----
 
-const plainWords = new RegExp(`${PLAIN_WORD}(?:['’]${PLAIN_WORD})*`, 'gu');
+const plainWords = once(() => new RegExp(`${PLAIN_WORD}(?:['’]${PLAIN_WORD})*`, 'gu'));
 // Browsers disagree about full stops and colons between letters. Here i.e, U.S.A and example.com are one word each and
 // "key:value" is two, everywhere.
 const DOTTABLE = `(?![${UNSPACED}])[\\p{L}\\p{M}]`;
-const beforeDot = new RegExp(`${DOTTABLE}$`, 'u'), afterDot = new RegExp(`^${DOTTABLE}`, 'u');
+const beforeDot = once(() => new RegExp(`${DOTTABLE}$`, 'u')), afterDot = once(() => new RegExp(`^${DOTTABLE}`, 'u'));
 function eachWord(text, add) {
   text = text.normalize('NFC').replace(/(?<=\p{L}):(?=\p{L})/gu, ' ');
   const found = segments(text, 'word');
-  if (!found) { for (const word of text.match(plainWords) || []) add(word); return; }
+  if (!found) { for (const word of text.match(plainWords()) || []) add(word); return; }
   let current = '', dot = false;
   for (const { segment, isWordLike, index } of found) {
-    if (segment === '.' && current && !dot && beforeDot.test(current)) { dot = true; continue; }
+    if (segment === '.' && current && !dot && beforeDot().test(current)) { dot = true; continue; }
     // Signs such as ½ or ② are not words for Intl.Segmenter. They count when they stand alone.
     const isWord = isWordLike || /^[\p{No}\p{Nl}]/u.test(segment) && !/\S/.test((text[index - 1] ?? '') + (text[index + segment.length] ?? ''));
-    if (isWord && dot && afterDot.test(segment)) current += '.' + segment;
+    if (isWord && dot && afterDot().test(segment)) current += '.' + segment;
     else {
       if (current) add(current);
       current = isWord ? segment : '';
@@ -176,12 +177,12 @@ function sentencePieces(text) {
 }
 // Intl.Segmenter ends a sentence after every "?" and "!". Without a space behind it, as in "watch?v=1" or "a!=b", the
 // text goes on, unless a capital letter shows that only the space is missing.
-const spacedLetter = new RegExp(`^(?![${UNSPACED}])`, 'u'), unspacedEnd = new RegExp(`[${UNSPACED}][!?.…"'”’»)\\]]+$`, 'u');
+const spacedLetter = once(() => new RegExp(`^(?![${UNSPACED}])`, 'u')), unspacedEnd = once(() => new RegExp(`[${UNSPACED}][!?.…"'”’»)\\]]+$`, 'u'));
 // A full stop directly in front of a letter begins a word when a space stands before it: .NET, .PDF, !important.
-const wordStart = new RegExp(`(?:^|[\\s/,;:=\\p{Ps}\\p{Pi}-])["'\`]?[.!?]$|[${UNSPACED}]\\.$`, 'u');
+const wordStart = once(() => new RegExp(`(?:^|[\\s/,;:=\\p{Ps}\\p{Pi}-])["'\`]?[.!?]$|[${UNSPACED}]\\.$`, 'u'));
 // A full stop behind a number stands inside "Section 3.A" and "Version 2.Beta", a "!" inside "x!Y".
-const inWord = (before, after) => (/\p{N}\.$/u.test(before) && /^\p{L}/u.test(after) || /(?<![\p{L}\p{N}])\p{L}[!?]$/u.test(before) && /^\p{L}(?![\p{L}\p{N}])/u.test(after)) && spacedLetter.test(after);
-const goesOn = (before, after) => inWord(before, after) || wordStart.test(before) && /^[\p{L}\p{N}]/u.test(after) && spacedLetter.test(after) || /[!?.…]["'”’»)\]]*$/.test(before) && !unspacedEnd.test(before) && spacedLetter.test(after) && !/^["'\p{Ps}\p{Pi}]*\p{Lu}/u.test(after);
+const inWord = (before, after) => (/\p{N}\.$/u.test(before) && /^\p{L}/u.test(after) || /(?<![\p{L}\p{N}])\p{L}[!?]$/u.test(before) && /^\p{L}(?![\p{L}\p{N}])/u.test(after)) && spacedLetter().test(after);
+const goesOn = (before, after) => inWord(before, after) || wordStart().test(before) && /^[\p{L}\p{N}]/u.test(after) && spacedLetter().test(after) || /[!?.…]["'”’»)\]]*$/.test(before) && !unspacedEnd().test(before) && spacedLetter().test(after) && !/^["'\p{Ps}\p{Pi}]*\p{Lu}/u.test(after);
 // Footnote marks behind a full stop, as in "The sky is blue.[1] It is wide.", belong to the sentence in front of them.
 const footnotes = /(?=\[|[¹²³⁰⁴-⁹]| \[)(?<=[\p{L}\p{M}\p{N}\p{Pe}%"'”’»][.!?…。！？]+["'”’»)」』）]*)(?:(?:\[(?:[1-9]\d{0,2}(?:[,–-] ?\d{1,3})*|\p{L}|(?:note|nb|n|lower-alpha) ?\d{1,3}|citation needed)\])+|[¹²³⁰⁴-⁹]+(?![\p{L}\p{N}])| (?:\[[1-9]\d{0,2}\])+(?=\s*(?:[\r\n]|$)))/giu;
 // Positions of the sentences in a text, without the spaces around them. A part of a longer text is passed as the second
@@ -242,10 +243,10 @@ function outsideAddresses(text, change) {
   }
   return result + change(text.slice(last));
 }
-const titleWords = new RegExp(`${PLAIN_WORD}(?:(?:['’]|\\.(?=\\p{L}{2}))${PLAIN_WORD})*`, 'gu');
+const titleWords = once(() => new RegExp(`${PLAIN_WORD}(?:(?:['’]|\\.(?=\\p{L}{2}))${PLAIN_WORD})*`, 'gu'));
 // Capital first letter in every word: "Don't", "O'Neil", "3rd". Web and mail addresses get small letters.
 export function titleCase(text) {
-  return outsideAddresses(text, part => part.toLocaleLowerCase().replace(titleWords, found => {
+  return outsideAddresses(text, part => part.toLocaleLowerCase().replace(titleWords(), found => {
     const name = found.match(/^([odl]['’])(\p{L}{3}.*)$/su);
     return name && !/^o['’]clock$/.test(found) ? capitalize(name[1]) + capitalize(name[2]) : capitalize(found);
   }));
@@ -279,9 +280,9 @@ export function sentenceCase(text) {
 // Removes accents from Latin and Greek letters only. Marks in other scripts are part of the letter.
 export const stripAccents = text => text.normalize('NFD').replace(/([\p{Script=Latin}\p{Script=Greek}])\p{M}+/gu, '$1').normalize('NFC');
 
-const nameWords = new RegExp(PLAIN_WORD, 'gu');
+const nameWords = once(() => new RegExp(PLAIN_WORD, 'gu'));
 const contraction = /(?<=\p{L})['’](?=(?:s|t|d|m|ll|re|ve)(?![\p{L}\p{M}\p{N}]))/giu;
-const separateWords = text => text.replace(/[\ufe00-\ufe0f\u20e3]/g, '').replace(contraction, '').match(nameWords) || [];
+const separateWords = text => text.replace(/[\ufe00-\ufe0f\u20e3]/g, '').replace(contraction, '').match(nameWords()) || [];
 // The words of a phrase or an identifier: "XMLHttpRequest don't" gives XML, Http, Request, dont.
 export function nameParts(text) {
   return separateWords(text.normalize('NFC').replace(/([\p{Ll}\p{N}]\p{M}*)(?=\p{Lu})/gu, '$1 ').replace(/(\p{Lu})(?=\p{Lu}\p{Ll})/gu, '$1 '));

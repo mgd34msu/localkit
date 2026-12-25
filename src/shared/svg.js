@@ -1,9 +1,10 @@
 // Cleaning and shrinking SVG files. readSVG() keeps what the picture needs, including style blocks, style
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
-// styleRules(), specificity(), declarations() and withRemovedNotes() can be tested in Node.
+// styleRules(), specificity() and declarations() can be tested in Node.
 import { drawingSize } from './pictures.js';
 import { inTurns } from './turns.js';
+export { removedNote } from './removed-notes.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', XML = 'http://www.w3.org/XML/1998/namespace';
 const animations = new Set(['animate', 'animateMotion', 'animateTransform', 'set', 'mpath']);
@@ -385,26 +386,6 @@ export function withViewBox(markup, width, height) {
   for (const [name, value] of Object.entries({ viewBox: `0 0 ${width} ${height}`, width, height })) root.setAttribute(name, value);
   return new XMLSerializer().serializeToString(root);
 }
-export const removedNote = (removed, name = 'this SVG') => removed.length ? `Left out of ${name}: ${removed.join(', ')}.` : undefined;
-
-// What imageOf() had to leave out of each SVG file, so that every tool can say it, whatever else its result holds.
-const leftOut = new WeakMap();
-export const rememberRemoved = (file, removed) => { if (removed.length) leftOut.set(file, removed); };
-// The same for a sentence about another kind of file, such as a TIFF that ends early.
-export const rememberNote = (file, note) => { leftOut.set(file, note); };
-// Returns the tools with a run() that adds the note about left-out parts to the result.
-export const withRemovedNotes = tools => Object.fromEntries(Object.entries(tools).map(([id, item]) => [id, !item.run || !item.fields?.some(field => field.type === 'files') ? item : { ...item, async run(values, ...rest) {
-  const chosen = Object.values(values).flat().filter(value => value instanceof Blob);
-  for (const file of chosen) leftOut.delete(file);
-  const result = await item.run(values, ...rest);
-  const changed = [...new Set(chosen)].filter(file => leftOut.has(file));
-  if (!changed.length) return result;
-  const several = chosen.length > 1;
-  const notes = changed.slice(0, 5).map(file => typeof leftOut.get(file) === 'string' ? (several ? file.name + ': ' : '') + leftOut.get(file) : removedNote(leftOut.get(file), several ? file.name : undefined));
-  if (changed.length > 5) notes.push(`Parts are also missing from ${changed.length - 5} more files.`);
-  const shown = result && typeof result === 'object' ? result : { text: String(result ?? '') };
-  return { ...shown, note: [shown.note, ...notes].filter(Boolean).join(' ') };
-} }]));
 
 const presentation = new Set(listed(`alignment-baseline baseline-shift clip-path clip-rule color color-interpolation color-interpolation-filters
   color-rendering cursor direction display dominant-baseline fill fill-opacity fill-rule filter flood-color flood-opacity font-family font-size

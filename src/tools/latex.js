@@ -1,5 +1,8 @@
 import { text, files, choice, toggle, tool, download, bytesOf, basename } from './schema.js';
-import { explainTeXError, jobName, mainFile, missingNote, nameIn, pathOf, texSources, wantedFiles } from '../shared/tex.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let explainTeXError, jobName, mainFile, missingNote, nameIn, pathOf, texSources, wantedFiles;
+const needTex = async () => { ({ explainTeXError, jobName, mainFile, missingNote, nameIn, pathOf, texSources, wantedFiles } = await import('../shared/tex.js')); };
 
 const sample = String.raw`\documentclass{article}
 \usepackage{amsmath}
@@ -31,6 +34,7 @@ export const tools = {
     toggle('makeindex', 'Run MakeIndex'),
     toggle('rerun', 'Run twice for cross references', true),
   ], async ({ input, files, engine, packages, bibliography, makeindex, rerun }, { signal, progress }) => {
+    await needTex();
     const url = '/busytex';
     const { needFiles } = await import('../shared/loading.js');
     await needFiles('TeX', [url + '/busytex_worker.js']);

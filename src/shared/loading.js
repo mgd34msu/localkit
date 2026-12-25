@@ -24,6 +24,9 @@ export function loadProblem(error, leftOut) {
   const path = message.match(/https?:\/\/[^/\s]+(\/[^\s'"]*)/)?.[1] || '';
   return cannotLoad(engineOf(path), leftOut);
 }
+// Whether an error says that a part could not be loaded, in the words of the browser or of cannotLoad(). It has nothing to do
+// with the file that a tool was working on, so a loop over files ends there and passes the error on as it is.
+export const isMissingPart = error => Boolean(loadProblem(error)) || / could not be loaded\. Check that the LocalKit server | is not included in this slim build of LocalKit,/.test(error?.message);
 
 // The build this page belongs to, as scripts/offline.mjs wrote it into the page.
 export function pageBuild() {

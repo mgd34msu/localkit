@@ -1,11 +1,18 @@
 import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith, freshField } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
-import { derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, toPem as pem } from '../shared/certificates.js';
-import { readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
-import { readRecoveryPhrase } from '../shared/recovery-phrase.js';
-import { pdfText } from '../shared/pdf-text.js';
+import { isMissingPart } from '../shared/loading.js';
 import { aesDecrypt, aesEncrypt, aesUnwrapKey, aesWrapKey, requireWebCrypto } from '../shared/crypto.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, pem;
+const needCertificates = async () => { ({ derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, toPem: pem } = await import('../shared/certificates.js')); };
+let readHostName, readIPv4, readIPv6;
+const needReaders = async () => { ({ readHostName, readIPv4, readIPv6 } = await import('../shared/readers.js')); };
+let readRecoveryPhrase;
+const needRecoveryPhrase = async () => { ({ readRecoveryPhrase } = await import('../shared/recovery-phrase.js')); };
+let pdfText;
+const needPdfText = async () => { ({ pdfText } = await import('../shared/pdf-text.js')); };
 
 export const tools = {};
 const tokenField = asSecret(text('token', 'JWT'));
@@ -168,6 +175,7 @@ async function ed25519Pair() {
   return [secret, ed25519.getPublicKey(secret)];
 }
 tools['ssh-key-generator'] = tool('Generate an Ed25519 key pair in OpenSSH format.', [field('comment', 'Key comment', 'localkit')], async ({ comment }) => {
+  await needCertificates();
   comment = comment.replace(/[\r\n]/g, ' ').trim();
   const [secret, publicKey] = await ed25519Pair();
   const kind = 'ssh-ed25519';
@@ -180,6 +188,7 @@ tools['ssh-key-generator'] = tool('Generate an Ed25519 key pair in OpenSSH forma
   return { text: exported, note: 'The private key is exported without a passphrase.', files: [download('id_ed25519', pem('OPENSSH PRIVATE KEY', payload), 'text/plain'), download('id_ed25519.pub', exported, 'text/plain')] };
 }, { secret: true });
 async function rsa(bits, signal, progress) {
+  await needCertificates();
   if (crypto.subtle) {
     const key = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: bits, publicExponent: Uint8Array.of(1, 0, 1), hash: 'SHA-256' }, true, ['sign', 'verify']);
     return [pem('PUBLIC KEY', new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))), pem('PRIVATE KEY', new Uint8Array(await crypto.subtle.exportKey('pkcs8', key.privateKey)))];
@@ -205,6 +214,7 @@ async function rsa(bits, signal, progress) {
 }
 for (const id of ['key-pair-generator', 'rsa-key-generator']) {
   tools[id] = tool('Generate a local public and private key pair in PEM format.', [choice('algorithm', 'Key type', ['Ed25519', 'RSA 2048', 'RSA 3072', 'RSA 4096'], id === 'rsa-key-generator' ? 'RSA 2048' : 'Ed25519')], async ({ algorithm }, { progress, signal }) => {
+    await needCertificates();
     progress('Generating key material…');
     let pair;
     if (algorithm === 'Ed25519') {
@@ -240,14 +250,17 @@ qzR6HxlPjk6QcNMbEo5f+hJErYxt0i6a0FOkpoPPQcvOb9NZa1WVe5c17WccWVfD
 // dates. Its signature does not fit any more, which the report does not look at.
 function sampleBundle() {
   const day = new Date().setUTCHours(0, 0, 0, 0), stamp = days => new Date(day + days * 86400000).toISOString().replace(/\.\d+|[-:T]/g, '').slice(2);
-  const [block] = pemBlocks(sampleCert), bytes = String.fromCharCode(...pemBytes(block));
-  const dated = (name, from, to) => pem('CERTIFICATE', Uint8Array.from(bytes.replaceAll('example.local', name).replace('260101000000Z', stamp(from)).replace('491231235959Z', stamp(to)), char => char.charCodeAt(0)));
+  // The page shows the sample before a run has loaded certificates.js.
+  const written = data => `-----BEGIN CERTIFICATE-----\n${toBase64(data).match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n`;
+  const bytes = String.fromCharCode(...fromBase64(sampleCert.replace(/-----[^-]+-----|\s/g, '')));
+  const dated = (name, from, to) => written(Uint8Array.from(bytes.replaceAll('example.local', name).replace('260101000000Z', stamp(from)).replace('491231235959Z', stamp(to)), char => char.charCodeAt(0)));
   return `Samples. The first two have changed dates, so their signatures are not valid.\n${dated('expired.local', -385, -20)}${dated('renewal.local', -350, 15)}${sampleCert}`;
 }
 const forgeModule = () => import('node-forge').then(module => module.default || module);
 const certFields = [text('input', 'PEM certificate or bundle', sampleCert), files('.pem,.crt,.cer,.der', false, 'Open certificate file')];
 // The PEM blocks of the chosen file, or of the text box when no file is chosen. A DER file counts as one block.
 async function loadBlocks({ input, files: chosen }) {
+  await needCertificates();
   const file = chosen?.[0];
   if (!file) return pemBlocks(input);
   const { label, bytes, text: contents } = readCertificateFile(await bytesOf(file), file.name);
@@ -255,6 +268,7 @@ async function loadBlocks({ input, files: chosen }) {
   return label ? [{ label, pem: pem(label, bytes) }] : [];
 }
 async function loadCerts(values) {
+  await needCertificates();
   const all = await loadBlocks(values), blocks = all.filter(block => /^(?:X509 |TRUSTED )?CERTIFICATE$/.test(block.label)), certs = [];
   for (const block of blocks) {
     try { certs.push(readCertificate(pemBytes(block))); } catch { /* Counted in the note below. */ }
@@ -295,6 +309,7 @@ tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, val
   };
 });
 tools['pem-der-converter'] = tool('Convert PEM blocks to DER bytes, or DER bytes back to PEM.', [choice('mode', 'Direction', ['PEM to DER', 'DER to PEM']), asSecret(text('input', 'PEM text (or DER hex)', sampleCert)), field('label', 'PEM label', 'CERTIFICATE'), files('.pem,.crt,.cer,.der', false, 'Open file')], async ({ mode, input, label, files: chosen }) => {
+  await needCertificates();
   const file = chosen?.[0];
   const opened = file ? readCertificateFile(await bytesOf(file), file.name) : { text: input };
   const blocks = opened.bytes ? [] : pemBlocks(opened.text);
@@ -322,6 +337,7 @@ tools['pem-der-converter'] = tool('Convert PEM blocks to DER bytes, or DER bytes
   };
 }, { secret: true });
 tools['cert-chain-sorter'] = tool('Order a certificate bundle from leaf to root and report expiry.', certFields, async values => {
+  await needCertificates();
   const { certs, note } = await loadCerts(values);
   const { chain, others } = sortChain(certs);
   const ordered = [...chain, ...others];
@@ -332,7 +348,7 @@ tools['cert-chain-sorter'] = tool('Order a certificate bundle from leaf to root 
     note: joinNotes(note, others.length && `${others.length === 1 ? 'The last certificate does' : `The last ${others.length} certificates do`} not belong to the chain of the first one.`),
   };
 });
-tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block, delivered as a ZIP.', [asSecret(text('input', 'PEM bundle', sampleCert + pem('PRIVATE KEY', utf8('not-a-real-key')))), files('.pem,.crt,.key,.txt', false, 'Open PEM file')], async values => {
+tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block, delivered as a ZIP.', [asSecret(text('input', 'PEM bundle', sampleCert + '-----BEGIN PRIVATE KEY-----\nbm90LWEtcmVhbC1rZXk=\n-----END PRIVATE KEY-----\n')), files('.pem,.crt,.key,.txt', false, 'Open PEM file')], async values => {
   const blocks = await loadBlocks(values);
   if (!blocks.length) throw new Error(`No PEM blocks were found${values.files?.[0] ? ' in ' + values.files[0].name : ''}.`);
   const { packageFiles } = await import('./files.js');
@@ -398,6 +414,7 @@ const certSubjectFields = [
   choice('bits', 'Key size', ['2048', '4096']),
 ];
 tools['csr-generator'] = tool('Generate an RSA key pair and a certificate signing request.', certSubjectFields, async ({ commonName, organization, sans, bits }, { progress, signal } = {}) => {
+  await needReaders();
   const forge = await forgeModule();
   const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
   progress?.('Generating RSA key pair. Larger keys take longer…');
@@ -412,6 +429,7 @@ tools['csr-generator'] = tool('Generate an RSA key pair and a certificate signin
   return { text: csrPem, files: [download('request.csr.pem', csrPem, 'text/plain'), download('private-key.pem', keyPem, 'text/plain')], note: 'The private key is exported without a passphrase. Keep it secret.' };
 }, { secret: true });
 tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a small CA) for LAN testing.', [...certSubjectFields, number('days', 'Validity (days)', 365, { min: 1, max: 3650 }), toggle('isCa', 'CA certificate', false)], async ({ commonName, organization, sans, bits, days, isCa }, { progress, signal } = {}) => {
+  await needReaders();
   const forge = await forgeModule();
   const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
   progress?.('Generating key pair and signing certificate…');
@@ -441,16 +459,19 @@ tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a s
 
 const sampleMnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 tools['bip39-validator'] = tool('Validate a BIP39 mnemonic phrase and report its entropy size.', [asSecret(text('input', 'Mnemonic phrase', sampleMnemonic))], async ({ input }) => {
+  await needRecoveryPhrase();
   const { words, language } = await readRecoveryPhrase(input);
   return { stats: { Words: words.length, ...(language === 'English' ? {} : { 'Word list': language }), 'Entropy bits': (words.length * 11 * 32) / 33, Strength: `${(words.length * 11 * 32) / 33}-bit seed` }, text: 'Valid BIP39 mnemonic.' };
 });
 tools['bip39-seed'] = tool('Derive the BIP39 seed from a mnemonic and optional passphrase.', [asSecret(text('input', 'Mnemonic phrase', sampleMnemonic)), field('passphrase', 'Passphrase (optional)', '', 'password', { optional: true })], async ({ input, passphrase }) => {
+  await needRecoveryPhrase();
   const { phrase } = await readRecoveryPhrase(input);
   const { mnemonicToSeed } = await import('@scure/bip39');
   const seed = await mnemonicToSeed(phrase, passphrase);
   return { stats: { 'Seed bytes': seed.length }, text: asHex(seed), files: [download('seed.hex.txt', asHex(seed) + '\n', 'text/plain')], note: 'The seed is equivalent to the wallet. Keep it offline.' };
 }, { secret: true });
 tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet for a mnemonic phrase.', [asSecret(text('input', 'Mnemonic phrase', sampleMnemonic)), field('title', 'Sheet title', 'Recovery phrase backup'), field('footerText', 'Footer text (optional)'), field('watermarkText', 'Watermark text (optional)')], async ({ input, title, footerText, watermarkText }) => {
+  await Promise.all([needRecoveryPhrase(), needPdfText()]);
   const { words: found, language } = await readRecoveryPhrase(input);
   if (/^(?:Japanese|Korean|Chinese)/.test(language)) throw new Error(`The phrase is valid, but the sheet can only print Latin letters, not ${language}.`);
   const words = found.map(word => word.normalize('NFC'));
@@ -602,6 +623,7 @@ tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office 
         rows.push([path, 'Passed through (no stripper for this type)', 'Everything']);
       }
     } catch (error) {
+      if (isMissingPart(error)) throw error;
       rows.push([path, 'Failed: ' + error.message, '']);
     }
   }

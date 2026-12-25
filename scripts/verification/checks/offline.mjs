@@ -157,7 +157,7 @@ export const checks = [
       const { page, errors } = await openApp(open, front);
       await front.stop();
       await page.reload();
-      for (const [id, file, expected] of [['pdf-merge', ['document.pdf', 'document.pdf'], /\.pdf/], ['7z-browser', ['sample.7z'], /Files/], ['sqlite-viewer', ['sample.sqlite'], /rows/i], ['javascript-playground', null, /4,\s*9,\s*25/]]) {
+      for (const [id, file, expected] of [['pdf-merge', ['document.pdf', 'document.pdf'], /\.pdf/], ['7z-browser', ['sample.7z'], /Files/], ['sqlite-viewer', ['sample.sqlite'], /rows/i], ['javascript-playground', null, /4,\s*9,\s*25/], ['dockerfile-linter', null, /unpinned|root|pin/i], ['cron-helper', null, /0 8 \* \* 1-5|Next/i]]) {
         await go(page, id);
         if (file) await page.setInputFiles('#tool-form input[type=file]', file.map((name) => join(folder, name)));
         assert.match(await run(page), expected, id);

@@ -1,9 +1,9 @@
 // Money and business documents: totals in whole cents, the blocks of an invoice, item lists and tables with amounts as
 // text, and the document that Document Studio stores. No page access.
 import { decimalUnits, fromUnits, readAmounts, toDecimal } from './numbers.js';
-import { localDate } from '../tools/schema.js';
+import { CURRENCIES, localDate } from '../tools/schema.js';
 
-export const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'INR', 'CHF'];
+export { CURRENCIES };
 export const PAPERS = ['Letter', 'A4', 'Legal'];
 export const TEMPLATES = {
   invoice: { label: 'Invoice', priced: true },

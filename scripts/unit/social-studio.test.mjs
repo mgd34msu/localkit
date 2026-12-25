@@ -56,9 +56,9 @@ test('LK-405 a pasted page of text does not freeze the preview', () => {
   place('x'.repeat(2000), [1080, 1080]);
   assert.ok(processorTime() - before < 5000);
 });
-test('LK-407 Social Character Counter and Social Studio use the same limits', () => {
+test('LK-407 Social Character Counter and Social Studio use the same limits', async () => {
   for (const text of ['hello', '新しい😀 https://example.org/' + 'a'.repeat(300), '#one #two #three', '']) {
-    const { table } = tools['social-character-counter'].run({ input: text }), sms = smsInfo(text);
+    const { table } = await tools['social-character-counter'].run({ input: text }), sms = smsInfo(text);
     assert.deepEqual(table.rows.slice(0, -1), limitsUsed(text).map(([name, used, limit]) => [name, limit, limit - used]));
     assert.deepEqual(table.rows.at(-1).slice(1), [sms.limit, sms.limit - sms.units]);
     assert.equal(limitsUsed(text)[0][1], xLength(text));

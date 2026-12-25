@@ -1,13 +1,19 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
 import { parseJSON, readYAMLStream } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
-import { dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } from '../shared/config-text.js';
-import { ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 import { displayWidth, slug } from '../shared/words.js';
-import { formatXML, minifyCSS, minifyHTML, minifySQL } from '../shared/code-format.js';
-import { readAddress, readCidr, readCron } from '../shared/readers.js';
 import { workerJob } from '../shared/worker-job.js';
 import { cannotLoad } from '../shared/loading.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML;
+const needConfigText = async () => { ({ dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } = await import('../shared/config-text.js')); };
+let ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted;
+const needQuote = async () => { ({ ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted } = await import('../shared/quote.js')); };
+let formatXML, minifyCSS, minifyHTML, minifySQL;
+const needCodeFormat = async () => { ({ formatXML, minifyCSS, minifyHTML, minifySQL } = await import('../shared/code-format.js')); };
+let readAddress, readCidr, readCron;
+const needReaders = async () => { ({ readAddress, readCidr, readCron } = await import('../shared/readers.js')); };
 
 export const tools = {};
 const editor = text();
@@ -315,7 +321,7 @@ function requestCode({ url, method, headers, body }, target) {
   return { text: code, note, secret: pairs.some(([name]) => loginHeader.test(name)) };
 }
 for (const [id, target] of Object.entries({ 'curl-generator': 'cURL', 'fetch-generator': 'Fetch', 'axios-generator': 'Axios', 'httpie-generator': 'HTTPie' })) {
-  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, values => requestCode(values, target));
+  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, async values => { await needQuote(); return requestCode(values, target); });
 }
 const curlShort = { X: 'request', H: 'header', d: 'data', G: 'get', I: 'head', A: 'user-agent', e: 'referer', b: 'cookie', u: 'user', s: 'silent', S: 'show-error', L: 'location', k: 'insecure', v: 'verbose', i: 'include', f: 'fail', N: 'no-buffer', g: 'globoff', '#': 'progress-bar', o: 'output', O: 'remote-name', m: 'max-time', F: 'form', T: 'upload-file', x: 'proxy', K: 'config', c: 'cookie-jar', w: 'write-out', 0: 'http1.0', 4: 'ipv4', 6: 'ipv6' };
 const curlValues = new Set(['request', 'header', 'data', 'data-ascii', 'data-raw', 'data-binary', 'data-urlencode', 'json', 'url', 'user-agent', 'referer', 'cookie', 'user', 'oauth2-bearer', 'output', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time', 'write-out', 'cookie-jar', 'max-redirs']);
@@ -399,7 +405,8 @@ function readCurl(input) {
   if (variables.length) notes.push(`${variables.join(', ')} is filled in by the shell. Replace it with its value.`);
   return { url, method: method || (head ? 'HEAD' : data !== null && !get ? 'POST' : 'GET'), headers: headers.filter(([name, value, fromOption]) => value !== null && !(fromOption && typed.has(name.toLowerCase()))), body, notes };
 }
-tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], ({ input, target }) => {
+tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], async ({ input, target }) => {
+  await needQuote();
   const { url, method, headers, body, notes } = readCurl(input);
   const { note, ...result } = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
   return { ...result, note: [note, ...notes].filter(Boolean).join(' ') };
@@ -489,6 +496,7 @@ tools['chmod-calculator'] = tool('Convert octal Unix permissions to symbolic mod
 const sqlDialect = choice('dialect', 'SQL dialect', ['sql', 'postgresql', 'mysql', 'sqlite', 'bigquery', 'tsql']);
 for (const id of ['sql-formatter', 'sql-minifier']) {
   map(id, id === 'sql-formatter' ? 'Format SQL with your preferred dialect.' : 'Compact SQL while preserving quoted strings.', async (input, { dialect }) => {
+    await needCodeFormat();
     if (id === 'sql-minifier') return minifySQL(input, dialect);
     const { format } = await import('sql-formatter');
     return format(input, { language: dialect, keywordCase: 'upper' });
@@ -589,6 +597,7 @@ function formatYAML(yaml, documents, heads, input) {
 }
 for (const id of ['yaml-formatter', 'yaml-json']) {
   map(id, 'Parse YAML and convert between YAML and JSON.', async (input, { mode }) => {
+    await needConfigText();
     const yaml = await import('yaml');
     if (mode === 'JSON to YAML') return writeYAML(parseJSON(input, { exact: true }));
     if (mode !== 'YAML to JSON') {
@@ -626,7 +635,8 @@ function checkXML(source) {
   throw new Error(message.replace(/\.$/, '') + (line ? ` (line ${line}, column ${column})` : '') + (external ? '. The DTD that DOCTYPE names is not loaded here.' : ''));
 }
 for (const id of ['xml-formatter', 'xml-validator']) {
-  map(id, id === 'xml-validator' ? 'Check whether XML is well formed.' : 'Indent and format XML markup.', input => {
+  map(id, id === 'xml-validator' ? 'Check whether XML is well formed.' : 'Indent and format XML markup.', async input => {
+    await needCodeFormat();
     checkXML(input);
     return id === 'xml-validator' ? 'Valid XML.' : formatXML(input);
   }, [], false);
@@ -637,8 +647,8 @@ for (const lang of ['html', 'css']) {
     return prettier.format(input, { parser: lang, plugins: [plugin] });
   }, [], false);
 }
-map('html-minifier', 'Remove comments and formatting whitespace between block elements.', minifyHTML);
-map('css-minifier', 'Remove CSS comments and compact safe whitespace.', minifyCSS, [], false);
+map('html-minifier', 'Remove comments and formatting whitespace between block elements.', async input => { await needCodeFormat(); return minifyHTML(input); });
+map('css-minifier', 'Remove CSS comments and compact safe whitespace.', async input => { await needCodeFormat(); return minifyCSS(input); }, [], false);
 tools['browser-info'] = tool('Inspect the features your browser reports.', [], () => ({ stats: {
   Browser: navigator.userAgent, Languages: navigator.languages.join(', '), Platform: navigator.platform,
   'CPU threads': navigator.hardwareConcurrency, 'Screen size': `${screen.width} × ${screen.height}`,
@@ -673,6 +683,7 @@ function ipString(ipaddr, number, bits) {
 }
 const cidrInput = [field('cidr', 'CIDR block', '192.168.1.0/24')];
 async function cidr(value) {
+  await needReaders();
   const ipaddr = await iplib();
   // readCidr() takes only four decimal numbers for IPv4. ipaddr.js also reads "192.168.1" and octal "010".
   const range = readCidr(value);
@@ -689,6 +700,7 @@ tools['cidr-splitter'] = tool('Divide a network into equal smaller subnets.', [.
   return Array.from({ length: 2 ** (target - prefix) }, (_, i) => ipString(ipaddr, first + BigInt(i) * step, bits) + '/' + target).join('\n');
 });
 tools['ip-range-to-cidr'] = tool('Cover an inclusive address range with the smallest set of CIDR blocks.', [field('start', 'First address', '192.168.1.0'), field('end', 'Last address', '192.168.1.255')], async ({ start, end }) => {
+  await needReaders();
   const ipaddr = await iplib();
   const first = ipaddr.parse(readAddress(start).text);
   const last = ipaddr.parse(readAddress(end).text);
@@ -707,6 +719,7 @@ tools['ip-range-to-cidr'] = tool('Cover an inclusive address range with the smal
   return blocks.join('\n');
 });
 tools['ip-converter'] = tool('Convert IP addresses to integer, hex and expanded forms.', [field('input', 'IP address', '192.168.1.1')], async ({ input }) => {
+  await needReaders();
   const ipaddr = await iplib();
   // One whole number, such as the Decimal result, has only one reading, unlike a dotted address with a part left out.
   const whole = /^\s*(0x[\da-f]+|[1-9]\d*|0)\s*$/i.exec(input)?.[1];
@@ -720,7 +733,8 @@ function cronSchedule(input) {
   if (/^\s*@reboot\b/i.test(input)) throw new Error('@reboot runs once when the computer starts, so it has no five fields. A systemd timer uses OnBootSec= for this.');
   return readCron(input);
 }
-tools['cron-helper'] = tool('Build or inspect a five-field cron schedule.', [field('input', 'Cron expression', '0 8 * * 1-5')], ({ input }) => {
+tools['cron-helper'] = tool('Build or inspect a five-field cron schedule.', [field('input', 'Cron expression', '0 8 * * 1-5')], async ({ input }) => {
+  await needReaders();
   const schedule = cronSchedule(input);
   const values = schedule.text.split(' ');
   const names = ['Minute', 'Hour', 'Day of month', 'Month', 'Day of week'];
@@ -1000,7 +1014,8 @@ function applyUnifiedPatch(source, patch) {
   return { text: out.join('\n') + (ending && out.length ? '\n' : ''), hunks, additions, removals };
 }
 for (const [id, mode] of [['patch-applier', 'Apply'], ['patch-viewer', 'Preview']]) {
-  tools[id] = tool(id === 'patch-applier' ? 'Apply a unified diff to the original text.' : 'Preview a unified diff as hunks, additions, and removals, or apply it.', [text('input', 'Original text', 'alpha\nbravo\ncharlie\n'), text('patch', 'Unified diff', '--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,3 @@\n alpha\n-bravo\n+bravo two\n charlie\n'), choice('mode', 'Mode', ['Apply', 'Preview'], mode)], ({ input, patch, mode: chosen }) => {
+  tools[id] = tool(id === 'patch-applier' ? 'Apply a unified diff to the original text.' : 'Preview a unified diff as hunks, additions, and removals, or apply it.', [text('input', 'Original text', 'alpha\nbravo\ncharlie\n'), text('patch', 'Unified diff', '--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,3 @@\n alpha\n-bravo\n+bravo two\n charlie\n'), choice('mode', 'Mode', ['Apply', 'Preview'], mode)], async ({ input, patch, mode: chosen }) => {
+    await needQuote();
     const patchLines = patch.split('\n'), at = patchLines.findIndex(line => line.startsWith('+++ '));
     // "diff -u" writes the time of the file behind a tab. A patch that deletes a file has /dev/null as the new one,
     // so the name comes from the "---" line above. git quotes a name with letters outside ASCII and writes their
@@ -1817,8 +1832,9 @@ function systemdToCron(input) {
   });
   return { text: cron.join('\n'), note: 'Cron starts jobs at second 0, in the time zone of the cron service.' + (cron.length > 1 ? ' Where two of these lines name the same minute, cron starts the command for each, and systemd only once.' : '') };
 }
-tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], ({ mode, input }) => mode === 'Cron to systemd' ? cronToSystemd(input) : systemdToCron(input));
-tools['git-command-builder'] = tool('Build a git command from an operation and options.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], ({ operation, branch, message, remote, path, all }) => {
+tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], async ({ mode, input }) => { await needReaders(); return mode === 'Cron to systemd' ? cronToSystemd(input) : systemdToCron(input); });
+tools['git-command-builder'] = tool('Build a git command from an operation and options.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], async ({ operation, branch, message, remote, path, all }) => {
+  await needQuote();
   const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
   if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');
   if (needs === '') throw new Error(operation === 'Worktree add' ? 'Enter a path for the worktree.' : 'Enter a branch name.');

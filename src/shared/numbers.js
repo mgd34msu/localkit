@@ -268,6 +268,16 @@ export function parseJSON(text, { exact = false, written = false } = {}) {
   if (refused) throw refused;
   return data;
 }
+// The records of a JSON file: a list, one value, or one value per line. exact: true keeps every digit, see parseJSON().
+export function jsonRecords(text, { byLine = false, exact = false } = {}) {
+  const whole = () => { const data = parseJSON(text, { exact }); return Array.isArray(data) ? data : [data]; };
+  const lines = () => text.split(/\r?\n/).flatMap((line, i) => {
+    if (!line.trim()) return [];
+    try { return [parseJSON(line, { exact })]; } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
+  });
+  const [first, second] = byLine ? [lines, whole] : [whole, lines];
+  try { return first(); } catch (error) { try { return second(); } catch { throw error; } }
+}
 // JSON.stringify that writes BigInt and ExactNumber as plain digits.
 export function stringifyJSON(value, indent) {
   const mark = '#' + Math.random().toString(36).slice(2) + ':', found = [];

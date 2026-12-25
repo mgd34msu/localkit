@@ -2,19 +2,10 @@
 import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
 import { evenLineEnds } from './delimited.js';
-import { exactNumber, ExactNumber, isBlank, isNested, parseJSON, readNumber, stringifyJSON } from './numbers.js';
+import { exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readNumber, stringifyJSON } from './numbers.js';
 import { typedRows } from './sheets.js';
 
-/** The records of a JSON file: a list, one value, or one value per line. exact: true keeps every digit, see parseJSON(). */
-export function jsonRecords(text, { byLine = false, exact = false } = {}) {
-  const whole = () => { const data = parseJSON(text, { exact }); return Array.isArray(data) ? data : [data]; };
-  const lines = () => text.split(/\r?\n/).flatMap((line, i) => {
-    if (!line.trim()) return [];
-    try { return [parseJSON(line, { exact })]; } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
-  });
-  const [first, second] = byLine ? [lines, whole] : [whole, lines];
-  try { return first(); } catch (error) { try { return second(); } catch { throw error; } }
-}
+export { jsonRecords };
 const isRecord = value => isNested(value) && !Array.isArray(value);
 /** Records as { headers, rows }. A record without a key has null there. Lists give the columns col1, col2 and other values the column value. */
 export function recordTable(records) {

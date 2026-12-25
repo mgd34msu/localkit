@@ -1,5 +1,7 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
 
+import { isMissingPart } from './loading.js';
+
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
 // also offer PSD, RAW and others.)
 export const PICTURES = 'image/png,image/apng,image/jpeg,image/webp,image/avif,image/gif,image/bmp,image/svg+xml,image/tiff,image/heic,image/heif,image/jxl,image/x-icon,image/vnd.microsoft.icon,image/x-win-bitmap,.png,.apng,.jpg,.jpeg,.jpe,.jif,.jfi,.jfif,.pjpeg,.pjp,.webp,.avif,.avifs,.gif,.bmp,.dib,.svg,.tif,.tiff,.heic,.heif,.heics,.heifs,.hif,.jxl,.ico,.cur';
@@ -279,7 +281,10 @@ export async function pictureOf(file, { side } = {}) {
     try { return await createImageBitmap(file); } catch { /* Only Safari reads it itself, which is much quicker. */ }
   }
   if (read) {
-    try { return await read(file, side); } catch (error) { if (error.refused) refusal = error.message; }
+    try { return await read(file, side); } catch (error) {
+      if (isMissingPart(error)) throw error;
+      if (error.refused) refusal = error.message;
+    }
   }
   try { return await createImageBitmap(file); } catch { /* Tried in another way below. */ }
   if (!read) {

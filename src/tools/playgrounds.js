@@ -1,12 +1,16 @@
 import { text, field, files, choice, tool, download, pretty, bytesOf, asSecret } from './schema.js';
 import { needFiles } from '../shared/loading.js';
 import { workerJob } from '../shared/worker-job.js';
-import { createLines } from '../shared/console-text.js';
 import { tableText } from '../shared/tables.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let createLines;
+const needConsoleText = async () => { ({ createLines } = await import('../shared/console-text.js')); };
 
 export const tools = {};
 const cssSource = 'body { font-family: system-ui; padding: 2rem; }\nh1 { color: #416c20; }';
 tools['javascript-playground'] = tool('Run JavaScript in a separate offline engine and see its console output. Promises, await and timers work. Web pages, network and files are out of reach.', [text('input', 'JavaScript', 'const values = [2, 3, 5];\nconsole.log(values.map(x => x ** 2));')], async ({ input }, { signal } = {}) => {
+  await needConsoleText();
   const worker = new Worker(new URL('./script-worker.js', import.meta.url), { type: 'module' });
   // The worker ends the script by itself when its time is over. Where the engine is inside a slow function and cannot,
   // it is ended here, with the lines that it sent until then.

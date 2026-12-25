@@ -1,20 +1,33 @@
 import { files, text, field, number, choice, toggle, color, tool, download, bytesOf, basename, requireFile, formatNumber, localDate, clamp } from './schema.js';
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
 import { drawFiltered } from '../shared/canvas.js';
-import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom, documentPDF } from './business.js';
-import { readOdt } from '../shared/odt.js';
-import { isRtf, readRtf } from '../shared/rtf.js';
-import { blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote } from '../shared/text-blocks.js';
-import { embedPicture, pictureForPDF, pictureKind } from '../shared/pdf-image.js';
-import { assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } from '../shared/pdf-pages.js';
-import { damagedError, foreignError, needsPassword, openFile as loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword } from '../shared/pdf-open.js';
-import { eraseText } from '../shared/pdf-erase.js';
 import { loadPdfjs, viewFiles } from '../shared/pdf-view.js';
-import { breather, pdfText, splitLines } from '../shared/pdf-text.js';
 import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
 import { workerJob } from '../shared/worker-job.js';
+import { once } from '../shared/once.js';
+import { isMissingPart } from '../shared/loading.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let htmlToMarkdown, showHtml;
+const needRender = async () => { ({ htmlToMarkdown, showHtml } = await import('../shared/render.js')); };
+let readOdt;
+const needOdt = async () => { ({ readOdt } = await import('../shared/odt.js')); };
+let isRtf, readRtf;
+const needRtf = async () => { ({ isRtf, readRtf } = await import('../shared/rtf.js')); };
+let blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote;
+const needTextBlocks = async () => { ({ blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote } = await import('../shared/text-blocks.js')); };
+let embedPicture, pictureForPDF, pictureKind;
+const needPdfImage = async () => { ({ embedPicture, pictureForPDF, pictureKind } = await import('../shared/pdf-image.js')); };
+let assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData;
+const needPdfPages = async () => { ({ assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } = await import('../shared/pdf-pages.js')); };
+let damagedError, foreignError, needsPassword, loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword;
+const needPdfOpen = async () => { ({ damagedError, foreignError, needsPassword, openFile: loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword } = await import('../shared/pdf-open.js')); };
+let eraseText;
+const needPdfErase = async () => { ({ eraseText } = await import('../shared/pdf-erase.js')); };
+let breather, pdfText, splitLines;
+const needPdfText = async () => { ({ breather, pdfText, splitLines } = await import('../shared/pdf-text.js')); };
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -39,6 +52,7 @@ const safeName = file => basename(file.name) || 'document';
 const pdfDownload = (name, bytes) => download(name + '.pdf', bytes, 'application/pdf');
 // Tools without a password field leave `password` out.
 export async function pdfView(file, password) {
+  await needPdfOpen();
   const pdfjs = await loadPdfjs();
   return withPassword(password, async key => {
     const request = pdfjs.getDocument({
@@ -75,8 +89,8 @@ async function getText(document, index) {
   return content.items.map(item => item.str != null ? item.str + (item.hasEOL ? '\n' : '') : '').join('').trim();
 }
 // Text for comparing: line breaks count as spaces, and as nothing in scripts that do not put spaces between words.
-const besideSpace = new RegExp(`(?<=[${UNSPACED}\\p{P}])\\s+(?=[${UNSPACED}])|(?<=[${UNSPACED}])\\s+(?=\\p{P})`, 'gu');
-const searchable = value => value.normalize('NFKC').toLowerCase().replace(besideSpace, '').replace(/\s+/g, ' ').trim();
+const besideSpace = once(() => new RegExp(`(?<=[${UNSPACED}\\p{P}])\\s+(?=[${UNSPACED}])|(?<=[${UNSPACED}])\\s+(?=\\p{P})`, 'gu'));
+const searchable = value => value.normalize('NFKC').toLowerCase().replace(besideSpace(), '').replace(/\s+/g, ' ').trim();
 async function documentText(document, indices, signal) {
   const output = [];
   for (const index of indices) { signal?.throwIfAborted(); output.push(await getText(document, index)); }
@@ -93,6 +107,7 @@ const everyPage = document => document.getPageIndices().map(index => ({ document
 // pdf.js shows a ticked box as empty if its drawing has another name than the box asks for, as in forms made by
 // LibreOffice. Where a page becomes a picture, the tick would be lost, so it is stored under that name first.
 async function withTicks(view, document, indices) {
+  await needPdfPages();
   const { ticked } = await drawFormValues(document, indices);
   if (!ticked) return view;
   await view.loadingTask.destroy();
@@ -100,6 +115,7 @@ async function withTicks(view, document, indices) {
 }
 // Opens a PDF of which pages are drawn.
 async function pictureView(file, password) {
+  await needPdfOpen();
   const view = await pdfView(file, password);
   try {
     const boxes = [...(await view.getFieldObjects())?.values() ?? []].flat();
@@ -112,6 +128,7 @@ async function pictureView(file, password) {
 }
 // A JPEG goes into a PDF as it is, and photos in other formats become one. As PNG they would need ten times the room.
 async function embedImage(document, file) {
+  await needPdfImage();
   const start = new Uint8Array(await file.slice(0, 16).arrayBuffer());
   if (pictureKind(start) === 'image/jpeg') return embedPicture(document, await pictureForPDF(file, file.name));
   const photo = /\.hei[cf]$/i.test(file.name || '') || /^image\/hei[cf]$/.test(file.type) || String.fromCharCode(...start.subarray(8)) === 'WEBPVP8 ';
@@ -127,6 +144,7 @@ function standIn({ document, index }, options) {
   return { size: [width, height], place: [{ document, index, draw: false, ...options }] };
 }
 async function savePDF(document, name, report, ...notes) {
+  await needPdfPages();
   // Draw changed form values now. save() would do it after the old ones were cleared away and leave them in the file, and stops at letters outside Western European.
   const drawn = await drawChangedFields(document);
   await removeUnused(document);
@@ -134,6 +152,7 @@ async function savePDF(document, name, report, ...notes) {
   return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save({ updateFieldAppearances: false }))], ...(note ? { note } : {}) };
 }
 tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, password, toggle('reverse', 'Reverse file order')], async ({ files, password, reverse }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   requireFile(files, 'PDF');
   const entries = [];
   for (const file of reverse ? [...files].reverse() : files) entries.push(...everyPage(await loadPDF(file, password, signal)));
@@ -141,6 +160,7 @@ tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, password
   return savePDF(document, 'merged', report);
 }, press);
 tools['pdf-interleave'] = tool('Alternate pages from two or more PDFs.', [pdfs, password], async ({ files, password }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   if (files.length < 2) throw new Error('Select at least two PDFs.');
   const inputs = [];
   for (const file of files) inputs.push(everyPage(await loadPDF(file, password, signal)));
@@ -149,6 +169,7 @@ tools['pdf-interleave'] = tool('Alternate pages from two or more PDFs.', [pdfs, 
   return savePDF(document, 'interleaved', report);
 }, press);
 tools['pdf-split'] = tool('Split a PDF by explicit page ranges or a fixed number of pages.', [pdf, password, field('ranges', 'Groups (use semicolons to separate output files)', '', 'text', { placeholder: '1–3; 5,7; 9–11' }), number('each', 'Pages per part (when groups are blank)', 1, { min: 1 })], async ({ files, password, ranges, each }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen(), needPdfText()]);
   const file = requireFile(files, 'PDF');
   const document = await loadPDF(file, password, signal);
   const count = document.getPageCount();
@@ -177,6 +198,7 @@ const subsetOptions = {
   'pdf-extract-odd-even': ['Extract odd or even pages from a PDF.', choice('parity', 'Keep pages', ['Odd', 'Even'])],
 };
 for (const [id, [description, extra]] of Object.entries(subsetOptions)) tools[id] = tool(description, [pdf, password, ...(extra ? [extra] : [])], async values => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(values.files, 'PDF');
   const document = await loadPDF(file, values.password);
   const all = document.getPageIndices();
@@ -303,6 +325,7 @@ function fitTurned(face, content, { width, height, size }) {
 }
 // Draws on or changes the pages of a document. Returns { report, notes } for savePDF().
 async function annotate(document, indices, values, id, signal) {
+  await Promise.all([needPdfErase(), needPdfText()]);
   const pdfLib = await lib();
   const { StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, breakTextIntoLines } = pdfLib;
   if (id === 'pdf-remove-metadata') {
@@ -405,6 +428,7 @@ async function annotate(document, indices, values, id, signal) {
   return { notes: [replaced.length && replacedNote(replaced), cut.size && `Some text runs over the bottom edge ${onPages([...cut])}.`, type.note()] };
 }
 for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] = tool(description, [pdf, password, ...(['pdf-flatten', 'pdf-remove-metadata'].includes(id) ? [] : [pageField]), ...fields], async (values, context) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const { signal } = context;
   if (values.action === 'Redact') return tools['pdf-redact'].run({ ...values, ink: '#000000' }, context);
   const file = requireFile(values.files, 'PDF');
@@ -436,6 +460,7 @@ for (const [id, action] of Object.entries({
     field('newKey', id === 'pdf-restrict' ? 'Open password (optional)' : 'New reader password', '', 'password', { optional: id === 'pdf-restrict' }),
     field('owner', id === 'pdf-restrict' ? 'Owner password' : 'Owner password (optional)', '', 'password', { optional: id !== 'pdf-restrict' }),
   ] : []), ...(id === 'pdf-restrict' ? [toggle('print', 'Allow printing'), toggle('modify', 'Allow editing'), toggle('copy', 'Allow copying')] : []), ...(id === 'pdf-compress' ? [toggle('images', 'Also recompress images as JPEG (some quality loss)', true)] : [])], async (values, { signal, progress }) => {
+    await needPdfOpen();
     const file = requireFile(values.files, 'PDF');
     const args = [...(values.password ? [`--password=${values.password}`] : []), '/input.pdf'];
     if (id === 'pdf-compress') args.push('--recompress-flate', '--compression-level=9', '--object-streams=generate', ...(values.images === false ? [] : ['--optimize-images']));
@@ -538,6 +563,7 @@ const inspections = {
   'pdf-attachments': 'Extract files embedded as PDF attachments.',
 };
 for (const [id, description] of Object.entries(inspections)) tools[id] = tool(description, [id === 'pdf-page-counter' ? pdfs : pdf, password], async ({ files, password }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   if (id === 'pdf-page-counter') {
     const rows = [];
@@ -660,6 +686,7 @@ async function hasWords(document, index) {
   return (await (await document.getPage(index + 1)).getAnnotations()).some(note => note.subtype === 'Widget');
 }
 tools['pdf-delete-blank'] = tool('Find pages without text, form fields and visible marks, and remove them. The result lists the removed pages.', [pdf, password, numbers('threshold', 'Maximum marked area (%)', .08, 0, 10)], async ({ files, password, threshold }, { signal, progress }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const view = await pictureView(file, password);
   try {
@@ -782,6 +809,7 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
   } finally { await first.loadingTask.destroy(); await second?.loadingTask.destroy(); }
 }, press);
 tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizing selected pages.', [pdf, password, pageField, ...rectangle, color('ink', 'Redaction color', '#000000')], async ({ files, password, pages: range, x, y, width, height, ink }, { progress, signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   let view = await pdfView(file, password);
   try {
@@ -893,6 +921,7 @@ for (const [id, about] of Object.entries({
   'pdf-margins': 'Shrink every page to fit inside a margin on the chosen paper.',
 })) {
   tools[id] = tool(about, [pdf, password, paper, margin, ...(id === 'pdf-n-up' ? [number('columns', 'Columns', 2, { min: 1, max: 8 }), number('rows', 'Rows', 2, { min: 1, max: 8 })] : [])], async ({ files, password, paper, margin, columns = 1, rows = 1 }) => {
+    await Promise.all([needPdfPages(), needPdfOpen()]);
     const file = requireFile(files, 'PDF');
     const origin = await loadPDF(file, password);
     const booklet = id === 'pdf-booklet';
@@ -925,6 +954,7 @@ for (const [id, about] of Object.entries({
   }, press);
 }
 tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin, field('title', 'Title page text (optional)'), field('footer', 'Footer text (optional)')], async ({ files, paper, margin, title, footer }, { signal } = {}) => {
+  await needPdfText();
   requireFile(files, 'source image');
   const { PDFDocument, rgb } = await lib();
   const output = await PDFDocument.create();
@@ -952,7 +982,7 @@ tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files
     const page = output.addPage(pageSizes[paper]);
     const below = Math.max(margin, drawFooter(page)), room = page.getHeight() - margin - below, across = page.getWidth() - margin * 2;
     if (across < 1 || room < 1) throw new Error('The margins leave no room for content.');
-    const image = await embedImage(output, file).catch(error => { throw new Error(error.message.startsWith(file.name) ? error.message : `${file.name}: ${error.message}`); });
+    const image = await embedImage(output, file).catch(error => { throw isMissingPart(error) || error.message.startsWith(file.name) ? error : new Error(`${file.name}: ${error.message}`); });
     const size = image.scaleToFit(across, room);
     page.drawImage(image, { x: (page.getWidth() - size.width) / 2, y: below + (room - size.height) / 2, ...size });
   }
@@ -961,6 +991,7 @@ tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files
 
 for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-redact', 'pdf-crop']) {
   tools[id].preview = async values => {
+    await Promise.all([needPdfOpen(), needPdfErase()]);
     const file = requireFile(values.files, 'PDF');
     const document = await pictureView(file, values.password);
     try {
@@ -984,6 +1015,7 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
 }
 
 tools['pdf-form-inspector'] = tool('List every AcroForm field in a PDF: name, type, current value, and options.', [pdf, password], async ({ files, password: key }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const pdfLib = await lib();
   const doc = await loadPDF(file, key, signal);
@@ -1006,6 +1038,7 @@ tools['pdf-form-inspector'] = tool('List every AcroForm field in a PDF: name, ty
   return { stats: { Fields: rows.length }, table: { headers: ['Field', 'Type', 'Value', 'Options'], rows: rows.map(row => [row.name, row.type, row.value, row.options]) }, text: json, files: [download('form-fields.json', json, 'application/json')] };
 });
 tools['pdf-form-filler'] = tool('Fill the form fields of a PDF from "name=value" lines. Use yes or no for checkboxes, and one of the options for lists and for fields with several boxes.', [pdf, password, text('valuesToFill', 'Field values, one name=value per line', 'name=LocalKit User\ncity=Chicago')], async ({ files, password: key, valuesToFill }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
   const pdfLib = await lib();
@@ -1036,6 +1069,7 @@ tools['pdf-form-filler'] = tool('Fill the form fields of a PDF from "name=value"
   return { ...await savePDF(doc, basename(file.name) + '-filled', null, note), table: { headers: ['Field', 'Type', 'Result'], rows: [...rows, ...unknown] } };
 });
 tools['pdf-metadata-editor'] = tool('Set or clear document information (title, author, subject, keywords) and remove XMP.', [pdf, password, choice('mode', 'Mode', ['Set provided values', 'Clear all']), field('title', 'Title'), field('author', 'Author'), field('subject', 'Subject'), field('keywords', 'Keywords (comma-separated)')], async ({ files, password: key, mode, title, author, subject, keywords }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
   const pageCount = doc.getPageCount();
@@ -1050,6 +1084,7 @@ tools['pdf-metadata-editor'] = tool('Set or clear document information (title, a
   return { ...await savePDF(doc, basename(file.name) + '-metadata'), stats: { ...now, Mode: mode, Pages: pageCount } };
 });
 tools['pdf-linearize'] = tool('Rebuild a PDF for fast web viewing with QPDF linearization.', [pdf, password], async ({ files, password: key }, { signal }) => {
+  await needPdfOpen();
   const file = requireFile(files, 'PDF');
   const { output: bytes } = await runQpdf(file, [...(key ? [`--password=${key}`] : []), '--linearize', '/input.pdf', '/output.pdf'], { signal });
   return { stats: { 'Input bytes': file.size, 'Output bytes': bytes.length }, files: [pdfDownload(basename(file.name) + '-linearized', bytes)] };
@@ -1080,6 +1115,7 @@ async function bookmarkParts(file, key) {
 // The number of a part and its title in a form that file names can have, in any alphabet.
 const partName = ({ title, front }, i, first) => `${String(i + (first.front ? 0 : 1)).padStart(2, '0')}-${[...title.normalize('NFC').replaceAll(/[^\p{L}\p{M}\p{N}_.-]+/gu, '-')].slice(0, 40).join('') || (front ? '' : 'part')}`;
 tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen position.', [pdf, { ...pdf, id: 'insert', label: 'Choose PDF to insert' }, password, number('position', 'Insert before page (1 = start)', 1, { min: 1 })], async ({ files, insert, password: key, position }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const base = await loadPDF(requireFile(files, 'PDF'), key, signal);
   const extra = await loadPDF(requireFile(insert, 'PDF to insert'), key, signal);
   const at = Math.min(base.getPageCount(), Math.max(0, Number(position) - 1));
@@ -1088,6 +1124,7 @@ tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen pos
   return savePDF(document, basename(files[0].name) + '-inserted', report);
 });
 tools['pdf-stamp-overlay'] = tool('Stamp the first page of one PDF onto every page of another. On pages of another shape the stamp keeps its proportions and is centered.', [pdf, { ...pdf, id: 'stamp', label: 'Choose stamp PDF (first page)' }, password], async ({ files, stamp, password: key }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const base = await loadPDF(requireFile(files, 'PDF'), key, signal);
   const stampDoc = await loadPDF(requireFile(stamp, 'stamp PDF'), key, signal);
   const stamped = await embedView(base, stampDoc, 0);
@@ -1129,6 +1166,7 @@ function setOutline(doc, entries, pages, pdfLib) {
   return items.length;
 }
 tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title | page" lines.', [pdf, password, text('outline', 'Bookmarks', 'Introduction | 1\nGetting started | 2\nAppendix | 3')], async ({ files, password: key, outline }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
   const pdfLib = await lib();
@@ -1162,6 +1200,7 @@ tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.
   return { diff: parts, ...(byLine ? { note: 'These texts have little in common, so they were compared line by line and not word by word.' } : {}), stats: { 'First words': countWords(left), 'Second words': countWords(right) }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
 });
 tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password, toggle('removeAttachments', 'Also remove attached files', true)], async ({ files, password: key, removeAttachments: dropFiles = true }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
   const removed = await removeScripts(doc);
@@ -1225,6 +1264,7 @@ tools['pdf-contact-sheet'] = tool('Tile page thumbnails of a PDF onto one sheet 
   } finally { await view.loadingTask.destroy().catch(() => {}); }
 });
 tools['crop-marks'] = tool('Add printer crop marks around each page. The sheet grows to make room for them, and the page keeps its size.', [pdf, password, number('length', 'Mark length (mm)', 8, { min: 2, max: 40, step: 'any' }), number('offset', 'Offset from trim (mm)', 3, { min: 0, max: 20, step: 'any' })], async ({ files, password: key, length, offset }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
   const { rgb } = await lib();
@@ -1270,6 +1310,7 @@ async function documentResult(file, { blocks, stats = {}, note, preview }, { mod
   return said ? { ...result, note: said } : result;
 }
 tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [files('.odt', false, 'Choose an .odt file'), choice('mode', 'Mode', ['Text and preview', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
+  await Promise.all([needOdt(), needTextBlocks()]);
   const file = requireFile(files, 'ODT file');
   const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file));
@@ -1291,6 +1332,7 @@ tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [
   return documentResult(file, { blocks, stats: { Paragraphs: paragraphs }, note: leftOutNote(counts), preview: true }, options, signal);
 });
 tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rtf', false, 'Choose an RTF file'), choice('mode', 'Mode', ['Text', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
+  await Promise.all([needRtf(), needTextBlocks()]);
   const file = requireFile(files, 'RTF file');
   const bytes = await bytesOf(file);
   if (!isRtf(bytes)) throw new Error('This file does not start with {\\rtf. It may not be an RTF file.');
@@ -1300,6 +1342,7 @@ tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rt
   return documentResult(file, { blocks, note }, options, signal);
 });
 tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
+  await needPdfImage();
   const { languageOf, makeEpub } = await import('../shared/epub.js');
   const name = title.replace(/\s+/g, ' ').trim() || 'Untitled', stated = (language || '').trim();
   let tongue;
@@ -1319,6 +1362,7 @@ function chapterBody(raw) {
   return page.body;
 }
 tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
+  await needRender();
   const file = requireFile(files, 'EPUB file');
   const { ZipReader, BlobReader, TextWriter, Data64URIWriter } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file));
@@ -1395,6 +1439,7 @@ const attachMime = name => {
 tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments.', [
   pdf, password, files('*/*', true, 'Files to attach', 'attachments'),
 ], async ({ files: chosen, attachments, password: key }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(chosen);
   const list = attachments?.length ? attachments : [];
   if (!list.length) throw new Error('Choose at least one file to attach.');
@@ -1411,6 +1456,7 @@ tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments.', [
 tools['pdf-scale-pages'] = tool('Scale page content up or down inside the original page size.', [
   pdf, password, pageField, number('scale', 'Scale (%)', 50, { min: 1, max: 500, step: 'any' }),
 ], async ({ files: chosen, password: key, pages: range, scale }, { signal, progress }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(chosen);
   const source = await loadPDF(file, key, signal);
   const count = source.getPageCount();
@@ -1430,6 +1476,7 @@ tools['pdf-scale-pages'] = tool('Scale page content up or down inside the origin
 tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level bookmark, packed into a ZIP.', [
   pdf, password,
 ], async ({ files: chosen, password: key }, { signal }) => {
+  await Promise.all([needPdfPages(), needPdfOpen(), needPdfText()]);
   const file = requireFile(chosen);
   const { parts, bookmarks, total, notes } = await bookmarkParts(file, key);
   const source = await pdfSource(await loadPDF(file, key, signal));
@@ -1469,6 +1516,7 @@ async function damagedPages(document) {
 tools['pdf-validate'] = tool('Check that a PDF and its pages can be read, and report its version, page count, encryption, and metadata.', [
   pdf, password,
 ], async ({ files: chosen, password: key }, { signal, progress }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(chosen);
   const bytes = await bytesOf(file);
   const start = new TextDecoder('latin1').decode(bytes.subarray(0, 1024)), header = start.match(/%PDF-[\d.]+/)?.[0] || '';
@@ -1518,6 +1566,7 @@ tools['pdf-color-adjust'] = tool('Turn pages into pictures and make them graysca
   pdf, password, pageField, choice('mode', 'Adjustment', ['Grayscale', 'Invert', 'Black and white']),
   number('threshold', 'Black-and-white threshold (0–255)', 160, { min: 0, max: 255 }),
 ], async ({ files: chosen, password: key, pages: range, mode, threshold }, { signal, progress }) => {
+  await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(chosen);
   const source = await loadPDF(file, key, signal);
   const count = source.getPageCount();
@@ -1571,6 +1620,7 @@ function withProtectionNote(id, result, { files, insert, stamp } = {}) {
 for (const id of Object.keys(tools).filter(id => id.startsWith('pdf-') || id === 'crop-marks')) {
   const { run } = tools[id];
   tools[id].run = async (...args) => {
+    await needPdfOpen();
     try { return withProtectionNote(id, await run(...args), args[0]); } catch (error) {
       const raw = (error instanceof TypeError && !/fetch|import|module|\bload/i.test(error.message)) || (error instanceof RangeError && /stack/i.test(error.message)) || /^(?:Expected instance of|Attempted to convert)/.test(error?.message);
       throw raw ? new Error('This PDF has damaged parts that this tool cannot handle. Validate PDF can tell more.', { cause: error }) : error;

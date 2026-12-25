@@ -540,3 +540,10 @@ export function mailParameters(header) {
   }
   return { value: first.replace(/\([^)]*\)/g, '').trim().toLowerCase(), params: plain };
 }
+
+// Encodings of old subtitle files, for a list to choose from. The files do not name theirs.
+export const subtitleEncodings = [
+  ['Automatic', 'Western European (Windows-1252)'], ['windows-1250', 'Central European (Windows-1250)'], ['windows-1251', 'Cyrillic (Windows-1251)'], ['koi8-r', 'Cyrillic (KOI8-R)'],
+  ['windows-1253', 'Greek (Windows-1253)'], ['windows-1254', 'Turkish (Windows-1254)'], ['windows-1255', 'Hebrew (Windows-1255)'], ['windows-1256', 'Arabic (Windows-1256)'], ['windows-1257', 'Baltic (Windows-1257)'],
+  ['windows-1258', 'Vietnamese (Windows-1258)'], ['windows-874', 'Thai (Windows-874)'], ['gbk', 'Simplified Chinese (GBK)'], ['big5', 'Traditional Chinese (Big5)'], ['shift_jis', 'Japanese (Shift JIS)'], ['euc-kr', 'Korean (EUC-KR)'],
+];

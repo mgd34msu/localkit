@@ -1,15 +1,24 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, files, precision, asSecret } from './schema.js';
 import { isNested, parseJSON, parseYAML, stringifyJSON, valueText } from '../shared/numbers.js';
-import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
-import { lintDockerfile, runsDownload } from '../shared/dockerfile.js';
-import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
-import { checkNginx } from '../shared/nginx.js';
-import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
-import { asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort } from '../shared/readers.js';
 import { checkAddresses } from '../shared/requests.js';
 import { withFileText } from '../shared/decode.js';
 import { hmac } from '../shared/crypto.js';
-import { readUfwRule } from '../shared/ufw.js';
+
+// These parts load with the first run that uses them, because every page loads this file.
+let braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText;
+const needQuote = async () => { ({ braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } = await import('../shared/quote.js')); };
+let lintDockerfile, runsDownload;
+const needDockerfile = async () => { ({ lintDockerfile, runsDownload } = await import('../shared/dockerfile.js')); };
+let composeFile, composePort, dockerOptions, readDockerRun;
+const needDocker = async () => { ({ composeFile, composePort, dockerOptions, readDockerRun } = await import('../shared/docker.js')); };
+let checkNginx;
+const needNginx = async () => { ({ checkNginx } = await import('../shared/nginx.js')); };
+let readAuthorizedKey, resolveSshConfig;
+const needSsh = async () => { ({ readAuthorizedKey, resolveSshConfig } = await import('../shared/ssh.js')); };
+let asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort;
+const needReaders = async () => { ({ asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort } = await import('../shared/readers.js')); };
+let readUfwRule;
+const needUfw = async () => { ({ readUfwRule } = await import('../shared/ufw.js')); };
 
 export const tools = {};
 const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n      - "0.0.0.0:8443:443"\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: secret\n`;
@@ -17,6 +26,7 @@ const sampleDockerfile = `FROM ubuntu:latest\nCOPY app /app\nRUN curl -fsSL http
 const sampleNginx = `server {\n  listen 80;\n  server_name example.local;\n  location / {\n    proxy_pass http://127.0.0.1:3000;\n  }\n}\nserver {\n  listen 80;\n  server_name example.local;\n}\n`;
 const sampleSshConfig = `Host dev\n  HostName 192.168.1.20\n  User ada\n  Port 2222\nHost *\n  User defaultuser\n  IdentityFile ~/.ssh/id_ed25519\n`;
 tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], withFileText(async ({ input }) => {
+  await needDocker();
   let doc;
   try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
   const services = doc?.services;
@@ -72,7 +82,8 @@ const runFields = [
   field('network', 'Network (optional)', ''),
   field('extra', 'Extra arguments (optional)', ''),
 ];
-tools['docker-run-builder'] = tool('Build a docker run command and the matching Compose service from a form, or parse a command back.', [choice('mode', 'Mode', ['Build', 'Parse command']), text('command', 'docker run command to parse', 'docker run -d --name app --restart unless-stopped -p 8080:80 -e TZ=UTC nginx:latest'), ...runFields], values => {
+tools['docker-run-builder'] = tool('Build a docker run command and the matching Compose service from a form, or parse a command back.', [choice('mode', 'Mode', ['Build', 'Parse command']), text('command', 'docker run command to parse', 'docker run -d --name app --restart unless-stopped -p 8080:80 -e TZ=UTC nginx:latest'), ...runFields], async values => {
+  await Promise.all([needQuote(), needDocker()]);
   if (values.mode === 'Parse command') {
     const run = readDockerRun(values.command);
     if (!run) throw new Error('Paste a command that contains "docker run".');
@@ -91,12 +102,14 @@ tools['docker-run-builder'] = tool('Build a docker run command and the matching 
   const words = runWords(values), command = buildRun(words), { compose, note } = buildCompose(words, values);
   return { text: command, files: [download('run.sh', command + '\n', 'text/plain'), download('compose.yaml', compose, 'text/yaml')], note };
 });
-tools['compose-generator'] = tool('Generate a one-service Compose file from a form.', runFields, values => {
+tools['compose-generator'] = tool('Generate a one-service Compose file from a form.', runFields, async values => {
+  await Promise.all([needQuote(), needDocker()]);
   const words = runWords(values), { compose, note } = buildCompose(words, values);
   return { text: compose, files: [download('compose.yaml', compose, 'text/yaml'), download('run.sh', buildRun(words) + '\n', 'text/plain')], note };
 });
 
-tools['dockerfile-linter'] = tool('Lint a Dockerfile for unpinned bases, cache waste and missing hardening.', [text('input', 'Dockerfile', sampleDockerfile)], ({ input }) => {
+tools['dockerfile-linter'] = tool('Lint a Dockerfile for unpinned bases, cache waste and missing hardening.', [text('input', 'Dockerfile', sampleDockerfile)], async ({ input }) => {
+  await needDockerfile();
   const issues = lintDockerfile(input);
   return { stats: { Issues: issues.length }, table: { headers: ['Where', 'Severity', 'Message'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
@@ -260,7 +273,8 @@ function envRows({ entries, tail }, { sort, redact }) {
   return { rows: kept.map(row => row.text), sorted: entries };
 }
 const envText = rows => rows.map(row => row + '\n').join('');
-const envRun = forced => ({ input, action: requested }) => {
+const envRun = forced => async ({ input, action: requested }) => {
+  await needQuote();
   const action = forced || requested;
   if (action === 'From JSON') {
     const data = parseJSON(input);
@@ -308,7 +322,8 @@ function checkBrackets(name) {
   readIPv6(inner);
 }
 for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-generator', 'Nginx'], ['caddyfile-generator', 'Caddy']]) {
-  tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
+  tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], async ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
+    await needReaders();
     // A pasted address such as https://app.example.local/ gives the name. Several names are separated by spaces or commas.
     // Placeholders such as {$DOMAIN} keep their capitals.
     const hosts = domain.trim().replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).split(/[\s,]+/).map(name => name.replace(/^https?:\/\//, '').replace(/\/+$/, '')).filter(Boolean);
@@ -353,12 +368,14 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
     return { text: out, files: [download(which === 'Caddy' ? 'Caddyfile.snippet' : 'nginx.conf.snippet', out, 'text/plain')], notes };
   });
 }
-tools['proxy-config-checker'] = tool('Check an Nginx-style config for balance, duplicate names and missing semicolons.', [text('input', 'Nginx config', sampleNginx)], ({ input }) => {
+tools['proxy-config-checker'] = tool('Check an Nginx-style config for balance, duplicate names and missing semicolons.', [text('input', 'Nginx config', sampleNginx)], async ({ input }) => {
+  await needNginx();
   const { issues, names, ports } = checkNginx(input);
   return { stats: { Issues: issues.length, 'Server names': names, Ports: ports }, table: { headers: ['Line', 'Issue'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
 
-tools['systemd-unit-generator'] = tool('Generate a systemd service and optional timer unit.', [field('name', 'Unit name', 'myapp'), field('description', 'Description', 'My LAN service'), field('exec', 'ExecStart', '/usr/bin/node /srv/app/server.js'), field('user', 'Run as user', 'www-data'), field('workdir', 'Working directory', '/srv/app'), text('env', 'Environment lines KEY=value', 'NODE_ENV=production'), choice('restart', 'Restart', ['on-failure', 'always', 'no']), toggle('timer', 'Add a daily timer instead of a daemon', false), field('onCalendar', 'OnCalendar', 'daily')], values => {
+tools['systemd-unit-generator'] = tool('Generate a systemd service and optional timer unit.', [field('name', 'Unit name', 'myapp'), field('description', 'Description', 'My LAN service'), field('exec', 'ExecStart', '/usr/bin/node /srv/app/server.js'), field('user', 'Run as user', 'www-data'), field('workdir', 'Working directory', '/srv/app'), text('env', 'Environment lines KEY=value', 'NODE_ENV=production'), choice('restart', 'Restart', ['on-failure', 'always', 'no']), toggle('timer', 'Add a daily timer instead of a daemon', false), field('onCalendar', 'OnCalendar', 'daily')], async values => {
+  await needQuote();
   const name = values.name.trim().replace(/\.(?:service|timer)$/, '');
   if (!/^[\w:.\\@-]+$/.test(name)) throw new Error('Enter a unit name of letters, digits, and : _ . - @, without spaces.');
   if (!values.exec.trim()) throw new Error('Enter the command for ExecStart.');
@@ -426,7 +443,8 @@ function zoneTarget(value, type) {
   if (/^[\d.]+$|:/.test(name)) throw new Error(`${/^[MS]/.test(type) ? 'An' : 'A'} ${type} record points to a name, not an address. Enter a name such as nas.example.com.`);
   return type === 'PTR' && !name.endsWith('.') ? name + '.' : fullName(name);
 }
-tools['dns-zone-builder'] = tool('Build DNS zone lines, including reverse PTR records from an IP address.', [choice('type', 'Record type', ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'PTR']), field('name', 'Name or IP address', 'app.example.local'), field('value', 'Value', '192.168.1.20'), number('ttl', 'TTL seconds', 3600, { min: 60, max: 2147483647 }), number('priority', 'MX or SRV priority', 10, { min: 0, max: 65535 })], ({ type, name, value, ttl, priority }) => {
+tools['dns-zone-builder'] = tool('Build DNS zone lines, including reverse PTR records from an IP address.', [choice('type', 'Record type', ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'PTR']), field('name', 'Name or IP address', 'app.example.local'), field('value', 'Value', '192.168.1.20'), number('ttl', 'TTL seconds', 3600, { min: 60, max: 2147483647 }), number('priority', 'MX or SRV priority', 10, { min: 0, max: 65535 })], async ({ type, name, value, ttl, priority }) => {
+  await Promise.all([needQuote(), needReaders()]);
   let owner, data;
   if (type === 'PTR') {
     let octets;
@@ -577,7 +595,8 @@ function spfRecord(input) {
   }
   return { record: ['v=spf1', ...terms.filter(entry => !isAll(entry) && (entry === exp || !/^exp=/i.test(entry))), ...all ? [all] : last.length ? last : ['~all']].join(' '), notes };
 }
-tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a domain.', [field('domain', 'Domain', 'example.local'), text('spfIncludes', 'SPF includes, one per line', 'include:_spf.google.com'), field('dkimSelector', 'DKIM selector', 'mail'), text('dkimKey', 'DKIM public key (optional)', ''), choice('dmarcPolicy', 'DMARC policy', ['none', 'quarantine', 'reject']), field('dmarcMail', 'DMARC reports to', 'dmarc@example.local')], ({ domain, spfIncludes, dkimSelector, dkimKey, dmarcPolicy, dmarcMail }) => {
+tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a domain.', [field('domain', 'Domain', 'example.local'), text('spfIncludes', 'SPF includes, one per line', 'include:_spf.google.com'), field('dkimSelector', 'DKIM selector', 'mail'), text('dkimKey', 'DKIM public key (optional)', ''), choice('dmarcPolicy', 'DMARC policy', ['none', 'quarantine', 'reject']), field('dmarcMail', 'DMARC reports to', 'dmarc@example.local')], async ({ domain, spfIncludes, dkimSelector, dkimKey, dmarcPolicy, dmarcMail }) => {
+  await Promise.all([needQuote(), needReaders()]);
   if (!domain.trim()) throw new Error('Enter the domain, such as example.com.');
   // An SPF record may stand at *.example.com. The other two records belong to the domain itself.
   const [, star = '', base] = /^(\*\.)?([^]*)$/.exec(domain.trim().toLowerCase()), main = asciiHost(readHostName(base)).replace(/\.$/, ''), name = star + main;
@@ -597,7 +616,8 @@ tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a d
   const zone = rows.map(([owner, type, data]) => `${owner.replace(/\.?$/, '.')} IN TXT ${zoneText(data)}`).join('\n');
   return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')], note: notes.join('\n') || undefined };
 });
-tools['hosts-file-editor'] = tool('Clean a hosts file: sort entries and report conflicting names.', [text('input', 'Hosts file', '192.168.1.20 nas.local\n192.168.1.21 nas.local # duplicate name\n127.0.0.1 localhost\n'), toggle('sort', 'Sort by address', true), toggle('stripComments', 'Strip comments', false)], ({ input, sort, stripComments }) => {
+tools['hosts-file-editor'] = tool('Clean a hosts file: sort entries and report conflicting names.', [text('input', 'Hosts file', '192.168.1.20 nas.local\n192.168.1.21 nas.local # duplicate name\n127.0.0.1 localhost\n'), toggle('sort', 'Sort by address', true), toggle('stripComments', 'Strip comments', false)], async ({ input, sort, stripComments }) => {
+  await needReaders();
   const entries = [], conflicts = [], notes = [];
   const byName = new Map();
   // The lines that are not entries stay with the entry below them.
@@ -639,13 +659,15 @@ tools['hosts-file-editor'] = tool('Clean a hosts file: sort entries and report c
   return { stats: { Entries: entries.length, Conflicts: conflicts.length }, table: conflicts.length ? { headers: ['Name', 'Conflict'], rows: conflicts } : undefined, text: output, files: [download('hosts', output, 'text/plain')], note: notes.join('\n') || undefined };
 });
 
-tools['ssh-config-resolver'] = tool('Resolve the effective SSH options for a host from an ssh_config text.', [text('input', 'ssh_config', sampleSshConfig), field('host', 'Host to resolve', 'dev')], ({ input, host }) => {
+tools['ssh-config-resolver'] = tool('Resolve the effective SSH options for a host from an ssh_config text.', [text('input', 'ssh_config', sampleSshConfig), field('host', 'Host to resolve', 'dev')], async ({ input, host }) => {
+  await needSsh();
   const target = host.trim();
   if (!target) throw new Error('Enter the host name to resolve.');
   const { rows, notes } = resolveSshConfig(input, target);
   return { stats: { Options: rows.length }, ...(rows.length ? { table: { headers: ['Option', 'Value'], rows } } : { text: `No option applies to "${target}". Add a Host block for it, or a Host * block.` }), note: notes.join('\n') || undefined };
 });
-tools['ssh-host-generator'] = tool('Generate an ssh_config host block.', [field('alias', 'Alias', 'nas'), field('hostname', 'HostName', '192.168.1.30'), field('user', 'User', 'ada'), number('port', 'Port', 22, { min: 1, max: 65535 }), field('identity', 'IdentityFile (optional)', '~/.ssh/id_ed25519')], ({ alias, hostname, user, port, identity }) => {
+tools['ssh-host-generator'] = tool('Generate an ssh_config host block.', [field('alias', 'Alias', 'nas'), field('hostname', 'HostName', '192.168.1.30'), field('user', 'User', 'ada'), number('port', 'Port', 22, { min: 1, max: 65535 }), field('identity', 'IdentityFile (optional)', '~/.ssh/id_ed25519')], async ({ alias, hostname, user, port, identity }) => {
+  await needQuote();
   if (!alias.trim() || !hostname.trim()) throw new Error('Enter an alias and a HostName.');
   // Quotes that were typed around a value, or \ before its spaces, are ssh_config syntax and not part of it.
   const value = input => sshQuote(/^["']|\\ /.test(input.trim()) ? sshUnquote(input.trim()) : input.trim());
@@ -654,6 +676,7 @@ tools['ssh-host-generator'] = tool('Generate an ssh_config host block.', [field(
   return { text: out, files: [download('ssh_config.snippet', out, 'text/plain')] };
 });
 tools['authorized-keys-linter'] = tool('Inspect authorized_keys lines: fingerprints, key types and problems.', [text('input', 'authorized_keys', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkvzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl demo@example\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQClX+2Zz1pL/awvEI0j8x9X0/HOLWZrqHNh7VzApCkByfnVByPcVyDTWR0pKERUOwz6pLDNOylu/1ZF4KyP1vFQAsYL6GStYY4Ujd5hOzpC/mSNkmvN6JI4ZzD+TEsPOUrEyYcMKmsL1nfA0zqKkYqWLhK9agWCjqK0nhIDWLcbRsehZkmhDRu24KOcoOKs7CKx61WqECrb/FUvqgKCpT4bIAWMo8WzZCfSDobWEEuFxEy1RnZPaXgUfeEj5J4edQ74CkqZ0PFZA5cQ7Dpk+KUJ/eDvRoAJODdZGzdyYqb/1PfMTqJ+88XNdTPe1+BVQHK/wGivqaedxdSWiJqhE1V5 example\n')], async ({ input }) => {
+  await needSsh();
   const { sha256 } = await import('@noble/hashes/sha2.js');
   const rows = [];
   for (const raw of lines(input)) {
@@ -675,6 +698,7 @@ function knownHost(input) {
   return readPort(port) === 22 ? name : `[${name}]:${readPort(port)}`;
 }
 tools['known-hosts-hasher'] = tool('Hash a hostname for known_hosts, or verify a host against a hashed entry.', [choice('mode', 'Mode', ['Hash host', 'Verify host']), field('host', 'Hostname or IP', '192.168.1.20'), text('entry', 'Hashed known_hosts entry (verify mode)', '')], async ({ mode, host, entry }) => {
+  await needReaders();
   const target = knownHost(host);
   if (mode === 'Hash host') {
     const salt = crypto.getRandomValues(new Uint8Array(20));
@@ -697,6 +721,7 @@ tools['known-hosts-hasher'] = tool('Hash a hostname for known_hosts, or verify a
 });
 
 tools['cidr-overlap-analyzer'] = tool('Check IPv4 CIDR ranges for overlaps and coverage.', [text('input', 'CIDR ranges, one per line', '192.168.1.0/24\n192.168.1.128/25\n10.0.0.0/8\n192.168.2.0/24')], async ({ input }) => {
+  await needReaders();
   const ranges = [];
   for (const raw of lines(input)) {
     const label = raw.trim();
@@ -726,7 +751,8 @@ function normalizeMac(value) {
   if (!/^[0-9A-Fa-f]{12}$/.test(digits)) throw new Error('Enter a 12-hex-digit MAC address. Separators such as : or - are accepted.');
   return digits.toUpperCase().match(/../g);
 }
-tools['mac-address-generator'] = tool('Generate local-administered MAC addresses with derived link-local IPv6 addresses.', [number('count', 'Quantity', 5, { min: 1, max: 1000 })], ({ count }) => {
+tools['mac-address-generator'] = tool('Generate local-administered MAC addresses with derived link-local IPv6 addresses.', [number('count', 'Quantity', 5, { min: 1, max: 1000 })], async ({ count }) => {
+  await needReaders();
   const rows = [];
   for (let i = 0; i < count; i++) {
     const bytes = Array.from(crypto.getRandomValues(new Uint8Array(6)));
@@ -778,7 +804,8 @@ function scrapeJobs(source) {
   });
   return [...jobs].map(([name, targets]) => ({ name, targets: targets.size ? [...targets] : ['localhost:9100'] }));
 }
-tools['prometheus-config-generator'] = tool('Generate a Prometheus scrape config from job and target lines.', [text('jobs', 'Jobs as name: target1,target2 per line', 'node: 192.168.1.20:9100\ncadvisor: 192.168.1.20:8080\n'), field('interval', 'Scrape interval', '15s'), field('evaluation', 'Evaluation interval', '15s')], ({ jobs, interval, evaluation }) => {
+tools['prometheus-config-generator'] = tool('Generate a Prometheus scrape config from job and target lines.', [text('jobs', 'Jobs as name: target1,target2 per line', 'node: 192.168.1.20:9100\ncadvisor: 192.168.1.20:8080\n'), field('interval', 'Scrape interval', '15s'), field('evaluation', 'Evaluation interval', '15s')], async ({ jobs, interval, evaluation }) => {
+  await Promise.all([needQuote(), needReaders()]);
   const parsed = scrapeJobs(jobs);
   if (!parsed.length) throw new Error('Enter at least one job line.');
   const out = `global:\n  scrape_interval: ${promDuration(interval, 'scrape interval')}\n  evaluation_interval: ${promDuration(evaluation, 'evaluation interval')}\n\nscrape_configs:\n` + parsed.map(job => `  - job_name: ${yamlString(job.name)}\n    static_configs:\n      - targets: [${job.targets.map(yamlString).join(', ')}]`).join('\n') + '\n';
@@ -829,7 +856,8 @@ function workflowCron(input) {
 }
 // Version 1.1.0 called the commands field "run", the id of the form's button, which left the box out of the
 // workflow. It stored the field empty, or as typed from the recipe editor, and upgrade reads both.
-tools['github-actions-generator'] = tool('Generate a GitHub Actions workflow for push, pull request, schedule, or manual runs.', [field('name', 'Workflow name', 'CI'), choice('trigger', 'Trigger', ['push', 'pull_request', 'schedule', 'workflow_dispatch']), field('cron', 'Schedule cron', '0 6 * * 1'), choice('setup', 'Setup', ['Node 22', 'Python 3.12', 'Go 1.22', 'None']), text('commands', 'Run commands, one per line', 'npm ci\nnpm test')], ({ name, trigger, cron, setup, commands }) => {
+tools['github-actions-generator'] = tool('Generate a GitHub Actions workflow for push, pull request, schedule, or manual runs.', [field('name', 'Workflow name', 'CI'), choice('trigger', 'Trigger', ['push', 'pull_request', 'schedule', 'workflow_dispatch']), field('cron', 'Schedule cron', '0 6 * * 1'), choice('setup', 'Setup', ['Node 22', 'Python 3.12', 'Go 1.22', 'None']), text('commands', 'Run commands, one per line', 'npm ci\nnpm test')], async ({ name, trigger, cron, setup, commands }) => {
+  await Promise.all([needQuote(), needReaders()]);
   const triggerBlock = trigger === 'schedule' ? `on:\n  schedule:\n    - cron: ${yamlString(workflowCron(cron))}` : trigger === 'workflow_dispatch' ? 'on:\n  workflow_dispatch:' : `on:\n  ${trigger}:`;
   const script = lines(commands);
   while (script.length && !script[0].trim()) script.shift();
@@ -851,6 +879,7 @@ tools['github-actions-generator'] = tool('Generate a GitHub Actions workflow for
 // An action or reusable workflow of another repository is pinned by a commit, a container image by its digest.
 const pinned = uses => uses.startsWith('./') || (uses.startsWith('docker://') ? /@sha256:[0-9a-f]{64}$/i : /@[0-9a-f]{40}$/i).test(uses);
 tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinned actions and risky triggers.', [text('input', 'Workflow YAML', 'name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n')], async ({ input }) => {
+  await needDockerfile();
   let doc;
   try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('Paste a workflow file, with "on" and "jobs" at the top level.');
@@ -872,7 +901,8 @@ tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinn
   }
   return { stats: { Jobs: Object.keys(doc.jobs || {}).length, Issues: issues.length }, ...(issues.length ? { table: { headers: ['Where', 'Issue'], rows: issues } } : { text: 'No issues found by these checks.' }) };
 });
-tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and YAML from group lines.', [text('input', 'Groups as group: host1,host2 per line', 'web: web1.local,web2.local\ndb: db1.local\n'), field('sshUser', 'Remote user (optional)', ''), field('sshKey', 'Private key path (optional)', '')], ({ input, sshUser, sshKey }) => {
+tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and YAML from group lines.', [text('input', 'Groups as group: host1,host2 per line', 'web: web1.local,web2.local\ndb: db1.local\n'), field('sshUser', 'Remote user (optional)', ''), field('sshKey', 'Private key path (optional)', '')], async ({ input, sshUser, sshKey }) => {
+  await needQuote();
   const user = unquoted(sshUser.trim()), key = unquoted(sshKey.trim());
   // Lines of one group are joined, because a YAML file cannot name a group twice.
   const found = new Map(), skipped = [];
@@ -977,6 +1007,7 @@ function addressList(value, what) {
   return entries.join(', ');
 }
 tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config with fresh Curve25519 keys.', [field('endpoint', 'Server endpoint (host:port)', 'vpn.example.local:51820'), field('peerName', 'Peer name', 'laptop'), text('peerAllowed', 'Peer AllowedIPs', '0.0.0.0/0, ::/0'), field('dns', 'Peer DNS (optional)', '1.1.1.1'), field('peerSubnet', 'Peer address', '10.8.0.2/32')], async ({ endpoint, peerName, peerAllowed, dns, peerSubnet }) => {
+  await needReaders();
   if (!endpoint.trim()) throw new Error('Enter the server endpoint, such as vpn.example.com:51820.');
   // Without a port, WireGuard's usual port 51820 is used on both sides.
   const { host, port } = readHostPort(endpoint, 51820);
@@ -1004,7 +1035,8 @@ tools['fail2ban-builder'] = tool('Build a fail2ban jail.local for common service
   const config = `[DEFAULT]\nignoreip = ${ignoreip.trim()}\nbantime = ${bantime}\nfindtime = ${findtime}\nmaxretry = ${maxretry}\n\n[${service}]\nenabled = true\nport = ${port}\nfilter = ${filter}\nlogpath = ${logpath}\nmaxretry = ${maxretry}`;
   return { stats: { Service: service }, text: config };
 });
-tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and default policies.', [text('rules', 'Allow rules, one per line (port or port/proto)', '22/tcp\n80/tcp\n443/tcp'), choice('incoming', 'Default incoming', ['deny', 'allow', 'reject']), choice('outgoing', 'Default outgoing', ['allow', 'deny']), toggle('logging', 'Enable logging', true)], ({ rules, incoming, outgoing, logging }) => {
+tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and default policies.', [text('rules', 'Allow rules, one per line (port or port/proto)', '22/tcp\n80/tcp\n443/tcp'), choice('incoming', 'Default incoming', ['deny', 'allow', 'reject']), choice('outgoing', 'Default outgoing', ['allow', 'deny']), toggle('logging', 'Enable logging', true)], async ({ rules, incoming, outgoing, logging }) => {
+  await Promise.all([needQuote(), needUfw()]);
   // A rule may also be typed as the complete command, with or without sudo.
   const notes = [], list = lines(rules).map((line, index) => {
     let read;
@@ -1017,7 +1049,8 @@ tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and de
   const out = [`ufw default ${incoming} incoming`, `ufw default ${outgoing} outgoing`, ...list.map(rule => `ufw ${rule}`), ...(logging ? ['ufw logging on'] : []), 'ufw --force enable', 'ufw status verbose'];
   return { stats: { Rules: list.length }, text: out.join('\n'), notes };
 });
-tools['rsync-builder'] = tool('Build an rsync command from source, destination, and sync options.', [field('source', 'Source path', '/home/ada/documents/'), field('dest', 'Destination user@host:/path', 'ada@nas.local:/volume1/backup/documents/'), toggle('archive', 'Archive mode (-a)', true), toggle('compress', 'Compress (-z)', true), toggle('delete', 'Delete extraneous files (--delete)', false), toggle('progress', 'Progress (--progress)', true), toggle('dryRun', 'Dry run (-n)', false), number('bwlimit', 'Bandwidth limit (KB/s, 0 = none)', 0, { min: 0, max: 1024000 })], ({ source, dest, archive, compress, delete: del, progress, dryRun, bwlimit }) => {
+tools['rsync-builder'] = tool('Build an rsync command from source, destination, and sync options.', [field('source', 'Source path', '/home/ada/documents/'), field('dest', 'Destination user@host:/path', 'ada@nas.local:/volume1/backup/documents/'), toggle('archive', 'Archive mode (-a)', true), toggle('compress', 'Compress (-z)', true), toggle('delete', 'Delete extraneous files (--delete)', false), toggle('progress', 'Progress (--progress)', true), toggle('dryRun', 'Dry run (-n)', false), number('bwlimit', 'Bandwidth limit (KB/s, 0 = none)', 0, { min: 0, max: 1024000 })], async ({ source, dest, archive, compress, delete: del, progress, dryRun, bwlimit }) => {
+  await needQuote();
   if (!source.trim() || !dest.trim()) throw new Error('Enter a source path and a destination.');
   const host = /^(?:[^/:]*@)?\[[^\]/]*\]:|^(?!rsync:\/\/)[^/:]+:/i, places = pathWords(dest.trim());
   if (places.length > 1) throw new Error('Enter one destination.');
