@@ -248,7 +248,9 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
       const style = ass.styles.get(cue.style) || ass.styles.get('Default') || {};
       const tag = pattern => cue.raw.match(pattern)?.[1];
       const align = Number(tag(/\\an(\d)/) || legacyAlignment[tag(/\\a(\d+)/)] || (style.legacy ? legacyAlignment[Number(style.Alignment)] : Number(style.Alignment)) || 2);
-      const [left, right] = ['MarginL', 'MarginR'].map(name => Number(style[name] || 10) * scaleX);
+      // A cue can have margins of its own. 0 stands for those of the style.
+      const margin = name => Number(cue.values[cue.columns.indexOf(name)]) || Number(style[name] || 10);
+      const [left, right] = ['MarginL', 'MarginR'].map(name => margin(name) * scaleX);
       const lines = cueLines(cue.raw, style, ass.styles).map(line => line.map(piece => ({ ...piece, line: piece.size * enlarge * scale })));
       // Empty lines before and after the text are left out, those inside keep their height.
       while (lines.length > 1 && !lines[0].some(piece => piece.text.trim())) lines.shift();
@@ -270,18 +272,24 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
         });
       });
       const at = cue.raw.match(/\\pos\(\s*([\d.-]+)\s*,\s*([\d.-]+)/);
-      return { rows, align, at: at && [Number(at[1]) * scaleX, Number(at[2]) * scale], left, right, edge: Number(style.MarginV || 10) * scale, outline: Number(style.Outline ?? 1) * (ass.scaledBorder ? scale : 1) };
+      return { rows, align, at: at && [Number(at[1]) * scaleX, Number(at[2]) * scale], left, right, edge: margin('MarginV') * scale, outline: Number(style.Outline ?? 1) * (ass.scaledBorder ? scale : 1) };
     };
     const spans = cueSpans(cues), layouts = new Map(cues.map(cue => [cue, layout(cue)]));
     for (const span of spans) {
-      const used = { top: 0, middle: 0, bottom: 0 };
+      const boxes = [];
       span.rows = span.cues.flatMap(cue => {
         const box = layouts.get(cue), tall = box.rows.reduce((total, row) => total + row.tall, 0), column = (box.align - 1) % 3;
         const place = box.align > 6 ? 'top' : box.align > 3 ? 'middle' : 'bottom';
         const x = box.at ? box.at[0] : [box.left, width / 2 + (box.left - box.right) / 2, width - box.right][column];
-        const anchor = box.at ? box.at[1] : { top: box.edge + used.top, middle: height / 2 + used.middle, bottom: height - box.edge - used.bottom }[place];
+        const anchor = box.at ? box.at[1] : { top: box.edge, middle: height / 2, bottom: height - box.edge }[place];
         let y = { top: anchor, middle: anchor - tall / 2, bottom: anchor - tall }[place];
-        if (!box.at) used[place] += tall;
+        if (!box.at) {
+          // Where a text stands already, the next one goes below it, or above it at the bottom of the picture.
+          const wide = Math.max(...box.rows.map(row => row.wide)), from = x - wide * column / 2, to = from + wide;
+          const inWay = () => boxes.find(other => other.from < to && from < other.to && other.y < y + tall - .01 && y < other.y + other.tall - .01);
+          for (let other = inWay(); other; other = inWay()) y = place === 'bottom' ? other.y - tall : other.y + other.tall;
+          boxes.push({ from, to, y, tall });
+        }
         return box.rows.map(row => {
           const placed = { ...row, outline: box.outline, x: x - row.wide * column / 2, y };
           y += row.tall;
@@ -326,6 +334,31 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
   } finally { for (const face of faces) document.fonts.delete(face); }
 }
 
+// The files that the engine makes from WebVTT are 384 units wide and 288 high, with letters of size 16 and margins of 10.
+const vttWide = 384, vttHigh = 288, vttLine = 16 * enlarge;
+// The place that the settings of a WebVTT cue ask for, as { align, margins }: the place as on a number pad and the margins
+// on the left, on the right and above or below in the units of that file, where 0 stands for the usual ones. Without such
+// settings this returns nothing, and neither for vertical text, for which the settings mean something else.
+export function vttPlace({ settings = '', text = '' }) {
+  const set = new Map(Array.from(settings.matchAll(/(?:^|\s)(line|position|size|align|vertical):(\S+)/g), ([, key, value]) => [key, value]));
+  const percent = key => { const [, value] = set.get(key)?.match(/^(\d+(?:\.\d+)?)%(?:,|$)/) || []; return value <= 100 ? Number(value) : undefined; };
+  const side = { start: rightToLeft(text) ? 3 : 1, end: rightToLeft(text) ? 1 : 3, left: 1, right: 3 }[set.get('align')] || 2;
+  const at = percent('position'), size = percent('size'), top = percent('line'), [, row] = set.get('line')?.match(/^(-?\d+)(?:,|$)/) || [];
+  if (set.has('vertical') || side === 2 && at === undefined && size === undefined && top === undefined && row === undefined) return;
+  // Across: the box of the cue begins, ends or has its middle at the position and is as wide as the picture allows.
+  const anchor = { 'line-left': 1, center: 2, 'line-right': 3 }[set.get('position')?.split(',')[1]] || side;
+  const middle = at ?? { 1: 0, 2: 50, 3: 100 }[side], most = { 1: 100 - middle, 2: 2 * Math.min(middle, 100 - middle), 3: middle }[anchor];
+  const wide = Math.max(20, Math.min(size ?? 100, most)), left = Math.min(100 - wide, Math.max(0, middle - wide * (anchor - 1) / 2));
+  // Down: a number counts lines from the top or, below 0, from the bottom, and a share is that of the height.
+  const tall = text.trim().split('\n').length * vttLine, units = (value, whole) => { const all = Math.round(value / 100 * whole); return all > 10 ? all : 0; };
+  let y = vttHigh;
+  if (top !== undefined) y = top / 100 * vttHigh - ({ center: .5, end: 1 }[set.get('line').split(',')[1]] || 0) * tall;
+  else if (row !== undefined) y = row < 0 ? vttHigh - 10 + row * vttLine : row * vttLine;
+  // A text that is broken into more lines grows down from there, but up where little room is left or where lines count from the bottom.
+  const above = !(row < 0) && y + tall + 2 * vttLine < vttHigh, edge = Math.round(above ? y : vttHigh - y - tall);
+  return { align: side + (above ? 6 : 0), margins: [units(left, vttWide), units(100 - left - wide, vttWide), edge > 10 ? edge : 0] };
+}
+
 // Prepares a subtitle file inside an engineTask job for a picture of the given size and returns the video filter
 // that draws it. The filter takes one picture stream and gives one, so other filters and labels can surround it.
 // When one job draws on several pictures, each needs its own `name` for the files it writes.
@@ -336,8 +369,12 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
   let source = text.replace(/^\uFEFF/, '');
   if (styled) source = engineAss(source);
   else {
-    const name = format === 'VTT' ? 'burn.vtt' : 'burn.srt';
-    if (format === 'VTT') source = bareVtt(source);
+    const name = format === 'VTT' ? 'burn.vtt' : 'burn.srt', places = [];
+    // The engine drops the place of a WebVTT cue. A private character in front of the text stands for it until then.
+    if (format === 'VTT') source = bareVtt(source, cue => {
+      const place = vttPlace(cue), known = place && places.findIndex(other => String([other.align, other.margins]) === String([place.align, place.margins]));
+      return place ? String.fromCodePoint(0xf0000 + (known < 0 ? places.push(place) - 1 : known)) + cue.text : cue.text;
+    });
     source = name === 'burn.srt' ? plainBraces(engineText(source)) : engineText(source.replace(/\\(?=[{}])/g, '\\' + joiner));
     await job.ffmpeg.writeFile(name, new TextEncoder().encode(source), { signal: job.signal });
     try { await job.exec(['-i', name, 'converted.ass']); }
@@ -346,6 +383,10 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
       throw new Error('The subtitle file could not be read. Choose an SRT, VTT or ASS file.');
     }
     source = (await job.ffmpeg.readFile('converted.ass', 'utf8', { signal: job.signal })).replaceAll('<' + joiner, '<');
+    source = source.replace(/^(Dialogue:(?:[^,]*,){5})\d+,\d+,\d+,([^,]*,)([\u{f0000}-\u{ffffd}])/gmu, (whole, start, effect, mark) => {
+      const place = places[mark.codePointAt(0) - 0xf0000];
+      return place ? `${start}${place.margins},${effect}{\\an${place.align}}` : whole;
+    });
   }
   const ass = readAss(source);
   const cues = ass.cues.filter(cue => cue.text.trim() && cue.end > cue.start);

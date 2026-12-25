@@ -14,6 +14,9 @@ const copyable = {
   MP4: { video: ['h264', 'hevc', 'av1', 'vp9', 'mpeg4'], audio: ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'alac', 'flac'] },
   WebM: { video: ['vp8', 'vp9', 'av1'], audio: ['opus', 'vorbis'] },
 };
+// Arguments behind '-c copy' for H.265 in MP4 and MOV: Apple's players show the picture only with the mark hvc1, and the
+// engine writes hev1. With hvc1 the settings of the decoder stand in the header, so they have to be known.
+export const hevcMark = (format, stream, track = 0) => format === 'MP4' && stream?.codec_name === 'hevc' && stream.extradata_hash ? ['-tag:v:' + track, 'hvc1'] : [];
 export const canCopy = (format, stream) => !copyable[format] || Boolean(copyable[format][stream.codec_type]?.includes(stream.codec_name));
 // AVI does not state when a picture is shown. For H.264 with pictures stored out of order only a decoder can tell,
 // and a copy in another container would play them in the wrong order.
@@ -114,6 +117,8 @@ export function tracksOf(info) {
 // Arguments that take the title, artist and other tags of an input along. Ogg stores them in the track and the other
 // formats in the file, and the engine copies each only to the same place.
 export const tagArgs = (info, kind, input = 0) => info.format.format_name === 'ogg' && tracksOf(info)[kind].length ? ['-map_metadata', `${input}:s:${kind[0]}:0`] : [];
+// The tags of a file with a probe() result, wherever the format stores them. Those of the first track count most.
+export const tagsOf = ({ format, streams }) => ({ ...(format.format_name === 'ogg' ? Object.assign({}, ...streams.filter(stream => !stream.disposition?.attached_pic).map(stream => stream.tags).reverse()) : {}), ...format.tags });
 // Arguments that give a track of the output, such as 's:0', the flags of a source track: default, forced and so on.
 // Without any, the engine marks the first of several tracks as default, and players show subtitles that were off.
 export const flagArgs = (track, stream) => ['-disposition:' + track, Object.keys(stream?.disposition || {}).filter(key => stream.disposition[key]).join('+') || '0'];
@@ -194,8 +199,13 @@ export function needTrack(info, kind) {
   if (!track) throw new Error(missing[kind]);
   return track;
 }
+// How far players turn the stored picture, in degrees counterclockwise from -179 to 180. The older tag counts clockwise.
+export function rotationOf(stream) {
+  const turn = Math.round(Number(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? -(stream.tags?.rotate ?? 0))) % 360 || 0;
+  return turn > 180 ? turn - 360 : turn <= -180 ? turn + 360 : turn;
+}
 // Whether phones and players show the stored picture on its side.
-const isTurned = stream => Boolean(Math.round(Number(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0) / 90) % 2);
+const isTurned = stream => Boolean(Math.round(rotationOf(stream) / 90) % 2);
 // Size of the picture as it is shown, after the rotation that phones store in the file.
 export const pictureSize = stream => isTurned(stream) ? { width: stream.height, height: stream.width } : { width: stream.width, height: stream.height };
 const ratio = value => { const [a, b = 1] = String(value || '').split(':').join('/').split('/').map(Number); return a > 0 && b > 0 ? a / b : 0; };
@@ -209,7 +219,10 @@ export function samePixels(stream) {
 // Filter that gives a picture square pixels at the shape in which players show it.
 export const squarePixels = "scale='if(gt(sar,0),iw*sar,iw)':ih,setsar=1";
 // Frames per second. Browser recordings state 1000, which is their time unit, or nothing.
-export const frameRate = stream => [stream.avg_frame_rate, stream.r_frame_rate].map(ratio).find(rate => rate > 0 && rate <= 240) || 30;
+const statedRate = (stream, most) => [stream.avg_frame_rate, stream.r_frame_rate].map(ratio).find(rate => rate > 0 && rate <= most);
+export const frameRate = stream => statedRate(stream, 240) || 30;
+// The same for people to read, such as 29.97, or nothing for sound, cover pictures and recordings that do not state it.
+export const frameRateText = stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic ? String(Number((statedRate(stream, 999) || 0).toFixed(3)) || '') : '';
 // Data rates in bits per second for an HLS playlist from its segments [{ seconds, bytes }]: `average` over everything and
 // `peak`, the highest of any run of segments that lasts between half and one and a half times the `target` length.
 export function segmentRates(segments, target) {

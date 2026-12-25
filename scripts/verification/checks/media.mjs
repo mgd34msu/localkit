@@ -865,6 +865,110 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     },
   },
   {
+    tool: 'subtitle-burner', name: 'cues of a WebVTT file are drawn at their place, also by Video Studio', timeout,
+    async run({ open }) {
+      const cues = [['line:0', 'Top'], ['line:50% position:60% align:start', 'Middle'], ['align:end', 'Low']];
+      const boxes = async (name, chosen, studio) => {
+        const subs = text(name, 'WEBVTT\n\n' + chosen.map(([settings, words]) => `00:00.000 --> 00:03.000 ${settings}\n${words}\n`).join('\n'));
+        const { path: made } = studio ? read({ name: 'studio.mp4', bytes: (await studioExport(open, { clip: file('black.mp4'), subtitles: subs })).bytes }) : (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs, format: 'MP4' })).read();
+        const gray = toolCommand('ffmpeg', ['-v', 'error', '-ss', '1', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+        // The text in each third of the picture as [left, right, top, bottom].
+        return [0, 1, 2].map((third) => {
+          let box = [640, 0, 360, 0];
+          for (let y = third * 120; y < third * 120 + 120; y++) for (let x = 0; x < 640; x++) if (gray[y * 640 + x] > 120) box = [Math.min(box[0], x), Math.max(box[1], x), Math.min(box[2], y), Math.max(box[3], y)];
+          return box;
+        });
+      };
+      // With a sign that the engine's font does not have, the browser draws all of them.
+      for (const [name, chosen, studio] of [['places.vtt', cues], ['places-drawn.vtt', [['line:0', 'Top \u65e5'], ...cues.slice(1)]], ['places-studio.vtt', cues, true]]) {
+        const [top, middle, low] = await boxes(name, chosen, studio);
+        near((top[0] + top[1]) / 2, 320, 5, name + ': middle of the text at the top');
+        assert.ok(top[2] < 40 && top[3] < 60, `${name}: the first text is at ${top}`);
+        near(middle[0], 384, 6, name + ': left side of the second text');
+        assert.ok(middle[2] >= 180 && middle[3] < 212, `${name}: the second text is at ${middle}`);
+        near(low[1], 623, 5, name + ': right side of the third text');
+        assert.ok(low[2] > 310, `${name}: the third text is at ${low}`);
+      }
+    },
+  },
+  {
+    tool: 'subtitle-muxer', name: 'H.265 that is copied into MP4 is marked for the players of Apple', timeout,
+    async run({ open }) {
+      const film = once('hevc.mkv', () => [...moving('320x180', 2, 25), '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', '-pix_fmt', 'yuv420p']);
+      const old = path('hev1.mp4');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', film, '-c', 'copy', '-tag:v', 'hev1', old]);
+      for (const [id, values] of [['subtitle-muxer', { files: film, subs: srt('h265.srt', 'Hello'), format: 'MP4' }], ['video-joiner', { files: [film, film], format: 'MP4' }], ['chapter-editor', { files: old, chapters: '00:00:00 One' }]]) {
+        const { video: [made] } = (await run(open, id, values)).read();
+        assert.deepEqual([made.codec_name, made.codec_tag_string], ['hevc', 'hvc1'], id);
+      }
+    },
+  },
+  {
+    tool: 'filmstrip-sheet', name: 'an upright video is shown whole', timeout,
+    async run({ open }) {
+      // Red above, blue below, shown upright.
+      const upright = path('upright.mp4'), flat = once('flat.mp4', () => ['-f', 'lavfi', '-i', 'color=red:s=180x320:r=10:d=1', '-vf', 'drawbox=y=160:h=160:color=blue:t=fill,transpose=1', ...h264]);
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '90', '-i', flat, '-c', 'copy', upright]);
+      const { files: [sheet] } = await run(open, 'filmstrip-sheet', { files: upright, frames: 2, columns: 2 }), saved = path('upright.png');
+      writeFileSync(saved, sheet.bytes);
+      const raw = toolCommand('ffmpeg', ['-v', 'error', '-i', saved, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']), width = 2 * 182 + 16;
+      assert.equal(raw.length, width * 336 * 3);
+      const colour = (x, y) => { const at = (y * width + x) * 3; return raw[at] > 200 ? 'red' : raw[at + 2] > 200 ? 'blue' : 'dark'; };
+      for (const left of [8, 190]) assert.deepEqual([[2, 10], [175, 10], [90, 160], [90, 172], [2, 321], [175, 321]].map(([x, y]) => colour(left + x, y)), ['red', 'red', 'red', 'blue', 'blue', 'blue']);
+    },
+  },
+  {
+    tool: 'video-inspector', name: 'the shown size, the rotation, the frame rate and the tags of Ogg files are listed', timeout,
+    async run({ open }) {
+      const table = async (id, files) => {
+        const session = await open(), result = await session.runTool(id, { files }, { timeout: 240000 });
+        assert.equal(result.error, undefined);
+        const rows = await session.page.locator('#result table tr').evaluateAll((all) => all.map((row) => [...row.cells].map((cell) => cell.textContent.trim())));
+        return { ...result, rows: rows.filter((row) => /^\d+$/.test(row[0])), text: await session.page.locator('#result').textContent() };
+      };
+      const phone = path('phone.mp4');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '-90', '-i', file('clip.mp4'), '-c', 'copy', phone]);
+      const shown = await table('video-inspector', phone);
+      assert.deepEqual(shown.rows.map((row) => [row[3], row[6]]), [['360 × 640', '30'], ['—', '—']]);
+      assert.equal(shown.stats.Rotation, 'Stored as 640 × 360, shown turned 90° clockwise');
+      const covered = once('covered.mp3', () => ['-i', file('stereo.mp3'), '-i', file('cover.jpg'), '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v', 'attached_pic']);
+      assert.deepEqual((await table('audio-inspector', covered)).rows.map((row) => row[6]), ['—', '—']);
+      const song = once('tagged.ogg', () => [...tone(440, 1), '-metadata', 'title=Žluťoučký kůň', '-metadata', 'artist=Band']);
+      const { text: words } = await table('audio-inspector', song);
+      for (const word of ['Žluťoučký kůň', 'Band']) assert.ok(words.includes(word), word);
+    },
+  },
+  {
+    tool: 'video-crop', name: 'odd numbers cut at the very pixels, and a note says when a line is added', timeout,
+    async run({ open }) {
+      const picture = (from, filter) => toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-vf', filter, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+      const apart = (one, other) => one.reduce((sum, value, i) => sum + Math.abs(value - other[i]), 0) / one.length;
+      for (const [size, format, sizes, note] of [[101, 'MP4', [102, 102], /102 × 102.*on the right and at the bottom/], [100, 'MP4', [100, 100], undefined], [101, 'WebM', [102, 102], /102 × 102/]]) {
+        const result = await run(open, 'video-crop', { files: file('clip.mp4'), w: size, h: size, x: 11, y: 11, format, quality: 10 }), made = result.read();
+        assert.deepEqual([made.video[0].width, made.video[0].height], sizes);
+        if (note) assert.match(result.note, note); else assert.ok(!result.note, result.note);
+        const cut = picture(made.path, `format=gray,crop=${size}:${size}:0:0`), at = (place) => apart(cut, picture(file('clip.mp4'), `format=gray,crop=${size}:${size}:${place}`));
+        const right = at('11:11');
+        for (const place of ['10:10', '11:10', '10:11', '12:12']) assert.ok(right * 2 < at(place), `${size} ${format}: ${right} at 11:11, ${at(place)} at ${place}`);
+      }
+    },
+  },
+  {
+    tool: 'subtitle-extractor', name: 'subtitles come out with their stored times, and a track that is not there is an error', timeout,
+    async run({ open }) {
+      const film = withSubtitles('extract.mkv');
+      const times = (stored) => [...stored.toString().matchAll(/(\d+):(\d+):(\d+)[.,](\d+) -->/g)].map(([, h, m, s, ms]) => h * 3600 + m * 60 + Number(s) + ms / 1000);
+      // Sound in AAC begins a little before the picture.
+      const { packets } = JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 's:0', '-show_entries', 'packet=pts_time', '-of', 'json', film]));
+      const late = path('extract-late.mkv');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-copyts', '-i', film, '-map', '0', '-c', 'copy', '-output_ts_offset', '10', late]);
+      for (const from of [film, late]) for (const target of ['SRT', 'VTT']) assert.deepEqual(times((await run(open, 'subtitle-extractor', { files: from, index: 0, target })).files[0].bytes), packets.map(({ pts_time: at }) => Number(at)), `${from} as ${target}`);
+      assert.match((await run(open, 'subtitle-extractor', { files: film, index: 0, target: 'ASS' })).files[0].bytes.toString(), /Dialogue: 0,0:00:02\.00,0:00:03\.00,/);
+      assert.match((await run(open, 'subtitle-extractor', { files: film, index: 1 })).files[0].bytes.toString(), /Eins/);
+      await failsWith(open, 'subtitle-extractor', { files: film, index: 5 }, /There is no subtitle track 5 in this video\. Choose 0 \(fra\) or 1 \(deu\)\./);
+    },
+  },
+  {
     tool: 'deshake', name: 'every offered size works, and a link with another number takes the nearest one', timeout,
     async run({ open }) {
       const session = await open();

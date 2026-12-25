@@ -6,8 +6,8 @@ import { drawSmooth } from '../shared/canvas.js';
 import { isMissingPart } from '../shared/loading.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
-let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, moveChapters, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tempoFilter, tracksOf, videoArgs, videoTypes;
-const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, moveChapters, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tempoFilter, tracksOf, videoArgs, videoTypes } = await import('../shared/media.js')); };
+let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, hevcMark, keepOff, lengthFrom, moveChapters, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes;
+const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, hevcMark, keepOff, lengthFrom, moveChapters, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes } = await import('../shared/media.js')); };
 let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
 const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
 let flattenLayers, psdNotes, readPsdFile;
@@ -140,9 +140,11 @@ tools['audio-joiner'] = tool('Join audio files in selection order and export a s
   return { files: [download(filename, bytes, audioTypes[values.format])], ...(note ? { note } : {}) };
 }, context); });
 
+// Cuts at the very pixels. Most videos store colours for two by two pixels, so an odd place needs them for every pixel.
+const cropFilter = ({ w, h, x, y }) => `${x % 2 || y % 2 ? 'format=yuv444p,' : ''}crop=${w}:${h}:${x}:${y}:exact=1`;
 const videoOps = {
   'video-trim': ['Cut a segment from a video file.', span, () => ''],
-  'video-crop': ['Crop video to a rectangle in pixel coordinates.', [integer('w', 'Width', 640, 2), integer('h', 'Height', 360, 2), integer('x', 'Left', 0), integer('y', 'Top', 0)], ({ w, h, x, y }) => `crop=${w}:${h}:${x}:${y}`],
+  'video-crop': ['Crop video to a rectangle in pixel coordinates.', [integer('w', 'Width', 640, 2), integer('h', 'Height', 360, 2), integer('x', 'Left', 0), integer('y', 'Top', 0)], cropFilter],
   'video-compress': ['Reduce video dimensions or quality for a smaller file.', [integer('w', 'Maximum width', 1280, 2)], ({ w }, stream) => `scale='min(${w},iw)':-2,${samePixels(stream)}`],
   'video-resize': ['Resize video, preserving the aspect ratio when height is zero.', [integer('w', 'Output width', 1280, 2), integer('h', 'Output height, 0 for automatic', 0)], ({ w, h }) => `scale=${w}:${h || `'max(2,round(${w}/dar/2)*2)'`},setsar=1`],
   'mute-video': ['Mute a video: its sound is removed and the picture stays.', [], () => ''],
@@ -163,10 +165,13 @@ for (const [id, [description, fields, filter]] of Object.entries(videoOps)) {
     // MKV and WebM state the frame rate, which a new speed changes.
     const pictureFilter = stream => [filter(values, stream), id === 'video-speed' && format !== 'MP4' && `fps=${Math.min(240, frameRate(stream) * speed)}`].filter(Boolean).join(',');
     const { bytes, left, notes } = await filterVideo(job, pictureFilter, format, output, { start, duration: values.duration, speed, quality: values.quality, mute: id === 'mute-video', wanted: stream => id !== 'video-crop' || fits(pictureSize(stream)), seconds: values.duration || rest });
+    const added = id === 'video-crop' && [values.w % 2 && 'on the right', values.h % 2 && 'at the bottom'].filter(Boolean);
+    if (added?.length) notes.unshift(`The video is ${Math.ceil(values.w / 2) * 2} × ${Math.ceil(values.h / 2) * 2}, because its width and height have to be even. A black line one pixel wide was added ${added.join(' and ')}.`);
     return { files: [download(basename(values.files[0].name) + '-' + output, bytes, videoTypes[format])], ...leftOut(format, left, notes) };
   }, context); });
 }
 tools['video-rotate'].upgrade = values => ({ flip: 'No flip', ...values });
+const sizeText = ({ width, height }) => `${width} × ${height}`;
 for (const [id, kind, about] of [
   ['audio-inspector', 'audio', 'Show codec, bit rate, sample rate, channels, length and tags of an audio file.'],
   ['video-inspector', 'video', 'Show codec, resolution, frame rate, bit rate, length and tags of a video file.'],
@@ -174,8 +179,10 @@ for (const [id, kind, about] of [
   tools[id] = tool(about, [kind === 'audio' ? audio : video], async ({ files }, context) => { await needMedia(); return engineTask(files, async job => {
     const info = await job.probe();
     const common = { Name: files[0].name, Format: info.format.format_long_name || info.format.format_name, 'Duration (s)': precision(await job.duration().catch(() => NaN)) || '—', Bytes: files[0].size, 'Bit rate': info.format.bit_rate || '—' };
-    const rows = info.streams.map(stream => [stream.index, stream.codec_type, stream.codec_name, stream.width ? `${stream.width} × ${stream.height}` : '—', stream.sample_rate || '—', stream.channels || '—', stream.avg_frame_rate || '—']);
-    return { stats: common, table: { headers: ['Index', 'Type', 'Codec', 'Resolution', 'Sample rate', 'Channels', 'FPS'], rows }, ...(info.format.tags ? { tree: info.format.tags } : {}) };
+    const rows = info.streams.map(stream => [stream.index, stream.codec_type, stream.codec_name, stream.width ? sizeText(pictureSize(stream)) : '—', stream.sample_rate || '—', stream.channels || '—', frameRateText(stream) || '—']);
+    const turned = tracksOf(info).video.find(rotationOf), angle = turned && rotationOf(turned), tags = tagsOf(info);
+    if (turned) common.Rotation = `Stored as ${sizeText(turned)}, shown turned ${Math.abs(angle)}°${angle === 180 ? '' : angle > 0 ? ' counterclockwise' : ' clockwise'}`;
+    return { stats: common, table: { headers: ['Index', 'Type', 'Codec', 'Resolution', 'Sample rate', 'Channels', 'FPS'], rows }, ...(Object.keys(tags).length ? { tree: tags } : {}) };
   }, context); });
 }
 const frameCount = integer('count', 'Frames', 12, 1, 100);
@@ -443,11 +450,18 @@ const drawnSubtitle = stream => /pgs|dvd|dvb|xsub|vobsub/.test(stream.codec_name
 const subtitleCodec = (format, stream) => format === 'MP4' ? (stream?.codec_name === 'mov_text' ? 'copy' : 'mov_text') : format === 'WebM' ? (stream?.codec_name === 'webvtt' ? 'copy' : 'webvtt') : stream?.codec_name === 'mov_text' ? 'srt' : 'copy';
 // Arguments that give a subtitle track the language and title of another one.
 const namesOf = (tags, track) => ['language', 'title'].flatMap(key => tags?.[key] ? ['-metadata:s:s:' + track, `${key}=${tags[key]}`] : []);
-// Text of a subtitle track, as it is stored where a subtitle file can hold it, or else as SRT.
-async function trackText(job, stream, name = job.names[0]) {
+// How far behind their stored times the engine reads the cues of a file: it counts from the first sound, and AAC and Opus
+// begin a few hundredths of a second before the picture with sound that players leave out. A file whose picture begins at
+// 10 s counts from there, as in players. The tools that keep picture and sound beside the cues need the engine's own times.
+function lateBy(info) {
+  const begin = Number(info.format.start_time) || 0, ahead = Number(tracksOf(info).video[0]?.start_time) - begin;
+  return begin < 0 ? -begin : begin && ahead > 0 && ahead < .05 ? ahead : 0;
+}
+// Text of a subtitle track, as it is stored where a subtitle file can hold it, or else as SRT. `late` moves the times back.
+async function trackText(job, stream, name = job.names[0], late = 0) {
   await needSubtitles();
   const kind = { subrip: 'srt', webvtt: 'vtt', ass: 'ass' }[stream.codec_name], output = 'track-text.' + (kind || 'srt');
-  await job.exec(['-y', '-i', name, '-map', '0:' + stream.index, '-c', kind ? 'copy' : 'srt', output]);
+  await job.exec(['-y', ...(late ? ['-itsoffset', (-late).toFixed(6)] : []), '-i', name, '-map', '0:' + stream.index, '-c', kind ? 'copy' : 'srt', output]);
   const text = await job.ffmpeg.readFile(output, 'utf8', { signal: job.signal });
   // In ASS a joiner after a backslash or a brace keeps text and commands apart.
   return kind === 'ass' ? text.replaceAll('<\u2060', '<') : withoutJoiners(text);
@@ -480,16 +494,17 @@ tools['subtitle-extractor'] = tool('Extract a subtitle stream from a video file.
   const info = await job.probe();
   const tracks = info.streams.filter(stream => stream.codec_type === 'subtitle');
   if (!tracks.length) throw new Error('This video has no subtitle streams. Streams found: ' + info.streams.map(stream => stream.codec_type + ':' + (stream.codec_name || '?')).join(', '));
-  const chosen = tracks[Math.min(Number(values.index), tracks.length - 1)];
+  const chosen = tracks[Number(values.index)];
+  if (!chosen) throw new Error(`There is no subtitle track ${values.index} in this video. Choose ${tracks.map(({ tags }, i) => i + (!tags?.language || tags.language === 'und' ? '' : ` (${tags.language})`)).join(', ').replace(/, ([^,]*)$/, ' or $1')}.`);
   const { target } = values;
   let text;
   if (drawnSubtitle(chosen)) throw new Error('This subtitle track is stored as pictures, so it holds no text to extract.');
   // The engine keeps colours and fonts between ASS and SRT. It would lose signs such as < when it reads SRT or writes WebVTT.
   if (target === 'ASS' ? /^(ass|webvtt)$/.test(chosen.codec_name) : target === 'VTT' || chosen.codec_name !== 'ass') {
-    const source = await trackText(job, chosen);
+    const source = await trackText(job, chosen, undefined, lateBy(info));
     text = readSubtitles(source).format === target ? source : convertSubtitles(source, { target }).text;
   } else {
-    await job.exec(['-i', await plainTrack(job, await trackText(job, chosen), target), '-c:s', target.toLowerCase(), 'extracted.' + target.toLowerCase()]);
+    await job.exec(['-i', await plainTrack(job, await trackText(job, chosen, undefined, lateBy(info)), target), '-c:s', target.toLowerCase(), 'extracted.' + target.toLowerCase()]);
     text = (await job.ffmpeg.readFile('extracted.' + target.toLowerCase(), 'utf8')).replace(/([<{])\u2060(?!\\)/g, '$1');
     if (target === 'SRT') text = withoutJoiners(text);
   }
@@ -559,7 +574,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const args = ['-fflags', '+genpts', '-i', job.names[0], ...inputs, ...tracks.video.flatMap(stream => ['-map', '0:' + stream.index]), ...tracks.audio.flatMap(stream => ['-map', '0:' + stream.index]), ...subtitles.flatMap(({ map }) => ['-map', map])];
   // Fonts and other attachments belong to styled subtitles.
   if (format === 'MKV') args.push('-map', '0:t?', '-c:t', 'copy');
-  tracks.video.forEach((stream, track) => args.push(...(canCopy(format, stream) && orderKnown(info, stream) ? ['-c:v:' + track, 'copy'] : ['-filter:v:' + track, evenSize, ...pictureArgs(format, undefined, track)])));
+  tracks.video.forEach((stream, track) => args.push(...(canCopy(format, stream) && orderKnown(info, stream) ? ['-c:v:' + track, 'copy', ...hevcMark(format, stream, track)] : ['-filter:v:' + track, evenSize, ...pictureArgs(format, undefined, track)])));
   tracks.audio.forEach((stream, track) => args.push(...(canCopy(format, stream) ? ['-c:a:' + track, 'copy'] : audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track }))));
   tracks.audio.forEach((stream, track) => args.push(...flagArgs('a:' + track, stream)));
   subtitles.forEach((subtitle, track) => args.push(...subtitle.args(track)));
@@ -618,7 +633,7 @@ tools['chapter-editor'] = tool('Embed chapters into a media file, or list the ch
   for (const [i, choice] of choices.entries()) {
     stored = choice;
     try {
-      await job.exec(['-i', name, ...marks.inputs, ...stored.flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs(track, stream)]), '-map_metadata', '0', ...marks.args, '-c', 'copy', ...attached.args, output]);
+      await job.exec(['-i', name, ...marks.inputs, ...stored.flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs(track, stream)]), '-map_metadata', '0', ...marks.args, '-c', 'copy', ...(/^(mp4|m4v|mov)$/.test(ext) ? stored.filter(stream => stream.codec_type === 'video').flatMap((stream, track) => hevcMark('MP4', stream, track)) : []), ...attached.args, output]);
       break;
     } catch (error) { if (job.signal?.aborted || i === choices.length - 1) throw error; }
   }
@@ -728,7 +743,7 @@ tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when
       // A subtitle can last longer than picture and sound. The next clip starts where those end.
       const list = clips.map(({ name, info, seconds }) => `file '${name}'\n` + (tracksOf(info).subtitle.length ? `duration ${seconds}\n` : ''));
       await job.ffmpeg.writeFile('concat.txt', list.join(''), { signal: job.signal });
-      await job.exec(['-f', 'concat', '-safe', '0', '-i', 'concat.txt', ...inputs, ...copied.inputs, '-map', '0:' + first.index, ...(sound ? ['-map', '0:' + clips[0].sound.index] : []), '-c', 'copy', ...subtitleArgs(1), ...copied.args, output], { seconds });
+      await job.exec(['-f', 'concat', '-safe', '0', '-i', 'concat.txt', ...inputs, ...copied.inputs, '-map', '0:' + first.index, ...(sound ? ['-map', '0:' + clips[0].sound.index] : []), '-c', 'copy', ...hevcMark(values.format, first), ...subtitleArgs(1), ...copied.args, output], { seconds });
       if (Math.abs(await playedSeconds(job, output) - seconds) <= .1 * clips.length) bytes = await job.result(output, { video: true, audio: sound });
       method = 'Copied without re-encoding';
     } catch (error) { if (job.signal?.aborted) throw error; }
@@ -779,24 +794,24 @@ tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and t
   const duration = await job.duration('video');
   const count = Math.min(Number(values.frames), 96);
   const columns = Math.min(Number(values.columns), 12);
-  const cellW = 320, cellH = 180;
-  const canvas = canvasOf(columns * cellW + 16, Math.ceil(count / columns) * cellH + 16);
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   await job.exec(['-i', job.names[0], '-vf', `fps=1/${duration / count},${squarePixels}`, '-frames:v', String(count), 'frame-%04d.png']);
   const frameList = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
   if (!frameList.length) throw new Error('No frames could be extracted from this video.');
+  // Every picture is shown whole, 316 pixels on its longer side, with a gap of 4 pixels.
+  let canvas, ctx, width, height;
   for (const [index, entry] of frameList.entries()) {
     const bytes = await job.ffmpeg.readFile(entry.name);
     const frameFile = new File([bytes], entry.name, { type: 'image/png' });
     const image = await imageOf(frameFile);
     try {
-      const col = index % columns, row = Math.floor(index / columns);
-      const sourceAspect = image.width / image.height, targetAspect = cellW / cellH;
-      let sx = 0, sy = 0, sw = image.width, sh = image.height;
-      if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
-      else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
-      drawSmooth(ctx, image, sx, sy, sw, sh, 8 + col * cellW, 8 + row * cellH, cellW - 4, cellH - 4);
+      if (!canvas) {
+        const scale = 316 / Math.max(image.width, image.height);
+        [width, height] = [image.width, image.height].map(side => Math.max(1, Math.round(side * scale)));
+        canvas = canvasOf(columns * (width + 4) + 16, Math.ceil(count / columns) * (height + 4) + 16);
+        ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      drawSmooth(ctx, image, 8 + index % columns * (width + 4), 8 + Math.floor(index / columns) * (height + 4), width, height);
     } finally { image.close?.(); }
   }
   const blob = await imageBlob(canvas, 'PNG', 90);

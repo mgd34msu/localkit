@@ -178,8 +178,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 const writeSrt = cues => cues.map(({ start, end, settings, text }, i) => `${i + 1}\n${clock(start, ',')} --> ${clock(end, ',')}${settings ? ' ' + settings : ''}\n${text}`).join('\n\n') + '\n';
 const vttCue = ({ id, start, end, settings, text }) => `${id ? id + '\n' : ''}${clock(start, '.')} --> ${clock(end, '.')}${settings ? ' ' + settings : ''}\n${text}`;
 // A WebVTT file with nothing but its cues. The media engine stops reading at anything else, such as a block with styles or
-// regions or a cue whose time is misspelled.
-export const bareVtt = source => 'WEBVTT\n\n' + readSubtitles(source, '.vtt').cues.map(vttCue).join('\n\n') + '\n';
+// regions or a cue whose time is misspelled. `textOf` can change the text of the cues.
+export const bareVtt = (source, textOf = cue => cue.text) => 'WEBVTT\n\n' + readSubtitles(source, '.vtt').cues.map(cue => vttCue({ ...cue, text: textOf(cue) })).join('\n\n') + '\n';
 // Whether a WebVTT file sets colors or places for its cues in blocks of their own, which other formats cannot take over.
 export const hasStyleBlocks = (source, name = '') => { const { format, parts } = readSubtitles(source, name); return format === 'VTT' && parts.some(part => typeof part === 'string' && /^\s*(?:WEBVTT.*\n(?:.*\n)*?)?(?:STYLE|REGION)[ \t]*(?:\n|$)/.test(part)); };
 // What burning in or storing this file leaves out, as sentences. `missing` counts cues that the media engine did not take.

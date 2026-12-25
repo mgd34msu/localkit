@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
-  audioArgs, canCopy, engineMessage, frameRate, needTrack, pictureArgs, pictureSize, pixelAspect, progressText, samePixels, storedDuration, tagArgs, tracksOf, videoArgs,
+  audioArgs, canCopy, engineMessage, frameRate, frameRateText, hevcMark, needTrack, pictureArgs, pictureSize, pixelAspect, progressText, rotationOf, samePixels, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs,
 } from '../../src/shared/media.js';
 import { fft, spectrum } from '../../src/shared/sound.js';
 import { joinOverlaps, readSubtitles } from '../../src/shared/subtitle-files.js';
-import { cueLines, cueSpans, inOrder, readAss, subtitleText, withOwnFont } from '../../src/shared/subtitles.js';
+import { cueLines, cueSpans, inOrder, readAss, subtitleText, vttPlace, withOwnFont } from '../../src/shared/subtitles.js';
 import { tools } from '../../src/tools/media.js';
 
 const root = new URL('../../src/', import.meta.url);
@@ -199,6 +199,34 @@ test('Video Stabilizer offers only sizes that the filter takes, and older values
   assert.deepEqual([block.id, block.type, block.options, block.value], ['block', 'select', ['16', '32', '48', '64'], '16']);
   for (const [old, now] of [[8, '16'], [16, '16'], [20, '16'], ['45', '48'], [64, '64'], ['', '16']]) assert.deepEqual(tools.deshake.upgrade({ block: old, other: 1 }), { block: now, other: 1 });
   assert.deepEqual(tools.deshake.upgrade({}), {});
+});
+test('the settings of a WebVTT cue give its place and margins in the burned picture', () => {
+  const place = (settings, text = 'Hello') => { const { align, margins } = vttPlace({ settings, text }) || {}; return align && [align, ...margins].join(' '); };
+  const cases = {
+    '': undefined, 'align:center': undefined, 'align:middle region:a': undefined, 'line:auto': undefined, 'line:0 vertical:rl': undefined, 'position:150%': undefined,
+    'line:0': '8 0 0 0', 'line:0%': '8 0 0 0', 'line:-1': '2 0 0 0', 'line:100%': '2 0 0 0', 'line:90%': '2 0 0 0', 'line:3': '8 0 0 65', 'line:50%': '8 0 0 144', 'line:50%,center': '8 0 0 133', 'line:-3': '2 0 0 54',
+    'align:start': '1 0 0 0', 'align:right': '3 0 0 0', 'position:10% align:left': '1 38 0 0', 'line:0 position:80% align:end': '9 0 77 0', 'position:20%': '2 0 230 0', 'position:60% align:start size:30%': '1 230 38 0',
+    'position:80%,line-right align:center': '2 0 77 0', 'position:0%': '2 0 307 0',
+  };
+  for (const [settings, expected] of Object.entries(cases)) assert.equal(place(settings), expected, settings);
+  // The start of a line in Arabic or Hebrew is on the right, and a text of two lines begins higher.
+  assert.equal(place('align:start', 'שלום'), '3 0 0 0');
+  assert.equal(place('line:-3', 'One\ntwo'), '2 0 0 32');
+});
+test('rotation, frame rate and tags are read as people need them', () => {
+  const turned = (rotation) => ({ side_data_list: [{}, { rotation }], width: 640, height: 360 });
+  assert.deepEqual([turned(90), turned(-90), turned(-180), turned(270), turned(0), { tags: { rotate: '90' } }, {}].map(rotationOf), [90, -90, 180, -90, 0, -90, 0]);
+  assert.deepEqual(pictureSize(turned(-90)), { width: 360, height: 640 });
+  const rate = (avg, r = avg, more) => frameRateText({ codec_type: 'video', avg_frame_rate: avg, r_frame_rate: r, ...more });
+  assert.deepEqual([rate('25/1'), rate('30000/1001'), rate('24000/1001'), rate('480/1'), rate('0/0'), rate('0/0', '1000/1'), rate('1000/1'), rate('25/1', '25/1', { disposition: { attached_pic: 1 } }), rate('0/0', '0/0', { codec_type: 'audio' })], ['25', '29.97', '23.976', '480', '', '', '', '', '']);
+  const ogg = { format: { format_name: 'ogg' }, streams: [{ tags: { title: 'Song' } }, { tags: { title: 'Other', artist: 'Band' } }, { tags: { comment: 'Cover' }, disposition: { attached_pic: 1 } }] };
+  assert.deepEqual(tagsOf(ogg), { title: 'Song', artist: 'Band' });
+  assert.deepEqual(tagsOf({ format: { format_name: 'mp3', tags: { title: 'A' } }, streams: [{ tags: { language: 'und' } }] }), { title: 'A' });
+  assert.deepEqual(tagsOf({ format: { format_name: 'wav' }, streams: [{}] }), {});
+});
+test('H.265 that is copied into MP4 gets the mark that players of Apple need', () => {
+  const hevc = { codec_name: 'hevc', extradata_hash: 'MD5:1' };
+  assert.deepEqual([hevcMark('MP4', hevc, 1), hevcMark('MKV', hevc), hevcMark('MP4', { codec_name: 'h264', extradata_hash: 'MD5:1' }), hevcMark('MP4', { codec_name: 'hevc' })], [['-tag:v:1', 'hvc1'], [], [], []]);
 });
 test('the Fourier transform agrees with its definition', () => {
   const real = Float64Array.from({ length: 16 }, (_, i) => Math.sin(i * i)), imaginary = Float64Array.from({ length: 16 }, (_, i) => Math.cos(3 * i));

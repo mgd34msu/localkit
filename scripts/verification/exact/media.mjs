@@ -26,7 +26,7 @@ const cues = (text) => [...text.replaceAll('\r', '').matchAll(/(\d\d:\d\d:\d\d[,
 export const exact = {
   'audio-inspector': {
     stats: { Name: 'sound.wav', 'Duration (s)': '2' },
-    table: [['0', 'audio', 'pcm_s16le', '—', '22050', '2', '0/0']],
+    table: [['0', 'audio', 'pcm_s16le', '—', '22050', '2', '—']],
     async check({ stats, tree }, { sample, samplePath }) {
       assert.equal(stats.Bytes, String((await sample('sound.wav')).length));
       const { bit_rate: rate, tags, format_long_name: format } = probe(samplePath('sound.wav')).format;
@@ -37,8 +37,8 @@ export const exact = {
   'video-inspector': {
     stats: { Name: 'film.mp4', 'Duration (s)': '2' },
     table: [
-      ['0', 'video', 'h264', '640 × 360', '—', '—', '10/1'],
-      ['1', 'audio', 'aac', '—', '44100', '1', '0/0'],
+      ['0', 'video', 'h264', '640 × 360', '—', '—', '10'],
+      ['1', 'audio', 'aac', '—', '44100', '1', '—'],
     ],
     async check({ stats, tree }, { sample, samplePath }) {
       assert.equal(stats.Bytes, String((await sample('film.mp4')).length));
@@ -142,7 +142,7 @@ export const exact = {
       const path = await save('sheet.png', files[0].bytes);
       samePixels(files[0].bytes, drawn[0].bytes);
       for (const i of [0, 5, 11]) {
-        const place = `316x176+${8 + (i % 4) * 320}+${8 + Math.floor(i / 4) * 180}`;
+        const place = `316x178+${8 + (i % 4) * 320}+${8 + Math.floor(i / 4) * 182}`;
         const tile = await asPicture(run('magick', [path, '-crop', place, '+repage', 'png:-']), save);
         // Each tile stands for a twelfth of the film.
         const best = Math.min(...[0, 0.05, 0.1].map((late) => difference(tile, still(samplePath, Math.min(1.9, (i / 12) * 2 + late)))));

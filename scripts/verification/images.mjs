@@ -33,7 +33,7 @@ const rasterSizes = {
   'json-graph-viewer': [760, 480],
   'video-to-webp': [480, 270],
   'sticker-maker': [512, 512],
-  'filmstrip-sheet': [1296, 556],
+  'filmstrip-sheet': [1296, 562],
   'background-generator': generated,
   'gradient-generator': generated,
   'mesh-gradient-generator': generated,

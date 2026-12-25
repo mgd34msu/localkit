@@ -277,7 +277,7 @@ const tables = {
     ['3', '360', '270', '0'],
   ],
   'pdf-fonts': [['/Helvetica', '1, 3']],
-  'audio-inspector': [['0', 'audio', 'pcm_s16le', '—', '22050', '2', '0/0']],
+  'audio-inspector': [['0', 'audio', 'pcm_s16le', '—', '22050', '2', '—']],
 };
 const httpHost = 'https://example.test/path?original=a&utm_source=fixture#fragment';
 const properties = {
