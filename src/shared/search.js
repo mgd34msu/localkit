@@ -9,7 +9,8 @@
 //    beginning and, when nothing else fits, a typing mistake count a little less.
 // 4. A tool whose name, or one of whose expressions, is just what was typed comes first.
 // 5. In "x to y" tools come first that take x and make y, then those that make y, and last those that turn y into x.
-//    "pdf converter" asks for the tools named after turning PDF into something else or something else into PDF.
+//    "pdf converter" asks for the tools named after turning PDF into something else or something else into PDF, and
+//    "pdf maker" for those named after turning something into PDF.
 // 6. A word that does not fit costs points and rules no tool out. The list ends where the tools fit much worse than
 //    the best one. Filters ("phrases", -word, group:, ext:) are strict.
 
@@ -30,6 +31,8 @@ const MOST_WITH_UNKNOWN = 20;
 const TURN = 0.9, BY_TYPES = 0.7, MOST_BY_TYPES = 10, SAME_KIND = 0.4;
 // In "pdf converter": what a tool covers that is named after turning PDF into something or something into PDF.
 const BY_CONVERTING = 0.9;
+// What an everyday word counts at most, as a share of the most telling other word.
+const EVERYDAY_SHARE = 0.5;
 // Of a pasted text only this many words are read, and typing mistakes are looked for in shorter searches only.
 const MOST_WORDS = 60, MOST_WITH_MISTAKES = 12;
 
@@ -114,9 +117,14 @@ const FILLER = new Set(('a an the my your our this that these those it its i me 
   + 'how what which who whose when where why to into from of in on at by for with and or as if than then so two some any there '
   + 'have has had been being something someone thing things stuff just please need want using use used via 2 '
   + 'way free online offline tool tools app apps application program software site best simple easy quick quickly fast').split(' '));
+// These say little beside the word that names the thing: "who made this photo", "make my pdf safe to send".
+const EVERYDAY = new Set(('made took correct safe print printing finish finished send sending sent '
+  + 'wont cant dont doesnt isnt didnt').split(' '));
 // These say nothing more next to the "to" of "convert mp4 file to mp3".
 const TURNING = new Set(['convert', 'converter', 'converting', 'conversion', 'file', 'files', 'change', 'turn', 'save', 'export', 'transform']);
 const CONVERT = 'convert';
+const OFFICE = new Set(['word', 'excel', 'powerpoint']);
+const MAKING = new Set(['make', 'creat', 'generat', 'build']);
 // These ask for a tool that takes many files at once.
 const BATCH = new Set(['bulk', 'many', 'multiple', 'mass', 'several', 'all', 'folder', 'photos', 'images', 'pictures']);
 // What browsers open from a field that takes image/*, audio/* or video/*.
@@ -131,8 +139,8 @@ const fold = text => {
   const written = String(text ?? '');
   return plain(written) ? written.toLowerCase() : written.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
 };
-// "how many words" asks for a word count.
-const counting = text => text.replace(/\b(?:how many|number of|amount of)\b/g, 'count');
+// "how many words" asks for a word count, and "won't" is "wont".
+const counting = text => text.replace(/n't\b/g, 'nt').replace(/\b(?:how many|number of|amount of)\b/g, 'count');
 const wordsOf = text => counting(text).match(plain(text) ? /[a-z0-9]+/g : /[\p{L}\p{N}]+/gu) || [];
 
 // The same text for all forms of a word: "resize", "resizes", "resizing", "resized" and "resizer" become "resiz".
@@ -174,6 +182,9 @@ const KIND_OF = new Map(TYPE_OF);
 for (const [kind, words] of Object.entries({ image: 'photo picture image pic', audio: 'sound audio music song', video: 'movie film video', pdf: 'pdf' })) for (const word of words.split(' ')) KIND_OF.set(rootOf(word), kind);
 const ONE_OF = { image: 'png', audio: 'mp3', video: 'mp4', pdf: 'pdf' };
 const kindOf = word => KIND_OF.get(word) || KIND_OF.get(rootOf(word));
+
+// Letters and a number that may be one word, such as "sha 256".
+const isNumbered = (before, word) => /^[a-z]+$/.test(before) && /^\d+$/.test(word);
 
 // Which tools take which file types: Maps from extension and MIME type to tool ids.
 export function fileTypeIndex(items) {
@@ -230,6 +241,8 @@ function parse(query) {
     const [, filter, value] = token.match(/^(group|cat|ext):(.*)$/) || [];
     if (/^"[^"]+"$/.test(token)) found.phrases.push(token.slice(1, -1));
     else if (filter) { if (value.replace(/^\./, '')) found[filter === 'ext' ? 'extensions' : 'groups'].push(filter === 'ext' ? value.replace(/^\./, '') : value); }
+    // The "-r" of "diff -r" belongs to a command.
+    else if (/^-[\p{L}\p{N}]$/u.test(token)) found.words.push(token.slice(1));
     else if (token.startsWith('-')) { if (token.length > 1) /[\p{L}\p{N}]/u.test(token) ? found.excluded.push(token.slice(1)) : found.words.push(token); }
     else if (/[^"&+,/|·→]/.test(token)) found.words.push(token.replaceAll('"', ''));
   }
@@ -263,6 +276,8 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
   for (const [extension, id] of Object.entries(opens)) add(extension, [id]);
   // What a word counts by the number of tools that have it.
   const telling = tools => Math.log(1 + items.length / (1 + tools));
+  // Whether a word names files of one type, such as "png" and "word", but not "photo" or "icon".
+  const isFile = word => takes.has(word) || takes.has(rootOf(word)) || OFFICE.has(word);
   let index;
 
   function build(words) {
@@ -312,18 +327,20 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       }
       for (const text of used) for (const word of wordsOf(fold(text))) addType(word, from);
       for (const text of makes) for (const word of wordsOf(fold(text))) addType(word, to);
-      for (const word of wordsOf(about)) put(word, ABOUT, IN_ABOUT);
+      const told = wordsOf(about);
+      for (const word of told) put(word, ABOUT, IN_ABOUT);
       for (const word of categories) put(word, CATEGORY, IN_CATEGORY);
       sizes[item.group] = (sizes[item.group] || 0) + 1;
       // For a name such as "HTML to PDF": what stands on each side, with other words for it such as "webpage".
       const adds = ADDING.test(inName[0]), sides = name.includes(' to ') && !adds ? name.split(' to ', 2).map(wordsOf) : null;
-      const named = sides?.map((side, i) => new Set([...side, ...wordsOf(fold([used, makes][i].join(' '))).filter(word => !kindOf(word))]
-        .map(word => TYPE_OF.has(word) ? rootOf(word) : kindOf(word) || rootOf(word))));
+      const rootsOf = list => new Set(list.map(word => TYPE_OF.has(word) ? rootOf(word) : kindOf(word) || rootOf(word)));
+      const named = sides?.map((side, i) => rootsOf([...side, ...wordsOf(fold([used, makes][i].join(' '))).filter(word => !kindOf(word))]));
       return {
-        item, name, category, from, to, place: sizes[item.group],
+        item, name, category, from, to, told, place: sizes[item.group],
         about: `${name} ${item.id} ${about} ${category}`.replaceAll(' & ', ' and '),
         adds, categories: new Set(categories.map(rootOf)),
-        named, called: new Set(inName.map(rootOf)),
+        // "Number to Words" makes no Word files.
+        named, sides: sides?.map(side => rootsOf(side.filter(word => word !== 'words'))), called: new Set(inName.map(rootOf)),
         kinds: new Set([...inName, ...inId].map(kindOf).filter(Boolean)),
         batch: inName.includes('batch'),
         whole: [inName.join(''), inId.join('')],
@@ -343,6 +360,23 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
         }
       }
     }
+    // "code 128" is found by "code128" too when another tool has it as one word: a search joins what was typed in the same way.
+    const together = (list, i) => i > 0 && isNumbered(list[i - 1], list[i]) && known.has(list[i - 1] + list[i]);
+    const joined = [...expressions.map(({ list }, i) => [list, i]), ...tools.map(({ told }, at) => [told, -1, at])]
+      .map(([list, i, at]) => [list.flatMap((word, i) => together(list, i + 1) ? [] : together(list, i) ? [list[i - 1] + word] : [word]), i, at, list.length]);
+    for (const [list, i, tool, length] of joined) if (list.length < length) {
+      const { at, count, isName } = expressions[i] || { at: tool, count: ABOUT };
+      for (const word of new Set(list)) {
+        const one = known.get(word), { tools } = one;
+        let place = 0;
+        while (place < tools.length && tools[place] !== at) place += 3;
+        if (place === tools.length) tools.push(at, 0, 0);
+        tools[place + 1] = Math.max(tools[place + 1], count);
+        tools[place + 2] ||= i < 0 ? IN_ABOUT : isName ? IN_NAME : IN_WORDS;
+        if (i >= 0) one.expressions.push(expressions.length);
+      }
+      if (i >= 0) expressions.push({ at, count, list, isName, tells: 0 });
+    }
     const forms = new Map(); // from every root to its words
     for (const [word, one] of known) {
       let sum = 0;
@@ -353,9 +387,12 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       const root = rootOf(word), list = forms.get(root);
       if (list) list.push(word); else forms.set(root, [word]);
     }
+    // The words on both sides of "x to y" and the file types, by their roots.
+    const sides = new Set([...takes.keys()].map(rootOf));
+    for (const { from, to } of tools) for (const side of [from, to]) for (const root of side) sides.add(root);
     for (const tool of tools) tool.early = 1 - tool.place / sizes[tool.item.group];
     // Sorted, to find all words with one beginning quickly.
-    return { words, known, forms, tools, expressions, sorted: [...known.keys()].sort(), pairs: null };
+    return { words, known, forms, tools, expressions, sides, sorted: [...known.keys()].sort(), pairs: null };
   }
 
   // Two words of a name or an expression that were typed as one, such as "wordcount". Few searches need them.
@@ -389,8 +426,15 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
 
   // Several words that were typed as one, such as "csvtoexcel": the fewest known words that make it up, or null.
   function apart(word) {
-    const { known, sorted } = index;
-    if (word.length < 6 || known.has(word) || index.forms.has(rootOf(word)) || beginningWith(sorted, word).length || pairsWith(word).length || nearest(word, 1).length) return null;
+    const { known, sorted, sides } = index;
+    // "heictopng", "jpg2pdf" and "mp42gif" name two file types. While the second one is typed, its beginning will do.
+    const between = [...word.slice(0, 40).matchAll(/(?=(to|2))/g)].map(({ index: at, 1: middle }) => [word.slice(0, at), 'to', word.slice(at + middle.length)]).filter(([from]) => from.length > 1 && sides.has(rootOf(from)));
+    const both = between.find(([, , to]) => to.length > 1 && sides.has(rootOf(to)));
+    if (both) return both;
+    if (word.length < 4 || known.has(word) || index.forms.has(rootOf(word)) || beginningWith(sorted, word).length || pairsWith(word).length) return null;
+    const growing = between.find(([, , to]) => beginningWith(sorted, to).some(other => sides.has(rootOf(other))));
+    if (growing) return growing;
+    if (word.length < 6 || nearest(word, 1).length) return null;
     const best = [[]];
     for (let end = 2; end <= word.length; end++) for (let from = Math.max(0, end - 12); from <= end - 2; from++) {
       const part = word.slice(from, end);
@@ -433,7 +477,7 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
     for (const word of read) {
       // "sha 256" is sha256, and "to do" is todo, but not in "how to do".
       const before = typed.at(-1), joined = before + word;
-      if (before && known.has(joined) && (/^[a-z]+\d+$/.test(joined) || joined === 'todo' && typed.at(-2) !== 'how')) typed.splice(-1, 1, joined);
+      if (before && known.has(joined) && (isNumbered(before, word) || joined === 'todo' && typed.at(-2) !== 'how')) typed.splice(-1, 1, joined);
       else typed.push(...read.length <= MOST_WITH_MISTAKES && apart(word) || [word]);
     }
     // A question mark or an emoji is no word that a tool could have, but "." may become ".mov".
@@ -441,18 +485,21 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
     const together = filtered || read.length === MOST_WORDS ? '' : typed.join('');
     const turn = sidesOf(typed);
     // The "pdf" of "pdf converter", "convert pdf files" and "pdf conversion".
-    const what = turn || !typed.some(word => rootOf(word) === CONVERT) ? [] : [...new Set(typed)].filter(word => !FILLER.has(word) && !TURNING.has(word));
-    const subject = what.length === 1 ? what : [];
+    const wantsMade = !turn && typed.some(word => MAKING.has(rootOf(word)));
+    const what = turn || !wantsMade && !typed.some(word => rootOf(word) === CONVERT) ? [] : [...new Set(typed)].filter(word => !FILLER.has(word) && !TURNING.has(word) && !MAKING.has(rootOf(word)));
+    const subject = what.length === 1 && (!wantsMade || isFile(what[0])) ? what : [], making = wantsMade && subject.length > 0;
     const idle = word => FILLER.has(word) || Boolean(turn) && TURNING.has(word) || subject.length > 0 && /^files?$/.test(word);
     const own = [...new Set(typed)], main = own.filter(word => !idle(word));
+    const plainly = main.every(word => EVERYDAY.has(word));
     const kinds = new Set(main.map(kindOf).filter(Boolean));
 
     // What each tool covers of the words, how many of them it has, and how well its best expression fits.
     const covered = new Float64Array(tools.length), has = new Float64Array(tools.length), said = new Float64Array(tools.length);
     const fits = new Float64Array(expressions.length), filled = new Float64Array(expressions.length);
     const readAs = new Map(), touched = new Set();
-    let total = 0, unknown = false;
-    for (const word of own) {
+    let total = 0, unknown = false, highest = 0;
+    // Everyday words come last, when it is known what the others tell.
+    for (const word of plainly ? own : own.toSorted((a, b) => EVERYDAY.has(a) - EVERYDAY.has(b))) {
       const counts = !main.length || !idle(word), at = typed.indexOf(word);
       const found = counts ? readings(word, typed[at - 1] || '', typed[at + 1] || '', typed) : new Map(known.has(word) ? [[word, 1]] : []);
       readAs.set(word, found);
@@ -471,7 +518,8 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       }
       let sum = 0;
       for (const count of inTools.values()) sum += count;
-      const tells = !counts ? 0 : found.size ? telling(sum) : telling(0) / 2;
+      const tells = !counts ? 0 : Math.min(found.size ? telling(sum) : telling(0) / 2, EVERYDAY.has(word) && !plainly ? EVERYDAY_SHARE * highest : Infinity);
+      highest = Math.max(highest, tells);
       total += tells;
       for (const [tool, count] of inTools) { covered[tool] += tells * count; has[tool] += tells; }
       for (const [expression, [count, share]] of inExpressions) { fits[expression] += tells * count; filled[expression] += share * count; touched.add(expression); }
@@ -524,8 +572,9 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       return { way: way + (!turns ? -0.3 : from.length ? 0.1 : 0), wrongWay: false, turns: turns && from.length > 0 };
     };
 
-    // For "pdf converter": how well one side of names such as "PDF to Text" fits.
-    const converting = tools.map(({ named, adds }) => subject.length && named && !adds ? Math.max(...named.map(side => sideFits(either, side))) : 0);
+    // For "pdf converter": how well one side of names such as "PDF to Text" fits, and for "pdf maker" the second one. What a
+    // tool makes besides does not count: PDF to JPG hands out many pages as a ZIP file, but is no ZIP converter.
+    const converting = tools.map(({ sides }) => subject.length && sides ? Math.max(...(making ? sides.slice(1) : sides).map(side => sideFits(either, side))) : 0);
     const converted = converting.some(count => count > SAME_KIND);
     const results = [];
     let most = 0;
@@ -549,10 +598,14 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
         let way;
         ({ way, wrongWay, turns } = direction(tool, makes, opens));
         rank += way;
-      } else if (converts > SAME_KIND) rank += 0.3 * converts;
-      else if (tool.named) rank -= 0.05;
+      } else if (converts > SAME_KIND) rank += (making ? 0.45 : 0.3) * converts;
+      // "GIF Maker" and "Create ZIP" say it in their names. "Markdown Table Generator" makes only a part, and "PDF Booklet Maker" one kind.
+      else if (making && tool.called.has(rootOf(subject[0]))) {
+        const roots = [...tool.called], at = roots.indexOf(rootOf(subject[0]));
+        rank += MAKING.has(roots[at - 1]) || MAKING.has(roots[at + 1]) ? 0.45 : roots.some(root => MAKING.has(root)) ? 0.2 : 0;
+      } else if (tool.named && !making) rank -= 0.05;
       // "Image Converter" is an answer to "jpg converter". "Base64 File Converter" also takes PDF files, but is none to "pdf converter".
-      else if (converted) {
+      else if (converted && !making) {
         if (either[0].some(({ root }) => tool.called.has(root) || tool.kinds.has(root))) rank += tool.called.has(CONVERT) ? 0.4 : 0;
         else if (!takes.get(subject[0])?.has(item.id)) rank -= 0.3;
       }

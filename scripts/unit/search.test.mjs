@@ -654,11 +654,70 @@ test('"pdf converter" lists the tools that turn PDF into something else or somet
     ['file converter', ['base64-file-converter']], ['convert certificate', ['pem-der-converter']]]), []);
 });
 
+test('"zip converter" and "data converter" ask for tools that are named so, not for those that also hand out a ZIP file', () => {
+  for (const query of ['zip converter', 'convert zip', 'convert zip files', 'zip file converter', 'zip conversion']) {
+    const found = ids(query);
+    assert.equal(found[0], 'archive-converter', query);
+    assert.deepEqual(found.filter((id) => id.startsWith('pdf-to-')), [], query);
+  }
+  for (const query of ['data converter', 'convert data']) assert.ok(!ids(query).includes('image-to-base64') && ids(query).includes('csv-delimiter-converter'), query);
+});
+
+test('"pdf maker" and "create a pdf" list the tools that make PDF files near the top', () => {
+  for (const query of ['pdf maker', 'pdf creator', 'create a pdf', 'make a pdf', 'create pdf files', 'generate pdf', 'free online pdf maker']) {
+    const found = ids(query).slice(0, 6);
+    for (const id of ['images-to-pdf', 'text-to-pdf', 'html-to-pdf', 'docx-to-pdf']) assert.ok(found.includes(id), `${query}: ${id} is not in ${found}`);
+  }
+  assert.deepEqual(wrongFirst([['gif maker', ['gif-maker']], ['gif generator', ['gif-maker']], ['zip maker', ['zip-create']], ['create epub', ['epub-builder']], ['icon maker', ['app-icon-generator']], ['csv generator', ['mock-csv']], ['json generator', ['mock-json']],
+    ['markdown generator', ['markdown-table-generator']], ['make docx', ['markdown-to-docx']], ['make pdf smaller', ['pdf-compress']], ['create pdf from photos', ['images-to-pdf']]]), []);
+});
+
+test('two file types typed as one word with "to" or "2" are read like the same words with spaces', () => {
+  const types = ['jpg', 'png', 'webp', 'heic', 'ico', 'gif', 'pdf', 'word', 'html', 'md', 'mp4', 'webm', 'mp3', 'csv', 'json', 'zip', '7z', 'image', 'text'];
+  const other = [];
+  for (const from of types) for (const to of types) if (from !== to) for (const joined of [`${from}to${to}`, `${from}2${to}`]) if (ids(joined).join() !== ids(`${from} to ${to}`).join()) other.push(joined);
+  assert.deepEqual(other, []);
+  assert.deepEqual(wrongFirst([['heictopng', ['image-convert']], ['mp4topng', ['video-frames']], ['icotopng', ['ico-extractor']], ['jpg2pdf', ['images-to-pdf']], ['pdf2jpg', ['pdf-to-jpg']], ['word2pdf', ['docx-to-pdf']], ['md2html', ['markdown-to-html']], ['mp42gif', ['video-to-gif']],
+    ['jpg2pdf converter', ['images-to-pdf']], ['texttospeech', ['read-aloud']], ['stopwatch', ['stopwatch']], ['histogram', ['image-histogram']]]), []);
+  for (const query of ['heic2jpg', 'mp42gif', 'word2pdf']) for (let length = 2; length < query.length; length++) assert.ok(ids(query.slice(0, length)).length, query.slice(0, length));
+});
+
+test('everyday words count little beside the thing they are about', () => {
+  assert.deepEqual(wrongFirst([['who made this photo', ['exif-viewer', 'image-metadata']], ['who took this photo', ['exif-viewer', 'image-metadata']], ['who made my zip', ['zip-tool', 'zip-browser']], ['correct the date of my photos', ['exif-date-renamer']],
+    ['pdf wont print', ['pdf-unlock', 'pdf-restrict']], ['make my pdf safe to send', ['pdf-protect', 'pdf-remove-metadata']], ['zip wont open', ['zip-tool', 'zip-browser']], ['print long text', ['text-pagination']], ['send big file', ['zip-create']],
+    ['is this link safe', ['safelink-decoder']], ['is my download correct', ['sums-verifier']], ['correct colors of photo', ['photo-editor']]]), []);
+  assert.deepEqual(ids("pdf won't print"), ids('pdf wont print'));
+  assert.deepEqual(ids('pdf won’t print'), ids('pdf wont print'));
+  for (const query of ['who made my zip', 'pdf wont print', 'make my pdf safe to send']) for (const id of ['regex-library', 'barcode-preparer', 'nanoid-generator', 'http-client']) assert.ok(!ids(query).includes(id), `${query}: ${id}`);
+  for (const query of ['print', 'safe', 'correct', 'send']) assert.ok(ids(query).length, `${query} alone`);
+});
+
+test('a flag of one letter belongs to a command and leaves no tool out', () => {
+  const commands = Object.entries(words).flatMap(([id, entry]) => entry.words.filter((text) => / -[a-z]$/.test(text)).map((text) => [text, id]));
+  assert.ok(commands.length > 10);
+  assert.deepEqual(commands.filter(([query, id]) => ids(query)[0] !== id), []);
+  assert.equal(ids('ssh-keygen -t ed25519')[0], 'ssh-key-generator');
+  assert.ok(ids('image -batch').every((id) => !id.startsWith('batch-')), 'a longer word still leaves tools out');
+});
+
+test('letters and a number are found joined and apart', () => {
+  for (const [query, wanted] of Object.entries({ 'code 128': ['barcode-generator', 'barcode-scanner'], 'utf-8 bytes': ['hex-encoder', 'unicode-inspector'], 'x.509': ['cert-inspector', 'pem-der-converter'], 'is it utf-8': ['encoding-detector'], 'sha-256 check': ['sums-verifier'] })) {
+    for (const id of wanted) assert.ok(ids(query).includes(id), `${query}: ${id}`);
+    assert.equal(ids(query)[0], wanted[0], query);
+  }
+  for (const [apart, joined] of [['code 128', 'code128'], ['utf-8 bytes', 'utf8 bytes'], ['x.509', 'x509'], ['sha-512', 'sha512']]) assert.deepEqual(ids(apart), ids(joined), apart);
+});
+
+test('every entry of search-words.json finds its tool', () => {
+  const lost = Object.entries(words).flatMap(([id, entry]) => entry.words.filter((text) => /[\p{L}\p{N}]/u.test(text) && !ids(text).includes(id)).map((text) => `${id}: ${text}`));
+  assert.deepEqual(lost, []);
+});
+
 test('ordinary words that version 1.1.0 answered well still find the same tool first', () => {
   assert.deepEqual(wrongFirst(Object.entries({ qr: 'qr-generator', notes: 'secure-notes', weekdays: 'working-days', weekday: 'working-days', 'count weekdays': 'working-days', 'weekday count': 'working-days', 'number of weekdays': 'working-days',
     'weekdays between dates': 'working-days', 'diff files': 'file-compare', 'file diff': 'file-compare', 'diff two files': 'file-compare', regex: 'regex-tester', instagram: 'instagram-post-image', youtube: 'youtube-thumbnail-image', linkedin: 'linkedin-post-image',
     weight: 'weight-converter', weighted: 'weighted-average', list: 'list-converter', subtitle: 'subtitle-studio', random: 'random-number', ascii: 'ascii-table', hash: 'hash-generator', speech: 'read-aloud', sketch: 'photo-to-sketch', grain: 'film-grain',
-    frame: 'image-border', 'photo frame': 'image-border', status: 'http-status', subnet: 'subnet-calculator', player: 'm3u-player', texture: 'noise-texture-generator', overlay: 'pdf-stamp-overlay', bulk: 'bulk-replace-csv', prettier: 'prettier-config-builder',
+    frame: 'image-border', 'photo frame': 'image-border', 'picture frame': 'image-border', 'framed photo': 'image-border', 'photo with frame': 'image-border', status: 'http-status', subnet: 'subnet-calculator', player: 'm3u-player', texture: 'noise-texture-generator', overlay: 'pdf-stamp-overlay', bulk: 'bulk-replace-csv', prettier: 'prettier-config-builder',
     'semantic version check': 'semver-calculator' }).map(([query, id]) => [query, [id]])), []);
   // Words of single entries that say more than the word alone.
   assert.deepEqual(wrongFirst([['what hash is this', ['hash-identifier']], ['rdp port', ['common-ports-reference']], ['mqtt port', ['common-ports-reference']], ['smtp port', ['common-ports-reference']], ['ftp port', ['common-ports-reference']], ['3389', ['common-ports-reference']],
@@ -775,7 +834,7 @@ test('a key press and the index are answered at once', () => {
 
 test('a long pasted text is answered at once', () => {
   const letters = Array.from({ length: 4000 }, (_, at) => (at * 7919 % 456976 + 456976).toString(26).replace(/\d/g, (digit) => 'qrstuvwxyz'[digit]).repeat(2)).join(' ');
-  for (const text of ['make file open sha 256 '.repeat(4000), 'free online video converter '.repeat(4000), 'how to do '.repeat(9000), 'to '.repeat(30000), 'text from image '.repeat(6000), 'abcdefgh'.repeat(20000), 'a' + ' '.repeat(200000) + 'b', 'a' + '-'.repeat(200000), 'a -> b '.repeat(20000), 'a' + '<'.repeat(100000), letters]) {
+  for (const text of ['make file open sha 256 '.repeat(4000), 'free online video converter '.repeat(4000), 'how to do '.repeat(9000), 'to '.repeat(30000), 'text from image '.repeat(6000), 'abcdefgh'.repeat(20000), 'to'.repeat(80000), 'jpg2'.repeat(40000), 'a' + ' '.repeat(200000) + 'b', 'a' + '-'.repeat(200000), 'a -> b '.repeat(20000), 'a' + '<'.repeat(100000), letters]) {
     const start = processorTime();
     ids(text);
     const used = processorTime() - start;

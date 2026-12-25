@@ -99,6 +99,44 @@ export const checks = [
     },
   },
   {
+    tool: 'archive-converter',
+    name: 'makers and converters, joined file types, commands, questions and numbers find what is meant, in the dialog and in the list of all tools',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), missed = [];
+      const page = await visit(session, '#/browse', '#main .tool-card');
+      const wanted = Object.entries({
+        'zip converter': 'archive-converter', 'convert zip files': 'archive-converter', 'pdf creator': 'text-to-pdf', 'create a pdf': 'text-to-pdf', 'picture frame': 'image-border', 'framed photo': 'image-border',
+        heictopng: 'image-convert', mp4topng: 'video-frames', jpg2pdf: 'images-to-pdf', word2pdf: 'docx-to-pdf', mp42gif: 'video-to-gif', 'who made this photo': 'exif-viewer', 'correct the date of my photos': 'exif-date-renamer',
+        'pdf won’t print': 'pdf-unlock', 'make my pdf safe to send': 'pdf-protect', 'diff -r': 'folder-compare', 'nginx -t': 'proxy-config-checker', 'ssh-keygen -t ed25519': 'ssh-key-generator', 'utf-8 bytes': 'hex-encoder', 'is it utf-8': 'encoding-detector',
+      });
+      await openDialog(page);
+      for (const [query, id] of wanted) {
+        await page.fill('#search-input', query);
+        const [first] = await inDialog(page);
+        if (first !== id) missed.push(`${query}: ${first}`);
+      }
+      for (const [query, ids] of [['pdf maker', ['images-to-pdf', 'text-to-pdf', 'html-to-pdf', 'docx-to-pdf']], ['code 128', ['barcode-generator', 'barcode-scanner']], ['x.509', ['cert-inspector', 'pem-der-converter']]]) {
+        await page.fill('#search-input', query);
+        const found = (await inDialog(page)).slice(0, 6);
+        for (const id of ids) if (!found.includes(id)) missed.push(`${query}: no ${id}`);
+      }
+      assert.deepEqual(missed, []);
+      await page.fill('#search-input', 'heic2jpg');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => location.hash.startsWith('#/tool/'));
+      if (!page.url().includes('#/tool/image-convert')) missed.push(`Enter opens ${page.url()}`);
+      await visit(session, '#/browse', '#main .tool-card');
+      await page.fill('#catalog-filter', 'photoshop');
+      await page.waitForFunction(() => document.querySelector('#catalog-items a[href^="#/tool/image-editor"]'));
+      for (const [query, id] of wanted) {
+        await page.fill('#catalog-filter', query);
+        const [first] = await inList(page);
+        if (first !== id) missed.push(`list, ${query}: ${first}`);
+      }
+      assert.deepEqual(missed, []);
+    },
+  },
+  {
     tool: 'pdf-compress',
     name: 'the start page opens the same search, and Enter opens the first tool',
     async run({ open }) {
