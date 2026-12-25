@@ -1,5 +1,6 @@
 // Audio and Video Studio: answers and settings that are in view on a phone, the focus after Undo, clips in AV1, the
-// pictures on the clip cards, and clips whose pictures stand for seconds or begin late.
+// pictures on the clip cards, clips whose pictures stand for seconds or begin late, and what belongs to one project, clip
+// or recording.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -141,6 +142,47 @@ const fill = (page) => page.evaluate(async () => {
     kept.push(blob);
   }
 });
+
+// ---- Audio Studio: menus, fields that are typed into, and new projects
+const statusOf = (page) => page.locator('#tool-widget [role=status]').first().textContent();
+const choose = (page, action) => page.locator(`[data-menu-action="${action}"]`).evaluate((node) => node.click());
+const valueOf = (page, name) => page.locator(`[data-${name}]`).evaluate((node) => node.type === 'checkbox' ? node.checked : node.value);
+const names = (page) => page.locator('[data-track-name]').evaluateAll((fields) => fields.map((field) => field.value));
+const addSounds = async (page, ...files) => {
+  const before = await page.locator('[data-track-row]').count();
+  await page.locator('[data-add-tracks]').setInputFiles(files);
+  await page.waitForFunction((count) => document.querySelectorAll('[data-track-row]').length === count, before + files.length);
+};
+const newMix = async (page, name, template = 'blank') => {
+  await choose(page, 'create');
+  await page.locator('[data-create-name]').fill(name);
+  await page.locator('[data-create-template]').selectOption(template);
+  await page.locator('[data-create-go]').click();
+  await page.waitForFunction((name) => document.querySelector('#tool-widget [role=status]').textContent.startsWith(`Created project "${name}"`), name);
+};
+const typeInto = async (page, name, value) => {
+  await page.locator(`[data-${name}]`).fill(String(value));
+  await page.keyboard.press('Tab');
+  return valueOf(page, name);
+};
+// Records from the test microphone of the browser. Without `stop` the recording goes on.
+const record = async (page, stop = true) => {
+  await page.locator('[data-record]').click();
+  await page.waitForFunction(() => document.querySelector('[data-record]').textContent === 'Stop recording');
+  await page.waitForTimeout(600);
+  if (!stop) return;
+  await page.locator('[data-record]').click();
+  await says(page, /^Added Recording/);
+};
+const KEPT = /The recording for the project before has ended\. It is kept in Your Files as (audio-recording-[-\dT]+\.\w+)\.$/;
+// How many colors a waveform has.
+const colorsOf = (page, i) => page.locator(`canvas[data-wave="${i}"]`).evaluate((canvas) => new Set(new Uint32Array(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.buffer)).size);
+// How long a GIF shows its pictures, in hundredths of a second.
+const delaysOf = (path) => { const data = readFileSync(path), found = []; for (let i = 0; i < data.length - 7; i++) if (data[i] === 0x21 && data[i + 1] === 0xf9 && data[i + 2] === 4 && data[i + 7] === 0) found.push(data.readUInt16LE(i + 4)); return found; };
+const selectedTabs = async (page) => {
+  const tools = await page.context().newCDPSession(page), { nodes } = await tools.send('Accessibility.getFullAXTree');
+  return nodes.filter((node) => node.role?.value === 'tab').map((node) => [node.name.value, node.properties.find(({ name }) => name === 'selected')?.value.value]);
+};
 
 export const checks = [
   {
@@ -380,6 +422,306 @@ export const checks = [
       assert.match(await page.locator('[data-clip="0"] small').textContent(), / · 240×320$/);
       const { path } = await exported(page, folder);
       assert.equal(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path]).toString().trim(), '240,320');
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 023 rest-34 026 A new project starts with its own Master and timeline window, and Undo takes back a change of Master',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool('audio-suite');
+      const master = async () => [await valueOf(page, 'master-volume'), await page.locator('[data-master-volume-value]').textContent(), await valueOf(page, 'master-mute')];
+      await addSounds(page, sound('a.wav'));
+      await choose(page, 'mute');
+      // Every press of a key is one step, also after Undo.
+      await page.locator('[data-master-volume]').focus();
+      for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+      assert.deepEqual(await master(), ['97', '97%', false]);
+      await page.keyboard.press('Control+z');
+      assert.equal(await statusOf(page), 'Undo: Master volume');
+      assert.deepEqual(await master(), ['98', '98%', false]);
+      for (let i = 0; i < 2; i++) await page.keyboard.press('Control+z');
+      assert.deepEqual([...await master(), await valueOf(page, 'mute')], ['100', '100%', false, true]);
+      await page.keyboard.press('Control+z');
+      assert.equal(await statusOf(page), 'Undo: Mute track');
+      // A drag is one step.
+      const { x, y, width, height } = await page.locator('[data-master-volume]').boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x + width / 5, y + height / 2, { steps: 6 });
+      await page.mouse.up();
+      const dragged = await master();
+      assert.ok(Number(dragged[0]) < 60, dragged[0]);
+      await page.locator('[data-master-mute]').evaluate((node) => node.click());
+      await choose(page, 'undo');
+      assert.equal(await statusOf(page), 'Undo: Mute Master');
+      assert.deepEqual(await master(), dragged);
+      await choose(page, 'undo');
+      assert.deepEqual(await master(), ['100', '100%', false]);
+      for (let i = 0; i < 2; i++) await choose(page, 'redo');
+      assert.deepEqual(await master(), [dragged[0], dragged[1], true]);
+      await page.locator('[data-view-window]').selectOption('300');
+      // What was set comes back with its project, as its first step.
+      await page.reload();
+      await says(page, /^Restored/);
+      assert.deepEqual([...await master(), await valueOf(page, 'view-window')], [dragged[0], dragged[1], true, '300']);
+      await choose(page, 'undo');
+      assert.equal(await statusOf(page), 'Nothing to undo.');
+      await newMix(page, 'Second', 'tones');
+      assert.deepEqual([...await master(), await valueOf(page, 'view-window')], ['100', '100%', false, 'auto']);
+      assert.match(await page.locator('[data-timeline-info]').textContent(), /window auto-fit$/);
+      await choose(page, 'undo');
+      assert.equal(await statusOf(page), 'Nothing to undo.');
+      await choose(page, 'exp:wav');
+      await says(page, /^Export ready: second\.wav\.$/);
+      const peak = await page.locator('#tool-widget a[download]').first().evaluate(async (link) => new Int16Array((await (await fetch(link.href)).arrayBuffer()).slice(44)).reduce((most, value) => Math.max(most, Math.abs(value)), 0));
+      assert.ok(peak > 8000, `The loudest sample is ${peak}`);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 024 A recording ends with its project and is kept in Your Files, also when an earlier project is opened',
+    async run({ open }) {
+      const page = await (await open()).openTool('audio-suite');
+      await newMix(page, 'First', 'tones');
+      for (const [change, begins, tracks] of [
+        [() => newMix(page, 'N2'), /^Created project "N2"\./, []],
+        [() => newMix(page, 'N3', 'groove'), /^Created project "N3"\./, ['Demo groove']],
+        [() => page.locator('.earlier-projects button', { hasText: 'First' }).first().click(), /^Restored your autosaved session\./, ['Test tones']],
+      ]) {
+        await record(page, false);
+        await change();
+        await says(page, KEPT);
+        const text = await statusOf(page);
+        assert.match(text, begins);
+        assert.equal(await page.locator('[data-record]').textContent(), 'Record mic');
+        assert.deepEqual(await names(page), tracks);
+      }
+      const [, name] = KEPT.exec(await statusOf(page));
+      // The next one belongs to the project that is open now.
+      await record(page);
+      assert.deepEqual(await names(page), ['Test tones', 'Recording 1']);
+      await page.evaluate(() => { location.hash = '#/gallery'; });
+      await page.getByText(name).first().waitFor();
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 024 A recording that is being opened when another project is created does not get into it',
+    async run({ open }) {
+      const init = () => {
+        const { decodeAudioData } = BaseAudioContext.prototype;
+        BaseAudioContext.prototype.decodeAudioData = async function (...values) { await new Promise((resolve) => setTimeout(resolve, 1200)); return decodeAudioData.apply(this, values); };
+      };
+      const page = await (await open({ init })).openTool('audio-suite');
+      await record(page, false);
+      await page.locator('[data-record]').click();
+      await says(page, /^Opening the recording/);
+      await newMix(page, 'N2');
+      await says(page, KEPT);
+      assert.match(await statusOf(page), /^Created project "N2"\./);
+      assert.deepEqual(await names(page), []);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 027 A timeline window can be moved to every clip, and a clip outside of it is named',
+    async run({ open }) {
+      for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+        const page = await (await open({ plainHttp: true, viewport })).openTool('audio-suite');
+        await addSounds(page, sound('long.wav', 20), sound('late.wav', 3));
+        await page.locator('[data-track-row="1"]').click();
+        await setField(page, 'offset', 60);
+        const place = page.locator('[data-view-from]'), info = () => page.locator('[data-timeline-info]').textContent();
+        assert.equal(await place.isVisible(), false);
+        await choose(page, 'view:30');
+        assert.equal(await place.isVisible(), true);
+        assert.match(await info(), / · window 0:30\.0 · 1 clip outside of it$/);
+        assert.equal(await page.locator('canvas[data-wave="1"]').getAttribute('aria-label'), 'Waveform for late. It lies outside of the timeline window, from 1:00.0 to 1:03.0.');
+        assert.match(await page.locator('[data-track-row="1"] small').textContent(), / · outside of the window$/);
+        assert.ok(await colorsOf(page, 1) > 3, 'The row of the clip says where it is');
+        // With the keyboard to the end, where the other clip is outside.
+        await place.focus();
+        await page.keyboard.press('End');
+        assert.equal(await place.getAttribute('aria-valuetext'), '0:33 to 1:03');
+        assert.match(await info(), / · window 0:33\.0 to 1:03\.0 · 1 clip outside of it$/);
+        assert.match(await page.locator('canvas[data-wave="0"]').getAttribute('aria-label'), /outside of the timeline window, from 0:00\.0 to 0:20\.0\.$/);
+        assert.equal(await page.locator('canvas[data-wave="1"]').getAttribute('aria-label'), 'Waveform for late. Drag edges to trim, drag body to move.');
+        // The clip fills the last tenth and is moved by a tenth of 30 seconds to the left.
+        const drawn = await page.locator('canvas[data-wave="1"]').evaluate((canvas) => { const { data } = canvas.getContext('2d').getImageData(0, canvas.height / 2, canvas.width, 1); let first = 0; while (data[first * 4] < 60) first++; return first / canvas.width; });
+        assert.ok(Math.abs(drawn - 0.9) < 0.005, `It is drawn from ${drawn}`);
+        const canvas = page.locator('canvas[data-wave="1"]');
+        await canvas.scrollIntoViewIfNeeded();
+        const box = await canvas.boundingBox();
+        await page.mouse.move(box.x + box.width * 0.95, box.y + 30);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width * 0.85, box.y + 30, { steps: 4 });
+        await page.mouse.up();
+        assert.ok(Math.abs(await valueOf(page, 'offset') - 57) < 0.3, await valueOf(page, 'offset'));
+        assert.equal(await valueOf(page, 'view-from'), '30');
+        // A click into the middle does not take an edge that is far away.
+        assert.equal(await valueOf(page, 'trim-end'), '3');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await choose(page, 'view:auto');
+        assert.equal(await place.isVisible(), false);
+        assert.match(await info(), / · window auto-fit$/);
+        await page.context().close();
+      }
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 029 rest-34 030 rest-34 031 Without a track its fields are empty and off, and every command says what is missing',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool('audio-suite');
+      const fields = () => page.locator('[data-opt-audio] input').evaluateAll((list) => list.map((field) => [field.type === 'checkbox' ? field.checked : field.value, field.disabled]));
+      const blank = await fields();
+      assert.deepEqual(blank, [...['0', '0', '0', '0', '0', '1'], false, false, false, ...Array(5).fill('0')].map((value) => [value, true]));
+      const commands = { ...Object.fromEntries(['mute', 'solo', 'reverse', 'eq-reset', 'dup', 'del'].map((name) => [name, `[data-menu-action="${name}"]`])), ...Object.fromEntries(['[data-fade-preset="2"]', '[data-eq-reset]', '[data-dup-track]', '.audio-side [data-track-del]'].map((name) => [name, name])) };
+      for (const [name, selector] of Object.entries(commands)) {
+        await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = '-'; });
+        await page.locator(selector).evaluate((node) => node.click());
+        assert.equal(await statusOf(page), 'Add tracks first.', name);
+      }
+      assert.equal(await page.locator('[data-undo-btn]').isDisabled(), true);
+      await addSounds(page, sound('a.wav', 3));
+      await page.locator('[data-audio-tool="fx"]').click();
+      const speeds = {};
+      for (const value of ['0.5', '0', '-1', '0.1', '10', '1.5', '']) speeds[value] = await typeInto(page, 'speed', value);
+      assert.deepEqual(speeds, { '0.5': '0.5', 0: '0.25', '-1': '0.25', '0.1': '0.25', 10: '3', 1.5: '1.5', '': '1.5' });
+      await typeInto(page, 'gain', 6);
+      await choose(page, 'clear');
+      assert.deepEqual(await fields(), blank);
+      await choose(page, 'undo');
+      assert.deepEqual([await valueOf(page, 'speed'), await valueOf(page, 'gain'), await valueOf(page, 'trim-end'), await page.locator('[data-speed]').isDisabled()], ['1.5', '6', '3', false]);
+      // The focus of a field that is turned off goes to the tool it belongs to, and Redo works from there.
+      await page.locator('[data-pan]').focus();
+      while (!await page.locator('[data-pan]').isDisabled()) await page.keyboard.press('Control+z');
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.audioTool), 'fx');
+      await page.keyboard.press('Control+y');
+      assert.deepEqual([await names(page), await statusOf(page)], [['a'], 'Redo: Add tracks']);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 032 No two recordings of a project have the same name, also after one was removed and brought back',
+    async run({ open }) {
+      const page = await (await open()).openTool('audio-suite');
+      await addSounds(page, sound('a.wav'));
+      for (let i = 0; i < 2; i++) await record(page);
+      await page.locator('[data-track-del="1"]').click();
+      await record(page);
+      assert.deepEqual(await names(page), ['a', 'Recording 2', 'Recording 3']);
+      // The last one is removed too. It can come back with Undo, so its name stays taken.
+      await page.locator('[data-track-del="2"]').click();
+      await record(page);
+      assert.deepEqual(await names(page), ['a', 'Recording 2', 'Recording 4']);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 033 The tab of a new project goes together with the template that is chosen beside it',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool('audio-suite');
+      const shown = () => page.evaluate(() => [document.querySelector('[data-create-tab][aria-selected=true]')?.textContent, document.querySelector('[data-create-template]').value, document.querySelector('[data-create-presets]').offsetHeight > 0, document.querySelector('.create-preset.is-active strong').textContent, document.querySelector('[data-create-summary]').textContent]);
+      const template = page.locator('[data-create-template]'), tab = (name) => page.locator(`[data-create-tab="${name}"]`).click();
+      const groove = ['Templates', 'groove', true, 'Demo groove', 'One generated groove track, 4 seconds, stereo'], empty = 'Empty timeline, ready for your tracks';
+      await choose(page, 'create');
+      await tab('blank');
+      assert.deepEqual(await shown(), ['Blank', 'blank', false, 'Blank project', empty]);
+      await template.selectOption('groove');
+      assert.deepEqual(await shown(), groove);
+      await template.selectOption('blank');
+      assert.deepEqual(await shown(), ['Templates', 'blank', true, 'Blank project', empty]);
+      await template.selectOption('groove');
+      await tab('blank');
+      assert.deepEqual(await shown(), ['Blank', 'blank', false, 'Blank project', empty]);
+    },
+  },
+  ...[['audio-suite', ['Templates', 'Blank']], ['video-suite', ['Aspect', 'Custom']]].map(([tool, [first, second]]) => ({
+    tool,
+    name: 'rest-34 034 The active tab of the dialog for a new project is announced as selected',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool(tool);
+      await choose(page, 'create');
+      assert.deepEqual(await selectedTabs(page), [[first, true], [second, false]]);
+      const weight = () => page.locator('[data-create-tab]').evaluateAll((tabs) => tabs.map((tab) => getComputedStyle(tab).fontWeight));
+      assert.deepEqual([(await weight())[0], (await weight())[1] === '700'], ['700', false]);
+      await page.locator('[data-create-tab]').nth(1).click();
+      assert.deepEqual(await selectedTabs(page), [[first, false], [second, true]]);
+      assert.equal(await page.locator('[role=tab][aria-pressed]').count(), 0);
+    },
+  })),
+  {
+    tool: 'video-suite',
+    name: 'A GIF has at most 50 pictures per second and runs as fast as the clips',
+    async run({ open, fixtures }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
+      await addClips(page, numbered(folder, 'sixty.mp4', 60, 60));
+      await setField(page, 'format', 'gif');
+      const note = / Browsers show a GIF with more than 50 pictures per second too slowly, so this one has 50\.$/;
+      for (const [fps, rate, isNamed] of [['60', 50, true], ['50', 50, false], ['30', 30, false]]) {
+        await setField(page, 'fps', fps);
+        const { message, path } = await exported(page, folder), delays = delaysOf(path);
+        assert.ok(message.includes(`${rate} pictures per second).`), message);
+        assert.equal(note.test(message), isNamed, message);
+        assert.equal(note.test(await statusOf(page)), isNamed);
+        // Browsers take 0.01 seconds for 0.1.
+        assert.ok(Math.min(...delays) >= 2, `${fps}: ${delays}`);
+        assert.ok(Math.abs(delays.reduce((sum, delay) => sum + delay, 0) - 100) <= 3, `${fps}: ${delays}`);
+      }
+      // Other formats have the rate that was chosen.
+      await setField(page, 'format', 'mp4');
+      await setField(page, 'fps', '60');
+      assert.match((await exported(page, folder)).message, /60 pictures per second\)\.$/);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'The aspect of a crop belongs to its clip: another clip, Clear crop and a new project begin with Free drag',
+    async run({ open, fixtures }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
+      const crop = async () => [await valueOf(page, 'crop-aspect'), await page.locator('[data-crop-info]').textContent()], none = ['', 'No crop set.'];
+      // With real keys, because a browser reports nothing when the entry stays the same.
+      const type = async (letters) => { await page.locator('[data-crop-aspect]').focus(); await page.keyboard.type(letters); await page.keyboard.press('Tab'); };
+      const square = ['1:1', 'Crop 22%,0% → 78%,100%'], card = (i) => page.locator(`[data-clip="${i}"]`).click();
+      await addClips(page, numbered(folder, 'one.mp4', 10, 10), numbered(folder, 'two.mp4', 10, 10));
+      await page.locator('[data-video-tool="crop"]').click();
+      await card(0);
+      await type('Sq');
+      assert.deepEqual(await crop(), square);
+      await card(1);
+      assert.deepEqual(await crop(), none);
+      await type('Sq');
+      assert.deepEqual(await crop(), square);
+      await card(0);
+      assert.deepEqual(await crop(), square);
+      await page.locator('[data-clear-crop]').click();
+      assert.deepEqual(await crop(), none);
+      await type('Sq');
+      assert.deepEqual(await crop(), square);
+      await choose(page, 'undo');
+      assert.deepEqual(await crop(), none);
+      await choose(page, 'redo');
+      assert.deepEqual(await crop(), square);
+      // It turns with the clip, and the width still brings the height with it.
+      await page.locator('[data-crop-aspect]').selectOption('16:9');
+      await choose(page, 'rotr');
+      assert.equal((await crop())[0], '9:16');
+      await choose(page, 'rotl');
+      assert.deepEqual(await crop(), ['16:9', 'No crop set.']);
+      await setField(page, 'crop-w', 50);
+      assert.deepEqual(await crop(), ['16:9', 'Crop 0%,0% → 50%,50%']);
+      // It is stored with the clip.
+      await page.reload();
+      await says(page, /^Restored/);
+      assert.deepEqual(await crop(), ['16:9', 'Crop 0%,0% → 50%,50%']);
+      await choose(page, 'create');
+      await page.locator('[data-create-go]').click();
+      await says(page, /^Created project/);
+      await addClips(page, numbered(folder, 'one.mp4', 10, 10));
+      assert.deepEqual(await crop(), none);
+      await setField(page, 'crop-w', 50);
+      assert.deepEqual(await crop(), ['', 'Crop 0%,0% → 50%,100%']);
     },
   },
 ];

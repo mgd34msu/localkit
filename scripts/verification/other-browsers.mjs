@@ -16,6 +16,8 @@ export const cannotWork = [
   ['firefox', 'text-tools', 'LK-677 JSON strings are valid', 'Firefox takes control characters out of a text that a script types into a field.'],
   ['webkit', 'audio-studio', 'LK-350 pressing Record twice', noCamera],
   ['webkit', 'audio-studio', 'LK-350 a microphone that is allowed after leaving', noCamera],
+  ['webkit', 'av-studios', 'rest-34 024 A recording', noCamera],
+  ['webkit', 'av-studios', 'rest-34 032 No two recordings', noCamera],
   ['webkit', 'leftovers-audio', 'a recording that the browser cannot decode', noCamera],
   ['webkit', 'leftovers-start', 'a camera or screen picture that the browser cannot save', noCamera],
   ['webkit', 'leftovers-widgets', 'a camera that has gone is no longer called on', noCamera],

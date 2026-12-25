@@ -76,6 +76,7 @@ export function mountAudioStudio(host, app) {
       </div>
       <div class="audio-center-col">
         <canvas data-ruler width="900" height="28" class="track-ruler" aria-label="Timeline ruler"></canvas>
+        <label class="timeline-place" data-view-place hidden>Show from <input type="range" data-view-from min="0" max="0" step="1" value="0"> <span data-view-from-value></span></label>
         <div data-track-list></div>
         <p class="muted" data-timeline-info>No tracks yet.</p>
       </div>
@@ -156,8 +157,8 @@ export function mountAudioStudio(host, app) {
         <div class="create-head"><strong>New project</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
         <div class="create-body"><div>
           <div class="create-tabs" role="tablist">
-            <button type="button" role="tab" data-create-tab="templates" aria-pressed="true">Templates</button>
-            <button type="button" role="tab" data-create-tab="blank" aria-pressed="false">Blank</button>
+            <button type="button" role="tab" data-create-tab="templates" aria-selected="true">Templates</button>
+            <button type="button" role="tab" data-create-tab="blank" aria-selected="false">Blank</button>
           </div>
           <div class="create-presets" data-create-presets></div>
           <p class="hint" data-create-summary></p>
@@ -194,6 +195,7 @@ export function mountAudioStudio(host, app) {
   let playRun = 0; // counts starts and stops, so that a mix that was rendered for an earlier one does not play
   let normalize = false;
   let viewWindow = 'auto';
+  let viewFrom = 0; // the second at which a timeline window of a fixed length begins
   let projectName = '';
   let dragView = null; // the length of the timeline while a clip is dragged
   // The tracks of a session that is still loading. The steps made meanwhile hold this list and get the tracks when they are there.
@@ -206,8 +208,18 @@ export function mountAudioStudio(host, app) {
   const totalLength = () => tracks.reduce((m, t) => Math.max(m, t.offset + (t.trimEnd - t.trimStart) / t.speed), 0);
   const viewLen = () => dragView ?? (viewWindow === 'auto' ? Math.max(1, totalLength()) : Number(viewWindow));
   const stepTracks = step => [...(step.before || []), ...step.tracks];
+  const masterNow = () => ({ volume: $('[data-master-volume]').value, mute: $('[data-master-mute]').checked });
+  const setMaster = ({ volume = 100, mute = false } = {}) => {
+    $('[data-master-volume]').value = volume;
+    $('[data-master-mute]').checked = mute;
+  };
+  const setWindow = value => {
+    viewWindow = $('[data-view-window]').value = String(value);
+    viewFrom = 0;
+  };
+  let mixed = null; // the tracks of the last step, because a change of the level alone needs no other mix
   const history = createHistory({
-    capture: () => ({ tracks: tracks.map(copyTrack), before: loading, normalize }),
+    capture: () => ({ tracks: tracks.map(copyTrack), before: loading, normalize, master: masterNow() }),
     restore(step) {
       const before = new Map(tracks.map(t => [t.key, t])), shown = track();
       drag = null;
@@ -216,14 +228,15 @@ export function mountAudioStudio(host, app) {
       const changed = tracks.findIndex(t => !sameState(before.get(t.key), t)), same = tracks.findIndex(t => t.key === shown?.key);
       selected = changed >= 0 ? changed : same >= 0 ? same : clampN(selected, 0, tracks.length - 1);
       normalize = step.normalize;
+      setMaster(step.master);
       if (!tracks.length) stopPlayback();
       syncLevel();
       renderTrackList();
       syncTrackFields(track());
     },
-    same: (a, b) => a.normalize === b.normalize && sameState(stepTracks(a), stepTracks(b)),
+    same: (a, b) => a.normalize === b.normalize && sameState(a.master, b.master) && sameState(stepTracks(a), stepTracks(b)),
     maxBytes: 1024 ** 3,
-    onChange: now => { hearChanges(); offer.clear(); showUndoButtons($('[data-undo-btn]'), $('[data-redo-btn]'), now); },
+    onChange: now => { if (!sameState(mixed, mixed = stepTracks(now.state))) hearChanges(); offer.clear(); showUndoButtons($('[data-undo-btn]'), $('[data-redo-btn]'), now); },
   });
   const undo = () => { finishTyping(); const label = history.steps[history.index]; say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.'); };
   const redo = () => { finishTyping(); say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.'); };
@@ -238,7 +251,7 @@ export function mountAudioStudio(host, app) {
     capture: file => ({
       tracks: tracks.map(({ buffer, source, key, ...t }) => ({ ...t, eq: { ...t.eq }, file: file('track', source || buffer, trackFile({ source, buffer })) })),
       selected, normalize, viewWindow, projectName, fadesAsHeard: true, exportName: $('[data-export-name]').value,
-      master: { volume: $('[data-master-volume]').value, mute: $('[data-master-mute]').checked },
+      master: masterNow(),
     }),
     // Undo and Redo need the files of removed tracks.
     keep: () => history.states.flatMap(step => stepTracks(step).map(t => t.source || t.buffer)),
@@ -252,14 +265,11 @@ export function mountAudioStudio(host, app) {
       selected = -1;
       // Version 1.1.0 stored the gain that its Normalize button had set.
       normalize = Boolean(list.length && (state.normalize ?? (state.normalizeGain ?? 1) !== 1));
-      history.reset();
-      viewWindow = state.viewWindow ?? 'auto';
-      $('[data-view-window]').value = String(viewWindow);
+      setWindow(state.viewWindow ?? 'auto');
       projectName = state.projectName || '';
       if (state.exportName) $('[data-export-name]').value = state.exportName;
-      $('[data-master-volume]').value = state.master?.volume ?? 100;
-      $('[data-master-volume-value]').textContent = $('[data-master-volume]').value + '%';
-      $('[data-master-mute]').checked = Boolean(state.master?.mute);
+      setMaster(state.master || {});
+      history.reset();
       syncLevel();
       renderTrackList();
       const restored = [];
@@ -286,7 +296,7 @@ export function mountAudioStudio(host, app) {
       renderTrackList();
       if (tracks.length) selectTrack(selected);
       const gone = list.length - restored.length;
-      say((restored.length || !list.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.') + unreadNote);
+      opened((restored.length || !list.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.') + unreadNote);
     },
   });
   const waves = new WeakMap();
@@ -296,6 +306,7 @@ export function mountAudioStudio(host, app) {
   };
   // Where a clip begins and ends in the timeline, in seconds.
   const spanOf = t => [t.offset, t.offset + (t.trimEnd - t.trimStart) / t.speed];
+  const isOutside = t => { const [from, to] = spanOf(t); return from >= viewFrom + viewLen() || to <= viewFrom; };
   const drawWave = (canvas, t) => {
     const ctx = canvas.getContext('2d');
     const { width: w, height: h } = canvas;
@@ -305,13 +316,13 @@ export function mountAudioStudio(host, app) {
     ctx.fillRect(0, 0, w, h);
     const peak = waveOf(t.buffer);
     const sr = t.buffer.sampleRate;
-    const [x0, x1] = spanOf(t).map(at => at / vl * w);
+    const [x0, x1] = spanOf(t).map(at => (at - viewFrom) / vl * w);
     ctx.fillStyle = '#1a2113';
     ctx.fillRect(x0, 0, Math.max(0, x1 - x0), h);
     ctx.fillStyle = t.mute ? '#5a6257' : '#d3f578';
     // Seconds of the file at a place of the canvas. A reversed clip runs backwards.
     const fileAt = x => {
-      const played = clampN((x / w * vl - t.offset) * t.speed, 0, t.trimEnd - t.trimStart);
+      const played = clampN((viewFrom + x / w * vl - t.offset) * t.speed, 0, t.trimEnd - t.trimStart);
       return t.reverse ? t.trimEnd - played : t.trimStart + played;
     };
     for (let px = Math.max(0, Math.floor(x0)); px < Math.min(w, x1); px++) {
@@ -327,6 +338,17 @@ export function mountAudioStudio(host, app) {
       ctx.font = '10px sans-serif';
       ctx.fillText('REVERSED', x0 + 6, 12);
     }
+    if (isOutside(t)) {
+      // The page shows the canvas narrower or wider than it is, for example on a phone. The letters keep their shape.
+      const isLater = x0 >= w, shown = canvas.clientWidth || w;
+      ctx.save();
+      ctx.scale(w / shown, 1);
+      ctx.fillStyle = '#cfd6c8';
+      ctx.font = '13px sans-serif';
+      ctx.textAlign = isLater ? 'right' : 'left';
+      ctx.fillText(isLater ? `Begins at ${fmtT(spanOf(t)[0])} ▶` : `◀ Ends at ${fmtT(spanOf(t)[1])}`, isLater ? shown - 10 : 10, h / 2 + 5);
+      ctx.restore();
+    }
   };
   const drawRuler = (playheadSec = null) => {
     const canvas = $('[data-ruler]');
@@ -341,8 +363,8 @@ export function mountAudioStudio(host, app) {
     const major = RULER_STEPS.find(step => step / vl * w >= 48) || Math.ceil(vl / w * 48 / 3600) * 3600;
     ctx.font = '10px sans-serif';
     ctx.textAlign = 'left';
-    for (let s = 0; s <= vl + 0.001; s += major / 5) {
-      const x = s / vl * w;
+    for (let s = Math.ceil(viewFrom / major * 5) * major / 5; s <= viewFrom + vl + 0.001; s += major / 5) {
+      const x = (s - viewFrom) / vl * w;
       const isMajor = Math.abs(s / major - Math.round(s / major)) < 0.01;
       ctx.fillStyle = isMajor ? '#8a9484' : '#3a4038';
       ctx.fillRect(x, isMajor ? h - 12 : h - 7, 1, isMajor ? 12 : 7);
@@ -351,8 +373,8 @@ export function mountAudioStudio(host, app) {
         ctx.fillText(fmtT(s).slice(0, -2), x + 3, 11);
       }
     }
-    if (playheadSec != null && playheadSec >= 0 && playheadSec <= vl) {
-      const x = playheadSec / vl * w;
+    if (playheadSec != null && playheadSec >= viewFrom && playheadSec <= viewFrom + vl) {
+      const x = (playheadSec - viewFrom) / vl * w;
       ctx.fillStyle = '#ff4fa3';
       ctx.fillRect(x - 1, 0, 2, h);
       ctx.beginPath();
@@ -362,23 +384,28 @@ export function mountAudioStudio(host, app) {
   let typing = null; // the number field whose new value is not reported yet
   host.addEventListener('input', ({ target }) => { if (target.matches('[type=number]')) typing = target; }, true);
   for (const name of ['change', 'focusout']) host.addEventListener(name, ({ target }) => { if (target === typing) typing = null; }, true);
+  const NO_TRACK = newTrack('', { duration: 0 });
+  // Without a track they show what a new one begins with, and cannot be used.
   const syncTrackFields = t => {
-    if (!t) { $('[data-track-info]').textContent = 'No track selected.'; return; }
-    const written = typing?.value;
-    $('[data-offset]').value = thousandths(t.offset);
-    $('[data-gain]').value = t.gainDb;
-    $('[data-pan]').value = Math.round(t.pan * 100);
-    $('[data-speed]').value = t.speed;
-    $('[data-fade-in]').value = thousandths(t.fadeIn);
-    $('[data-fade-out]').value = thousandths(t.fadeOut);
-    $('[data-mute]').checked = t.mute;
-    $('[data-solo]').checked = t.solo;
-    $('[data-reverse]').checked = t.reverse;
-    $('[data-trim-start]').value = thousandths(t.trimStart);
-    $('[data-trim-end]').value = thousandths(t.trimEnd);
-    host.querySelectorAll('[data-eq]').forEach(s => { s.value = t.eq[s.dataset.eq]; });
-    host.querySelectorAll('[data-eq-value]').forEach(s => { s.textContent = t.eq[s.dataset.eqValue]; });
-    if (typing) typing.value = written;
+    const { offset, gainDb, pan, speed, fadeIn, fadeOut, mute, solo, reverse, trimStart, trimEnd, eq } = t || NO_TRACK, written = typing?.value;
+    $('[data-offset]').value = thousandths(offset);
+    $('[data-gain]').value = gainDb;
+    $('[data-pan]').value = Math.round(pan * 100);
+    $('[data-speed]').value = speed;
+    $('[data-fade-in]').value = thousandths(fadeIn);
+    $('[data-fade-out]').value = thousandths(fadeOut);
+    $('[data-mute]').checked = mute;
+    $('[data-solo]').checked = solo;
+    $('[data-reverse]').checked = reverse;
+    $('[data-trim-start]').value = thousandths(trimStart);
+    $('[data-trim-end]').value = thousandths(trimEnd);
+    host.querySelectorAll('[data-eq]').forEach(s => { s.value = eq[s.dataset.eq]; });
+    host.querySelectorAll('[data-eq-value]').forEach(s => { s.textContent = eq[s.dataset.eqValue]; });
+    if (t && typing) typing.value = written;
+    const fields = [...host.querySelectorAll('[data-opt-audio] input')];
+    // A field that is disabled would lose the focus to the page, for example after Ctrl+Z.
+    if (!t && fields.includes(document.activeElement)) $('[data-audio-tool][aria-pressed=true]').focus({ preventScroll: true });
+    for (const field of fields) field.disabled = !t;
     syncTrackInfo();
   };
   const syncTrackInfo = () => {
@@ -442,17 +469,17 @@ export function mountAudioStudio(host, app) {
       for (const name of ['name', 'mute', 'solo', 'dup', 'del']) row.querySelector(`[data-track-${name}]`).setAttribute('data-track-' + name, i);
       // A name that is being typed stays.
       if (input !== document.activeElement) input.value = t.name;
-      row.querySelector('small').textContent = `${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${Math.round(t.gainDb * 10) / 10}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}`;
+      row.querySelector('small').textContent = `${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${Math.round(t.gainDb * 10) / 10}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}${isOutside(t) ? ' · outside of the window' : ''}`;
       for (const kind of ['mute', 'solo']) row.querySelector(`[data-track-${kind}]`).setAttribute('aria-pressed', t[kind]);
       wave.dataset.wave = i;
-      wave.setAttribute('aria-label', `Waveform for ${t.name}. Drag edges to trim, drag body to move.`);
+      wave.setAttribute('aria-label', `Waveform for ${t.name}. ${isOutside(t) ? `It lies outside of the timeline window, from ${spanOf(t).map(fmtT).join(' to ')}.` : 'Drag edges to trim, drag body to move.'}`);
       drawWave(wave, t);
     },
     empty: '<p class="muted">No tracks yet. Add files or create a project with the demo groove.</p>',
   });
   const dragWave = (canvas, key) => {
     const own = () => tracks[indexOf(key)];
-    const secondsAt = event => { const { left: from, width } = canvas.getBoundingClientRect(); return (event.clientX - from) / width * viewLen(); };
+    const secondsAt = event => { const { left: from, width } = canvas.getBoundingClientRect(); return viewFrom + (event.clientX - from) / width * viewLen(); };
     // Edges are caught within some pixels on the screen, but never on more than half of a short clip.
     const partAt = event => {
       const second = canvas.getBoundingClientRect().width / viewLen(), at = secondsAt(event), [from, to] = spanOf(own());
@@ -511,7 +538,17 @@ export function mountAudioStudio(host, app) {
   const renderTrackList = () => {
     const box = $('[data-track-list]');
     if (drag && indexOf(drag.key) < 0) drag = null; // its track is gone
-    if (!drag) dragView = null;
+    if (!drag) {
+      dragView = null;
+      const last = viewWindow === 'auto' ? 0 : Math.max(0, Math.ceil(totalLength() - viewLen() - 0.001)), place = $('[data-view-from]');
+      viewFrom = Math.min(viewFrom, last);
+      place.max = last;
+      place.value = viewFrom;
+      const shown = [viewFrom, viewFrom + viewLen()].map(at => fmtT(at).slice(0, -2)).join(' to ');
+      place.setAttribute('aria-valuetext', shown);
+      $('[data-view-from-value]').textContent = shown;
+      $('[data-view-place]').hidden = !last;
+    }
     const focused = box.contains(document.activeElement) && document.activeElement;
     const name = focused && [...focused.attributes].map(({ name }) => name).find(name => name.startsWith('data-track-')), at = selected;
     showRows(tracks);
@@ -519,7 +556,8 @@ export function mountAudioStudio(host, app) {
     if (focused && !focused.isConnected) box.querySelector(`[${name}="${at}"]`)?.focus({ preventScroll: true });
     $('[data-export-wav]').disabled = !tracks.length;
     $('[data-export-mp3]').disabled = !tracks.length;
-    $('[data-timeline-info]').textContent = tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix length ${fmtT(totalLength())} · window ${viewWindow === 'auto' ? 'auto-fit' : fmtT(Number(viewWindow))}` : 'No tracks yet.';
+    const outside = tracks.filter(isOutside).length;
+    $('[data-timeline-info]').textContent = tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix length ${fmtT(totalLength())} · window ${viewWindow === 'auto' ? 'auto-fit' : `${viewFrom ? fmtT(viewFrom) + ' to ' : ''}${fmtT(viewFrom + viewLen())}`}${outside ? ` · ${outside} clip${outside === 1 ? '' : 's'} outside of it` : ''}` : 'No tracks yet.';
     if (!playing) $('[data-playback-time]').textContent = `0:00.0 / ${fmtT(totalLength())}`;
     showProject();
     drawRuler();
@@ -549,10 +587,11 @@ export function mountAudioStudio(host, app) {
     normalize = false;
     syncLevel();
   };
+  const noTrack = () => say(tracks.length ? 'Select a track first.' : 'Add tracks first.');
   const deleteTrack = i => {
     finishTyping();
     const idx = i ?? selected;
-    if (idx < 0) return;
+    if (idx < 0) { noTrack(); return; }
     tracks.splice(idx, 1);
     selected = Math.min(idx, tracks.length - 1);
     emptied();
@@ -565,16 +604,25 @@ export function mountAudioStudio(host, app) {
     finishTyping();
     const idx = i ?? selected;
     const src = tracks[idx];
-    if (!src) return;
+    if (!src) { noTrack(); return; }
     tracks.splice(idx + 1, 0, { ...copyTrack(src), key: ++lastKey, name: src.name + ' copy' });
     selected = idx + 1;
     selectTrack(selected);
     history.commit('Duplicate track');
     say('Track duplicated.');
   };
-  // For another project: files that were chosen for the one before do not get into it. Returns a sentence about them.
-  let reading = new AbortController(), unfinished = [];
+  // For another project: files that were chosen for the one before and its recording do not get into it. Returns a sentence
+  // about the files. The one about the recording comes later, and not before the project is there and opened() says so.
+  let reading = new AbortController(), unfinished = [], opening = false, aside = '';
+  const opened = text => {
+    opening = false;
+    say(text + aside);
+    aside = '';
+  };
+  const sayAside = text => { if (opening) aside += text; else say(status.textContent + text); };
   const stopReading = () => {
+    opening = true;
+    if (recording) endRecording();
     const names = unfinished.map(file => file.name), one = names.length === 1;
     reading.abort();
     [reading, unfinished] = [new AbortController(), []];
@@ -600,6 +648,8 @@ export function mountAudioStudio(host, app) {
   let recording = null; // { stream, recorder } while the microphone is on
   let unsaved = 0; // recordings that have ended and are no tracks yet
   let asking = false;
+  // Also counts those that Undo brings back.
+  const nextRecording = () => 1 + Math.max(0, ...[...history.states.flatMap(stepTracks), ...tracks].map(t => Number(/^Recording (\d+)/.exec(t.name)?.[1]) || 0));
   const microphoneOff = stream => stream.getTracks().forEach(t => t.stop());
   const endRecording = () => { if (recording.recorder.state !== 'inactive') recording.recorder.stop(); };
   recordButton.addEventListener('click', async () => {
@@ -610,7 +660,7 @@ export function mountAudioStudio(host, app) {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (left) { microphoneOff(stream); return; }
-      const recorder = new MediaRecorder(stream), parts = [];
+      const recorder = new MediaRecorder(stream), parts = [], { signal } = reading;
       recorder.ondataavailable = event => parts.push(event.data);
       recorder.onstop = async () => {
         microphoneOff(stream);
@@ -618,20 +668,22 @@ export function mountAudioStudio(host, app) {
         recordButton.textContent = 'Record mic';
         recordButton.setAttribute('aria-pressed', 'false');
         const blob = new Blob(parts, { type: recorder.mimeType || 'audio/webm' });
-        if (!blob.size) { say('Nothing was recorded.'); return; }
+        if (!blob.size) { if (signal.aborted) sayAside(' Nothing was recorded.'); else say('Nothing was recorded.'); return; }
         const file = recordingName('audio-recording', blob.type);
         unsaved++;
         try {
-          if (!left) say('Opening the recording…');
-          const buffer = left ? null : await decode(await blob.arrayBuffer()).catch(() => null);
+          if (!signal.aborted) say('Opening the recording…');
+          const buffer = signal.aborted ? null : await decode(await blob.arrayBuffer()).catch(() => null);
           if (left) { await rescue(app, blob, file); return; }
-          if (!buffer) {
+          if (!buffer || signal.aborted) {
             const kept = await app.keep(blob, file);
             if (!kept) downloadFile(blob, file);
-            say(`This browser cannot open the recording as a track. ${kept ? `It is kept in Your Files as ${file}.` : `It was downloaded as ${file}, because Your Files does not keep it.`}`);
+            const where = kept ? `It is kept in Your Files as ${file}.` : `It was downloaded as ${file}, because Your Files does not keep it.`;
+            if (signal.aborted) sayAside(` The recording for the project before has ended. ${where}`);
+            else say(`This browser cannot open the recording as a track. ${where}`);
             return;
           }
-          const name = 'Recording ' + (tracks.length + 1);
+          const name = 'Recording ' + nextRecording();
           addTracks([newTrack(name, buffer, blob)], 'Add recording');
           selectTrack(tracks.length - 1);
           say(`Added ${name} (${fmtT(buffer.duration)}).`);
@@ -682,11 +734,12 @@ export function mountAudioStudio(host, app) {
   };
   const withTrack = (label, fn) => {
     const t = track();
-    if (!t) return;
+    if (!t) { noTrack(); return false; }
     fn(t);
     renderTrackList();
     syncTrackFields(t);
     history.commit(label);
+    return true;
   };
   // An empty field changes nothing and shows the value again.
   const onNumber = (sel, label, set) => $(sel).addEventListener('change', event => withTrack(label, t => { if (event.target.value.trim()) set(t, Number(event.target.value) || 0); }));
@@ -694,10 +747,12 @@ export function mountAudioStudio(host, app) {
   onNumber('[data-trim-start]', 'Trim start', (t, v) => trimTo(t, { trimStart: v }));
   onNumber('[data-trim-end]', 'Trim end', (t, v) => trimTo(t, { trimEnd: v }));
   onNumber('[data-gain]', 'Gain', (t, v) => { t.gainDb = clampN(v, -40, 24); });
-  onNumber('[data-speed]', 'Speed', (t, v) => { t.speed = clampN(v || 1, 0.25, 3); });
+  onNumber('[data-speed]', 'Speed', (t, v) => { t.speed = clampN(v, 0.25, 3); });
   onNumber('[data-fade-in]', 'Fade in', (t, v) => { t.fadeIn = clampN(v, 0, 60); });
   onNumber('[data-fade-out]', 'Fade out', (t, v) => { t.fadeOut = clampN(v, 0, 60); });
-  // A slider makes one step for Undo from the press to the release.
+  // A slider makes one step for Undo from the press to the release. Firefox sends no `change` when it comes back to the
+  // value of its last one, as after Undo, so the next press begins a step as well.
+  const oneStep = slider => { for (const type of ['change', 'keydown', 'pointerdown']) slider.addEventListener(type, history.seal); };
   const onSlider = (slider, label, set) => {
     slider.addEventListener('input', () => {
       const t = track();
@@ -705,7 +760,7 @@ export function mountAudioStudio(host, app) {
       set(t, Number(slider.value));
       history.commit(label, { merge: `${label} ${selected}` });
     });
-    slider.addEventListener('change', history.seal);
+    oneStep(slider);
   };
   onSlider($('[data-pan]'), 'Pan', (t, v) => { t.pan = clampN(v / 100, -1, 1); });
   host.querySelectorAll('[data-eq]').forEach(slider => onSlider(slider, 'EQ ' + slider.dataset.eq, (t, v) => {
@@ -718,10 +773,8 @@ export function mountAudioStudio(host, app) {
   const resetEq = () => withTrack('Reset EQ', t => { t.eq = { low: 0, mid: 0, high: 0 }; });
   $('[data-eq-reset]').addEventListener('click', resetEq);
   host.querySelectorAll('[data-fade-preset]').forEach(btn => btn.addEventListener('click', () => {
-    if (!track()) return;
     const v = Number(btn.dataset.fadePreset);
-    withTrack('Fade preset', t => { t.fadeIn = v; t.fadeOut = v; });
-    say(`Fades set to ${v}s in and out.`);
+    if (withTrack('Fade preset', t => { t.fadeIn = v; t.fadeOut = v; })) say(`Fades set to ${v}s in and out.`);
   }));
   $('[data-track-del]').addEventListener('click', () => deleteTrack(selected));
   $('[data-dup-track]').addEventListener('click', () => duplicateTrack(selected));
@@ -766,10 +819,13 @@ export function mountAudioStudio(host, app) {
     say(on ? 'Normalize is on: the peak of the mix is at -1 dBFS when it plays and in exports.' : 'Normalize is off: Master sets the level again.');
   };
   $('[data-normalize]').addEventListener('change', event => setNormalize(event.target.checked));
-  $('[data-master-volume]').addEventListener('input', syncLevel);
-  $('[data-master-mute]').addEventListener('change', syncLevel);
-  for (const name of ['master-volume', 'master-mute', 'export-name']) $(`[data-${name}]`).addEventListener('input', offer.clear);
-  $('[data-view-window]').addEventListener('change', e => { viewWindow = e.target.value; renderTrackList(); });
+  $('[data-master-volume]').addEventListener('input', () => { syncLevel(); history.commit('Master volume', { merge: 'Master volume' }); });
+  oneStep($('[data-master-volume]'));
+  $('[data-master-mute]').addEventListener('change', ({ target }) => { syncLevel(); history.commit(target.checked ? 'Mute Master' : 'Unmute Master'); });
+  $('[data-export-name]').addEventListener('input', offer.clear);
+  const showWindow = value => { setWindow(value); renderTrackList(); };
+  $('[data-view-window]').addEventListener('change', event => showWindow(event.target.value));
+  $('[data-view-from]').addEventListener('input', event => { viewFrom = Number(event.target.value); renderTrackList(); });
   // What a track plays: two channels where the browser would drop some, and backwards if chosen.
   const soundOf = t => {
     let channels = stereoOf(channelsOf(t.buffer));
@@ -1069,15 +1125,16 @@ export function mountAudioStudio(host, app) {
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
-    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
-    if (btn.dataset.createTab === 'blank') {
-      $('[data-create-template]').value = 'blank';
-      $('[data-create-presets]').style.display = 'none';
-    } else $('[data-create-presets]').style.display = '';
+  const showCreateTab = tab => {
+    host.querySelectorAll('[data-create-tab]').forEach(btn => btn.setAttribute('aria-selected', String(btn.dataset.createTab === tab)));
+    if (tab === 'blank') $('[data-create-template]').value = 'blank';
+    $('[data-create-presets]').style.display = tab === 'blank' ? 'none' : '';
     renderPresets(); updateCreateSummary();
-  }));
-  $('[data-create-template]').addEventListener('change', () => { renderPresets(); updateCreateSummary(); });
+  };
+  host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => showCreateTab(btn.dataset.createTab)));
+  $('[data-create-template]').addEventListener('change', ({ target }) => {
+    if (target.value === 'blank') { renderPresets(); updateCreateSummary(); } else showCreateTab('templates');
+  });
   $('[data-create-go]').addEventListener('click', async () => {
     const tmpl = $('[data-create-template]').value;
     const name = $('[data-create-name]').value.trim() || 'Untitled mix';
@@ -1088,6 +1145,8 @@ export function mountAudioStudio(host, app) {
     tracks = [];
     selected = -1;
     loading = null;
+    setMaster();
+    setWindow('auto');
     emptied();
     $('[data-export-name]').value = slug(name, { fallback: 'mixdown' });
     renderTrackList();
@@ -1106,7 +1165,7 @@ export function mountAudioStudio(host, app) {
       }
     }
     closeCreateDialog();
-    say(`Created project "${name}"${failed ? ' without its template, because this browser could not make the sound. The project has no tracks yet' : ''}.${unreadNote}`);
+    opened(`Created project "${name}"${failed ? ' without its template, because this browser could not make the sound. The project has no tracks yet' : ''}.${unreadNote}`);
   });
   $('[data-create-open-tracks]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-tracks]')?.click(); });
   const shortcuts = bindShortcuts(host, [
@@ -1143,13 +1202,7 @@ export function mountAudioStudio(host, app) {
     else if (act === 'play') startPlayback();
     else if (act === 'stop') stopPlayback();
     else if (act === 'normalize') setNormalize(!normalize);
-    else if (act.startsWith('view:')) {
-      const v = act.slice(5);
-      viewWindow = v;
-      const selEl = $('[data-view-window]');
-      if (selEl) selEl.value = v;
-      renderTrackList();
-    }
+    else if (act.startsWith('view:')) showWindow(act.slice(5));
     else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('Audio Studio: multitrack mixing with trim, EQ, fades, normalize, and WAV or MP3 export, entirely in your browser. Files never leave this device.');
   };
@@ -1157,6 +1210,7 @@ export function mountAudioStudio(host, app) {
   setAudioTool('select');
   history.reset();
   renderTrackList();
+  syncTrackFields(null);
   drawMeter(0);
   return Object.assign(() => {
     autosave.close();

@@ -28,7 +28,7 @@ const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const milliseconds = seconds => Math.round(seconds * 1000) / 1000;
 const isFirefox = 'mozGetMetadata' in HTMLMediaElement.prototype, isSafari = navigator.vendor.startsWith('Apple');
 const tenth = number => Math.round(number * 10) / 10;
-const NEW_CLIP = { trimStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, mute: false, rot: 0, flipH: false, flipV: false, crop: null, text: null };
+const NEW_CLIP = { trimStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, mute: false, rot: 0, flipH: false, flipV: false, crop: null, cropAspect: '', text: null };
 const WHOLE = { x: 0, y: 0, w: 1, h: 1 };
 const NEW_TEXT = { str: '', size: 42, color: '#ffffff', x: 0.5, y: 0.85 };
 const copyOf = c => ({ ...c, crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null });
@@ -216,8 +216,8 @@ export function mountVideoStudio(host) {
         <div class="create-head"><strong>New project</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
         <div class="create-body"><div>
           <div class="create-tabs" role="tablist">
-            <button type="button" role="tab" data-create-tab="aspect" aria-pressed="true">Aspect</button>
-            <button type="button" role="tab" data-create-tab="custom" aria-pressed="false">Custom</button>
+            <button type="button" role="tab" data-create-tab="aspect" aria-selected="true">Aspect</button>
+            <button type="button" role="tab" data-create-tab="custom" aria-selected="false">Custom</button>
           </div>
           <div class="create-presets" data-create-presets></div>
           <p class="hint" data-create-summary></p>
@@ -555,7 +555,7 @@ export function mountVideoStudio(host) {
   const showFields = () => {
     const c = clip(), { trimStart, speed, volume, fadeIn, fadeOut, mute, text } = c || NEW_CLIP;
     $('[data-clip-info]').textContent = c ? `${c.name} · ${c.w}×${c.h} · ${clock(c.duration)}${c.hidden ? ' · no preview' : ''}${c.sound === false ? ' · no sound' : ''}${c.rot ? ` · rotated ${c.rot}°` : ''}` : 'No clip selected.';
-    const values = { 'trim-start': trimStart || 0, 'trim-end': c ? milliseconds(endOf(c)) : 0, speed, volume: Math.round(volume * 100), 'fade-in': fadeIn, 'fade-out': fadeOut, 'overlay-text': text?.str || '', 'text-x': tenth((text || NEW_TEXT).x * 100), 'text-y': tenth((text || NEW_TEXT).y * 100), ...Object.fromEntries(Object.entries(c?.crop ? areaOnScreen(c, c.crop) : WHOLE).map(([side, share]) => ['crop-' + side, tenth(share * 100)])), 'overlay-size': text?.size || NEW_TEXT.size, 'overlay-color': text?.color || NEW_TEXT.color };
+    const values = { 'trim-start': trimStart || 0, 'trim-end': c ? milliseconds(endOf(c)) : 0, speed, volume: Math.round(volume * 100), 'fade-in': fadeIn, 'fade-out': fadeOut, 'overlay-text': text?.str || '', 'text-x': tenth((text || NEW_TEXT).x * 100), 'text-y': tenth((text || NEW_TEXT).y * 100), ...Object.fromEntries(Object.entries(c?.crop ? areaOnScreen(c, c.crop) : WHOLE).map(([side, share]) => ['crop-' + side, tenth(share * 100)])), 'overlay-size': text?.size || NEW_TEXT.size, 'overlay-color': text?.color || NEW_TEXT.color, 'crop-aspect': (c || NEW_CLIP).cropAspect };
     for (const [name, value] of Object.entries(values)) if ($(`[data-${name}]`) !== typing) $(`[data-${name}]`).value = value;
     $('[data-mute]').checked = mute;
     for (const name of ['volume', 'fade-in', 'fade-out', 'mute']) $(`[data-${name}]`).disabled = c?.sound === false;
@@ -1020,7 +1020,7 @@ export function mountVideoStudio(host) {
     panel.addEventListener('input', event => { typing = event.target; setPlaying(false); });
     for (const name of ['change', 'focusout']) panel.addEventListener(name, () => { typing = null; }, true);
   });
-  const rotateBy = deg => edit('Rotate clip', c => { c.rot = (c.rot + deg + 360) % 360; say('Rotation ' + c.rot + '°.'); });
+  const rotateBy = deg => edit('Rotate clip', c => { c.rot = (c.rot + deg + 360) % 360; c.cropAspect = c.cropAspect.split(':').reverse().join(':'); say('Rotation ' + c.rot + '°.'); });
   host.querySelectorAll('[data-rot]').forEach(btn => btn.addEventListener('click', () => rotateBy(Number(btn.dataset.rot))));
   // Flips what is on the screen. They come before the rotation, so a clip lying on its side needs the other one.
   const flipBy = dir => edit('Flip clip', c => {
@@ -1058,10 +1058,10 @@ export function mountVideoStudio(host) {
     armCrop(!cropArmed);
     say(cropArmed ? 'Crop drag armed: drag a rectangle on the preview.' : 'Crop drag off.');
   });
-  $('[data-clear-crop]').addEventListener('click', () => edit('Clear crop', c => { c.crop = null; }));
-  // The chosen aspect as width through height in shares of the picture on the screen, or 0.
+  $('[data-clear-crop]').addEventListener('click', () => edit('Clear crop', c => { c.crop = null; c.cropAspect = ''; }));
+  // The aspect that was chosen for the clip as width through height in shares of the picture on the screen, or 0.
   const cropRatio = c => {
-    const [w, h] = $('[data-crop-aspect]').value.split(':').map(Number), size = shownSize(c, { cropped: false });
+    const [w, h] = c.cropAspect.split(':').map(Number), size = shownSize(c, { cropped: false });
     return h ? w / h * size.h / size.w : 0;
   };
   const setCrop = (c, { x, y, w, h }) => {
@@ -1070,10 +1070,12 @@ export function mountVideoStudio(host) {
   };
   const cropNow = c => c.crop ? areaOnScreen(c, c.crop) : WHOLE;
   // An aspect gives the largest area with it, around the middle of the crop that there was.
-  $('[data-crop-aspect]').addEventListener('change', () => { if (clip() && cropRatio(clip())) edit('Crop clip', c => {
+  $('[data-crop-aspect]').addEventListener('change', ({ target }) => edit('Crop clip', c => {
+    c.cropAspect = target.value;
+    if (!c.cropAspect) return;
     const ratio = cropRatio(c), old = cropNow(c), w = Math.min(1, ratio), h = w / ratio;
     setCrop(c, { x: old.x + (old.w - w) / 2, y: old.y + (old.h - h) / 2, w, h });
-  }); });
+  }));
   for (const side of ['x', 'y', 'w', 'h']) onChange('crop-' + side, 'Crop clip', c => {
     const area = { ...cropNow(c) }, ratio = cropRatio(c);
     area[side] = clampN(read('crop-' + side, area[side] * 100) / 100, side === 'w' || side === 'h' ? 0.02 : 0, side === 'w' || side === 'h' ? 1 : 0.98);
@@ -1241,6 +1243,7 @@ export function mountVideoStudio(host) {
     return isCurrent;
   };
   for (const name of ['resolution', 'format', 'fps', 'crf', 'export-name', 'burn-subs', 'sub-file']) $(`[data-${name}]`).addEventListener('input', offer.clear);
+  const GIF_MOST = 50; // Pictures per second. Browsers show a GIF with more of them much too slowly.
   const FORMATS = { mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', gif: 'image/gif', mp3: 'audio/mpeg' };
   const runExport = async ({ audioOnly = false } = {}) => {
     if (!clips.length) { say('Add clips first.'); return; }
@@ -1249,13 +1252,14 @@ export function mountVideoStudio(host) {
     const format = audioOnly ? 'mp3' : $('[data-format]').value, name = exportBaseName() + '.' + format;
     const since = offer.changes, crf = clampN(read('crf', 23), 0, 51), burn = !audioOnly && $('[data-burn-subs]').checked, subtitles = burn ? subFile : null;
     report('Rendering with ffmpeg…');
+    const isTooFast = format === 'gif' && Number(fps) > GIF_MOST;
     let damaged = '', rate = RATE;
     $('[data-export-progress]').hidden = false;
     $('[data-export-progress]').value = 0;
     const run = startJob('export');
     try {
       const result = await withEngine(list, frame, async (job, parts) => {
-        if (!audioOnly) rate = fps === 'auto' ? exportRate(parts, { gif: format === 'gif' }) : Number(fps);
+        if (!audioOnly) rate = fps === 'auto' ? exportRate(parts, { gif: format === 'gif' }) : isTooFast ? GIF_MOST : Number(fps);
         const seconds = timelineLength(list, rate);
         damaged = await cutOff(job, parts, audioOnly ? 'silent' : 'a still picture without sound');
         const { inputs, filters } = timelineGraph(parts, frame, { picture: !audioOnly, sound: format !== 'gif', rate });
@@ -1283,7 +1287,7 @@ export function mountVideoStudio(host) {
       }, { picture: !audioOnly, signal: run.signal, progress: text => { report(text); setExportProgress(text); } });
       $('[data-export-progress]').value = 100;
       const isCurrent = offerFile(result, name, since);
-      const note = damaged + await subtitleNote(burn, subtitles);
+      const note = (isTooFast ? ` Browsers show a GIF with more than ${GIF_MOST} pictures per second too slowly, so this one has ${GIF_MOST}.` : '') + damaged + await subtitleNote(burn, subtitles);
       exportStatus(`Exported ${name} (${(result.size / 1024).toFixed(0)} KB${audioOnly ? '' : `, ${tenth(rate)} pictures per second`}).${note}`);
       say((isCurrent ? 'Export ready: ' + name : `Downloaded ${name}. It is the video from before your last changes`) + (note || !isCurrent ? '.' : '') + note);
     } catch (error) {
@@ -1368,7 +1372,7 @@ export function mountVideoStudio(host) {
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
-    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
   }));
   $('[data-create-aw]').addEventListener('input', () => { matchFirst = false; renderPresets(); updateCreateSummary(); });
