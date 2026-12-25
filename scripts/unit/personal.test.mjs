@@ -52,7 +52,7 @@ test('every phone number of a list behind one word is hidden', () => {
 test('phone numbers beside other numbers are hidden whole', () => {
   const lines = {
     '44 7700 943363 68049': '[card]', 'Fax 512 345 610 98765 43432': 'Fax [card]', '9123 4552 07700 905129 10115 Berlin': '[card] 10115 Berlin', '5 93718 06436 2024': '5 [phone]',
-    'EUR 25 664-218-530 42': 'EUR 25 [phone]', 'since 2019 6307 8557': 'since [phone]', 'Order 1234 6307 8557': 'Order 1234 [phone]', 'Room 5 9 1234 5678': 'Room 5 [phone]', '2018-050 123 9590': '[phone]',
+    'EUR 25 664-218-530 42': 'EUR 25 [phone] 42', 'since 2019 6307 8557': 'since [phone]', 'Order 1234 6307 8557': 'Order 1234 [phone]', 'Room 5 9 1234 5678': 'Room 5 [phone]', '2018-050 123 9590': '[phone]',
   };
   for (const [line, wanted] of Object.entries(lines)) both(line, wanted);
   assert.equal(scan('#17 912 320 816 10115 Berlin'), '#17 [phone] 10115 Berlin');
