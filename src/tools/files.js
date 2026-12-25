@@ -100,7 +100,8 @@ async function zipList(file) {
 // link targets.
 async function readArchive(file, signal) {
   const { isTar } = await import('../shared/tar.js');
-  const { crc32, isGzip } = await import('../shared/gzip.js');
+  const { isGzip, sumSteps } = await import('../shared/gzip.js');
+  const { inTurns } = await import('../shared/turns.js');
   const head = await bytesOf(file.slice(0, 512));
   const tar = isTar(head) || isGzip(head) ? await readTarData(file, signal) : null;
   if (tar) return { entries: tar.entries, note: tar.notes.join(' ') };
@@ -126,7 +127,10 @@ async function readArchive(file, signal) {
       const kind = type === 'DIR' || path.endsWith('/') ? 'folder' : type === 'FILE' ? 'file' : type === 'SYMBOLIC_LINK' ? 'symlink' : type ? 'other' : 'hardlink';
       return { name: inOrder && listed[i].own ? listed[i].name : path, type: kind, size: kind === 'file' ? fileData.length : 0, mtime: inOrder ? listed[i].mtime : byName.get(path), link: '', read: kind === 'file' ? () => fileData : null };
     });
-    const damaged = inOrder ? entries.filter((entry, i) => entry.read && crc32(entry.read()) !== listed[i].crc).map(entry => entry.name) : [];
+    const damaged = [];
+    if (inOrder) await inTurns(function* () {
+      for (const [i, entry] of entries.entries()) if (entry.read && (yield* sumSteps(entry.read())) !== listed[i].crc) damaged.push(entry.name);
+    }(), { signal });
     return { entries, note: [inOrder && listed.some(entry => entry.assumed) ? ASSUMED : '', damaged.length ? `${damaged.length === 1 ? 'This file is' : 'These files are'} damaged, because the checksum does not match: ${nameList(damaged)}.` : ''].filter(Boolean).join(' ') };
   } finally { await archive.close(); }
 }
@@ -141,12 +145,12 @@ tools['eml-viewer'] = tool('Read an email file: headers, body, and downloadable 
 });
 tools['mbox-viewer'] = tool('List every message in an mbox mailbox file with readable bodies.', [files('.mbox', false, 'Choose an mbox file')], async ({ files: chosen }, { progress }) => {
   const file = requireFile(chosen, 'mbox file');
-  const { parseMail, splitMbox } = await import('../shared/mail.js');
+  const [{ parseMail, splitMbox }, { nextTurn }] = await Promise.all([import('../shared/mail.js'), import('../shared/turns.js')]);
   const raw = splitMbox(await bytesOf(file));
   if (!raw.length) throw new Error('No messages were found. A mailbox file has a line such as "From name@example.com Mon Jan 1 10:00:00 2024" before each message.');
   const rows = [], bodies = [], notes = new Set();
   for (const [index, bytes] of raw.entries()) {
-    if (index % 200 === 0) { progress?.(`Reading message ${index + 1} of ${raw.length}…`); await new Promise(resolve => setTimeout(resolve)); }
+    if (index % 200 === 0) { progress?.(`Reading message ${index + 1} of ${raw.length}…`); await nextTurn(); }
     const mail = parseMail(bytes);
     rows.push([mail.headers.from || '—', mail.headers.subject || '—', mail.headers.date || '—']);
     const names = mail.attachments.map(part => part.filename).join(', ');
@@ -176,9 +180,10 @@ tools['archive-converter'] = tool('Convert an archive between ZIP and TAR withou
   const { entries: listed, note: namesNote } = await readArchive(file, signal);
   // Other programs refuse names that lead out of the folder they unpack into.
   const outside = [], inside = name => {
-    const changed = name.split('/').filter(part => part !== '..').join('/').replace(/^([a-z]):(?=[\\/])/i, '$1_');
-    if (changed !== name) outside.push(name);
-    return changed.replace(/^(\.?\/)+/, '');
+    const plain = path => path.replace(/^(\.?\/)+/, '');
+    const changed = plain(name.split('/').filter(part => part !== '..').join('/')).replace(/^([a-z]):(?=[\\/])/i, '$1_');
+    if (changed !== plain(name)) outside.push(name);
+    return changed;
   };
   const entries = listed.map(entry => ({ ...entry, name: inside(entry.name) })).filter(entry => entry.name && entry.name !== '.');
   const names = numberCopies(entries.filter(entry => entry.read).map(entry => entry.name));

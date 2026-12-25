@@ -13,6 +13,7 @@ import { nameTypes, receivingField } from '../../src/shared/file-routing.js';
 import { crc32, gunzip, gunzipParts, inflateStart } from '../../src/shared/gzip.js';
 import { typeOfName } from '../../src/shared/results.js';
 import { readTar, writeTar } from '../../src/shared/tar.js';
+import { inTurns } from '../../src/shared/turns.js';
 import { tools } from '../../src/tools/files.js';
 import { tools as security } from '../../src/tools/security.js';
 import { dicomFile, picture, zipFile } from '../verification/file-samples.mjs';
@@ -86,12 +87,12 @@ test('one unusual name does not make a ZIP unreadable', async () => {
   assert.deepEqual(await contents(await run('zip-tool', { files: named('two.zip', zipFile([['/a.txt', 'one'], ['a.txt', 'two']])) })), [['a (1).txt', 'one'], ['a.txt', 'two']]);
 });
 test('Archive Converter writes names that stay inside the folder', async () => {
-  const names = ['../up.txt', 'a/../../b.txt', 'C:/x.txt', '/abs.txt', '..a/b..txt', 'x:y.txt'];
+  const names = ['../up.txt', 'a/../../b.txt', 'C:/x.txt', '/abs.txt', '..a/b..txt', 'x:y.txt', '/C:/y.txt', '..//D:/z.txt'];
   const tar = named('odd.tar', Buffer.concat(writeTar(names.map((name) => ({ name, data: Buffer.from(name) })))));
-  const wanted = ['up.txt', 'a/b.txt', 'C_/x.txt', 'abs.txt', '..a/b..txt', 'x:y.txt'];
+  const wanted = ['up.txt', 'a/b.txt', 'C_/x.txt', 'abs.txt', '..a/b..txt', 'x:y.txt', 'C_/y.txt', 'D_/z.txt'];
   const zip = await run('archive-converter', { files: tar, target: 'ZIP' }), entries = await new ZipReader(new BlobReader(zip.files[0].blob), { useWebWorkers: false, filenameValidation: 'tolerant' }).getEntries();
   assert.deepEqual(entries.map((entry) => entry.filename), wanted);
-  assert.match(zip.note, /^3 names lead out of the folder that an archive is unpacked into and were changed, for example "\.\.\/up\.txt"\.$/);
+  assert.match(zip.note, /^5 names lead out of the folder that an archive is unpacked into and were changed, for example "\.\.\/up\.txt"\.$/);
   const back = await run('archive-converter', { files: tar, target: 'TAR' });
   assert.deepEqual(readTar(new Uint8Array(await back.files[0].blob.arrayBuffer())).entries.map((entry) => [entry.name, Buffer.from(entry.read()).toString()]), wanted.map((name, i) => [name, names[i]]));
 });
@@ -151,9 +152,23 @@ test('a large damaged gzip file lets the page respond and can be stopped', async
   assert.equal(Buffer.from(await inflateStart(new Uint8Array([...gzipSync('hello').subarray(10, -8), 1, 2, 3]))).toString(), 'hello');
 });
 
+test('long work gives the page a turn, ends when it is stopped, and returns its result', async () => {
+  const busy = (time) => { for (const end = performance.now() + time; performance.now() < end;); };
+  const steps = function* (count) { for (let i = 0; i < count; i++) { busy(15); yield; } return 'done'; };
+  let turns = 0;
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => { turns++; port2.postMessage(0); };
+  port2.postMessage(0);
+  assert.equal(await inTurns(steps(12), { length: 30 }), 'done');
+  port1.close();
+  assert.ok(turns >= 3, `${turns} turns`);
+  const stop = new AbortController(), run = inTurns(steps(1000), { length: 30, signal: stop.signal });
+  setTimeout(() => stop.abort(new Error('stopped')), 50);
+  await assert.rejects(run, /stopped/);
+});
 test('a short text with a zero byte is not UTF-16', () => {
   const bytes = (text) => Uint8Array.from(Buffer.from(text, 'latin1'));
-  for (const text of ['a\0b\n', 'ab\0\n', '\0abc', 'abc\0', 'a,\0b', '1\nx\na\0']) {
+  for (const text of ['a\0b\n', 'ab\0\n', '\0abc', 'abc\0', 'a,\0b', '1\nx\na\0', 'a\0b\0c\n', '10:\x0020:30']) {
     const found = decodeText(bytes(text));
     assert.deepEqual([found.text, found.encoding, found.certain], [text, 'utf-8', true], JSON.stringify(text));
     assert.equal(Buffer.from(rewriteLines(bytes(text), { ending: '\r\n' }).bytes).toString(), text.replaceAll('\n', '\r\n'));

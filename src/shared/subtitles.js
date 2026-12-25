@@ -182,9 +182,10 @@ export function cueSpans(cues) {
   const times = [...new Set([0, ...shown.flatMap(cue => [cue.start, cue.end])])].sort((a, b) => a - b);
   return times.slice(0, -1).map((from, i) => ({ from, to: times[i + 1], cues: shown.filter(cue => cue.start <= from && cue.end > from) }));
 }
-// The pieces between which a line may be broken. Browsers without Intl.Segmenter break lines at spaces, and behind every
-// character of a script that is written without spaces.
-const simplePieces = new RegExp(`[${UNSPACED}]\\p{M}*|[^\\s${UNSPACED}]+|\\s+`, 'gu');
+// The pieces between which a line may be broken. Browsers without Intl.Segmenter break lines at spaces, behind every
+// character of a script that is written without spaces, and between emoji. Flags, skin tones and joined emoji stay whole.
+const EMOJI = '\\p{RI}{2}|\\p{Extended_Pictographic}[\\p{M}\\p{EMod}\\u{e0020}-\\u{e007f}]*(?:\\u200d\\p{Extended_Pictographic}[\\p{M}\\p{EMod}]*)*';
+const simplePieces = new RegExp(`${EMOJI}|[${UNSPACED}]\\p{M}*|(?:(?!${EMOJI})[^\\s${UNSPACED}])+|\\s+`, 'gu');
 const linePieces = text => Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text) : Array.from(text.matchAll(simplePieces), ({ 0: segment, index }) => ({ segment, index }));
 async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) {
   const faces = fonts.map((font, i) => new FontFace(`LocalKit subtitle ${i >> 1}`, font.bytes.slice().buffer, { weight: font.weight }));

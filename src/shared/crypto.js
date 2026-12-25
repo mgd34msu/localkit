@@ -1,5 +1,7 @@
 // Hashes, HMAC, PBKDF2, AES and Ed25519 for every page. Browsers offer Web Crypto only on localhost and
 // HTTPS. Over plain HTTP the bundled @noble packages return the same bytes.
+import { nextTurn } from './turns.js';
+
 export const needsSecurePage = 'This needs localhost or HTTPS.';
 
 // Web Crypto, or undefined over plain HTTP.
@@ -30,7 +32,7 @@ export async function digest(algorithm, data) {
   if (webCrypto()) return new Uint8Array(await webCrypto().digest(algorithm, bytes));
   const hash = (await nobleHash(algorithm)).create();
   for (let i = 0; i < bytes.length; i += 1 << 24) {
-    if (i) await new Promise(resolve => setTimeout(resolve));
+    if (i) await nextTurn();
     hash.update(bytes.subarray(i, i + (1 << 24)));
   }
   return hash.digest();

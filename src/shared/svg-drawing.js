@@ -13,7 +13,8 @@
 // defs      the definitions that raw elements need, as markup by id. sheet: style rules for them.
 // about     the title and the description of the file, as markup.
 // removed   what the file may not hold, as in readSVG(). fixed: why elements are raw, as plain words with counts.
-import { inTurns, openSVG, readSVG } from './svg.js';
+import { openSVG, readSVG } from './svg.js';
+import { inTurns } from './turns.js';
 import { ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, readPath, rectPoints, rounded } from './svg-path.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';

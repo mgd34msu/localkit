@@ -324,7 +324,9 @@ test('LK-560 UTF-16 without a mark in both byte orders', () => {
   const both = (text) => { const little = Buffer.from(text, 'utf16le'); return [little, Buffer.from(little).swap16()].map((bytes) => decodeText(new Uint8Array(bytes))); };
   for (const text of ['Аргументом опции', 'фильтруемые.', 'Режим докладних повідомлень.\rпри заданих', 'Грешка коришћења или синтаксе', 'حدث خطأ واحد أو أكثر. من غير', 'Бікіні і Кілі', 'το νέο αρχείο εξαρτάται', 'процессор=XGATE]', '2500 هرتز', 'शाम तक रोक कर रखें', 'เนปาล (ภาษาเอกเทศ)', '오디오 볼륨 낮추기', "'<' の後", 'hello', 'WWW',
     // Without a space or line break there is no zero byte.
-    'Привет', 'ターゲットは通常、コマンドライン上で指定される', '今後作られるすべての新規ユーザアカウントに適用される。', 'ひらがなだけのぶんしょうです。']) {
+    'Привет', 'ターゲットは通常、コマンドライン上で指定される', '今後作られるすべての新規ユーザアカウントに適用される。', 'ひらがなだけのぶんしょうです。',
+    // Short Japanese texts with a zero byte
+    'さくら　さく', 'これは　とても　おいしいです', 'これは\nそれは', 'さくらさく\n', 'さくら さく', 'さくら1', 'きのう一つたべた']) {
     assert.deepEqual(both(text).map((found) => [found.text, found.encoding, found.certain]), [[text, 'utf-16le', true], [text, 'utf-16be', true]]);
   }
   // Both readings are possible.

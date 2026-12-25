@@ -2,6 +2,8 @@
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
 // styleRules(), specificity(), declarations() and withRemovedNotes() can be tested in Node.
+import { inTurns } from './turns.js';
+
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', XML = 'http://www.w3.org/XML/1998/namespace';
 const animations = new Set(['animate', 'animateMotion', 'animateTransform', 'set', 'mpath']);
 const listed = text => text.trim().split(/\s+/);
@@ -181,21 +183,9 @@ function markLinks(source, sheets) {
   }
   return marks;
 }
-// Works off a function* in one go, or in short turns that let the page do other things in between.
+// Works off a function* in one go. inTurns() does it in short turns that let the page do other things in between.
 function inOneGo(steps) {
   for (;;) { const { done, value } = steps.next(); if (done) return value; }
-}
-export async function inTurns(steps, length = 40) {
-  const { port1, port2 } = new MessageChannel(); // Timers wait a second each in a tab in the background.
-  try {
-    for (let from = performance.now(); ;) {
-      const { done, value } = steps.next();
-      if (done) return value;
-      if (performance.now() - from < length) continue;
-      await new Promise(resolve => { port1.onmessage = resolve; port2.postMessage(null); });
-      from = performance.now();
-    }
-  } finally { port1.close(); }
 }
 // Rebuilds a tree without namespace prefixes, editor data and links that leave the file. It works through a list
 // and does not call itself, because files with thousands of nested groups exist.

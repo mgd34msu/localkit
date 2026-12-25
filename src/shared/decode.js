@@ -80,7 +80,7 @@ function textScore(text) {
   }
   let letters = 0;
   for (const number of scripts.values()) letters += number;
-  return { basic, score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, marks: Math.max(...[9, 44, 59, 124].map(byte => lows.get(byte) || 0)) > letters / 2, round: round > letters / 5, breaks: breaks > 1 && words < breaks / 4, kana: kana > letters / 5, hindi: hindi > letters / 3 };
+  return { basic, score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, marks: Math.max(...[9, 44, 59, 124].map(byte => lows.get(byte) || 0)) > letters / 2, round: round > letters / 5, mostlyRound: round > letters / 2, breaks: breaks > 1 && words < breaks / 4, kana: kana > letters / 5, mostlyKana: kana > 2 && kana > letters / 2, hindi: hindi > letters / 3 };
 }
 // Counts what tells UTF-16 from other text: shares of basic characters and of control bytes that no
 // text uses, and whether every second byte is 30 (`kana`) or 09 (`hindi`). Those are the high bytes of
@@ -126,7 +126,7 @@ const mostlyIntact = text => {
 // Without line breaks it is one when most characters hold the same tab or other mark between cells.
 // Bytes that form whole UTF-8 characters are not UTF-16, even with zero bytes between them. Three ordinary characters
 // for each zero byte are text with a stray zero byte, as in "a\0b\n", unless the zero bytes make basic letters or line
-// breaks when the text is read as UTF-16.
+// breaks when the text is read as UTF-16, or it then consists mostly of kana.
 function unmarkedWide(bytes) {
   const sample = bytes.subarray(0, 65536), zeros = sample.includes(0), { plain, controls, kana, hindi, indic, cells } = byteSigns(sample);
   const signs = zeros || controls >= 0.02, byLetters = !signs || (plain > 0.75 && !indic), lines = sample.includes(10) || sample.includes(13);
@@ -135,10 +135,10 @@ function unmarkedWide(bytes) {
   if (!signs && strict(bytes, 'utf-8') !== null) return undefined;
   if (mostlyIntact(decodeAs(sample, 'utf-8'))) return undefined;
   const found = wideEncoding(bytes, zeros ? ['utf-32le', 'utf-32be', 'utf-16le', 'utf-16be'] : ['utf-16le', 'utf-16be']);
-  if (found && zeros && plain >= 0.75 && found.basic < (hindi || indic ? 1 : 2)) return undefined;
+  if (found && zeros && plain >= 0.75 && !(kana && found.mostlyKana) && found.basic < (hindi || indic ? 1 : 2)) return undefined;
   // Short words of an old encoding with zero bytes between them. A line break and the digit or letter
   // behind it then look like single characters of Gurmukhi or Malayalam.
-  if (found && zeros && ((cells && found.round) || found.breaks)) return undefined;
+  if (found && zeros && ((cells && found.round) || found.mostlyRound || found.breaks)) return undefined;
   if (!found || (byLetters && (((lines || (hindi && sample.length > 16)) && !found.varied) || found.marks || !((kana && found.kana) || (hindi && found.hindi))))) return undefined;
   return zeros || found.oneScript ? found : undefined;
 }

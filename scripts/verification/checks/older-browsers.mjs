@@ -65,14 +65,14 @@ export const checks = [
       assert.equal(files.length, 1);
     },
   },
-  {
+  ...[['Chinese subtitles', '这是一个很长的字幕'.repeat(5)], ['emoji', '😀🎉👩‍👩‍👧‍👦🇩🇪👍🏽'.repeat(10)]].map(([what, text]) => ({
     tool: 'subtitle-burner',
-    name: 'Chinese subtitles are broken into lines without Intl.Segmenter',
+    name: `${what} are broken into lines without Intl.Segmenter`,
     timeout: 120000,
     async run({ open, fixtures }) {
       const folder = await fixtures(), film = join(folder, 'video.mp4');
       const session = await open({ init: () => addEventListener('DOMContentLoaded', () => { delete Intl.Segmenter; }) });
-      const subs = { name: 'long.srt', mimeType: 'text/plain', buffer: Buffer.from(`1\n00:00:00,000 --> 00:00:02,000\n${'这是一个很长的字幕'.repeat(5)}\n`) };
+      const subs = { name: 'long.srt', mimeType: 'text/plain', buffer: Buffer.from(`1\n00:00:00,000 --> 00:00:02,000\n${text}\n`) };
       const { error, files } = await session.runTool('subtitle-burner', { files: film, subs }, { timeout: 90000 });
       assert.equal(error, undefined);
       const own = await mkdtemp(join(tmpdir(), 'localkit-older-'));
@@ -91,5 +91,5 @@ export const checks = [
         await rm(own, { recursive: true });
       }
     },
-  },
+  })),
 ];

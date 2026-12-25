@@ -1,5 +1,7 @@
 // Gzip for whole files. The browser's own reader stops with an error when a file holds several
 // joined gzip parts (cat a.gz b.gz, bgzip, some backup programs), so those are read here.
+import { inTurns } from './turns.js';
+
 const CUT = 'This gzip file is cut off, so part of its data is missing.';
 const DAMAGED = 'This gzip file is damaged.';
 
@@ -11,16 +13,6 @@ function finish(steps) {
   let step;
   do step = steps.next(); while (!step.done);
   return step.value;
-}
-async function finishCalmly(steps, signal) {
-  for (let since = performance.now(); ;) {
-    const step = steps.next();
-    if (step.done) return step.value;
-    if (performance.now() - since < 40) continue;
-    await new Promise(resolve => setTimeout(resolve));
-    signal?.throwIfAborted();
-    since = performance.now();
-  }
 }
 const PAUSE = 2 ** 20;
 
@@ -36,7 +28,7 @@ export async function inflateStart(bytes) {
   try { return await viaStream(bytes, new DecompressionStream('deflate-raw')); }
   catch {
     const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
-    await finishCalmly(inflate(bytes, 0, out));
+    await inTurns(inflate(bytes, 0, out));
     return out.data.slice(0, out.length);
   }
 }
@@ -44,10 +36,10 @@ export async function gunzipParts(bytes, { signal } = {}) {
   const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
   let at = 0;
   try {
-    at = await finishCalmly(function* () {
+    at = await inTurns(function* () {
       while (isGzip(bytes.subarray(at))) { at = yield* gunzipPart(bytes, at, out); yield; }
       return at;
-    }(), signal);
+    }(), { signal });
   } catch (error) {
     if (error.message === CUT) error.data = out.data.subarray(0, out.length);
     throw error;
@@ -66,8 +58,7 @@ function* gunzipPart(bytes, at, out) {
   at = yield* inflate(bytes, at, out);
   if (at + 8 > bytes.length) throw new Error(CUT);
   const trailer = new DataView(bytes.buffer, bytes.byteOffset + at, 8);
-  let sum = 0;
-  for (let i = start; i < out.length; i += PAUSE) { sum = crc32(out.data.subarray(i, Math.min(i + PAUSE, out.length)), sum); yield; }
+  const sum = yield* sumSteps(out.data.subarray(start, out.length));
   if (trailer.getUint32(4, true) !== (out.length - start) % 2 ** 32 || trailer.getUint32(0, true) !== sum) throw new Error(DAMAGED);
   return at + 8;
 }
@@ -93,6 +84,13 @@ export function crc32(bytes, before = 0) {
   let crc = ~before;
   for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
   return ~crc >>> 0;
+}
+
+// The same for large data, with a pause after every part.
+export function* sumSteps(bytes) {
+  let sum = 0;
+  for (let i = 0; i < bytes.length; i += PAUSE) { sum = crc32(bytes.subarray(i, i + PAUSE), sum); yield; }
+  return sum;
 }
 
 // Raw deflate data (RFC 1951). Appends to `out` and returns the position after the last block.
