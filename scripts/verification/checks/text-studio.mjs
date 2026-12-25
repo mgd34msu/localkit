@@ -291,7 +291,7 @@ check('410', 'a file with 130,000 lines opens, can be edited, and is saved', asy
   await openFile(page, 'big.log', 'x\n'.repeat(130000));
   await select(page, 0);
   await page.keyboard.type('Z');
-  await until(() => page.locator('[data-stats]').textContent(), (text) => text.includes('130001 lines'), 'the statistics are missing', 30000);
+  await until(() => page.locator('[data-stats]').textContent(), (text) => text.includes('130000 lines'), 'the statistics are missing', 30000);
   await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:autosave-text'))), (state) => state?.inFile || state?.text?.startsWith('Zx'), 'the file is not saved', 30000);
 });
 

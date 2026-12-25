@@ -154,7 +154,7 @@ test('a long run of characters without a space is one word', () => {
 test('LK-808 statistics count characters, words and sentences in any script', () => {
   const numbers = text => { const { characters, words, sentences, paragraphs, lines } = count(text); return [characters, words, sentences, paragraphs, lines]; };
   assert.deepEqual(numbers(''), [0, 0, 0, 0, 0]);
-  assert.deepEqual(numbers('One two. Three four!\n\nFive six\n'), [31, 6, 3, 2, 4]);
+  assert.deepEqual(numbers('One two. Three four!\n\nFive six\n'), [31, 6, 3, 2, 3]);
   assert.deepEqual(numbers('👨‍👩‍👧‍👦 ok').slice(0, 2), [4, 1]);
   const [characters, japanese, sentences] = numbers('私は学生です。東京に住んでいます。猫が好きです！');
   assert.equal(characters, 24);
@@ -170,7 +170,7 @@ test('LK-808 a long text counted in parts gives the same numbers as a short one 
   const one = count(part), all = count(part.repeat(times));
   for (const name of ['characters', 'words', 'letters', 'sentences', 'paragraphs']) assert.equal(all[name], one[name] * times, name);
   assert.equal(all.words, words(part.repeat(times)).length);
-  assert.equal(all.lines, 3 * times + 1);
+  assert.equal(all.lines, 3 * times);
   // Only what changed is counted again, and stopping in between loses nothing.
   const counter = createTextCounter(), full = text => { const steps = counter(text); for (let n = 1; ; n++) { const { done, value } = steps.next(); if (done) return { n, value }; } };
   const text = part.repeat(times), half = counter(text);
@@ -191,7 +191,7 @@ test('a long run of numbers in front of sentences has as many sentences as the w
 
 test('LK-410 a text with 300,000 lines can be counted', () => {
   const { lines, longest } = count('ab\n'.repeat(300000));
-  assert.deepEqual([lines, longest], [300001, 2]);
+  assert.deepEqual([lines, longest], [300000, 2]);
 });
 
 test('LK-809 the outline lists the headings of the Markdown preview', () => {

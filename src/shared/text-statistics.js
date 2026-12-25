@@ -115,7 +115,8 @@ export function createTextCounter() {
       for (const _ of body.matchAll(/\n\s*\n/g)) sum.paragraphs++;
       yield;
       let longest = '';
-      if (text) for (let from = 0; from <= text.length;) {
+      // A line break at the end closes the last line, as for Line Counter and wc -l, and begins no further one.
+      for (let from = 0; from < text.length;) {
         const end = text.indexOf('\n', from), to = end < 0 ? text.length : end;
         if (to - from > longest.length) longest = text.slice(from, to);
         from = to + 1;

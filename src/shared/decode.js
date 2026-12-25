@@ -127,7 +127,7 @@ function isEveryday(char) {
     const pairs = [];
     for (let first = from; first <= to; first++) for (let second = 0x40; second < 0xff; second++) if (second !== 0x7f && (name !== 'gbk' || second > 0xa0)) pairs.push(first, second);
     return [...decodeAs(Uint8Array.from(pairs), name)];
-  }));
+  }).concat('瘾'));
   return everyday.has(char);
 }
 // The thousand or so characters of everyday words, in the forms of China, Taiwan and Japan. Two of them next to each other
@@ -159,8 +159,14 @@ function shortWide(sample) {
     const text = bytesToBinary(sample).replace(/[\0-\x20]/g, ''), runs = text.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
     return runs.join('').length >= text.length - runs.length && runs.some(run => run.length > 3) && runs.every(run => /^(?:[A-ZÀ-Þ]?[a-zß-ÿ]+|[A-ZÀ-Þ]+|[a-z]+[A-Z][a-z]+)$/.test(run) && run.replace(/[^À-ÿ]/g, '').length <= run.length / 3);
   };
+  // Whether the bytes are nothing but words with an accented letter, such as baskír in Windows-1252 and KRÍ in UTF-8.
+  const isAccented = () => {
+    const text = bytesToBinary(sample), utf8 = strict(sample, 'utf-8');
+    const areWords = text => /[À-ſ]/.test(text) && text.match(/[^\0-\x20]+/g).every(run => /^[!-@]*(?:\p{Lu}?\p{Ll}{2,}|\p{Lu}{3,})[!-@]*$/u.test(run) && !/[^\0-ſ]/.test(run) && (!/[Ā-ſ]/.test(run) || /\p{L}{4}/u.test(run)));
+    return utf8 !== null ? areWords(utf8) : areWords(text) && isWriting();
+  };
   return ['utf-16le', 'utf-16be'].find(encoding => {
-    let high = 0, letters = 0, blanks = 0, signs = 0, stops = 0, unlike = 0, pairs = 0, everydays = 0, controls = 0, odd = 0, commons = 0, besideBreak = false, low = -1, varied = false, inWord = false;
+    let high = 0, letters = 0, blanks = 0, signs = 0, stops = 0, unlike = 0, pairs = 0, everydays = 0, controls = 0, odd = 0, commons = 0, besideBreak = false, breaks = false, low = -1, varied = false, inWord = false;
     for (const char of decodeAs(sample, encoding)) {
       const code = char.codePointAt(0);
       if (/[\t\n\r \u00a0]/.test(char)) { blanks++; inWord = false; continue; }
@@ -179,6 +185,7 @@ function shortWide(sample) {
       if (chinese && isCommon(char)) commons++;
       // 上, 三 and 不 are an N beside a tab or line break.
       if (code === 0x4e0a || code === 0x4e09 || code === 0x4e0d) besideBreak = true;
+      if (/[\t\n\r]/.test(String.fromCharCode(code >> 8, code & 255))) breaks = true;
       if (unlikePair(code)) unlike++; else if (chinese) pairs++;
       if (unlikePair(code) && code & 255) odd++;
       if (isControl(code >> 8) || isControl(code & 255)) controls++;
@@ -193,7 +200,10 @@ function shortWide(sample) {
     if (!everydays) return unlike > 0 || !/^[\dA-F]+$/.test(basic());
     const words = inWords(controls ? /[\0-\x20-]+/ : /[\0-\x20]+/);
     if (commons === letters && (besideBreak || !words || !/[A-Za-z]{3}/.test(bytesToBinary(sample)))) return true;
-    if (commons < letters / 2 && isWriting()) return false;
+    if (commons < letters / 2 && isWriting() || commons < letters && isAccented()) return false;
+    // In 8-bit text an N stands next to a blank line or tab here, and all other bytes would make everyday characters. Two
+    // characters are enough with another such letter or sign too, as in \u5229\u5f0a and \u520a\u7269. Only a few words are likely there.
+    if ((besideBreak || breaks && letters === 2 && (commons || !words || /[!-@[-`{-~]/.test(basic()))) && everydays === letters) return !/^(?:\s(?:N(?:ew|ow|ot|et|or|ov|il|ur|aN)|[A-Za-z](?:ag|id|eg))|\tN(?:on|eu))\s\0(?:\s\0)*$/.test(bytesToBinary(sample));
     if ((blanks || !words) && (controls && everydays === letters || unlike && unlike >= pairs / 2)) return true;
     return everydays === letters && (commons || odd) && letters > (odd && !blanks ? 1 : 2) && !words;
   });
@@ -223,7 +233,9 @@ function madeOfPairs(text) {
   // Words such as foo and bar, each with a zero byte behind it, make a Chinese character and a letter each. Of real Chinese
   // characters only a few have the bytes of two basic letters.
   if (chinese > 1 && chinese === letters && /^(?:(?:[^\0-\xff]+[!-~]){2,}|(?:[!-~][^\0-\xff]+){2,})$/.test(text)) return true;
-  if (kinds.size > 1 || letters === 1) rare += lone;
+  // A single digit in front of a unit or sign, as in "५ km" and "५%", is no such pair, and neither is a letter in front of a
+  // blank or that counts the lines of a list, as in "क) ".
+  if (kinds.size > 1 || letters === 1 && !/(?:^|[\s(])(?:[^\0-\xff](?: |[.)] )|\p{Nd}(?<=[^\0-\xff])[%+°.):,-](?:\s|$))/u.test(text)) rare += lone;
   return rare > 0 && rare >= letters / 2;
 }
 // Whether text in an 8-bit encoding with zero bytes between its parts can have these bytes.

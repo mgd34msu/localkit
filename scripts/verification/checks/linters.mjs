@@ -8,7 +8,28 @@ export const checks = [{
     const { error } = await run('22/tcp\n192.168.1.10:6000-6007'), [, advised] = /Line 2: .*Write "(from [^"]*)"/.exec(error) ?? [];
     assert.equal(advised, 'from 192.168.1.10 to any port 6000:6007 proto tcp');
     assert.match((await run(advised)).text, /^ufw allow from 192\.168\.1\.10 to any port 6000:6007 proto tcp$/m);
+    // The protocol and the port that were typed beside the address stay in the rule.
+    for (const [typed, expected] of [['192.168.1.10:22-25 proto udp', 'from 192.168.1.10 to any port 22:25 proto udp'], ['deny 22/tcp 192.168.1.10', 'deny from 192.168.1.10 to any port 22 proto tcp'], ['to 192.168.1.5:80,443 proto udp', 'to 192.168.1.5 port 80,443 proto udp']]) {
+      const [, rule] = /Write "([^"]*)"/.exec((await run(typed)).error) ?? [];
+      assert.equal(rule, expected);
+      assert.ok((await run(rule)).text.includes(`ufw ${expected.startsWith('deny') ? '' : 'allow '}${expected}`));
+    }
+    assert.match((await run('22/tcp or 80/tcp')).error, /Write each port on its own line/);
     assert.match((await run('10.0.0.1:99999')).error, /"99999" is not a port or range/);
+  },
+}, {
+  tool: 'encoding-converter', name: 'LK-002: short Chinese and Hindi files in UTF-16 without a mark, and words with a zero byte behind them, are read as they are',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), read = async (buffer) => (await session.runTool('encoding-converter', { files: { name: 'a.txt', mimeType: 'text/plain', buffer } })).text;
+    for (const text of ['上升\n', '利弊\n', '५ km\n']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
+    assert.match(await read(Buffer.from('baskír\n\0', 'latin1')), /^baskír/);
+  },
+}, {
+  tool: 'text-suite', name: 'recheck text: a line break at the end begins no further line in the numbers of Text Studio',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), page = await session.openTool('text-suite');
+    await page.locator('#tool-widget textarea').first().fill('One line of text.\n');
+    await page.waitForFunction(() => /4 words · 1 sentence · 1 paragraph · 1 line ·/.test(document.querySelector('#tool-widget').textContent));
   },
 }, {
   tool: 'dockerfile-linter', name: 'u-homelab 6: a mistyped or missing FROM is named, and an empty box asks for a Dockerfile',

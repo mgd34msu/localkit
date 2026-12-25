@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { lintDockerfile, runsDownload } from '../../src/shared/dockerfile.js';
 import { decodeText } from '../../src/shared/decode.js';
 import { readUfwRule } from '../../src/shared/ufw.js';
+import { createTextCounter } from '../../src/shared/text-statistics.js';
+import { tools as textTools } from '../../src/tools/text.js';
 
 const refusal = (line) => { try { return `accepted as ${readUfwRule(line).words.join(' ')}`; } catch (error) { return error.message; } };
 
@@ -18,8 +20,23 @@ test('LK-003: the rules that UFW Builder advises for an address with ports are r
     ['192.168.1.10:22-25', 'from 192.168.1.10 to any port 22:25 proto tcp', 'to 192.168.1.10 port 22:25 proto tcp'],
     ['[fd00::1]:80,443', 'from fd00::1 to any port 80,443 proto tcp', 'to fd00::1 port 80,443 proto tcp'],
     ['from 10.0.0.0/8:80,443/udp', 'from 10.0.0.0/8 to any port 80,443 proto udp'],
-    ['in on eth0 192.168.1.5:22', 'from 192.168.1.5 to any port 22', 'to 192.168.1.5 port 22'],
-    ['in on eth0 192.168.1.5', 'from 192.168.1.5'],
+    ['in on eth0 192.168.1.5:22', 'in on eth0 from 192.168.1.5 to any port 22', 'in on eth0 to 192.168.1.5 port 22'],
+    ['in on eth0 192.168.1.5', 'in on eth0 from 192.168.1.5'],
+    // The protocol that was typed, wherever it stands, and tcp only for several ports without one.
+    ['192.168.1.10:22-25 proto udp', 'from 192.168.1.10 to any port 22:25 proto udp', 'to 192.168.1.10 port 22:25 proto udp'],
+    ['192.168.1.10:53 proto udp', 'from 192.168.1.10 to any port 53 proto udp', 'to 192.168.1.10 port 53 proto udp'],
+    ['192.168.1.10:80,443 udp', 'from 192.168.1.10 to any port 80,443 proto udp', 'to 192.168.1.10 port 80,443 proto udp'],
+    ['192.168.1.10:22 TCP', 'from 192.168.1.10 to any port 22 proto tcp', 'to 192.168.1.10 port 22 proto tcp'],
+    ['to 192.168.1.5:80,443 proto udp', 'to 192.168.1.5 port 80,443 proto udp'],
+    ['from any to 10.0.0.2:443 proto tcp', 'from any to 10.0.0.2 port 443 proto tcp'],
+    ['from 10.0.0.1:22 to any port 80', 'from 10.0.0.1 port 22 to any port 80'],
+    // A port beside the address belongs to the rule too, so that it is not opened for everybody.
+    ['22/tcp 192.168.1.10', 'from 192.168.1.10 to any port 22 proto tcp', 'to 192.168.1.10 port 22 proto tcp'],
+    ['192.168.1.10 443', 'from 192.168.1.10 to any port 443', 'to 192.168.1.10 port 443'],
+    ['192.168.1.10 port 80, 443/udp', 'from 192.168.1.10 to any port 80,443 proto udp', 'to 192.168.1.10 port 80,443 proto udp'],
+    ['192.168.1.10 ssh', 'from 192.168.1.10 to any port ssh', 'to 192.168.1.10 port ssh'],
+    ['192.168.1.5:22 to any', 'from 192.168.1.5 to any port 22'], ['192.168.1.5:22 from 10.0.0.1', 'from 10.0.0.1 to 192.168.1.5 port 22'],
+    ['from [fd00::1] to any port 22', 'from fd00::1 to any port 22'], ['192.168.1.10:22 on eth0', 'in on eth0 from 192.168.1.10 to any port 22'],
   ]) {
     const message = refusal(line);
     for (const rule of rules) {
@@ -27,18 +44,26 @@ test('LK-003: the rules that UFW Builder advises for an address with ports are r
       assert.equal(readUfwRule(rule).words.join(' '), `allow ${rule}`);
     }
   }
+  assert.match(refusal('deny out 192.168.1.10:22 (laptop)'), /"deny out from 192\.168\.1\.10 to any port 22" .* or "deny out to 192\.168\.1\.10 port 22" .*"comment laptop"\.$/);
+  assert.match(refusal('192.168.1.10:22/tcp udp'), /^Write one line for tcp and one for udp/);
+  assert.match(refusal('nginx proto udp'), /"to any port nginx proto udp"/);
+  // A name with such numbers is no address.
+  assert.deepEqual(['App 1.2.3', 'Python 3.10', 'Foo 1.2.3 from any'].map(refusal), ['accepted as allow App 1.2.3', 'accepted as allow Python 3.10', 'accepted as allow from any to any app Foo 1.2.3']);
 });
 
 test('LK-003: an address or port that no rule can hold is named, without advice to use it', () => {
   for (const [line, message] of [
     ['10.0.0.1:99999', /^"99999" is not a port or range/], ['to 10.0.0.1:0', /^"0" is not a port or range/], ['10.0.0.1:25-22', /^"25:22" is not a port or range/],
     ['192.168.1.300:22', /^"300" in "192\.168\.1\.300" is not a number from 0 to 255/], ['1.2.3:22', /^"1\.2\.3" is not an IPv4 address/], ['10.0.0.1/33:22', /prefix length "33"/], ['[fd00:::1]:22', /is not an IPv6 address/],
-    ['22:80:443', /^"22:80:443" is not a port or range/],
+    ...['22:80:443', '22:80:443 from any', '22:80:443/tcp', '22:80:443 ssh', 'in on eth0 22:80:443'].map((line) => [line, /^"22:80:443" is not a port or range/]), ['in on eth0 1:2:3', /^"1:2:3" is not a port or range/], ['in on eth0 22,', /^"22," is not a port or range/],
+    ['[fe80::1%eth0]:22', /^ufw takes no interface name behind the address\. Leave out %eth0\.$/], ['fe80::1%eth0', /Leave out %eth0\.$/], ['192.168.1.10-192.168.1.20', /^ufw takes no range of addresses/], ['example.com proto tcp', /has its protocol already/], ['1.22/tcp', /^"1\.22" is not a port or a service/],
   ]) {
     assert.match(refusal(line), message, line);
     assert.doesNotMatch(refusal(line), /Write "/, line);
   }
-  for (const line of ['22/tcp 80/tcp', '22/tcp and 80/tcp']) assert.match(refusal(line), /^Write each port on its own line/);
+  for (const line of ['22/tcp 80/tcp', '22/tcp and 80/tcp', '22/tcp or 80/tcp', '22 or 80', '22 or ssh', '192.168.1.10:22 80', '22 192.168.1.10:80']) assert.match(refusal(line), /^Write each port on its own line/);
+  for (const line of ['22/tcp or udp', '22 tcp/udp', '22 tcp and udp']) assert.match(refusal(line), /^Write one line for tcp and one for udp/);
+  for (const line of ['192.168.1.10:22, 192.168.1.11:22', '192.168.1.10 - 192.168.1.20', 'from 10.0.0.1, 10.0.0.2 to any port 22']) assert.match(refusal(line), /^Write each address on its own line/);
   assert.deepEqual(['1. 22/tcp', '- 22/tcp', '6000:6007/tcp', 'a.b.c', 'in on eth0 22'].map(refusal), ['accepted as allow 22/tcp', 'accepted as allow 22/tcp', 'accepted as allow 6000:6007/tcp', 'accepted as allow a.b.c', 'accepted as allow in on eth0 to any port 22']);
 });
 
@@ -62,7 +87,31 @@ test('LK-002: pairs of everyday Chinese characters with a line break are read in
     const bytes = Buffer.from(text + end, 'utf16le'), { text: read, encoding: found } = decodeText(new Uint8Array(swap ? bytes.swap16() : bytes));
     assert.deepEqual([read, found], [text + end, encoding]);
   }
+  // The second character may be any everyday one, or both may be rarer ones with a sign or a letter in their bytes.
+  for (const text of ['上升', '楼上', '上楼', '上映', '上瘾', '戴上', '上弦', '上尉', '上紧', '上坡', '上策', '上乘', '上場', '上癮', '上漲', '上杯', '不敢', '不幸', '三峡', '刊物', '周刊', '利弊', '弊社', '尊敬', '紊乱', '吊灯', '大渊'].flatMap((word) => [word + '\n', word + '\t', '\n' + word + '\n'])) for (const swap of [false, true]) {
+    const bytes = Buffer.from(text, 'utf16le'), { text: read, encoding } = decodeText(new Uint8Array(swap ? bytes.swap16() : bytes));
+    assert.deepEqual([read, encoding], [text, swap ? 'utf-16be' : 'utf-16le']);
+  }
+  for (const text of ['baskír\n\0', 'fjölmenn\n\0', '\nNew\n\0', '\tNot\n\0', '\nNaN\n\0', '\nTag\n\0']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);
+  for (const text of ['KRÍ\n\0', 'CUÁIT\n\0', 'CUÁIT=\0', 'łotwa\n\0', 'ČÍNY\n\0']) assert.equal(decodeText(new Uint8Array(Buffer.from(text))).text, text);
   for (const text of ['alemán\n\0', 'chinês\n\0', 'do=const\n\0', '\x03tSile']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);
+});
+
+test('LK-002: one Indian digit in front of a unit, a sign or words is read in UTF-16 without a mark', () => {
+  for (const text of ['५ km', '५ km\n', '५% off\n', '५%\n', '৫ kg rice\n', '५ km to Delhi\n', '৫ st', '૩ km\r\n', '੫) ok\n', '൩ %\n', '५. a', 'क) ab\n']) for (const swap of [false, true]) {
+    const bytes = Buffer.from(text, 'utf16le');
+    assert.equal(decodeText(new Uint8Array(swap ? bytes.swap16() : bytes)).text, text);
+  }
+  // A table of single letters with zero bytes between them stays as it is.
+  for (const text of ['m\th\0e\0', 'n\t%\x005\0', 'a\n\0b\0']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);
+});
+
+test('recheck text: Text Studio counts as many lines as Line Counter and wc -l', async () => {
+  const lines = (text) => { for (const steps = createTextCounter()(text); ;) { const { done, value } = steps.next(); if (done) return value.lines; } };
+  for (const [text, expected] of [['', 0], ['One line', 1], ['One line\n', 1], ['a\nb', 2], ['a\nb\n', 2], ['a\n\n', 2], ['a\n\nb', 3]]) {
+    assert.equal(lines(text), expected, JSON.stringify(text));
+    if (text) assert.equal(Number((await textTools['line-counter'].run({ input: text })).stats.Lines), expected, JSON.stringify(text));
+  }
 });
 
 test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a file without FROM is not said to lack USER and HEALTHCHECK', () => {
