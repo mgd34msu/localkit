@@ -170,14 +170,15 @@ export const exact = {
     ],
   },
   'ssh-host-generator': {
-    input: { port: 2200 },
+    // ssh names some key files by itself, but not this one.
+    input: { port: 2200, identity: '~/.ssh/key_for_nas' },
     async text(text, { save, run }) {
       const path = await save('config', text);
       const options = run('ssh', ['-G', '-F', path, 'nas']).toString().split('\n');
-      for (const line of ['hostname 192.168.1.30', 'user ada', 'port 2200', 'identityfile ~/.ssh/id_ed25519'])
+      for (const line of ['hostname 192.168.1.30', 'user ada', 'port 2200', 'identityfile ~/.ssh/key_for_nas'])
         assert.ok(options.includes(line), 'ssh -G has no line ' + line);
     },
-    files: { 'ssh_config.snippet': /^Host nas\n(?=[\s\S]*HostName 192\.168\.1\.30)(?=[\s\S]*Port 2200)/ },
+    files: { 'ssh_config.snippet': /^Host nas\n(?=[\s\S]*HostName 192\.168\.1\.30)(?=[\s\S]*Port 2200)(?=[\s\S]*IdentityFile ~\/\.ssh\/key_for_nas)/ },
   },
   'authorized-keys-linter': {
     // A good key, one that lost its last ten signs, and one that names another type than it has
@@ -275,10 +276,10 @@ export const exact = {
       },
     },
     // Without parity, one drive's worth of data, one drive for parity, and pairs
-    { input: { level: '0', drives: 3, size: 4 }, stats: { 'Usable capacity (TB)': 12, 'Drive failures tolerated': '0', 'Capacity efficiency': '100%' } },
-    { input: { level: '1', drives: 3, size: 4 }, stats: { 'Usable capacity (TB)': 4, 'Drive failures tolerated': '2', 'Capacity efficiency': '33%' } },
-    { input: { level: '5', drives: 5, size: 4 }, stats: { 'Usable capacity (TB)': 16, 'Drive failures tolerated': '1', 'Capacity efficiency': '80%' } },
-    { input: { level: '10', drives: 6, size: 4 }, stats: { 'Usable capacity (TB)': 12, 'Drive failures tolerated': '1', 'Capacity efficiency': '50%' } },
+    { input: { level: '0', drives: 3, size: 4 }, stats: { 'Usable capacity (TB)': 12, 'Drive failures tolerated': '0', 'Capacity efficiency': '100%', 'Total drives incl. spares': '3' } },
+    { input: { level: '1', drives: 3, size: 4 }, stats: { 'Usable capacity (TB)': 4, 'Drive failures tolerated': '2', 'Capacity efficiency': '33%', 'Total drives incl. spares': '3' } },
+    { input: { level: '5', drives: 5, size: 4 }, stats: { 'Usable capacity (TB)': 16, 'Drive failures tolerated': '1', 'Capacity efficiency': '80%', 'Total drives incl. spares': '5' } },
+    { input: { level: '10', drives: 6, size: 4 }, stats: { 'Usable capacity (TB)': 12, 'Drive failures tolerated': '1', 'Best case': '3, one in each mirror pair', 'Capacity efficiency': '50%', 'Total drives incl. spares': '6' } },
   ],
   'common-ports-reference': { stats: { Matches: '1' }, table: [['22', 'tcp', 'SSH']] },
   'wireguard-generator': {

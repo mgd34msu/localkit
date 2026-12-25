@@ -73,6 +73,5 @@ const packed = {
   'windows-1252-8bit.eml': 'H4sIAAAAAAACA0XLsQ6CMBAA0L1fcWG2SklMTI0TYXBg0riXcugRc23aQ3DzU135C0ff/i5TN6IXC17VgQVZ9PUd0YLgIrv4dMRH8A+XMsqpmIn7MGdtqn1V/ENynAdMumEfeuK7hUNHotpz2+gbpkyBLZhtqVTthhX6dfzCa9pATLSAKeGjfr+6bgeHAAAA',
   'windows-1252-quoted-printable.eml': 'H4sIAAAAAAACA0XLsQ6CMBAA0L1fcWG2WkhMFNOJdHBg0riX9tAScsX2EPx72Vze9m5zN6DjGpxoIjESy/t3whoYVz5Mow10AfeyKSPrYgnk45JlWR2r4h+SpdxjkoZc9IGeNbznyOjllAKx7UYU7bU18oEph0g1lHslRGN7bc7gNwZtFHzmHWxhhVKBPinxA0GQZ/ebAAAA',
 };
-export const sampleNames = Object.keys(packed);
 export const sampleBytes = (name) => gunzipSync(Buffer.from(packed[name], 'base64'));
 export const sampleFile = (name) => ({ name, mimeType: 'application/octet-stream', buffer: sampleBytes(name) });

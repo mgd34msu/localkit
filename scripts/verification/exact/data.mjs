@@ -48,7 +48,13 @@ export const exact = {
     stats: { 'Output rows': '8' },
     table: people.flatMap(([name, city, score]) => [[name, 'City', city], [name, 'Score', score]]),
   },
-  'csv-to-ddl': { stats: { Columns: '3' }, text: async (text) => assert.deepEqual((await sqlRows(text, 'SELECT * FROM data')).map((row) => row.map(String)), people.slice(0, 3)) },
+  'csv-to-ddl': {
+    stats: { Columns: '3' },
+    async text(text) {
+      assert.deepEqual((await sqlRows(text, 'SELECT * FROM data')).map((row) => row.map(String)), people.slice(0, 3));
+      assert.deepEqual(await sqlRows(text, "SELECT name, type FROM pragma_table_info('data')"), [['Name', 'TEXT'], ['City', 'TEXT'], ['Score', 'DOUBLE PRECISION']]);
+    },
+  },
   'sql-insert-generator': {
     text: async (text) => assert.deepEqual(await sqlRows('CREATE TABLE records (Name, City, Score);' + text, 'SELECT * FROM records'), people),
   },

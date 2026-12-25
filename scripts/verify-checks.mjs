@@ -13,7 +13,7 @@
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
 //
-// Exit code 0: every check passed. 1: a check failed. 2: the run could not start.
+// Exit code 0: every check passed. 1: a check failed. 2: the run could not start or not go on.
 //
 // A check file exports a list. Each check gets fresh browser profiles. One that hangs ends after 180
 // seconds. A longer `timeout` in milliseconds is for checks that need several minutes on a busy computer:
@@ -33,18 +33,21 @@
 //
 // open({ plainHttp: true }) shows the page as a phone on the local network sees it.
 // fixtures() returns a folder with sample images, PDFs, audio, video and archives.
+// Await everything that a check starts, also a page.waitForEvent(). What fails without being awaited makes the check fail.
 // Checks also run on slow and busy computers. So wait for what the page shows, never for a time, and leave the limits of
 // waitFor and waitForFunction as they are. Put texts of many lines into a field with fillText() or paste() from
 // verification/browser.mjs. Where the cost of something matters, count steps or measure it with processorTime().
 // A check that still depends on time gets alone: true. These run one by one after the others.
 // For Studios, openStudio(context, id) in verification/studio.mjs has menus, exports and reloads. "npm run verify" also
 // uses the checks in studio-*.mjs that are marked with flow: true, one for each Studio.
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
-import { readPart, schedule, serveJobs, takePart } from './verification/schedule.mjs';
+import { sharedSamples } from './verification/samples.mjs';
+import { readPart, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
 const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process.env.LOCALKIT_CHECKS_JOB) : null;
@@ -72,20 +75,7 @@ async function checkRunner() {
   const launch = () => launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   let browser = await launch();
   let made;
-  // The first check that needs the sample files makes them, others wait for it.
-  const fixtures = () =>
-    (made ??= (async () => {
-      const [directory, ready] = [join(samples, 'fixtures'), join(samples, 'ready')];
-      const first = await mkdir(directory).then(() => true, () => false);
-      if (first) {
-        const { makeFixtures } = await import('./verification/fixtures.mjs');
-        const problem = await makeFixtures(directory).then(() => '', (error) => String(error.stderr || error.message));
-        await writeFile(ready, problem);
-      }
-      while (!(await stat(ready).catch(() => null))) await new Promise((resolve) => setTimeout(resolve, 100));
-      if ((await stat(ready)).size) throw new Error('The sample files could not be made.');
-      return directory;
-    })());
+  const fixtures = () => (made ??= sharedSamples(samples));
   async function run({ file, index }) {
     const check = (await loadChecks(file))[index];
     if (!browser.isConnected()) browser = await launch();
@@ -97,27 +87,31 @@ async function checkRunner() {
     };
     let timer;
     let failure = null;
-    const late = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`No result after ${check.timeout / 1000} seconds. The check or the page hangs, or the computer is far too busy.`)), check.timeout);
+    let late = false;
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        late = true;
+        reject(new Error(`No result after ${check.timeout / 1000} seconds. The check or the page hangs, or the computer is far too busy.`));
+      }, check.timeout);
     });
     try {
-      await Promise.race([check.run({ open, fixtures, origin }), late]);
+      await Promise.race([check.run({ open, fixtures, origin }), limit]);
     } catch (error) {
-      failure = String(error?.message || error).slice(0, 600);
+      failure = stripVTControlCharacters(String(error?.message || error)).slice(0, 600);
     }
     clearTimeout(timer);
-    // The next check starts a new browser.
-    if (failure && (await hasEnded(browser, failure))) return { failure, ended: true };
+    const unseen = await unseenFailure();
+    if (late && unseen) failure += ' Before that, something failed that the check did not wait for: ' + unseen.slice(0, 600);
+    // A new copy with a new browser does the next check.
+    if (failure && (await hasEnded(browser, failure))) return { failure, ended: true, renew: true };
     const closed = await Promise.race([
       Promise.all(sessions.map((session) => session.close().catch(() => {}))).then(() => true),
       new Promise((resolve) => setTimeout(resolve, 10000, false)),
     ]);
-    if (!closed) {
-      // A page stuck in an endless loop cannot be closed, so continue in a new browser.
-      browser.close().catch(() => {});
-      browser = await launch();
-    }
-    return { failure };
+    const forgotten = unseen ?? (await unseenFailure());
+    if (!failure && forgotten) failure = 'Something failed that the check did not wait for: ' + forgotten.slice(0, 600);
+    // A page stuck in an endless loop cannot be closed, and a check that took too long still goes on. Neither may disturb the next check.
+    return { failure, renew: late || !closed };
   }
   return { run, close: () => browser.close() };
 }
@@ -198,15 +192,18 @@ async function runChecks() {
     stopped = true;
     run.stop();
   });
+  let broken;
   try {
     run = start(queue.filter((check) => !check.alone), jobs);
     await run.done;
     if (!stopped) run = start(queue.filter((check) => check.alone), 1);
     await run.done;
-  } finally {
-    await run.stop();
-    await rm(samples, { recursive: true, force: true });
+  } catch (error) {
+    broken = error;
   }
-  console.log(`${finished - failed} of ${queue.length} checks passed`);
+  await run.stop();
+  await rm(samples, { recursive: true, force: true });
+  if (!broken || finished) console.log(`${finished - failed} of ${queue.length} checks passed`);
+  if (broken) throw broken;
   process.exitCode = failed || finished < queue.length ? 1 : 0;
 }

@@ -1094,9 +1094,11 @@ tools['crc32-tool'] = tool('Compute CRC-32 or Adler-32 checksums of text.', [cho
   const hex = value.toString(16).padStart(8, '0');
   return { stats: { Algorithm: algorithm, Bytes: bytes.length, Value: value, Hex: hex, Signed: value | 0 }, text: hex };
 });
-tools['hash-identifier'] = tool('Identify likely hash algorithms from hash strings.', [text('input', 'Hashes, one per line', '5d41402abc4b2a76b9719d911017c592\n$2b$12$abcdefghijklmnopqrstuuVzvKTXjv3F6ZwLz8pQyZ9xK2mN4pQ\n5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8\n550e8400-e29b-41d4-a716-446655440000')], ({ input }) => {
+tools['hash-identifier'] = tool('Identify likely hash algorithms from hash strings.', [text('input', 'Hashes, one per line', '5d41402abc4b2a76b9719d911017c592\n$2b$12$abcdefghijklmnopqrstuutwZ1IOTtu3SsEBT5lI/LFncP31tIybm\n5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8\n550e8400-e29b-41d4-a716-446655440000')], ({ input }) => {
   const classify = value => {
-    if (/^\$2[aby]\$\d{2}\$/.test(value)) return ['bcrypt', 'Password hashing.'];
+    if (/^\$2[aby]\$\d{2}\$/.test(value)) return ['bcrypt', value.length < 60 ? 'Incomplete. A bcrypt value has 60 characters.'
+      : value.length > 60 ? 'Too long. A bcrypt value has 60 characters.'
+      : /^.{7}[./A-Za-z0-9]{53}$/.test(value) ? 'Password hashing.' : 'Not valid. After the last $, a bcrypt value has only letters, digits, . and /.'];
     if (/^\$argon2/.test(value)) return ['Argon2', 'Password hashing.'];
     if (/^[0-9a-f]{32}$/i.test(value)) return ['MD5 (or another 128-bit hash)', 'Broken for security use.'];
     if (/^[0-9a-f]{40}$/i.test(value)) return ['SHA-1', 'Broken for security use.'];

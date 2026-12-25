@@ -2,14 +2,19 @@
 import assert from 'node:assert/strict';
 import { createDecipheriv, createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { areas, insidePaper, json, near, sameBytes } from '../compare.mjs';
+import { areas, atRunTime, insidePaper, json, near, sameBytes } from '../compare.mjs';
 import { readEntries, samePixels } from '../images.mjs';
 
 const sha256 = (value) => createHash('sha256').update(value).digest();
 const day = 86400000;
-// Whole days that are left. The page may have counted a minute ago.
-const daysUntil = (date, ago = 0) => Math.floor((Date.parse(date) - Date.now() + ago) / day);
-const nearDays = (shown, date) => assert.ok([0, 60000].some((ago) => shown === String(daysUntil(date, ago))), `Not ${shown} days until ${date}`);
+const expiry = Date.parse('2027-01-01T00:00:00Z');
+// Whole days that were left when the tool ran
+const daysLeft = (shown, tools, check) =>
+  atRunTime(tools, (time) => {
+    const left = Math.floor((expiry - time) / day);
+    assert.equal(shown, String(left), 'Days until 1 January 2027');
+    return check?.(left);
+  });
 // The blocks of a picture that a viewer does not need to draw it
 function notes(bytes) {
   const found = [];
@@ -58,8 +63,8 @@ const personal = [
   ['SSN', '078-05-1120', '[SSN]'],
   ['IP address', '192.168.1.20', '[IP]'],
 ];
-// Shares are x followed by one byte per secret byte, over the field with the polynomial x^8+x^4+x^3+x^2+1.
-function combine(shares) {
+// The bytes of a share are its number x and one byte per secret byte, over the field with the polynomial x^8+x^4+x^3+x^2+1.
+function combine(points) {
   const times = (a, b) => {
     let product = 0;
     for (; b; b >>= 1) {
@@ -69,7 +74,6 @@ function combine(shares) {
     return product;
   };
   const inverse = (a) => Array.from({ length: 255 }, (_, i) => i + 1).find((b) => times(a, b) === 1);
-  const points = shares.map((share) => Buffer.from(share, 'base64url'));
   return Buffer.from(
     [...points[0].subarray(1)].map((_, at) =>
       points.reduce((sum, own, i) => {
@@ -82,10 +86,11 @@ function combine(shares) {
 
 export const exact = {
   'gps-map-plot': [
-    { stats: { Photos: '2', 'With GPS': '0' }, check: ({ table }) => assert.deepEqual(table, []) },
+    { stats: { Photos: '2', 'With GPS': '0' }, text: 'None of these photos carried GPS coordinates.', check: ({ table }) => assert.deepEqual(table, []) },
     {
       input: { files: ['north.jpg', 'chart.jpg', 'south.jpg'] },
       stats: { Photos: '3', 'With GPS': '2' },
+      note: '2 photos show where they were taken. Remove Metadata deletes the position from JPEG, PNG and WebP files, so that you can share them without it.',
       check({ table, pictures }) {
         assert.deepEqual(table.map((row) => row.slice(0, 3)), [['north.jpg', '52.517000', '13.398000'], ['south.jpg', '-33.856800', '151.215300']]);
         // North is up, east is right.
@@ -157,8 +162,9 @@ export const exact = {
       'Is CA': 'No',
       Key: 'RSA 1024 bit',
     },
-    check({ stats }, { run, samplePath }) {
-      nearDays(stats['Days left'], '2027-01-01T00:00:00Z');
+    async check({ stats }, tools) {
+      const { run, samplePath } = tools;
+      await daysLeft(stats['Days left'], tools);
       for (const kind of ['1', '256']) {
         const wanted = run('openssl', ['x509', '-noout', '-fingerprint', '-sha' + kind, '-in', samplePath('sample.pem')]).toString();
         assert.equal(stats[`SHA-${kind} fingerprint`], wanted.trim().split('=')[1]);
@@ -175,11 +181,11 @@ export const exact = {
   },
   'cert-chain-sorter': {
     stats: { Certificates: '1' },
-    async check({ table, text, files }, { sample }) {
+    async check({ table, text, files }, tools) {
       assert.deepEqual(table[0].slice(0, 4), ['1', 'CN=fixture.example.test', 'CN=fixture.example.test', '2027-01-01']);
-      nearDays(table[0][4], '2027-01-01T00:00:00Z');
+      await daysLeft(table[0][4], tools);
       const body = (value) => value.toString().replace(/\s+/g, '');
-      assert.equal(body(text), body(await sample('sample.pem')));
+      assert.equal(body(text), body(await tools.sample('sample.pem')));
       assert.equal(body(files[0].bytes), body(text));
     },
   },
@@ -194,14 +200,14 @@ export const exact = {
   },
   'cert-expiry-report': {
     stats: { Certificates: '1' },
-    check({ stats, table: [[subject, expires, days, status]] }) {
+    async check({ stats, table: [[subject, expires, days, status]] }, tools) {
       assert.deepEqual([subject, expires.slice(0, 10)], ['CN=fixture.example.test', '2027-01-01']);
-      nearDays(days, '2027-01-01T00:00:00Z');
-      const left = daysUntil('2027-01-01T00:00:00Z');
-      const wanted = left < 0 ? 'Expired' : left <= 30 ? 'Expiring soon' : 'Valid';
-      assert.equal(status, wanted);
-      const { Expired, 'Not yet valid': later, 'Expiring within 30 days': soon } = stats;
-      assert.deepEqual([Expired, later, soon], [wanted === 'Expired', false, wanted === 'Expiring soon'].map((is) => String(Number(is))));
+      await daysLeft(days, tools, (left) => {
+        const wanted = left < 0 ? 'Expired' : left <= 30 ? 'Expiring soon' : 'Valid';
+        assert.equal(status, wanted);
+        const { Expired, 'Not yet valid': later, 'Expiring within 30 days': soon } = stats;
+        assert.deepEqual([Expired, later, soon], [wanted === 'Expired', false, wanted === 'Expiring soon'].map((is) => String(Number(is))));
+      });
     },
   },
   'csr-generator': {
@@ -220,7 +226,7 @@ export const exact = {
       names(described);
       assert.match(described, /CA:FALSE/);
       const path = await tools.save('certificate.pem', text);
-      assert.match(tools.run('openssl', ['verify', '-CAfile', path, path]).toString(), /: OK/);
+      assert.match(tools.run('openssl', ['verify', '-check_ss_sig', '-CAfile', path, path]).toString(), /: OK/);
       const [from, to] = [/Not Before: (.*)/, /Not After ?: (.*)/].map((pattern) => Date.parse(described.match(pattern)[1]));
       assert.ok(Math.abs((to - from) / day - 365) < 0.1);
       assert.equal(stats['Is CA'], 'No');
@@ -285,8 +291,7 @@ export const exact = {
       ],
       check({ text, files }) {
         for (const value of [text, files[0].bytes.toString()]) {
-          assert.ok(!value.includes('AKIAIOSFODNN7EXAMPLE') && !value.includes('s3cret'));
-          assert.match(value, /^DATABASE_URL=.*db\.local\/app\naws_key = .*\nregular line\n?$/);
+          assert.equal(value.trimEnd(), 'DATABASE_URL=[REDACTED Connection string password]db.local/app\naws_key = [REDACTED AWS access key ID]\nregular line');
         }
       },
     },
@@ -350,12 +355,23 @@ export const exact = {
   },
   'shamir-secret-sharing': {
     text(text) {
-      const shares = text.split('\n');
-      assert.equal(new Set(shares).size, 5);
-      assert.deepEqual(shares.map((share) => Buffer.from(share, 'base64url')[0]), [1, 2, 3, 4, 5], 'Numbers of the shares');
-      for (const chosen of [[0, 1, 2], [4, 2, 0], [1, 3, 4]])
-        assert.ok(combine(chosen.map((i) => shares[i])).includes('Correct horse battery staple'));
-      assert.ok(!combine([shares[0], shares[1]]).includes('Correct horse'), 'Two shares are not enough');
+      const shares = text.split('\n').map((line) => {
+        assert.match(line, /^[\w-]+\.[\w-]+$/);
+        return line.split('.').map((part) => Buffer.from(part, 'base64url'));
+      });
+      const points = shares.map(([point]) => point);
+      assert.deepEqual(points.map((point) => point[0]), [1, 2, 3, 4, 5], 'Numbers of the shares');
+      // Behind the dot: how many shares are needed, four bytes that all shares of a secret have in common, and the first
+      // four bytes of the SHA-256 sum of all other bytes. The secret ends with such a sum of itself, too.
+      for (const [point, facts] of shares) {
+        assert.deepEqual([facts.length, facts[0]], [9, 3], 'Shares that are needed');
+        assert.ok(facts.subarray(1, 5).equals(shares[0][1].subarray(1, 5)), 'The shares name different secrets');
+        assert.ok(facts.subarray(5).equals(sha256(Buffer.concat([facts.subarray(0, 5), point])).subarray(0, 4)), 'Check bytes');
+      }
+      const secret = Buffer.from('Correct horse battery staple');
+      const whole = Buffer.concat([secret, sha256(secret).subarray(0, 4)]);
+      for (const chosen of [[0, 1, 2], [4, 2, 0], [1, 3, 4]]) assert.ok(combine(chosen.map((i) => points[i])).equals(whole), `Shares ${chosen}`);
+      assert.ok(!combine([points[0], points[1]]).equals(whole), 'Two shares are not enough');
     },
   },
   'password-strength': {

@@ -1,11 +1,14 @@
 // Works in a Studio like a person: menus, fields, exports, a reload. The flows are in checks/studio-*.mjs.
 import assert from 'node:assert/strict';
 import { exportedFile } from './browser.mjs';
+import { leftover } from './compare.mjs';
 import { damagedFile } from './damage.mjs';
 
 // Errors that come a little later or while the tool closes count as well.
 export async function leave({ page, log }) {
   await page.waitForTimeout(400);
+  const shown = await page.locator('#tool-widget').innerText();
+  assert.equal(shown.split('\n').find((line) => leftover.test(line)), undefined, 'A line of the page');
   await page.evaluate(() => (location.hash = '#/'));
   await page.waitForTimeout(200);
   assert.deepEqual(log.filter((line) => line.startsWith('pageerror')), []);

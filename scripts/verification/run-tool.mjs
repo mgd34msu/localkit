@@ -7,6 +7,7 @@ import { fillText, hasEnded, launchBrowser, openSession, readResult } from './br
 import { checkResult, exact } from './check-result.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
+import { unseenFailure } from './schedule.mjs';
 import { runWidget } from './widgets.mjs';
 
 // How long the page of a tool may be busy after its result or a failure
@@ -66,41 +67,49 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   let page = await formPage();
   let last;
 
-  // An endless loop in a tool blocks its page for good. The next tool gets a new browser then.
-  async function answers() {
+  // Says why the page can no longer be used, or nothing. The next tool gets a new page then. An endless loop in a tool
+  // blocks its page for good, so that it needs a new browser, too.
+  async function pageProblem() {
     if (!browser.isConnected()) {
       browser = await start();
       page = await formPage();
-      return true;
+      return;
     }
-    const reply = await Promise.race([page.evaluate(() => true).catch(() => true), new Promise((resolve) => setTimeout(resolve, patienceAfter, false))]);
-    if (reply) return true;
-    await Promise.race([browser.close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
-    browser = await start();
+    // While a page changes its address, one question can fail, although the page works.
+    const ask = () => page.evaluate(() => true);
+    const reply = await Promise.race([ask().catch(ask).catch(() => 'gone'), new Promise((resolve) => setTimeout(resolve, patienceAfter, false))]);
+    if (reply === true) return;
+    if (reply && (await hasEnded(browser, 'crashed'))) return pageProblem();
+    const close = () => (reply ? page.context().close() : browser.close());
+    await Promise.race([close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
+    if (!reply || !browser.isConnected()) browser = await start();
     page = await formPage();
-    return false;
+    return reply ? 'The tab of the browser crashed or was closed.' : 'The page does not answer any more.';
   }
 
   async function fill(tool, values) {
     const fields = Object.fromEntries(tool.fields.map((field) => [field.id, field]));
-    for (const [key, value] of Object.entries(values)) {
-      if (value === undefined) continue;
+    const filled = Object.fromEntries(tool.fields.map((field) => [field.id, field.value]));
+    for (const [key, given] of Object.entries(values)) {
       const field = fields[key];
       if (!field)
         throw new Error(`The check fills an unknown field ${key} (${tool.fields.map((item) => item.id).join(',')})`);
       const control = page.locator(`#tool-form [name="${key}"]`);
+      // undefined empties a field.
+      const value = given ?? (field.type === 'files' ? [] : '');
+      filled[key] = value;
       if (field.type === 'files') {
         const paths = (Array.isArray(value) ? value : [value]).map((name) => join(fixture, name));
-        const directory = field.directory ? await readdir(paths[0]).then(() => paths[0], () => fixture) : null;
+        const directory = field.directory && paths.length ? await readdir(paths[0]).then(() => paths[0], () => fixture) : null;
         await control.setInputFiles(directory ?? paths);
       } else if (field.type === 'checkbox') await control.setChecked(value);
       else if (field.type === 'select') await control.selectOption(String(value));
       else await fillText(control, value);
     }
-    return Object.fromEntries(tool.fields.map((field) => [field.id, values[field.id] ?? field.value]));
+    return filled;
   }
 
-  async function runForm(id, tool, wanted) {
+  async function runForm(id, tool, wanted, since) {
     const values = await fill(tool, { ...valuesFor(id, tool), ...wanted?.input });
     // Click the real button. The page may already show a result from filling the form, which does not count.
     await page.locator('#result').evaluate((result) => {
@@ -117,7 +126,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       { timeout: patience(id, categoryOf(id)) },
     );
     const shown = await readResult(page, { canvases: true });
-    const tools = { values, page, output, fixture, origin, localServer, wanted, expected: expected[id] };
+    const tools = { values, page, output, fixture, origin, localServer, wanted, since, expected: expected[id] };
     const summary = {
       status: (await checkResult(id, shown, tools)) ? 'pass' : 'loads only',
       content: shown.content.slice(0, 350),
@@ -178,18 +187,21 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   }
 
   // An error that comes after the result belongs to the tool before. Without an id the last tool gets its time.
-  async function run(id) {
-    if (!id) await page.waitForTimeout(500);
-    if (definitions[last]?.run && !(await answers())) errors.push('The page does not answer any more.');
-    const late = errors.length && last ? { id: last, error: 'After the result: ' + errors[0].slice(0, 400) } : undefined;
+  async function run(id, tell) {
+    if (!id) await new Promise((resolve) => setTimeout(resolve, 500));
+    const problem = definitions[last]?.run && (await pageProblem());
+    if (problem) errors.push(problem);
+    if (errors.length && last) tell({ id: last, error: 'After the result: ' + errors[0].slice(0, 400) });
     errors = [];
     external = new Set();
     const before = definitions[last]?.run ? last : undefined;
     last = id;
-    if (!id) return { late };
+    if (!id) return {};
     const [, name] = catalog.find((row) => row[0] === id);
     const started = Date.now();
-    const row = { id, category: categoryOf(id), late };
+    const row = { id, category: categoryOf(id) };
+    // What the page does wrong at the start of a tool may still come from the one before.
+    const whose = definitions[id].run && before ? ` (this tool or ${before}, which ran before it)` : '';
     try {
       const tool = definitions[id];
       if (tool.run) {
@@ -197,13 +209,18 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
         await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name);
         const runs = [];
         for (const wanted of [exact[id]].flat()) {
-          Object.assign(row, await runForm(id, tool, wanted));
+          // Every run starts with an empty form and the values that the tool begins with.
+          const since = runs.length ? Date.now() : started;
+          if (runs.length) await page.locator('#main [data-action="reset-tool"]').first().click();
+          Object.assign(row, await runForm(id, tool, wanted, since));
           runs.push(row.tried);
         }
         delete row.tried;
         if (selfTest) row.unchecked = unnoticed(runs.filter(Boolean));
       } else Object.assign(row, await runOwnPage(id));
-      if (errors.length) throw new Error(errors[0] + (tool.run && before ? ` (this tool or ${before}, which ran before it)` : ''));
+      const unseen = await unseenFailure();
+      if (unseen) throw new Error('Something failed that the check did not wait for: ' + unseen);
+      if (errors.length) throw new Error(errors[0] + whose);
       if (openFaults[id] && row.status === 'pass') row.fixed = true;
     } catch (error) {
       row.ended = await hasEnded(browser, error.message);
@@ -211,7 +228,8 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       row.status = row.fault ? 'known fault' : 'fail';
       row.error = stripVTControlCharacters(String(error.message)).replaceAll('\n', ' ').slice(0, 420);
       row.visible = (error.visible ?? (await page.locator('#result').textContent({ timeout: 500 }).catch(() => ''))).slice(0, 200);
-      if ((row.ended || definitions[id].run) && !(await answers())) Object.assign(row, { status: 'fail', fault: undefined, error: 'The page does not answer any more: ' + row.error });
+      const problem = (row.ended || definitions[id].run) && (await pageProblem());
+      if (problem) Object.assign(row, { status: 'fail', fault: undefined, error: `${problem}${whose} ${row.error}` });
     }
     errors = [];
     return { ...row, ms: Date.now() - started, external: [...external] };

@@ -239,8 +239,10 @@ export const checks = [
     name: 'the library backup numbers repeated names like the file tools',
     async run({ open }) {
       const session = await open(), { page } = session;
-      for (const input of ['[1]', '[2]', '[3]']) await session.runTool('json-formatter', { input });
-      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length === 3);
+      for (const [i, input] of ['[1]', '[2]', '[3]'].entries()) {
+        await session.runTool('json-formatter', { input });
+        await page.waitForFunction((count) => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length === count, i + 1);
+      }
       await page.evaluate(() => { location.hash = '#/gallery'; });
       const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="backup-gallery"]').click()]);
       const parts = [];

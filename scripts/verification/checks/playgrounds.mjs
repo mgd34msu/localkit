@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { askServer } from '../target.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'localkit-playgrounds-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -123,7 +124,7 @@ fetch('/api/stats').then(() => console.log('fetch open'), () => console.log('fet
       assert.match(reach.text, /^page SecurityError\ncookie SecurityError\ntop SecurityError\nnull\n/);
       await until(async () => /fetch closed/.test(await session.page.locator('.text-output').textContent()), 'fetch() was not refused');
       assert.match(reach.text, /Not loaded: https:\/\/example\.test\/a\.png/);
-      const policyOf = async (path) => (await fetch(origin + path)).headers.get('content-security-policy');
+      const policyOf = async (path) => (await askServer(origin, path)).headers['content-security-policy'];
       assert.match(await policyOf('/preview-frame.html'), /^sandbox allow-scripts allow-forms allow-modals; default-src 'none'; .*connect-src 'none'.*frame-ancestors 'self'$/);
       assert.match(await policyOf('/'), /^default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; .*connect-src 'self' blob: data:/);
       // Another page that opens the frame's document without its policy gets nothing.

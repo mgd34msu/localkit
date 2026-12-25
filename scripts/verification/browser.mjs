@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { browserPath, startProblem, testServer } from './target.mjs';
+import { alteredServer } from './altered-server.mjs';
+import { browserPath, signIn, startProblem } from './target.mjs';
 
 // Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
 process.setMaxListeners(0);
@@ -12,7 +13,8 @@ const LAN_HOST = 'lan.test';
 // `origin` counts as a secure address in this browser, so camera, clipboard and file storage also work
 // on a server of the local network. `scrollbars` shows scrollbars, which a browser without a window hides otherwise.
 export async function launchBrowser({ origin, scrollbars = false, args = [], ...options } = {}) {
-  const host = origin ? new URL(origin).hostname : '127.0.0.1';
+  // A server with HTTPS gets a stand-in on this computer for plain HTTP, see openSession().
+  const host = origin?.startsWith('http:') ? new URL(origin).hostname : '127.0.0.1';
   const executablePath = await browserPath();
   const settings = {
     headless: true,
@@ -74,12 +76,9 @@ export async function hasEnded(browser, message) {
 }
 
 // Context settings for the server under test: its password and self-signed certificate.
-export function serverAccess(origin) {
-  const server = testServer();
-  return {
-    ignoreHTTPSErrors: true,
-    ...(server.credentials && server.origin === origin ? { httpCredentials: server.credentials } : {}),
-  };
+function serverAccess(origin) {
+  const httpCredentials = signIn(origin);
+  return { ignoreHTTPSErrors: true, ...(httpCredentials ? { httpCredentials } : {}) };
 }
 
 // Everything the result area of a tool shows. With `canvases`, drawn pictures are added as PNG files.
@@ -178,7 +177,10 @@ export const patience = 60000;
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
 export async function openSession(browser, origin, options = {}) {
   const { plainHttp = false, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
-  const target = plainHttp ? origin.replace(/\/\/[^:/]+/, '//' + LAN_HOST) : origin;
+  const standIn = plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
+  const address = new URL(standIn?.origin ?? origin);
+  if (plainHttp) address.hostname = LAN_HOST;
+  const target = address.origin;
   const browserContext = await browser.newContext({
     viewport,
     acceptDownloads: true,
@@ -239,5 +241,6 @@ export async function openSession(browser, origin, options = {}) {
     return readResult(page);
   }
 
-  return { page, context: browserContext, origin: target, log, openTool, runTool, close: () => browserContext.close() };
+  const close = () => browserContext.close().finally(() => standIn?.close());
+  return { page, context: browserContext, origin: target, log, openTool, runTool, close };
 }

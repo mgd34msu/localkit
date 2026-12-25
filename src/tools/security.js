@@ -678,9 +678,12 @@ tools['gps-map-plot'] = tool('Plot GPS coordinates from photos on a static offli
   }
   const rows = points.map(point => [point.name, point.lat.toFixed(6), point.lon.toFixed(6), `https://www.openstreetmap.org/?mlat=${point.lat}&mlon=${point.lon}#map=15/${point.lat}/${point.lon}`]);
   return {
-    ...(unread.length ? { note: `The metadata of ${unread.length === 1 ? 'one photo' : `${unread.length} photos`} could not be read, so ${unread.length === 1 ? 'it' : 'they'} may still hold a position: ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ' …' : ''}` } : {}),
+    notes: [
+      points.length && `${points.length === 1 ? 'One photo shows where it was' : `${points.length} photos show where they were`} taken. Remove Metadata deletes the position from JPEG, PNG and WebP files, so that you can share them without it.`,
+      unread.length && `The metadata of ${unread.length === 1 ? 'one photo' : `${unread.length} photos`} could not be read, so ${unread.length === 1 ? 'it' : 'they'} may still hold a position: ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ' …' : ''}`,
+    ].filter(Boolean),
     canvas, stats: { Photos: items.length, 'With GPS': points.length, ...(unread.length ? { 'Not readable': unread.length } : {}) }, table: rows.length ? { headers: ['Photo', 'Latitude', 'Longitude', 'Map link (needs network)'], rows } : undefined,
-    text: rows.length ? undefined : unread.length ? 'None of the photos that could be read carried GPS coordinates.' : 'None of these photos carried GPS coordinates. Strip them before sharing if privacy matters.',
+    text: rows.length ? undefined : unread.length ? 'None of the photos that could be read carried GPS coordinates.' : 'None of these photos carried GPS coordinates.',
   };
 });
 tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SSN, IBAN, IP) and optionally redact it.', [text('input', 'Text to scan', 'Contact Ada Lovelace at ada@example.local or +1 312-555-0147.\nPayment card: 4111 1111 1111 1111\nSSN 078-05-1120, server 192.168.1.20'), toggle('redact', 'Redact matches', true)], async ({ input, redact }) => {

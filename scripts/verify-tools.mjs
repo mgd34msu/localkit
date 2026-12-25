@@ -12,6 +12,7 @@ import { mediaInputs } from './verification/media.mjs';
 import { downloadInputs } from './verification/downloads.mjs';
 import { screenInputs } from './verification/on-screen.mjs';
 import { makeFixtures, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
+import { sampleProblem } from './verification/samples.mjs';
 import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
 import { readPart, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 
@@ -521,7 +522,14 @@ async function startLocalServer() {
   const unused = createServer();
   const [origin, closed] = [await listen(server), await listen(unused)];
   await new Promise((resolve) => unused.close(resolve));
-  return { origin, closed, close: () => server.close() };
+  return {
+    origin,
+    closed,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
 }
 
 async function verifyAll() {
@@ -554,7 +562,6 @@ async function verifyAll() {
   output ||= mkdtempSync(join(tmpdir(), 'localkit-verification-'));
   const report = join(output, 'results.json');
   const partial = join(output, 'results.ndjson');
-  const localServer = await startLocalServer();
   try {
     await mkdir(output, { recursive: true });
     await makeFixtures(join(output, 'fixtures'));
@@ -563,8 +570,12 @@ async function verifyAll() {
     // A signal that also ended the program at work comes first.
     await new Promise((resolve) => setTimeout(resolve, 50));
     discard();
-    throw new Error('The sample files could not be made: ' + String(error.stderr || error.message).trim().split('\n')[0]);
+    throw new Error(sampleProblem(error));
   }
+  const localServer = await startLocalServer().catch((error) => {
+    discard();
+    throw error;
+  });
 
   const results = [];
   const repeated = new Set();
@@ -588,13 +599,15 @@ async function verifyAll() {
       (options.timeout ?? (['latex-editor', 'duckdb-explorer'].includes(id) ? 300 : definitions[id].run && !mediaTools.has(id) ? 120 : 240)),
     lost: (id, error) => ({ id, category: catalog.find((row) => row[0] === id)[2], status: 'fail', error, external: [] }),
     last: '',
-    async onResult({ late, ended, ...row }) {
-      if (late) {
-        const earlier = results.find((result) => result.id === late.id);
-        console.log('FAIL', late.id, late.error);
-        Object.assign(earlier, { status: 'fail', error: late.error });
-      }
-      if (!row.id) return;
+    // An error that came after the result of a tool
+    async onNote({ id, error }) {
+      const earlier = results.find((result) => result.id === id);
+      if (!earlier || earlier.status === 'fail') return;
+      console.log('FAIL', id, error);
+      Object.assign(earlier, { status: 'fail', error, fault: undefined, fixed: undefined });
+      await appendFile(partial, JSON.stringify(earlier) + '\n');
+    },
+    async onResult({ ended, ...row }) {
       if (ended && !repeated.has(row.id)) {
         repeated.add(row.id);
         console.log(`The browser ended during ${row.id}, so it is repeated.`);
@@ -603,11 +616,12 @@ async function verifyAll() {
       if (ended) row.error = 'The browser ended during this tool, twice. ' + row.error;
       results.push(row);
       if (row.external.length && row.status !== 'fail')
-        Object.assign(row, { status: 'fail', error: 'Sent a request to ' + row.external.join(', ') });
+        Object.assign(row, { status: 'fail', error: 'Sent a request to ' + row.external.join(', '), fault: undefined, fixed: undefined });
       if (row.status === 'fail') console.log('FAIL', row.id, row.error, (row.visible || '').slice(0, 125));
-      await appendFile(partial, JSON.stringify(row) + '\n');
+      // Before the file is written, because other results arrive in the meantime.
       if (results.length % 50 === 0 && results.length < selected.length)
         console.log(`Progress ${results.length} / ${selected.length}, ${results.filter((row) => row.status === 'fail').length} failed`);
+      await appendFile(partial, JSON.stringify(row) + '\n');
     },
   });
   let stopped = false;

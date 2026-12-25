@@ -2,7 +2,7 @@
 // the helpers that make checks independent of speed.
 // LOCALKIT_RUNNER_FOLDER names another scripts folder to test, such as the one of an older version.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,23 +14,30 @@ import { browserPath } from '../target.mjs';
 const scripts = process.env.LOCALKIT_RUNNER_FOLDER || fileURLToPath(new URL('../../', import.meta.url));
 
 // Runs one of the two runners with one browser. The browser is killed when the page is asked for and `ends(n)` is true
-// for the n-th time.
-async function runner(script, origin, args, ends) {
+// for the n-th time. `inPage` runs in every page before LocalKit does. When it asks for /end-tab, the process of its tab
+// is killed. `altered` and `env` change the server and the settings of the run.
+export async function runner(script, origin, args, ends, { inPage, altered, env } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'lkr-'));
   const [browser, pids] = [join(folder, 'browser'), join(folder, 'pids')];
   await writeFile(browser, `#!/bin/sh\necho $$ >> '${pids}'\nexec '${await browserPath()}' "$@"\n`);
   await chmod(browser, 0o755);
   let pages = 0;
   const onRequest = async (path) => {
+    if (path === '/end-tab') {
+      const parents = new Map(execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { maxBuffer: 1e9 }).toString().trim().split('\n').map((line) => line.trim().match(/^(\d+)\s+(\d+)\s*(.*)$/).slice(1)).map(([pid, parent, command]) => [pid, { parent, command }]));
+      const main = (await readFile(pids, 'utf8')).trim().split('\n').at(-1);
+      const below = (pid) => pid === main || (parents.has(pid) && below(parents.get(pid).parent));
+      for (const [pid, { command }] of parents) if (command.includes('--type=renderer') && below(pid)) process.kill(Number(pid), 'SIGKILL');
+    }
     if (path !== '/' || !ends(pages++)) return;
     process.kill(Number((await readFile(pids, 'utf8')).trim().split('\n').at(-1)), 'SIGKILL');
   };
-  const server = await alteredServer(origin, { onRequest });
+  const server = await alteredServer(origin, { onRequest, script: inPage, ...altered });
   const { LOCALKIT_CHECKS_JOB, LOCALKIT_TEST_PASSWORD, LOCALKIT_TEST_RESULTS, ...inherited } = process.env;
   try {
     const child = spawn(process.execPath, [join(scripts, script), '--jobs', '1', ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...inherited, TMPDIR: folder, LOCALKIT_TEST_ORIGIN: server.origin, LOCALKIT_TEST_CHROMIUM: browser },
+      env: { ...inherited, TMPDIR: folder, LOCALKIT_TEST_ORIGIN: server.origin, LOCALKIT_TEST_CHROMIUM: browser, ...env },
     });
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => (output += part));

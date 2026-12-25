@@ -566,5 +566,4 @@ export async function makeFixtures(directory) {
     cipher.getAuthTag(),
   ]);
   await writeFile(path('encrypted.txt.lkit'), bytes);
-  return bytes.toString('base64');
 }

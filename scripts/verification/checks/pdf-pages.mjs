@@ -74,7 +74,7 @@ async function studio(open, input, options = {}) {
   const at = async (x, y) => { const box = await page.locator('[data-rotor]').boundingBox(); return [box.x + box.width * x, box.y + box.height * y]; };
   const api = {
     page, status, settle, until,
-    async goTo(number) { await page.locator('[data-page-jump]').fill(String(number)); await page.locator('[data-page-jump]').press('Enter'); await settle(); },
+    async goTo(number) { await page.locator('[data-page-jump]').fill(String(number)); await page.locator('[data-page-jump]').press('Enter'); await page.waitForFunction((n) => document.querySelector('[data-page-info]').textContent.startsWith(`Page ${n} of `), number); await settle(); },
     async press(name) { await page.locator(name).first().click(); await settle(); },
     async tool(name) { await page.locator(`[data-pdf-tool="${name}"]`).click(); },
     async click(x, y) { await page.mouse.click(...await at(x, y)); await settle(); },
@@ -313,15 +313,17 @@ export const checks = [
     tool: 'pdf-suite', name: 'LK-128 the preview of PDF Studio shows ticks of LibreOffice, and the file keeps its form as it was',
     async run({ open }) {
       const app = await studio(open, file('tick', tickPdf()));
-      const ticked = () => app.page.locator('[data-preview]').evaluate((canvas) => {
+      // The page number changes before the page is drawn.
+      const ticked = () => app.page.waitForFunction(() => {
+        const canvas = document.querySelector('[data-preview]');
         const { data } = canvas.getContext('2d').getImageData(canvas.width * .11, canvas.height * .22, canvas.width * .08, canvas.height * .16);
         return data.some((value, i) => i % 4 === 0 && value < 100);
       });
-      assert.ok(await ticked());
+      await ticked();
       await app.press('[data-add-blank]');
       await app.until(/^Blank page added/);
       await app.goTo(1);
-      assert.ok(await ticked(), 'gone after adding a page');
+      await ticked().catch(() => assert.fail('The tick is gone after adding a page'));
       const { text } = await app.pdf();
       assert.match(text, /^\/on$/m);
       assert.doesNotMatch(text, /^\/Yes$/m);

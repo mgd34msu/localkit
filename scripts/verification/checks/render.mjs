@@ -64,6 +64,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       await session.runTool('json-formatter', { input: '{"a":1}' });
+      await session.page.waitForFunction(() => localStorage.getItem('localkit:your-files')?.includes('json-formatter'));
       const requests = [];
       await session.page.route('**/api/server', (route) => {
         if (route.request().method() !== 'POST') return route.continue();
@@ -86,6 +87,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       await session.runTool('json-formatter', { input: '{"a":1}' });
+      await session.page.waitForFunction(() => localStorage.getItem('localkit:your-files')?.includes('json-formatter'));
       const before = await session.page.evaluate(() => localStorage.getItem('localkit:your-files'));
       const page = await openLink(session, 'markdown-preview', 'Text');
       await page.locator('.prose-preview').evaluate((node) => {
@@ -105,6 +107,7 @@ export const checks = [
       const session = await open({ dialogs: 'dismiss' });
       await session.runTool('json-formatter', { input: '{"a":1}' });
       const { page } = session, posts = [];
+      await page.waitForFunction(() => localStorage.getItem('localkit:your-files')?.includes('json-formatter'));
       await page.route('**/api/server', (route) => {
         if (route.request().method() !== 'POST') return route.continue();
         posts.push(route.request().postData());

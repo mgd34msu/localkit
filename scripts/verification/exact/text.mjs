@@ -1,7 +1,7 @@
 // Text tools. Counts and Unicode forms from Python, other texts worked out by hand.
 import assert from 'node:assert/strict';
 import { readEntries } from '../images.mjs';
-import { paperLines, yaml } from '../compare.mjs';
+import { atRunTime, paperLines, yaml } from '../compare.mjs';
 
 const letter = 'alpha\nold line\nnew line';
 const body = /<h1[^>]*>Local title<\/h1>\s*<h2[^>]*>Subheading<\/h2>\s*<p><a href="https:\/\/example\.test\/"[^>]*>Example<\/a> and <strong>bold<\/strong>\.<\/p>/;
@@ -123,12 +123,10 @@ export const exact = {
   },
   'markdown-frontmatter': {
     input: { title: 'My notes', author: 'Ada' },
-    text(text) {
+    async text(text, tools) {
       const [, head, body] = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
       yaml({ title: 'My notes', author: 'Ada' })(head.replace(/^date.*\n?/m, ''));
-      // Today, also when the day has just changed
-      const days = [60000, 0].map((ago) => new Date(Date.now() - ago).toLocaleDateString('sv'));
-      assert.ok(days.includes(head.match(/^date: (.*)$/m)?.[1]), head);
+      await atRunTime(tools, (time) => assert.equal(head.match(/^date: (.*)$/m)?.[1], time.toLocaleDateString('sv')));
       assert.equal(body.trim(), '# Notes\n\nHello world.');
     },
   },

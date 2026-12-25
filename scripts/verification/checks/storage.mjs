@@ -262,6 +262,7 @@ export const checks = [
       let page = await openPage(session, 'settings');
       await setPreference(page, 'copies');
       await session.runTool('file-hash', { files: textFile('note.txt', 'recent copy') });
+      await filesStored(session.page, 2);
       await openImage(session);
       await filesStored(session.page, 3);
       const before = await names(page);
@@ -330,6 +331,7 @@ export const checks = [
       await openPage(session, 'settings');
       await setPreference(session.page, 'copies');
       await session.runTool('file-hash', { files: textFile('Grüße.txt', 'recent copy') });
+      await filesStored(session.page, 2);
       await openImage(session);
       await filesStored(session.page, 3);
       const before = await storedFiles(session.page);
@@ -1047,7 +1049,10 @@ export const checks = [
     name: 'LK-056 the storage inventory shows stored files and deletes them with their key',
     async run({ open }) {
       const session = await open();
-      for (const input of ['{"a":1}', '{"a":2}']) await session.runTool('json-formatter', { input });
+      for (const [i, input] of ['{"a":1}', '{"a":2}'].entries()) {
+        await session.runTool('json-formatter', { input });
+        await filesStored(session.page, i + 1);
+      }
       await openImage(session);
       await filesStored(session.page, 3);
       const page = await openPage(session, 'settings');

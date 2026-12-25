@@ -101,6 +101,15 @@ const trimmer = (sample) => ({
     if (sample.endsWith('.mp4')) await sameFilm(path, join(fixture, sample), 'trim=start=0.2:end=1.2,setpts=PTS-STARTPTS');
   },
 });
+// For what a page does a moment after a click, without a sign that says so
+async function eventually(check) {
+  for (const end = Date.now() + 30000; ; await new Promise((resolve) => setTimeout(resolve, 100)))
+    try {
+      return await check();
+    } catch (error) {
+      if (Date.now() > end) throw error;
+    }
+}
 // Copying ends a moment after the click.
 async function copied(t, wanted) {
   const read = () => t.page.evaluate(() => navigator.clipboard.readText());
@@ -253,7 +262,7 @@ const flows = {
       assert.equal(await t.text('[role=status]'), '2 words · 11 chars');
       const file = await t.exported(() => t.click('[data-download]'));
       assert.deepEqual([file.name, file.bytes.toString()], ['notes.md', 'Two words 🔥']);
-      await t.page.waitForTimeout(400);
+      await t.page.waitForFunction(() => localStorage.getItem('localkit:scratchpad')?.includes('Two words'));
       await t.reopen();
       assert.equal(await t.value('textarea'), 'Two words 🔥');
     },
@@ -273,8 +282,7 @@ const flows = {
       await t.drag('canvas', [0.2, 0.7], [0.6, 0.7]);
       assert.equal((await red(await t.picture('canvas'))).length, 2);
       await t.click('[data-undo]');
-      await t.page.waitForTimeout(150);
-      assert.equal((await red(await t.picture('canvas'))).length, 1, 'After Undo');
+      await eventually(async () => assert.equal((await red(await t.picture('canvas'))).length, 1, 'After Undo'));
     },
   },
   'barcode-scanner': {
@@ -409,9 +417,8 @@ const flows = {
       await t.page.waitForTimeout(150);
       assert.equal(await t.loudness(), 0, 'Every slider is at zero');
       await t.slide('[data-channel=white]', 50);
-      await t.page.waitForTimeout(300);
       // White noise between -1 and 1 has an RMS of 0.577. Half of the slider is a gain of 0.2.
-      near(await t.loudness(), 0.115, 0.02, 'Loudness');
+      await eventually(async () => near(await t.loudness(), 0.115, 0.02, 'Loudness'));
       await t.click('[data-toggle]');
       assert.equal(await t.text('[data-toggle]'), 'Start');
     },

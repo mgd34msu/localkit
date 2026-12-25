@@ -10,7 +10,11 @@ import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.j
 const text = Buffer.from('BROKEN');
 const isPicture = (name) => /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(name);
 const run = (program, args, input) =>
-  execFileSync(program, args, { input, timeout: 240000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'] });
+  execFileSync(program, args, { input, timeout: 240000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
+// Some files cannot be changed. A program that is missing or takes too long is another matter: it has to end the self-test.
+const onlyRefused = (error) => {
+  if (error.syscall) throw error;
+};
 
 function flatPicture(bytes, extension) {
   const sizes = run('magick', ['identify', '-quiet', '-format', '%w %h\n', '-'], bytes).toString().trim().split('\n');
@@ -63,7 +67,8 @@ export async function damagedFile(name, bytes) {
     if (['zip', 'epub', 'docx', 'cbz', 'xlsx', 'odt'].includes(extension)) return await changedArchive(bytes, damagedFile);
     if (extension === 'wav') return silentWave(bytes);
     if (['mp4', 'webm', 'mp3', 'flac', 'm4a', 'ogg'].includes(extension)) return recording(bytes, extension, ['-vf', 'drawbox=color=0xff69b4:t=fill', '-af', 'volume=0']);
-  } catch {
+  } catch (error) {
+    onlyRefused(error);
     // Whatever cannot be rebuilt gets plain text.
   }
   return text;
@@ -104,7 +109,8 @@ async function inAnotherPlace(name, bytes) {
     if (['mp4', 'webm'].includes(extension)) return recording(bytes, extension, ['-vf', 'hflip', '-af', 'volume=0.5']);
     if (['mp3', 'flac', 'm4a', 'ogg'].includes(extension)) return recording(bytes, extension, ['-af', 'volume=0.5']);
     if (!bytes.includes(0)) return Buffer.from(changed(bytes.toString()) ?? bytes);
-  } catch {
+  } catch (error) {
+    onlyRefused(error);
     // Encrypted pages, for example, cannot be changed.
   }
 }
@@ -123,7 +129,8 @@ async function swappedEntries(name, bytes) {
     await changedArchive(bytes, (name, contents) => void files.push([name, contents]));
     const pair = twoOfAKind(files);
     return pair && (await changedArchive(bytes, (name) => pair.get(name)));
-  } catch {
+  } catch (error) {
+    onlyRefused(error);
     // An archive with a password, for example
   }
 }

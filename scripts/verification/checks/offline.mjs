@@ -1,15 +1,16 @@
 // Offline use, installing, the slim build, and opening or sharing files into LocalKit.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { request as ask, createServer } from 'node:http';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { askServer, serverRequest } from '../target.mjs';
 
 // A server of its own in front of the tested one, so that a check can stop it, remove files from it
 // or let it offer another release. `rules.answer(path)` returns { status, type, body } or nothing.
 async function standIn(origin) {
   const rules = { answer: () => {}, asked: [] };
-  const { hostname, port } = new URL(origin);
+  const { host } = new URL(origin);
   let server, at = 0;
   const start = () =>
     new Promise((done) => {
@@ -21,7 +22,7 @@ async function standIn(origin) {
           response.end(own.body || '');
           return;
         }
-        const forward = ask({ hostname, port, method: request.method, path: request.url, headers: { ...request.headers, host: `${hostname}:${port}` } }, (answer) => {
+        const forward = serverRequest(origin, request.url, { method: request.method, headers: { ...request.headers, host } }, (answer) => {
           response.writeHead(answer.statusCode, answer.headers);
           answer.pipe(response);
         });
@@ -354,7 +355,7 @@ export const checks = [
   {
     name: 'LK-731 the Server page shows the version and names the engines that were left out',
     async run({ open, origin }) {
-      const { version, appVersion } = await (await fetch(origin + '/healthz')).json();
+      const { version, appVersion } = JSON.parse((await askServer(origin, '/healthz')).body);
       const { page } = await open();
       await page.goto(origin + '/#/admin');
       await page.waitForFunction(() => /listening/.test(document.querySelector('[data-admin-status]')?.textContent));

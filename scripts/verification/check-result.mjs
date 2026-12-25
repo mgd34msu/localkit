@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 import Papa from 'papaparse';
 import { PDFDocument } from 'pdf-lib';
 import { parse as parseYAML } from 'yaml';
-import { sameBytes, treeText } from './compare.mjs';
+import { leftover, sameBytes, treeText } from './compare.mjs';
 import { imageDimensions, readEntries, verifyImages } from './images.mjs';
 import { verifyMedia } from './media.mjs';
 import { verifyDownloads } from './downloads.mjs';
@@ -186,9 +186,23 @@ async function checkExports(id, shown, { values, fixture }) {
   assert.ok(Math.abs(Number.parseFloat(change) - percent) <= 0.51, `Size change: ${change} instead of ${percent.toFixed(1)}%`);
 }
 
+// A tool must not show the words NaN and undefined, wherever they stand.
+function checkLeftovers({ stats, headers, table, html, ...shown }) {
+  const lines = (part) => String(shown[part] ?? '').split('\n').map((line) => [part, line]);
+  const places = [
+    ...Object.entries(stats ?? {}).flatMap(([label, value]) => [['a statistic', String(label)], [label, String(value)]]),
+    ...[headers ?? [], ...(table ?? [])].flat().map((cell) => ['the table', cell]),
+    ...['error', 'note', 'text', 'tree', 'content'].flatMap(lines),
+    ['the page', html?.replace(/<[^>]*>/g, ' ') ?? ''],
+  ];
+  const [place, found] = places.find(([, value]) => leftover.test(value)) ?? [];
+  assert.equal(place, undefined, `Shows "${leftover.exec(found)?.[0]}" in ${place}: ${found?.trim().slice(0, 200)}`);
+}
+
 // Throws when something differs. Returns true when the result was compared with an exact one.
 export async function checkResult(id, shown, context) {
   const { wanted, expected = {}, output, fixture } = context;
+  checkLeftovers(shown);
   if (wanted?.error) {
     assert.match(shown.error ?? '', wanted.error);
     return true;
@@ -196,7 +210,7 @@ export async function checkResult(id, shown, context) {
   if (shown.error) throw new Error(shown.error);
   assert.ok(shown.content.trim() || shown.canvas, 'Missing visible output');
   assert.notEqual(shown.content, 'No output.');
-  assert.doesNotMatch(shown.content, /^(Working…|Loading.*…|.*\bNaN\b)$/);
+  assert.doesNotMatch(shown.content, /^(Working…|Loading.*…)$/);
   if (expected.contains)
     assert.ok(
       shown.content.includes(expected.contains),
@@ -249,7 +263,6 @@ export async function checkResult(id, shown, context) {
     ((await verifyDownloads(id, shown.files, context)) ||
       (!byPixel.has(id) && (await verifyImages(id, shown.files, context.values, fixture))) ||
       (await verifyMedia(id, shown.files, context)));
-  assert.notEqual(shown.text, 'undefined', 'Shows the word "undefined" as text');
   await checkExports(id, shown, context);
   return Boolean(
     wanted || onScreen || exported || expected.text || expected.stats || expected.bytes || expected.pdfText || expected.pages,

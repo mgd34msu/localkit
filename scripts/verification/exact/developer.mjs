@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import { STATUS_CODES } from 'node:http';
 import { isIPv6 } from 'node:net';
-import { cpus } from 'node:os';
-import { defaultExport, json, readIni, yaml } from '../compare.mjs';
+import { atRunTime, defaultExport, json, madeInRun, readIni, yaml } from '../compare.mjs';
 
 const jsonRecords = [
   { name: 'Ada', score: 8 },
@@ -47,12 +46,12 @@ const sampleApp = (html) => ({ preview, files }) => {
   assert.equal(files[0].bytes.toString().trim(), `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${policy}">\n${style}\n${html}`);
   for (const part of [style, html]) assert.ok(preview.includes(part), 'The preview shows another page');
 };
-// The next times a rule for "minute hour * * 1-5" applies, in local time.
-function weekdayRuns(minute, hour, count) {
+// The next times after `now` at which a rule for "minute hour * * 1-5" applies, in local time.
+function weekdayRuns(now, minute, hour, count) {
   const runs = [];
-  const at = new Date();
+  const at = new Date(now);
   at.setHours(hour, minute, 0, 0);
-  if (at <= new Date()) at.setDate(at.getDate() + 1);
+  if (at <= now) at.setDate(at.getDate() + 1);
   for (; runs.length < count; at.setDate(at.getDate() + 1)) if (at.getDay() % 6) runs.push(new Date(at));
   return runs;
 }
@@ -185,13 +184,13 @@ export const exact = {
       const given = values.input.split('\n').map((line) => line.trim()).filter(Boolean);
       assert.deepEqual(table, [
         ['MD5 (or another 128-bit hash)', '32', 'Broken for security use.'],
-        ['bcrypt', '58', 'Password hashing.'],
+        ['bcrypt', '60', 'Password hashing.'],
         ['SHA-256 (or SHA3-256 / BLAKE2s)', '64', ''],
         ['UUID', '36', 'An identifier, not a hash.'],
       ].map((row, i) => [given[i].slice(0, 12) + '…' + given[i].slice(-6), ...row]));
     },
   },
-  // 1724551110456258602 >> 22 = 411165940775, plus the epoch 1288834974657
+  // 1724551110459040978 >> 22 = 411165025343, plus the epoch 1288834974657
   // Every part is another number, so that bits read from the wrong place show.
   'snowflake-decoder': [
     {
@@ -214,11 +213,11 @@ export const exact = {
   ],
   'ulid-generator': {
     varies: ['text'],
-    check({ stats, text }) {
+    check({ stats, text }, tools) {
       const lines = text.split('\n');
       assert.equal(new Set(lines).size, 5);
       const used = Date.parse(stats['Timestamp used']);
-      assert.ok(Math.abs(used - Date.now()) < 60000);
+      madeInRun(used, tools);
       for (const line of lines) {
         assert.match(line, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
         assert.equal(crockford(line.slice(0, 10)), used);
@@ -374,31 +373,30 @@ export const exact = {
   'crontab-generator': {
     stats: { Expression: '0 9 * * 1-5' },
     lines: ['Expression: 0 9 * * 1-5', 'Next runs:'],
-    check({ stats }) {
-      const [day, month, year, hour, minute, second] = stats['Next run'].match(/\d+/g).map(Number);
-      assert.deepEqual(new Date(year, month - 1, day, hour, minute, second), weekdayRuns(0, 9, 1)[0]);
-    },
-    text(text) {
-      // toDateString() gives "Mon Dec 28 2026". British English writes September with four letters.
-      const wanted = weekdayRuns(0, 9, 5).map((time) => time.toDateString().replace(/(\w+) (\w+) (\d+) (\d+)/, '- $1, $3 $2 $4, 09:00'));
-      assert.deepEqual(text.replaceAll('Sept', 'Sep').split('\n').slice(3), wanted);
-    },
+    check: ({ stats, text }, tools) =>
+      atRunTime(tools, (now) => {
+        const runs = weekdayRuns(now, 0, 9, 5);
+        const [day, month, year, hour, minute, second] = stats['Next run'].match(/\d+/g).map(Number);
+        assert.deepEqual(new Date(year, month - 1, day, hour, minute, second), runs[0]);
+        // toDateString() gives "Mon Dec 28 2026". British English writes September with four letters.
+        const wanted = runs.map((time) => time.toDateString().replace(/(\w+) (\w+) (\d+) (\d+)/, '- $1, $3 $2 $4, 09:00'));
+        assert.deepEqual(text.replaceAll('Sept', 'Sep').split('\n').slice(3), wanted);
+      }),
   },
   'device-information': {
     async check({ stats, text }, { page }) {
-      const actual = await page.evaluate(() => [navigator.userAgent, `${innerWidth}×${innerHeight}`, navigator.platform]);
-      assert.deepEqual([stats['User agent'], stats.Viewport], actual.slice(0, 2));
-      assert.equal(stats['CPU cores'], String(cpus().length)); // availableParallelism() counts only the share of a container.
+      const actual = await page.evaluate(() => [navigator.userAgent, `${innerWidth}×${innerHeight}`, String(navigator.hardwareConcurrency)]);
+      assert.deepEqual([stats['User agent'], stats.Viewport, stats['CPU cores']], actual);
       assert.equal(text, Object.entries(stats).map((entry) => entry.join(': ')).join('\n'));
     },
   },
   'email-normalizer': { stats: { Addresses: '2' }, text: 'FirstLast@gmail.com\nUSER@example.com' },
   'eta-calculator': {
     stats: { 'Travel time': '1h 30m', 'Distance (km)': '120' },
-    check({ stats, text }) {
+    check({ stats, text }, { since }) {
       const [day, month, year, hour, minute] = stats.Arrival.match(/\d+/g).map(Number);
       const arrival = new Date(year, month - 1, day, hour, minute);
-      assert.ok(Math.abs(arrival - Date.now() - 90 * 60000) < 2 * 60000, stats.Arrival);
+      madeInRun(arrival - 90 * 60000, { since }, 60000);
       const [weekday, name] = [{ weekday: 'short' }, { month: 'short' }].map((part) => arrival.toLocaleDateString('en-GB', part));
       const clock = [hour, minute].map((part) => String(part).padStart(2, '0')).join(':');
       assert.equal(text, `Travel time: 1h 30m\nArrival: ${weekday} ${day} ${name}, ${clock}`);
@@ -444,7 +442,7 @@ export const exact = {
   },
   'ksuid-generator': {
     varies: ['text'],
-    text(text) {
+    text(text, tools) {
       const lines = text.split('\n');
       assert.equal(new Set(lines).size, 5);
       const signs = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -452,7 +450,7 @@ export const exact = {
         assert.match(line, /^[0-9A-Za-z]{27}$/);
         // 20 bytes: seconds since 13 May 2014, 16:53:20 UTC, then 16 random bytes
         const seconds = Number([...line].reduce((sum, sign) => sum * 62n + BigInt(signs.indexOf(sign)), 0n) >> 128n) + 1400000000;
-        assert.ok(Math.abs(seconds - Date.now() / 1000) < 60, `${line} was made at ${new Date(seconds * 1000).toISOString()}`);
+        madeInRun(seconds * 1000, tools);
       }
     },
   },

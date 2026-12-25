@@ -7,6 +7,7 @@ import { deflateSync } from 'node:zlib';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
 import { contractPdf, formattedPdf, numberedPages, textPdf } from '../pdf-samples.mjs';
 import { difference, hasInk, qpdfCheck, readPdf, readPicture, render, words } from '../pdf-read.mjs';
+import { askServer } from '../target.mjs';
 
 const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
 const pdf = (name, ...rest) => file(name + '.pdf', textPdf(...rest));
@@ -482,11 +483,12 @@ export const checks = [
     },
   },
   {
-    tool: 'pdf-validate', name: 'LK-472 and LK-630 a part of LocalKit that cannot be loaded is not taken for a fault in the file', async run({ open }) {
+    tool: 'pdf-validate', name: 'LK-472 and LK-630 a part of LocalKit that cannot be loaded is not taken for a fault in the file', async run({ open, origin }) {
       const session = await open({ plainHttp: true });
       const part = /^This part of LocalKit could not be loaded\. Check that the LocalKit server/, engine = /^The PDF engine could not be loaded\. Check that the LocalKit server/;
       const note = file('note.pdf', '%PDF-1.4 only a note'), key = { files: locked, password: 'open' };
       const ticked = file('ticked.pdf', contractPdf());
+      const texts = {};
       // The built files have changing names. pdf-lib and pdf.js are found by a sentence in them.
       for (const [what, lost, runs, message] of [
         ['pdf-lib', (path, code) => code().then((text) => text.includes('You can use `PDFDocument.load(')), [['pdf-rotate', { files: letter }], ['pdf-merge', { files: letter }], ['pdf-validate', { files: letter }], ['pdf-to-png', { files: ticked }]], part],
@@ -499,9 +501,8 @@ export const checks = [
       ]) {
         let blocked = 0;
         await session.context.route('**/assets/**', async (route) => {
-          const address = new URL(route.request().url()), { pathname } = address;
-          address.hostname = '127.0.0.1'; // Only the browser knows the name of the plain HTTP address.
-          const code = async () => (pathname.endsWith('.js') ? (await fetch(address)).text() : '');
+          const { pathname } = new URL(route.request().url());
+          const code = async () => (pathname.endsWith('.js') ? texts[pathname] ??= (await askServer(origin, pathname)).body : '');
           if (!await lost(pathname, code)) return route.fallback();
           blocked++;
           return route.abort();

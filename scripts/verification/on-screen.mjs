@@ -3,7 +3,7 @@ import { createDecipheriv, createHash, createHmac, scryptSync } from 'node:crypt
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { calculationInputs, numericalResults } from './calculations.mjs';
-import { sameBytes } from './compare.mjs';
+import { atRunTime, sameBytes } from './compare.mjs';
 import { pixelData, pixelOf } from './images.mjs';
 
 const countText = 'One two. Three four!\n\nFive?';
@@ -49,7 +49,6 @@ export const screenInputs = {
       'remove-empty-lines',
       'trim-whitespace',
       'text-cleaner',
-      'shuffle-lines',
       'line-numbers',
     ].map((id) => [id, { input: messyLines }]),
   ),
@@ -356,10 +355,7 @@ const properties = {
   },
   'encrypt-text': (s, { values }) =>
     assert.equal(decryptFixture(Buffer.from(s.text, 'base64'), values.secret).toString(), values.input),
-  'totp-generator': (s) => {
-    const window = Math.floor(Date.now() / 30000);
-    assert.ok([window - 1, window, window + 1].some((counter) => totp(counter) === s.text));
-  },
+  'totp-generator': (s, tools) => atRunTime(tools, (time) => assert.equal(s.text, totp(Math.floor(time / 30000)))),
   'jwt-generator': (s, { values }) => {
     const [header, payload, signature] = s.text.split('.');
     assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, 'HS256');

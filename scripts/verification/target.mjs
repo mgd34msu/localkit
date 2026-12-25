@@ -6,6 +6,8 @@
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
 import { constants, accessSync, existsSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -87,24 +89,33 @@ export function startProblem(error, path, folder = tmpdir()) {
   return `The browser ${path} did not start. ${reason.replace(/\.$/, '')}. LOCALKIT_TEST_CHROMIUM selects another browser.`;
 }
 
+// Opens a request to the server under test: with its password, and with a certificate that nobody vouches for.
+// http.request alone would know neither, nor would fetch(). `origin` may be the address without the password.
+export function serverRequest(origin, path, { headers = {}, credentials = signIn(origin), ...options } = {}, onAnswer) {
+  if (credentials) headers = { ...headers, authorization: 'Basic ' + Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64') };
+  return (origin.startsWith('https:') ? https : http).request(new URL(origin), { path, headers, rejectUnauthorized: false, ...options }, onAnswer);
+}
+// The user name and password for the server under test, nothing for another address.
+export function signIn(origin) {
+  const server = testServer();
+  return server.origin === new URL(origin).origin ? server.credentials : undefined;
+}
+// The complete answer to a GET request: { status, headers, body }
+export const askServer = (origin, path, { credentials } = {}) =>
+  new Promise((resolve, reject) => {
+    const call = serverRequest(origin, path, { credentials, timeout: 10000 }, (response) => {
+      const parts = [];
+      response.on('data', (part) => parts.push(part)).on('error', reject);
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(parts).toString() }));
+    });
+    call.on('timeout', () => call.destroy(new Error('no answer after 10 seconds'))).on('error', reject).end();
+  });
+
 // Asks the server for its start page. Returns nothing when it answers, otherwise one line that says what to do.
 export async function serverProblem({ origin, credentials }) {
-  const { request } = await import(origin.startsWith('https:') ? 'node:https' : 'node:http');
-  const headers = credentials
-    ? { Authorization: 'Basic ' + Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64') }
-    : {};
-  const ask = (path) =>
-    new Promise((resolve, reject) => {
-      const call = request(origin + path, { headers, rejectUnauthorized: false, timeout: 10000 }, (response) => {
-        let body = '';
-        response.setEncoding('utf8').on('data', (part) => (body += part.slice(0, 20000 - body.length)));
-        response.on('end', () => resolve({ status: response.statusCode, body })).on('error', reject);
-      });
-      call.on('timeout', () => call.destroy(new Error('no answer after 10 seconds'))).on('error', reject).end();
-    });
   let page;
   try {
-    page = await ask('/');
+    page = await askServer(origin, '/', { credentials });
   } catch (error) {
     return `No LocalKit server answers at ${origin} (${error.code || error.message}). Start it with "npm start" or set LOCALKIT_TEST_ORIGIN.`;
   }

@@ -11,12 +11,6 @@ const sha = (bytes, kind = 'sha256') => createHash(kind).update(bytes).digest('h
 const alpha = 'Alpha fixture\n';
 const beta = 'Beta fixture.\n';
 const alphaSum = '361047ceaff1adbef29551ac6f99b950615581fb4a83f36ae5cea10e82f2b220';
-const entries = (wanted) => async (bytes, tools) => {
-  const found = await readEntries(bytes);
-  assert.deepEqual([...found.keys()], Object.keys(wanted));
-  for (const [name, source] of Object.entries(wanted))
-    assert.ok(found.get(name).equals(Buffer.isBuffer(source) ? source : await tools.sample(source)), `${name} differs from ${source}`);
-};
 // Sizes from the directory at the end of the ZIP file
 function zipSizes(bytes) {
   const rows = [];
@@ -193,7 +187,7 @@ export const exact = {
       assert.deepEqual([...found.values()].map(String), [alpha, beta]);
     },
   },
-  'exif-date-renamer': { stats: { Files: '2' }, check: byDate },
+  'exif-date-renamer': { stats: { Files: '2', 'Without capture date': '2' }, check: byDate },
   'iso-browser': {
     stats: { Entries: '1', Files: '1', Folders: '0', Names: 'ISO 9660', 'Root extent': '17' },
     // The file starts in block 18 of 2048 bytes.

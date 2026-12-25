@@ -42,7 +42,20 @@ export function readBlocks(text) {
 }
 export const blocks = (wanted) => (text) => assert.deepEqual(readBlocks(text), wanted);
 
-export const csvRows = (wanted) => (text) => assert.deepEqual(text.toString().trimEnd().split(/\r?\n/), wanted);
+// For results that depend on the clock. The page showed them some time ago: `since` is the start of this run in milliseconds,
+// and midnight or a full hour may have passed. `check(time)` has to hold for the start or for now.
+export async function atRunTime({ since }, check) {
+  try {
+    return await check(new Date(since));
+  } catch {
+    return check(new Date());
+  }
+}
+// A time that a tool wrote down while it ran. `step` is what it counts in, in milliseconds.
+export const madeInRun = (time, { since }, step = 1000) =>
+  assert.ok(time > since - step && time <= Date.now(), `Made at ${new Date(time).toISOString()}, but the tool ran after ${new Date(since).toISOString()}`);
+// What a calculation leaves when it had nothing to work with. A page must never show it.
+export const leftover = /(?<![\w$.])(?:NaN|undefined)(?![\w$])|\[object \w+\]/;
 export const near = (actual, wanted, tolerance, label = 'value') =>
   assert.ok(Math.abs(Number(actual) - wanted) <= tolerance, `${label}: expected ${wanted} ± ${tolerance}, got ${actual}`);
 

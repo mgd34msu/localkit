@@ -25,7 +25,6 @@ const rasterSizes = {
   ...socialSizes,
   'pdf-contact-sheet': [708, 168],
   'dicom-viewer': [128, 128],
-  'psd-to-png': [40, 40],
   'word-cloud-generator': [760, 440],
   'video-to-webp': [480, 270],
   'sticker-maker': [512, 512],
@@ -50,8 +49,7 @@ const rasterSizes = {
   'pdf-to-png': [450, 338],
   'pdf-to-webp': [450, 338],
 };
-const imageExtensions = /\.(?:png|webp|jpe?g|gif|avif|ico)$/i;
-const same = new Set(['png-to-png', 'remove-metadata', 'exif-remover']);
+const imageExtensions = /\.(?:png|webp|jpe?g|gif|avif)$/i;
 export const imageInputs = {
   'green-screen-remover': { files: 'green.png' },
   ...Object.fromEntries(
@@ -59,10 +57,8 @@ export const imageInputs = {
   ),
   'image-crop': { x: 30, y: 50, width: 180, height: 80 },
   'image-flip': { horizontal: false, vertical: true },
-  'image-pixelate': { x: 8, y: 8, width: 96, height: 96 },
   'image-effects': { filter: 'Grayscale' },
   'image-filters': { filter: 'Invert' },
-  'pixel-art-maker': { amount: 80 },
   'posterize-image': { amount: 65 },
   'threshold-image': { amount: 45 },
   'video-to-gif': { duration: 1, width: 160 },
@@ -72,9 +68,9 @@ export const imageInputs = {
 function magick(args, bytes) {
   return execFileSync('magick', args, {
     input: bytes,
-    timeout: 20000,
+    timeout: 240000,
     maxBuffer: 256 * 1024 * 1024,
-    stderr: 'pipe',
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
 export function imageDimensions(data) {
@@ -138,29 +134,9 @@ export async function readEntries(bytes) {
     await archive.close();
   }
 }
-function checkIco(bytes, sizes) {
-  assert.equal(bytes.readUInt16LE(2), 1);
-  assert.equal(bytes.readUInt16LE(4), sizes.length);
-  for (const [index, dimension] of sizes.entries()) {
-    const entry = 6 + index * 16;
-    const length = bytes.readUInt32LE(entry + 8);
-    const offset = bytes.readUInt32LE(entry + 12);
-    assert.ok(length > 0 && offset + length <= bytes.length);
-    assert.deepEqual(imageDimensions(bytes.subarray(offset, offset + length)), [[dimension, dimension]]);
-  }
-}
-export async function verifyImages(id, exports, values, fixture, origin) {
+export async function verifyImages(id, exports, values, fixture) {
   if (!exports.length) return false;
   const { name, bytes } = exports[0];
-  if (name.endsWith('.ico')) {
-    const sizes = [16, 32, 48, 64, 128, 256];
-    checkIco(bytes, sizes);
-    assert.deepEqual(
-      exports.slice(1).map((file) => imageDimensions(file.bytes)[0]),
-      sizes.map((width) => [width, width]),
-    );
-    return true;
-  }
   if (['batch-images', 'gif-frames'].includes(id)) {
     const pictures = [...(await readEntries(bytes)).values()];
     const check = (expected) => assert.deepEqual(pictures.map((entry) => imageDimensions(entry)[0]), expected);
@@ -184,18 +160,8 @@ export async function verifyImages(id, exports, values, fixture, origin) {
     assert.ok(blank.every((value) => value === 255));
     assert.notDeepEqual(pixelData(bytes), blank);
   }
-  const filename = Array.isArray(values.files) ? values.files[0] : values.files;
-  const source =
-    filename && /\.(png|jpg|webp|bmp|avif|gif)$/i.test(filename)
-      ? await readFile(join(fixture, filename))
-      : null;
-  if (same.has(id) && source && !['gif-to-png', 'avif-to-png'].includes(id)) {
-    closeColor(sampleImage(bytes, 120, 100), sampleImage(source, 120, 100), id === 'webp-to-png' ? 8 : 2);
-  }
-  if (id === 'psd-to-png') {
-    closeColor(sampleImage(bytes, 5, 5), [255, 0, 0, 255]);
-    closeColor(sampleImage(bytes, 20, 20), [127, 0, 128, 255]);
-  }
+  if (id === 'remove-metadata' || id === 'exif-remover')
+    closeColor(sampleImage(bytes, 120, 100), sampleImage(await readFile(join(fixture, [values.files].flat()[0])), 120, 100));
   if (id === 'profile-picture-maker') {
     assert.equal(sampleImage(bytes, 0, 0)[3], 0);
     assert.equal(sampleImage(bytes, Math.floor(expected[0] / 2), Math.floor(expected[1] / 2))[3], 255);

@@ -2,6 +2,7 @@
 // much memory is reported by name, its copy is stopped together with its browser, and a new copy goes on with the rest.
 import { fork } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 
 // "2/6" in --part 2/6 means the second of six parts.
 export function readPart(value) {
@@ -23,9 +24,24 @@ export function takePart(jobs, { part, parts }, cost = () => 1) {
   return jobs.filter((_, index) => own.has(index));
 }
 
-// The other side: call this in the copy. `setup` returns { run(job), close() }.
+const reasonOf = (error) => stripVTControlCharacters(String(error?.message ?? error));
+// Failures of things that a job started and did not wait for. Node.js would end the copy for each of them, and the
+// reason why the job itself failed would be lost.
+const unseen = new Map();
+// The first of them since the last call, or nothing.
+export async function unseenFailure() {
+  // Node.js reports them after everything that is ready to go on.
+  await new Promise((resolve) => setImmediate(resolve));
+  const [reason] = unseen.values();
+  unseen.clear();
+  return reason;
+}
+
+// The other side: call this in the copy. `setup` returns { run(job, tell), close() }. What `run` returns goes to
+// `onResult`, and with `renew: true` in it a new copy does the next job. `tell(note)` sends something to `onNote` at once.
 export async function serveJobs(setup) {
   let run, close, closing;
+  let busy = false;
   // process.exit also ends a browser that is still starting. Without these lines a signal would leave it behind.
   const end = async () => {
     closing ??= Promise.race([close?.().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
@@ -34,25 +50,45 @@ export async function serveJobs(setup) {
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, end);
   process.on('disconnect', () => process.exit(1));
+  process.on('unhandledRejection', (error, promise) => {
+    if (busy) unseen.set(promise, reasonOf(error));
+    else if (!closing) console.error('This failed after its job had ended:', error);
+  });
+  process.on('rejectionHandled', (promise) => unseen.delete(promise));
+  process.on('uncaughtException', (error) => {
+    if (closing) return;
+    if (busy) return process.send({ problem: reasonOf(error) }, () => process.exit(1));
+    console.error(error);
+    process.exit(1);
+  });
   try {
     ({ run, close } = await setup());
   } catch (error) {
-    process.send({ problem: String(error.message).split('\n')[0] }, () => process.exit(1));
+    process.send({ problem: reasonOf(error).split('\n')[0] }, () => process.exit(1));
     return;
   }
-  // When the run is stopped, the browser closes in the middle of a job. Nobody waits for its result then.
-  process.on('message', async (job) => {
-    const result = await run(job).catch((error) => {
-      if (!closing) throw error;
-    });
-    if (!closing) process.send({ result }, () => {});
+  const work = async (job) => {
+    let answer;
+    try {
+      answer = { result: await run(job, (note) => process.send({ note }, () => {})) };
+    } catch (error) {
+      answer = { problem: reasonOf(error) };
+    }
+    busy = false;
+    // When the run is stopped, the browser closes in the middle of a job. Nobody waits for its result then.
+    if (!closing) process.send(answer, () => {});
+  };
+  process.on('message', (job) => {
+    busy = true;
+    unseen.clear();
+    process.send({ started: true }, () => work(job));
   });
   process.send({ ready: true });
 }
 
 const stopping = 3000;
 function stop(child) {
-  if (child.exitCode !== null || child.signalCode) return Promise.resolve();
+  if (!child.pid || child.exitCode !== null || child.signalCode) return Promise.resolve();
   return new Promise((resolve) => {
     // A copy closes its browser on SIGTERM. One that does not react is ended.
     const timer = setTimeout(() => child.kill('SIGKILL'), stopping);
@@ -70,17 +106,63 @@ async function memoryOf(pid) {
   return Number(status.match(/^VmRSS:\s*(\d+) kB/m)?.[1] ?? 0) * 1024;
 }
 
+// Starts a copy. answer(time) gives its next message, or { late } or { ended: how }.
+function startCopy(script, args, env) {
+  const child = fork(script, args, { env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const messages = [];
+  let ended, look;
+  const over = (how) => {
+    ended ??= how;
+    look?.();
+  };
+  child.on('message', (message) => {
+    messages.push(message);
+    look?.();
+  });
+  child.on('error', (error) => over(error.message));
+  child.on('exit', (code, signal) => {
+    const how = signal || `exit code ${code}`;
+    if (!child.connected) return over(how);
+    // The last messages of a copy can come after the news of its end.
+    const timer = setTimeout(over, 2000, how);
+    child.once('disconnect', () => {
+      clearTimeout(timer);
+      over(how);
+    });
+  });
+  const answer = (time) =>
+    new Promise((resolve) => {
+      const finish = (value) => {
+        clearTimeout(timer);
+        look = undefined;
+        resolve(value);
+      };
+      const timer = setTimeout(finish, time, { late: true });
+      look = () => {
+        if (messages.length) finish(messages.shift());
+        else if (ended) finish({ ended });
+      };
+      look();
+    });
+  return { child, answer };
+}
+
 // Every copy gets `last` at the end, when it is given. `limit(job)` is in milliseconds. `lost(job, reason)` makes the result of a job without an answer.
-// `onResult` returns 'again' to give a job back that shall run once more.
-export function schedule({ script, args, env, jobs, copies, limit, lost, onResult, startLimit = 120000, last, memoryLimit = 4 * 2 ** 30 }) {
+// `onResult` returns 'again' to give a job back that shall run once more. `onNote` gets what a copy tells besides its results.
+// A copy that ends between two jobs is replaced, and the next job is not blamed for it.
+export function schedule({ script, args, env, jobs, copies, limit, lost, onResult, onNote, startLimit = 120000, last, memoryLimit = 4 * 2 ** 30 }) {
   const queue = [...jobs];
   const active = new Map();
   const children = new Set();
+  const attempts = 3;
   let stopped = false;
   let works = false;
+  let workers = Math.min(copies, jobs.length);
   async function work() {
-    let child, large;
-    let late = 0;
+    let child, answer, large;
+    // How often in a row a copy did not start, or ended before it took a job
+    let failedStarts = 0;
+    let unused = 0;
     // A comparison can block its copy while it fills the memory, so this looks from outside.
     const watch = setInterval(async () => {
       const seen = child;
@@ -88,62 +170,66 @@ export function schedule({ script, args, env, jobs, copies, limit, lost, onResul
       large = seen;
       seen.kill('SIGKILL');
     }, 500);
+    const ask = async (job, time) => {
+      let started = false;
+      // Without a function here, a closed channel would be an error that ends the run.
+      child.send(job, () => {});
+      for (;;) {
+        const message = await answer(time);
+        if (message.started) started = true;
+        else if (message.note) await onNote?.(message.note);
+        else return { ...message, started };
+      }
+    };
     try {
       while (queue.length && !stopped) {
-        child = fork(script, args, { env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+        ({ child, answer } = startCopy(script, args, env));
         children.add(child);
-        const answer = (time) =>
-          new Promise((resolve) => {
-            const timer = setTimeout(() => finish({ late: true }), time);
-            const ended = (code, signal) => finish({ ended: signal || `exit code ${code}` });
-            const finish = (value) => {
-              clearTimeout(timer);
-              child.off('message', finish).off('exit', ended);
-              resolve(value);
-            };
-            child.on('message', finish).on('exit', ended);
-          });
-        const started = await answer(startLimit);
+        const first = await answer(startLimit);
         if (stopped) return;
-        works ||= !!started.ready;
-        // On a busy computer Chromium sometimes hangs at its start, although it works. Another start helps.
-        if (started.late && works && ++late < 3) {
+        works ||= !!first.ready;
+        if (!first.ready) {
           await stop(child);
-          continue;
+          // On a busy computer Chromium sometimes hangs at its start, although it works. Another start helps.
+          if (works && ++failedStarts < attempts) continue;
+          // The other copies do the rest, or have done it already.
+          if (workers > 1 || !queue.length) {
+            workers--;
+            return;
+          }
+          throw new Error(first.problem ?? (first.late ? 'The browser did not start in time.' : `A part of the run stopped (${first.ended}).`));
         }
-        if (!started.ready)
-          throw new Error(started.problem ?? (started.late ? 'The browser did not start in time.' : `A part of the run stopped (${started.ended}).`));
-        late = 0;
+        failedStarts = 0;
         while (queue.length && !stopped) {
           const job = queue.shift();
           const time = limit(job);
           active.set(child, job);
-          child.send(job);
-          const { result, ended } = await answer(time);
+          const { result, problem, ended, started } = await ask(job, time);
           active.delete(child);
           if (stopped) return;
+          if (!result && !started && ++unused < attempts) {
+            queue.unshift(job);
+            break;
+          }
+          unused = 0;
           const reason =
             large === child
               ? `Its process used more than ${(memoryLimit / 2 ** 30).toFixed(1)} GB of memory.`
-              : ended
-                ? `Its process stopped (${ended}).`
-                : `No answer after ${time / 1000} seconds.`;
+              : problem ?? (ended ? `Its process stopped (${ended}).` : `No answer after ${time / 1000} seconds.`);
           if ((await onResult(result ?? lost(job, reason), job)) === 'again') queue.unshift(job);
-          if (!result) break;
-          if (!queue.length && last !== undefined) {
-            child.send(last);
-            const end = await answer(5000);
-            if (end.result) await onResult(end.result, last);
-          }
+          if (!result || result.renew) break;
+          // It may have to wait for a page that hangs.
+          if (!queue.length && last !== undefined) await ask(last, 120000);
         }
         await stop(child);
       }
+      workers--;
     } finally {
       clearInterval(watch);
       if (child) await stop(child);
     }
   }
-  const done = Promise.all(Array.from({ length: Math.min(copies, jobs.length) }, work));
+  const done = Promise.all(Array.from({ length: workers }, work));
   return {
     done,
     running: () => [...active.values()],

@@ -1,11 +1,10 @@
 // Business, social and everyday tools. Sums worked out by hand, papers read back with Poppler, codes with ZXing.
 import assert from 'node:assert/strict';
-import { insidePaper, near, paperLines, sameWords } from '../compare.mjs';
+import { atRunTime, insidePaper, madeInRun, near, paperLines, sameWords } from '../compare.mjs';
 import { BarcodeFormat, decodeCode } from '../downloads.mjs';
 import { readEntries } from '../images.mjs';
 
 const items = 'Design,2,100.50\nHosting,3,25';
-const today = () => new Date().toLocaleDateString('sv');
 // 201.00 + 75.00 = 276.00, less 5 % or 13.80, plus 10 % tax on the rest
 const bill = (title) => ({
   input: { identifier: 'A-7', date: '2026-01-05', items, discount: 5, tax: 10 },
@@ -37,10 +36,10 @@ const framed = (text) => {
   assert.ok(lines.some((line) => /^PRODID:-\/\/LocalKit\/\/.+\/\/EN$/.test(line)), 'PRODID');
   assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, lines.filter((line) => line === 'END:VEVENT').length);
 };
-const madeNow = ({ DTSTAMP, UID }) => {
+const madeNow = ({ DTSTAMP, UID }, tools) => {
   const [, date, time] = DTSTAMP.match(/^(\d{8})T(\d{6})Z$/);
   const made = Date.parse(`${date.replace(/(....)(..)(..)/, '$1-$2-$3')}T${time.replace(/(..)(..)(..)/, '$1:$2:$3')}Z`);
-  assert.ok(Math.abs(made - Date.now()) < 120000, `Made at ${DTSTAMP}`);
+  madeInRun(made, tools);
   assert.match(UID, /^[^@\s]{8,}@/);
 };
 const events = (text) =>
@@ -58,14 +57,14 @@ export const exact = {
   'clothing-size-converter': { stats: { US: 'M', UK: 'M', EU: '48-50', Chest: '38-41 in' }, table: [['M', 'M', '48-50', '38-41']] },
   'ics-generator': {
     varies: [/UID:/],
-    check({ text, files }) {
+    check({ text, files }, tools) {
       for (const source of [text, files[0].bytes.toString()]) {
         const [event] = events(source);
         assert.deepEqual(
           [event.SUMMARY, event.DESCRIPTION, event.DTSTART, event.DTEND],
           ['Team sync', 'Weekly sync.', utc('2026-01-15T09:00'), utc('2026-01-15T10:00')],
         );
-        madeNow(event);
+        madeNow(event, tools);
         framed(source);
       }
     },
@@ -107,7 +106,6 @@ export const exact = {
       }
     },
   },
-  // Cycles of 90 minutes and 15 minutes to fall asleep
   'sleep-calculator': {
     stats: { Anchor: 'Wake up at 07:00' },
     // Cycles of 90 minutes, and 15 minutes to fall asleep
@@ -176,7 +174,8 @@ export const exact = {
     stats: { Items: '1', Total: '$2,380.00' },
     varies: ['place'],
     check: ({ files }, tools) =>
-      paperLines(files[0].bytes, ['Invoice', `#001 · ${today()}`, 'Item Qty Unit amount Amount', 'Billable work 25 $80.00 $2,000.00', 'Subtotal $2,000.00', 'Discount $0.00', 'Tax $380.00', 'Total $2,380.00'], tools),
+      atRunTime(tools, (time) =>
+        paperLines(files[0].bytes, ['Invoice', `#001 · ${time.toLocaleDateString('sv')}`, 'Item Qty Unit amount Amount', 'Billable work 25 $80.00 $2,000.00', 'Subtotal $2,000.00', 'Discount $0.00', 'Tax $380.00', 'Total $2,380.00'], tools)),
   },
   'late-fee-calculator': {
     // 1200 × 8 % × 45 / 365
@@ -260,10 +259,10 @@ export const exact = {
       ['2026-01-07', 'X', 'Thread: five tools'],
       ['2026-01-12', 'LinkedIn', 'Launch note'],
     ],
-    check({ files }) {
+    check({ files }, tools) {
       framed(files[0].bytes.toString());
       const list = events(files[0].bytes.toString());
-      list.forEach(madeNow);
+      for (const event of list) madeNow(event, tools);
       assert.equal(files[0].bytes.toString().match(/^DT(START|END);VALUE=DATE:\d{8}\r?$/gm)?.length, 6, 'Events for whole days');
       assert.deepEqual(list.map((event) => [event.DTSTART, event.SUMMARY]), [
         ['20260105', 'Instagram: Post the offline reel'],

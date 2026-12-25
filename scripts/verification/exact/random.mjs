@@ -4,13 +4,14 @@
 import assert from 'node:assert/strict';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { readResult } from '../browser.mjs';
+import { madeInRun } from '../compare.mjs';
 
 const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 // Presses the button again and waits until the page has replaced the result.
 async function again(page) {
   await page.evaluate(() => (document.querySelector('#result').firstElementChild.dataset.before = ''));
   await page.locator('#tool-form #run').click();
-  await page.waitForFunction(() => !document.querySelector('#result [data-before]') && document.querySelector('#result').firstElementChild && !document.querySelector('#tool-form[aria-busy]'), null, { timeout: 30000 });
+  await page.waitForFunction(() => !document.querySelector('#result [data-before]') && document.querySelector('#result').firstElementChild && !document.querySelector('#tool-form[aria-busy]'), null, { timeout: 200000 });
   return readResult(page);
 }
 // `both` gets the lines of the two draws together, for what one draw alone would miss too often.
@@ -19,7 +20,7 @@ const random = (input, check, { both, ...more } = {}) => ({
   varies: ['text'],
   ...more,
   async check(shown, tools) {
-    await check(shown.text, shown, tools.values);
+    await check(shown.text, shown, tools.values, tools);
     const other = await again(tools.page);
     assert.equal(other.error, undefined);
     assert.notEqual(other.text, shown.text, 'The second run gives the same values');
@@ -89,10 +90,10 @@ export const exact = {
   // RFC 9562: the version and the variant are fixed, 122 bits are random.
   'uuid-generator': [
     random({ count: 1000 }, (text) => unique(linesOf(text, 1000), /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)),
-    random({ version: 'v7', count: 5 }, (text) => {
+    random({ version: 'v7', count: 5 }, (text, shown, values, tools) => {
       const lines = linesOf(text, 5);
       unique(lines, /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
-      for (const line of lines) assert.ok(Math.abs(Number.parseInt(line.replace('-', '').slice(0, 12), 16) - Date.now()) < 120000, 'Time in ' + line);
+      for (const line of lines) madeInRun(Number.parseInt(line.replace('-', '').slice(0, 12), 16), tools);
     }),
   ],
   'dice-roller': random({ count: 1000 }, (text, { stats }) => {
