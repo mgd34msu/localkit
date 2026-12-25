@@ -1,6 +1,6 @@
 // Developer tools through the page: look-alike characters, OpenAPI requests, answers in other encodings, lookup tables,
 // the Tailwind sorter, git commands, commit messages, request headers, password hashes, HAR files, data URLs, moved patches,
-// expressions with flags and SSH addresses.
+// expressions with flags and SSH addresses. Also links with click IDs, bytes as hex and binary code, and mistakes in SQL.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -106,5 +106,37 @@ export const checks = [
     const { stats, text } = await run({ url: 'git@github.com:a/b.git' });
     assert.deepEqual([stats.Owner, stats.Repository], ['a', 'b']);
     assert.match(text, /^Clone: https:\/\/github\.com\/a\/b\.git/);
+  }),
+  check('url-cleaner', 'removes gbraid, ttclid and other click IDs, and says when there is nothing to remove', async (run) => {
+    for (const id of ['url-cleaner', 'utm-cleaner']) {
+      assert.equal((await run({ url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e' }, id)).text, 'https://x.com/?id=1', id);
+      const same = await run({ url: 'https://x.com/?id=1' }, id);
+      assert.equal(same.text, 'https://x.com/?id=1');
+      assert.match(same.content, /none of the known tracking parameters/);
+    }
+  }),
+  check('editorconfig-generator', 'accepts only a number or off as the line length', async (run) => {
+    assert.match((await run({ maxLine: 'abc' })).error ?? '', /whole number such as 100, or the word off/);
+    assert.match((await run({ maxLine: 'off' })).text, /^max_line_length = off$/m);
+  }),
+  check('snowflake-decoder', 'says that a number is too long', async (run) => {
+    assert.match((await run({ input: '99999999999999999999999' })).error ?? '', /at most 64 bits/);
+  }),
+  check('hex-decoder', 'reads \\xC3\\xA9 and lists with commas', async (run) => {
+    for (const input of ['\\xC3\\xA9', 'C3,A9', '0xc3, 0xa9']) assert.equal((await run({ input })).text, 'é', input);
+  }),
+  check('binary-converter', 'names a group of nine bits and reads bytes without spaces', async (run) => {
+    assert.match((await run({ mode: 'Decode', input: '010000011' })).error ?? '', /has 9 digits.*with a space between the bytes/);
+    assert.equal((await run({ mode: 'Decode', input: '0100000101000010' })).text, 'AB');
+  }),
+  check('url-parser', 'shows the user name and password of an address', async (run) => {
+    const { stats } = await run({ url: 'https://u:p@x.com/' });
+    assert.deepEqual([stats['User name'], stats.Password, stats.Host], ['u', 'p', 'x.com']);
+  }),
+  check('sql-formatter', 'a bracket that is not closed gives one line, not the grammar', async (run, session) => {
+    const { error } = await run({ input: 'select * from (x' });
+    assert.match(error ?? '', /^Unexpected end at line 1, column 17\. The bracket \( at line 1, column 15 is not closed\./);
+    const height = await session.page.evaluate(() => document.documentElement.scrollHeight);
+    assert.ok(height < 5000, String(height));
   }),
 ];

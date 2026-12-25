@@ -11,8 +11,8 @@ let dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML;
 const needConfigText = async () => { ({ dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } = await import('../shared/config-text.js')); };
 let ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted;
 const needQuote = async () => { ({ ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted } = await import('../shared/quote.js')); };
-let formatXML, minifyCSS, minifyHTML, minifySQL;
-const needCodeFormat = async () => { ({ formatXML, minifyCSS, minifyHTML, minifySQL } = await import('../shared/code-format.js')); };
+let formatXML, minifyCSS, minifyHTML, minifySQL, sqlMistake;
+const needCodeFormat = async () => { ({ formatXML, minifyCSS, minifyHTML, minifySQL, sqlMistake } = await import('../shared/code-format.js')); };
 let readAddress, readCidr, readCron;
 const needReaders = async () => { ({ readAddress, readCidr, readCron } = await import('../shared/readers.js')); };
 
@@ -31,10 +31,35 @@ const fromCode = value => {
 };
 const byteFormat = (value, base, pad) => Array.from(utf8(value), byte => byte.toString(base).padStart(pad, '0')).join(' ');
 function parseBytes(value, base) {
-  const pattern = { 2: /^[01]+$/, 8: /^[0-7]+$/, 10: /^\d+$/ }[base];
-  const parts = value.trim().split(/[\s,]+/).filter(Boolean);
-  if (parts.some(part => !pattern.test(part) || parseInt(part, base) > 255)) throw new Error('Enter valid byte values.');
+  const [pattern, about] = {
+    2: [/^[01]+$/, 'Write each byte as eight zeros and ones, with a space between the bytes, such as 01001000 01101001.'],
+    8: [/^[0-7]+$/, 'Write each byte as an octal number from 0 to 377, with a space between the bytes, such as 110 151.'],
+    10: [/^\d+$/, 'Write each byte as a number from 0 to 255, with a space between the bytes, such as 72 105.'],
+  }[base];
+  const parts = value.trim().split(/[\s,]+/).filter(Boolean).flatMap(part => {
+    const wrong = reason => new Error(`${part.length > 24 ? part.slice(0, 23) + '…' : part} ${reason}. ${about}`);
+    if (!pattern.test(part)) throw wrong('is not a byte');
+    // Binary code without spaces is clear when it divides into groups of eight.
+    if (base === 2 && part.length > 8) {
+      if (part.length % 8) throw wrong(`has ${part.length} digits, and that is no whole number of bytes`);
+      return part.match(/.{8}/g);
+    }
+    if (parseInt(part, base) > 255) throw wrong('is more than one byte holds');
+    return [part];
+  });
   return decoder.decode(Uint8Array.from(parts, part => parseInt(part, base)));
+}
+// Bytes as in a dump (48 65 or 48:65), a list (0x48, 0x65) or program code (\x48\x65). Spaces, colons and dashes may
+// stand anywhere, but a comma or a prefix ends a byte. Only a prefix says that 0xA is the byte 0A.
+function hexBytes(input) {
+  const parts = input.split(/(0x|\\x|[,;|'"()[\]{}]+)/i);
+  let hex = '';
+  for (let i = 0; i < parts.length; i += 2) {
+    const digits = parts[i].replace(/[\s:-]/g, ''), single = digits.length === 1 && /x$/i.test(parts[i - 1] ?? '');
+    if (digits.length % 2 && !single || /[^a-f\d]/i.test(digits)) throw new Error('Enter complete hexadecimal bytes with two digits each, such as 48 65, 0x48, 0x65 or \\x48\\x65.');
+    hex += single ? '0' + digits : digits;
+  }
+  return fromHex(hex);
 }
 function decodeURL(input) {
   try { return decodeURIComponent(input.replaceAll('+', ' ')); }
@@ -61,7 +86,7 @@ const codecs = [
   ['html-entities', 'Escape special characters as HTML entities.', escapeHTML],
   ['html-decode', 'Decode named and numeric HTML entities.', decodeHTML],
   ['hex-encoder', 'Encode Unicode text as hexadecimal UTF-8 bytes.', input => asHex(utf8(input))],
-  ['hex-decoder', 'Decode hexadecimal bytes as UTF-8 text.', input => decoder.decode(fromHex(input))],
+  ['hex-decoder', 'Decode hexadecimal bytes as UTF-8 text.', input => decoder.decode(hexBytes(input))],
   ['rot13', 'Hide or read text with ROT13, which moves each Latin letter by thirteen places.', input => input.replace(/[A-Za-z]/g, char => String.fromCharCode((char.charCodeAt(0) - (char < 'a' ? 65 : 97) + 13) % 26 + (char < 'a' ? 65 : 97)))],
   ['unicode-inspector', 'Show the code point and UTF-8 bytes of each character in a text.', input => ({ table: { headers: ['Character', 'Code point', 'UTF-8 bytes'], rows: [...input].map(char => [char, 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'), asHex(utf8(char)).match(/../g).join(' ')]) } })],
   ['regex-escape', 'Escape special characters for a literal regular expression.', input => input.replace(/[.*+?${}()|[\]\\]/g, '\\$&')],
@@ -246,10 +271,13 @@ function readURL(value) {
   try { return new URL(value); }
   catch { throw new Error('Enter a full address, such as https://example.test/page.'); }
 }
-tools['url-parser'] = tool('Break a URL into its origin, path, query and fragment.', urlInput, ({ url }) => {
+tools['url-parser'] = tool('Break a URL into its origin, user name, path, query and fragment.', urlInput, ({ url }) => {
   const parsed = readURL(url);
-  return kept(addressHasLogin(url), { stats: { Origin: parsed.origin, Protocol: parsed.protocol, Host: parsed.hostname, Port: parsed.port || 'Default', Path: parsed.pathname, Fragment: parsed.hash || '—' }, table: { headers: ['Query key', 'Value'], rows: [...parsed.searchParams] } });
+  return kept(addressHasLogin(url), { stats: { Origin: parsed.origin, Protocol: parsed.protocol, ...(parsed.username && { 'User name': parsed.username }), ...(parsed.password && { Password: parsed.password }), Host: parsed.hostname, Port: parsed.port || 'Default', Path: parsed.pathname, Fragment: parsed.hash || '—' }, table: { headers: ['Query key', 'Value'], rows: [...parsed.searchParams] } });
 });
+// Added by newsletters and by the ad services and apps of Google, Meta, Microsoft, TikTok, X, LinkedIn, Pinterest, Snapchat,
+// Reddit, Yandex, Mailchimp, HubSpot and Marketo.
+const trackers = /^utm_|^(?:gclid|gclsrc|gbraid|wbraid|dclid|gad_source|gad_campaignid|srsltid|_ga|_gl|fbclid|igshid|igsh|mibextid|msclkid|ttclid|twclid|li_fat_id|epik|sccid|rdt_cid|yclid|ysclid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok)$/i;
 for (const [id, about] of Object.entries({
   'url-cleaner': 'Remove tracking parameters such as fbclid, gclid, igshid and utm_ from a link.',
   'utm-cleaner': 'Remove UTM campaign tags and click IDs from a link, and keep its other parameters.',
@@ -257,9 +285,9 @@ for (const [id, about] of Object.entries({
   const parsed = readURL(url);
   // The other parameters keep their exact spelling, which signed links depend on.
   const parts = parsed.search.slice(1).split('&');
-  const others = parts.filter(part => !/^utm_|^(?:fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga)$/i.test([...new URLSearchParams(part).keys()][0] ?? ''));
+  const others = parts.filter(part => !trackers.test([...new URLSearchParams(part).keys()][0] ?? ''));
   if (others.length < parts.length) parsed.search = others.length ? '?' + others.join('&') : '';
-  return kept(addressHasLogin(parsed.href), parsed.href);
+  return kept(addressHasLogin(parsed.href), others.length < parts.length ? parsed.href : { text: parsed.href, note: 'This address has none of the known tracking parameters.' });
 });
 const queryInput = { ...editor, secretWhen: value => addressHasLogin(value) || textHasLogin(value) };
 tools['query-string-parser'] = tool('Decode the parameters of a query string or URL into a list of names and values.', [queryInput], ({ input }) => {
@@ -561,7 +589,8 @@ for (const id of ['sql-formatter', 'sql-minifier']) {
     await needCodeFormat();
     if (id === 'sql-minifier') return minifySQL(input, dialect);
     const { format } = await import('sql-formatter');
-    return format(input, { language: dialect, keywordCase: 'upper' });
+    try { return format(input, { language: dialect, keywordCase: 'upper' }); }
+    catch (error) { throw new Error(sqlMistake(error.message, input, dialect)); }
   }, [sqlDialect], false);
 }
 // Numbers, dates and binary data are written the way they were typed, so that 1.10, 007, 1e400 and time zones stay
@@ -1234,13 +1263,16 @@ tools['hash-identifier'] = tool('Identify likely hash algorithms from hash strin
 });
 tools['snowflake-decoder'] = tool('Find the creation time and worker fields in a Twitter/X or Discord snowflake ID.', [field('input', 'Snowflake ID', '1724551110456258602'), choice('layout', 'Layout', ['Twitter/X', 'Discord', 'Custom epoch']), number('epoch', 'Custom epoch ms (custom layout only)', 1288834974657, { min: 0 })], ({ input, layout, epoch }) => {
   let value;
-  try { value = BigInt(input.trim()); } catch { throw new Error('Enter a decimal integer snowflake ID.'); }
+  try { value = input.trim() ? BigInt(input.trim()) : -1n; } catch { value = -1n; }
+  if (value < 0n) throw new Error('Enter a snowflake ID, which is a whole number such as 1724551110456258602.');
+  if (value >> 64n) throw new Error('This number is too long. A snowflake ID has at most 64 bits, which is 18446744073709551615 at most.');
   if (layout === 'Discord') {
     const timestamp = Number(value >> 22n) + 1420070400000;
     return { stats: { Timestamp: new Date(timestamp).toISOString(), 'Worker ID': Number((value >> 17n) & 31n), 'Process ID': Number((value >> 12n) & 31n), Increment: Number(value & 4095n) } };
   }
   const base = layout === 'Twitter/X' ? 1288834974657 : Number(epoch);
   const timestamp = Number(value >> 22n) + base;
+  if (Number.isNaN(+new Date(timestamp))) throw new Error('With this custom epoch the date lies too far away. Enter the epoch in milliseconds since 1970, such as 1288834974657.');
   return { stats: { Timestamp: new Date(timestamp).toISOString(), 'Datacenter ID': Number((value >> 17n) & 31n), 'Worker ID': Number((value >> 12n) & 31n), Sequence: Number(value & 4095n) } };
 });
 const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -1635,8 +1667,10 @@ tools['prettier-config-builder'] = tool('Create a .prettierrc configuration from
   const js = 'export default ' + JSON.stringify(config, null, 2) + ';\n';
   return { text: json, files: [download('.prettierrc.json', json, 'application/json'), download('prettier.config.js', js, 'text/javascript')] };
 });
-tools['editorconfig-generator'] = tool('Create an .editorconfig file with indentation, line endings and charset for a project.', [choice('charset', 'Charset', ['utf-8', 'utf-8-bom', 'latin1']), choice('indentStyle', 'Indent style', ['space', 'tab']), number('indentSize', 'Indent size', 2, { min: 1, max: 16 }), choice('endOfLine', 'End of line', ['lf', 'crlf', 'cr']), toggle('finalNewline', 'Final newline', true), toggle('trim', 'Trim trailing whitespace', true), field('maxLine', 'Max line length (blank for off)', '')], ({ charset, indentStyle, indentSize, endOfLine, finalNewline, trim, maxLine }) => {
-  const out = `# EditorConfig is awesome: https://EditorConfig.org\n\nroot = true\n\n[*]\ncharset = ${charset}\nend_of_line = ${endOfLine}\nindent_style = ${indentStyle}\n${indentStyle === 'space' ? 'indent_size = ' + indentSize + '\n' : ''}insert_final_newline = ${finalNewline}\ntrim_trailing_whitespace = ${trim}\n${maxLine?.trim() ? 'max_line_length = ' + maxLine.trim() + '\n' : ''}`;
+tools['editorconfig-generator'] = tool('Create an .editorconfig file with indentation, line endings and charset for a project.', [choice('charset', 'Charset', ['utf-8', 'utf-8-bom', 'latin1']), choice('indentStyle', 'Indent style', ['space', 'tab']), number('indentSize', 'Indent size', 2, { min: 1, max: 16 }), choice('endOfLine', 'End of line', ['lf', 'crlf', 'cr']), toggle('finalNewline', 'Final newline', true), toggle('trim', 'Trim trailing whitespace', true), field('maxLine', 'Max line length (a number, off, or blank to leave it out)', '')], ({ charset, indentStyle, indentSize, endOfLine, finalNewline, trim, maxLine }) => {
+  const longest = String(maxLine ?? '').trim().toLowerCase();
+  if (longest && longest !== 'off' && !/^[1-9]\d*$/.test(longest)) throw new Error('The maximum line length must be a whole number such as 100, or the word off. Leave it empty to say nothing about it.');
+  const out = `# EditorConfig is awesome: https://EditorConfig.org\n\nroot = true\n\n[*]\ncharset = ${charset}\nend_of_line = ${endOfLine}\nindent_style = ${indentStyle}\n${indentStyle === 'space' ? 'indent_size = ' + indentSize + '\n' : ''}insert_final_newline = ${finalNewline}\ntrim_trailing_whitespace = ${trim}\n${longest ? 'max_line_length = ' + longest + '\n' : ''}`;
   return { text: out, files: [download('.editorconfig', out, 'text/plain')] };
 });
 

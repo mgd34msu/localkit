@@ -277,3 +277,65 @@ test('patch tools put moved hunks where GNU patch puts them', { skip: !has('patc
   }
   assert.ok(moved > 50, String(moved));
 });
+test('URL Cleaner and UTM Cleaner remove the click IDs of the common ad services, and say when there was nothing to remove', async () => {
+  for (const id of ['url-cleaner', 'utm-cleaner']) {
+    assert.deepEqual(await run(id, { url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e&gad_source=1&li_fat_id=f&ScCid=g&igsh=h' }), { text: 'https://x.com/?id=1' });
+    const same = await run(id, { url: 'https://x.com/?id=1&source=a&campaign=b&clid=c&xgclid=d&_gallery=e' });
+    assert.equal(same.text, 'https://x.com/?id=1&source=a&campaign=b&clid=c&xgclid=d&_gallery=e');
+    assert.match(same.note, /none of the known tracking parameters/);
+  }
+  assert.equal((await run('url-cleaner', { url: 'https://u:p@x.com/?gbraid=a' })).secret, true);
+});
+test('EditorConfig Generator writes a whole number or off as the line length', async () => {
+  const line = async (maxLine) => /^max_line_length = (.*)$/m.exec((await run('editorconfig-generator', { maxLine })).text)?.[1];
+  assert.deepEqual([await line(' 100 '), await line('OFF'), await line(''), await line(undefined)], ['100', 'off', undefined, undefined]);
+  for (const maxLine of ['abc', '0', '-5', '80.5', '1e2', '80\nindent_size = 3']) await assert.rejects(line(maxLine), /whole number such as 100, or the word off/, maxLine);
+});
+test('Snowflake Decoder says that an ID has at most 64 bits', async () => {
+  for (const layout of ['Twitter/X', 'Discord', 'Custom epoch']) {
+    for (const input of ['99999999999999999999999', '18446744073709551616']) await assert.rejects(run('snowflake-decoder', { input, layout }), /too long.*at most 64 bits/, layout);
+    for (const input of ['', '-5', 'abc', '1.5']) await assert.rejects(run('snowflake-decoder', { input, layout }), /Enter a snowflake ID/, input);
+    assert.equal(typeof (await run('snowflake-decoder', { input: '18446744073709551615', layout })).stats.Timestamp, 'string');
+  }
+  // The example in Discord's documentation.
+  assert.deepEqual((await run('snowflake-decoder', { input: '175928847299117063', layout: 'Discord' })).stats, { Timestamp: '2016-04-30T11:18:25.796Z', 'Worker ID': 1, 'Process ID': 0, Increment: 7 });
+  await assert.rejects(run('snowflake-decoder', { input: '1724551110456258602', layout: 'Custom epoch', epoch: 8.64e15 }), /epoch/);
+});
+test('Hex Decoder reads bytes as in program code and in lists', async () => {
+  const decode = async (input) => (await run('hex-decoder', { input })).text;
+  for (const input of ['\\xC3\\xA9', 'C3,A9', '0xc3, 0xa9', '{0xC3, 0xA9}', '"\\xc3" "\\xa9"', '0xC3 0xA9', '0xC30xA9', 'C3:A9', 'c3-a9', 'c3a9', '0xC3A9', 'C\n3 A9', 'C3, A9,\n']) assert.equal(await decode(input), 'é', input);
+  // One digit after a prefix is a byte. Without one a lost digit would shift all that follows.
+  assert.deepEqual([await decode('0xD, 0xA'), await decode('0xD 0xA'), await decode('\\x9\\x41'), await decode('')], ['\r\n', '\r\n', '\tA', '']);
+  for (const input of ['C3,A', 'd,a', '80x4', '0x48, 0x656', 'C3 A', '\\xZZ', 'hello', 'é']) await assert.rejects(decode(input), /two digits each/, input);
+});
+test('Text ⇄ Binary, octal and ASCII codes name a group that is no byte', async () => {
+  const decode = async (input, id = 'binary-converter') => (await run(id, { input, mode: 'Decode' })).text;
+  await assert.rejects(decode('01000001 010000011'), /^Error: 010000011 has 9 digits.*eight zeros and ones, with a space between/);
+  await assert.rejects(decode('0100000101000'), /13 digits/);
+  await assert.rejects(decode('0100 2'), /^Error: 2 is not a byte/);
+  assert.deepEqual([await decode('0100000101000010'), await decode('01000001 01000010'), await decode('1000001'), await decode('1100001110101001')], ['AB', 'AB', 'A', 'é']);
+  await assert.rejects(decode('110151', 'octal-converter'), /^Error: 110151 is more than one byte holds.*0 to 377, with a space/);
+  await assert.rejects(decode('72 300', 'ascii-converter'), /^Error: 300 is more than one byte holds.*0 to 255/);
+  assert.deepEqual([await decode('0110 151', 'octal-converter'), await decode('072 105', 'ascii-converter')], ['Hi', 'Hi']);
+});
+test('URL Parser shows user name and password, and the result is not stored', async () => {
+  const parts = async (url) => { const { stats, secret } = await run('url-parser', { url }); return [stats['User name'], stats.Password, secret]; };
+  assert.deepEqual(await parts('https://u:p%40x@x.com/'), ['u', 'p%40x', true]);
+  assert.deepEqual((await parts('https://u@x.com/')).slice(0, 2), ['u', undefined]);
+  assert.deepEqual(await parts('https://x.com/'), [undefined, undefined, undefined]);
+});
+test('SQL Formatter names the place of a mistake in one line', async () => {
+  const mistake = async (input, dialect = 'sql') => { try { await run('sql-formatter', { input, dialect }); } catch ({ message }) { return message; } };
+  const own = ' If your database accepts this, choose its SQL dialect.';
+  assert.equal(await mistake('select * from (x'), 'Unexpected end at line 1, column 17. The bracket ( at line 1, column 15 is not closed.' + own);
+  assert.equal(await mistake('select a \r\nfrom (\r\n b, ")", \'(\' -- (', 'mysql'), 'Unexpected end at line 3, column 18. The bracket ( at line 2, column 6 is not closed.');
+  assert.equal(await mistake('select )', 'sqlite'), 'Unexpected “)” at line 1, column 8. No bracket is open there.');
+  assert.equal(await mistake('select a.', 'tsql'), 'Unexpected end at line 1, column 10. Something is missing there.');
+  assert.equal(await mistake('select 1;\nselect case when a then b\nfrom t', 'postgresql'), 'Unexpected “from” at line 3, column 1. Something before it is missing or not finished.');
+  assert.equal(await mistake('select (\n case when a then b) from t', 'bigquery'), 'Unexpected “)” at line 2, column 20. Something before it is missing or not finished, inside of the bracket ( at line 1, column 8.');
+  assert.equal(await mistake("select 'x", 'mysql'), "Unexpected “'x” at line 1, column 8. Is a quote not closed?");
+  assert.equal(await mistake('select @'), 'Unexpected “@” at line 1, column 8.' + own);
+  const long = await mistake(`select a between 1 '${'\\"x'.repeat(5000)}'`);
+  assert.ok(long.length < 250, long.slice(0, 300));
+  assert.equal(await mistake('select a from b where c = (1)'), undefined);
+});

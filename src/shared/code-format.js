@@ -59,6 +59,33 @@ function readSQL(sql, dialect) {
   }
   return { pieces, open: false };
 }
+// The package sql-formatter puts its whole grammar into a message, often more than 70,000 characters. This says in
+// one or two sentences what stands where, and names a bracket that is not closed.
+export function sqlMistake(message, sql, dialect) {
+  const head = message.split('\nUnexpected ')[0], place = / at line (\d+) column (\d+)\.?(?:\n|$)/.exec(head);
+  if (!place) return 'This SQL could not be read. Check it for a missing bracket, quote or word.';
+  const at = ([line, column]) => `line ${line}, column ${column}`, short = text => text.length > 40 ? text.slice(0, 39) + '…' : text;
+  const change = dialect === 'sql' ? ' If your database accepts this, choose its SQL dialect.' : '';
+  const token = /^Unexpected \w+ token: \{"type":"(\w+)","raw":("(?:[^"\\]|\\.)*")/m.exec(message.slice(head.length + 1));
+  // Without a token the reader could not even tell where the next word ends.
+  if (!token) {
+    const found = /Unexpected "([^]*)" at line /.exec(head)?.[1] ?? '';
+    return `Unexpected “${short(found)}” at ${at(place.slice(1))}.${/^['"`]/.test(found) ? ' Is a quote not closed?' : ''}${change}`;
+  }
+  const open = [], pairs = { ')': '(', ']': '[', '}': '{' };
+  const { pieces } = readSQL(sql, sqlDialects[dialect] ? dialect : 'standard');
+  const end = token[1] === 'EOF' ? sql.length : sql.split('\n').slice(0, place[1] - 1).join('\n').length + (place[1] > 1 ? 1 : 0) + Number(place[2]) - 1;
+  for (let i = 0, piece = 0; i < end; i++) {
+    if (pieces[piece]?.start === i) i = pieces[piece++].end - 1;
+    else if ('([{'.includes(sql[i])) open.push([sql[i], i]);
+    else if (pairs[sql[i]] && open.at(-1)?.[0] === pairs[sql[i]]) open.pop();
+  }
+  const [bracket, from] = open.at(-1) ?? [], before = sql.slice(0, from).split('\n');
+  const opened = bracket && at([before.length, before.at(-1).length + 1]);
+  if (token[1] === 'EOF') return `Unexpected end at ${at(place.slice(1))}. ${bracket ? `The bracket ${bracket} at ${opened} is not closed.` : 'Something is missing there.'}${change}`;
+  const raw = JSON.parse(token[2]);
+  return `Unexpected “${short(raw)}” at ${at(place.slice(1))}. ${pairs[raw] && !bracket ? 'No bracket is open there.' : `Something before it is missing or not finished${bracket ? `, inside of the bracket ${bracket} at ${opened}` : ''}.`}${change}`;
+}
 // Lines that a database client reads on their own: GO, DELIMITER, .mode and \d.
 const clientLine = /^[ \t]*(?:GO(?:[ \t]+\d+)?[ \t]*(?:--.*)?$|DELIMITER\b|[.\\][A-Za-z!?])/i;
 // The rows that follow COPY ... FROM stdin, up to the line "\.", are data: tabs and every space count there.
