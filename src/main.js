@@ -2035,8 +2035,8 @@ function hydrateLibrary() {
     if (!dl) return null;
     const url = URL.createObjectURL(blob);
     libraryUrls.push(url);
+    // The file can have a new name by now. libraryRow() and the renaming set the one it is saved under.
     dl.href = url;
-    dl.download = entry.name;
     const thumb = libraryKindOf(entry) === 'images' && document.querySelector(`[data-lib-thumb="${CSS.escape(entry.id)}"]`);
     if (thumb && !thumb.querySelector('img')) {
       const img = document.createElement('img');
@@ -3976,7 +3976,7 @@ app.addEventListener('click', async event => {
       if (!save('your-files', []) || !save('result-gallery', [])) { toast('Nothing was deleted. ' + saveProblem()); break; }
       await deleteFiles({ profile: currentProfile(), kind: 'library' }).catch(() => {});
       await releaseLibraryFiles(rows);
-      render();
+      redrawGallery();
       toast('Your Files is empty now.');
       break;
     }

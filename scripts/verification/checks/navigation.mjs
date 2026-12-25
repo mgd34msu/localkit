@@ -970,6 +970,66 @@ export const checks = [
   },
   {
     tool: 'gallery',
+    name: 'a file that is renamed before the browser has read it is saved under its new name',
+    async run({ open }) {
+      const session = await open();
+      const page = await visit(session, '#/tool/word-counter', '#tool-form');
+      await page.fill('[name="input"]', 'one two');
+      await page.click('#run');
+      await until(async () => (await stored(page, 'your-files'))?.length, 'the result is not kept');
+      // Stored files are read only after letGo().
+      await page.evaluate(() => {
+        const wait = new Promise((done) => { window.letGo = done; });
+        const { getFileHandle } = FileSystemDirectoryHandle.prototype;
+        FileSystemDirectoryHandle.prototype.getFileHandle = async function (...given) { window.asked = true; await wait; return getFileHandle.apply(this, given); };
+      });
+      await go(page, '#/gallery');
+      await page.waitForFunction(() => window.asked);
+      await page.click('[data-action="lib-rename"]');
+      await page.keyboard.type('late.txt');
+      await page.keyboard.press('Enter');
+      const link = page.locator('[data-lib-download]');
+      assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('download')], ['#', 'late.txt']);
+      await page.evaluate(() => window.letGo());
+      await page.waitForFunction(() => document.querySelector('[data-lib-download]').href.startsWith('blob:'));
+      const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+      assert.deepEqual([download.suggestedFilename(), await page.locator('[data-lib-name]').textContent()], ['late.txt', 'late.txt']);
+    },
+  },
+  {
+    tool: 'gallery',
+    name: 'clearing Your Files with the keyboard goes on from the page, and does not touch a page that was opened meanwhile',
+    async run({ open }) {
+      for (const plainHttp of [false, true]) {
+        const session = await open({ plainHttp, ...store({ 'your-files': FILES }) });
+        const page = await visit(session, '#/gallery', '[data-action="clear-gallery"]');
+        await page.focus('[data-action="clear-gallery"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => /Your Files is empty now/.test(document.querySelector('#notice')?.textContent));
+        assert.deepEqual([await page.locator('.library-row').count(), await stored(page, 'your-files')], [0, []]);
+        assert.equal((await focused(page)).id, 'main');
+        await page.keyboard.press('Shift+Tab');
+        assert.deepEqual([(await focused(page)).inMain, (await focused(page)).inMenu], [false, false], 'the focus started again at the top');
+      }
+      const session = await open(store({ 'your-files': FILES }));
+      const page = await visit(session, '#/gallery', '[data-action="clear-gallery"]');
+      // The files are deleted only after letGo().
+      await page.evaluate(() => {
+        const wait = new Promise((done) => { window.letGo = done; });
+        const { getDirectory } = StorageManager.prototype;
+        StorageManager.prototype.getDirectory = async function () { window.asked = true; await wait; return getDirectory.call(this); };
+      });
+      await page.click('[data-action="clear-gallery"]');
+      await page.waitForFunction(() => window.asked);
+      await go(page, '#/tool/word-counter');
+      await page.fill('[name="input"]', 'typed meanwhile');
+      await page.evaluate(() => { document.querySelector('[name="input"]').kept = true; window.letGo(); });
+      await page.waitForFunction(() => /Your Files is empty now/.test(document.querySelector('#notice')?.textContent));
+      assert.deepEqual(await page.evaluate(() => { const field = document.querySelector('[name="input"]'); return [field.kept, field.value]; }), [true, 'typed meanwhile']);
+    },
+  },
+  {
+    tool: 'gallery',
     name: 'Tab ends the renaming of a file at the next control, and another tab or window does not end it',
     async run({ open }) {
       const session = await open(store({ 'your-files': FILES }));
