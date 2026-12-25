@@ -10,7 +10,12 @@ import * as subtitles from '../../src/shared/subtitles.js';
 const bytes = (...parts) => new Uint8Array(Buffer.concat(parts.map((part) => typeof part === 'string' ? Buffer.from(part, 'latin1') : Buffer.from(part))));
 const uint = (value, size) => { const data = Buffer.alloc(size); data.writeUIntBE(value, 0, size); return data; };
 const box = (name, ...parts) => { const inside = bytes(...parts); return bytes(uint(inside.length + 8, 4), name, inside); };
-const sound = (codec, rate) => box('stsd', uint(0, 4), uint(1, 4), box(codec, Buffer.alloc(6), uint(1, 2), Buffer.alloc(8), uint(2, 2), uint(16, 2), Buffer.alloc(4), uint(rate, 2), uint(0, 2), Buffer.alloc(8)));
+// The rate stands in the settings of the codec, and for up to 65535 also in the entry.
+const settings = {
+  mp4a: (rate) => box('esds', uint(0, 4), [3, 22, 0, 0, 0, 4, 17, 0x40], Buffer.alloc(12), [5, 2], uint((2 << 11) | ([96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050].indexOf(rate) << 7) | (2 << 3), 2)),
+  fLaC: (rate) => box('dfLa', uint(0, 4), uint(0x80000022, 4), Buffer.alloc(10), uint(rate * 16 + 3, 3), Buffer.alloc(21)),
+};
+const sound = (codec, rate, stated = rate) => box('stsd', uint(0, 4), uint(1, 4), box(codec, Buffer.alloc(6), uint(1, 2), Buffer.alloc(8), uint(2, 2), uint(16, 2), Buffer.alloc(4), uint(stated, 2), uint(0, 2), settings[codec]?.(rate) || Buffer.alloc(8)));
 const track = (kind, table) => box('trak', box('mdia', box('hdlr', Buffer.alloc(8), kind, Buffer.alloc(12)), box('minf', box('stbl', table))));
 const film = (codec, rate) => bytes(box('ftyp', 'isom', uint(0, 4)), box('mdat', Buffer.alloc(50)), box('moov', track('vide', box('stsd', Buffer.alloc(60))), track('soun', sound(codec, rate))));
 const element = (id, ...parts) => { const inside = bytes(...parts); return bytes(uint(id, Math.ceil(id.toString(16).length / 2)), uint(0x4000 | inside.length, 2), inside); };
@@ -40,7 +45,7 @@ test('the middle speaker behind the listener keeps its own channel in Opus files
   const layout = (channels, name) => audioArgs('OPUS', { channels, layout: name }).join(' ');
   for (const [channels, name] of [[6, '6.0'], [6, 'hexagonal'], [7, '6.1']]) assert.match(layout(channels, name), /-channel_layout:a:0 6\.1 -mapping_family:a:0 1/);
   assert.match(layout(6, '5.1'), /-channel_layout:a:0 5\.1/);
-  assert.doesNotMatch(layout(6, '5.1') + layout(2, 'stereo'), /mapping_family/);
+  assert.doesNotMatch(layout(2, 'stereo'), /mapping_family/);
 });
 test('work on many files ends when it is stopped', () => {
   const control = new AbortController();

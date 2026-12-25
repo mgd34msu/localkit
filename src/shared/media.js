@@ -20,19 +20,66 @@ export const orderKnown = (info, stream) => !(info.format.format_name === 'avi' 
 // H.264 with the common 4:2:0 colour format needs even sizes.
 export const evenSize = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
 
-// Opus knows one speaker layout per number of channels. Any other one goes into the smallest that has all its parts. Sound
-// for one speaker behind the listener goes to the two behind in quad and 5.1. Only 6.1 has it besides those at the sides.
-const opusLayouts = ['', 'mono', 'stereo', '3.0', 'quad', '5.0', '5.1', '6.1', '7.1'];
-const opusLayout = (channels, layout) => /^(?:6\.0|hexagonal)$/.test(layout) ? '6.1' : /^[234]\.1/.test(layout) ? '5.1' : /^7\.0/.test(layout) ? '7.1' : opusLayouts[Math.min(channels, 8)];
+// The speakers of each layout, in the order of its channels. The engine writes others as "8 channels (FL+FR+...)".
+const layouts = Object.fromEntries(`mono FC|stereo FL+FR|2.1 FL+FR+LFE|3.0 FL+FR+FC|3.0(back) FL+FR+BC|4.0 FL+FR+FC+BC|quad FL+FR+BL+BR|quad(side) FL+FR+SL+SR|3.1 FL+FR+FC+LFE
+5.0 FL+FR+FC+BL+BR|5.0(side) FL+FR+FC+SL+SR|4.1 FL+FR+FC+LFE+BC|5.1 FL+FR+FC+LFE+BL+BR|5.1(side) FL+FR+FC+LFE+SL+SR|6.0 FL+FR+FC+BC+SL+SR|6.0(front) FL+FR+FLC+FRC+SL+SR
+hexagonal FL+FR+FC+BL+BR+BC|6.1 FL+FR+FC+LFE+BC+SL+SR|6.1(back) FL+FR+FC+LFE+BL+BR+BC|6.1(front) FL+FR+LFE+FLC+FRC+SL+SR|7.0 FL+FR+FC+BL+BR+SL+SR|7.0(front) FL+FR+FC+FLC+FRC+SL+SR
+7.1 FL+FR+FC+LFE+BL+BR+SL+SR|7.1(wide) FL+FR+FC+LFE+BL+BR+FLC+FRC|7.1(wide-side) FL+FR+FC+LFE+FLC+FRC+SL+SR|octagonal FL+FR+FC+BL+BR+BC+SL+SR
+hexadecagonal FL+FR+FC+BL+BR+BC+SL+SR+TFL+TFC+TFR+TBL+TBC+TBR+WL+WR|22.2 FL+FR+FC+LFE+BL+BR+FLC+FRC+BC+SL+SR+TC+TFL+TFC+TFR+TBL+TBC+TBR+LFE2+TSL+TSR+BFC+BFL+BFR`
+  .split(/[|\n]/).map(line => line.split(' ')).map(([name, speakers]) => [name, speakers.split('+')]));
+const speakersOf = layout => layouts[layout] || layout.match(/\b[A-Z]+\d?(?:\+[A-Z]+\d?)+\b/)?.[0].split('+');
+// Opus and Vorbis know one layout per number of channels: this one. Their only one with a speaker in the middle behind the
+// listener is 6.1, which has the two others at the sides. For any other sound, the smallest one that has all its parts.
+const known = ['', 'mono', 'stereo', '3.0', 'quad', '5.0', '5.1', '6.1', '7.1'];
+function knownLayout(channels, speakers) {
+  if (!speakers) return known[Math.min(channels, 8)];
+  const has = name => speakers.includes(name), pairs = Number(has('BL')) + Number(has('SL'));
+  if (pairs > 1) return '7.1';
+  return has('BC') ? '6.1' : has('LFE') ? '5.1' : pairs ? (has('FC') ? '5.0' : 'quad') : has('FC') ? '3.0' : 'stereo';
+}
+// Where the sound of a speaker goes that the new layout does not have: to the first place that it does have.
+const [half, pair] = [Math.SQRT1_2, ['FL', 'FR']], behind = [['BC'], ['BL', 'BR'], ['SL', 'SR'], pair];
+const places = {
+  BL: [['SL']], BR: [['SR']], SL: [['BL']], SR: [['BR']], FC: [pair], BC: behind, LFE2: [['LFE']], FLC: [['FL']], FRC: [['FR']], WL: [['FL']], WR: [['FR']], SDL: [['SL'], ['BL']], SDR: [['SR'], ['BR']],
+  TFL: [['FL']], TFR: [['FR']], TFC: [['FC'], pair], TC: [pair], TSL: [['SL'], ['BL'], ['FL']], TSR: [['SR'], ['BR'], ['FR']], TBL: [['BL'], ['SL'], ['FL']], TBR: [['BR'], ['SR'], ['FR']], TBC: behind, BFL: [['FL']], BFR: [['FR']], BFC: [['FC'], pair],
+};
+// The filter that mixes the channels into another layout. Like the engine's own mixer it turns everything down where the sum
+// could be too loud. That one drops speakers above the listener and joins all that are behind, if one is in the middle.
+function mixInto(speakers, layout) {
+  const into = Object.fromEntries(layouts[layout].map(name => [name, []]));
+  speakers.forEach((name, channel) => {
+    const [to = []] = into[name] ? [[name]] : (places[name] || []).filter(([first]) => into[first]);
+    for (const other of to) into[other].push([channel, to.length > 1 || /^(?:T|BF)/.test(name) ? half : 1]);
+  });
+  const loudest = Math.max(1, ...Object.values(into).map(parts => parts.reduce((sum, [, gain]) => sum + gain, 0)));
+  // With 1 as the gain of every channel the engine would mix once more, as if the sound still had its old layout.
+  return `pan=${layout}|` + Object.entries(into).filter(([, parts]) => parts.length).map(([name, parts]) => `${name}=${parts.map(([channel, gain]) => `${Math.min(.9999, gain / loudest).toFixed(4)}*c${channel}`).join('+')}`).join('|');
+}
+// The layout for the encoder, and the filter that the sound needs for it, if any. The other encoders take more layouts, but
+// at most 8 channels, and all except FLAC and WAV no speakers above the listener.
+function placeSpeakers(codec, channels, layout = '') {
+  const speakers = speakersOf(layout), fixed = /libopus|libvorbis/.test(codec), wanted = channels > 2 && fixed ? knownLayout(channels, speakers) : '';
+  const foreign = speakers?.some(name => !/^(?:[FBS][LRC]|LFE|F[LR]C)$/.test(name)), many = speakers?.length > 8;
+  if (codec === 'pcm_s16le' || !speakers || !(fixed || many || (foreign && codec !== 'flac'))) return { wanted, filter: '' };
+  const to = wanted || knownLayout(channels, speakers), side = { SL: 'BL', SR: 'BR' };
+  return { wanted, filter: speakers.every(name => [name, side[name]].some(other => layouts[to].includes(other))) || (channels < 3 && !foreign) ? '' : mixInto(speakers, to) };
+}
+// The filters that turn an audio track, a stream from probe(), into stereo sound.
+export const stereoFilter = ({ channels, channel_layout: layout }) => [placeSpeakers('aac', channels, layout).filter, 'aformat=channel_layouts=stereo'].filter(Boolean).join(',');
 // Encoder arguments for one audio track. `track` numbers the audio tracks of the output. `channels` and `layout`
-// describe the sound, as ffprobe reports them in `channels` and `channel_layout`.
-export function audioArgs(format, { channels = 2, layout = '', track = 0 } = {}) {
-  const at = ':a:' + track;
-  // libopus above -compression_level 4 stops this engine with a memory error on ordinary stereo sound.
-  // Without the mapping family the engine mixes up the channels of 6.1.
-  const speakers = channels > 2 && opusLayout(channels, layout);
-  if (audioCodecs[format] === 'libopus') return ['-c' + at, 'libopus', '-compression_level' + at, '0', '-b' + at, (channels > 1 ? channels * 64 : 80) + 'k', ...(speakers ? ['-channel_layout' + at, speakers] : []), ...(speakers === '6.1' ? ['-mapping_family' + at, '1'] : [])];
-  return ['-c' + at, audioCodecs[format]];
+// describe the sound, as ffprobe reports them in `channels` and `channel_layout`. `filter` changes the sound before that.
+export function audioArgs(format, { channels = 2, layout = '', track = 0, filter = '' } = {}) {
+  const at = ':a:' + track, codec = audioCodecs[format], { wanted, filter: mix } = placeSpeakers(codec, channels, layout);
+  const args = [...(filter || mix ? ['-filter' + at, [filter, mix].filter(Boolean).join(',')] : []), '-c' + at, codec];
+  if (codec === 'libopus') {
+    const count = Math.min(channels, layouts[wanted]?.length || 8);
+    // libopus above -compression_level 4 stops this engine with a memory error on ordinary stereo sound.
+    args.push('-compression_level' + at, '0', '-b' + at, (count > 1 ? count * 64 : 80) + 'k');
+  }
+  if (wanted) args.push('-channel_layout' + at, wanted);
+  // Without the mapping family the engine mixes up the channels of 5.0 and 6.1.
+  if (wanted && codec === 'libopus') args.push('-mapping_family' + at, '1');
+  return args;
 }
 // Filters for another speed at the same pitch. One filter alone goes from half to double speed without artefacts.
 export function tempoFilter(speed) {
@@ -50,10 +97,10 @@ export function pictureArgs(format, quality = 23, track) {
   if (format === 'WebM') return ['-c' + (at || ':v'), 'libvpx', '-crf' + at, String(Math.min(63, Math.round(4 + quality * 1.6))), '-b' + (at || ':v'), '50M', '-deadline' + at, 'good', '-cpu-used' + at, '4', '-pix_fmt' + at, 'yuv420p'];
   return ['-c' + (at || ':v'), 'libx264', '-crf' + at, String(quality), '-preset' + at, 'veryfast', '-pix_fmt' + at, 'yuv420p'];
 }
-// Encoder arguments for a video file with the given audio tracks (streams from probe()).
-export const videoArgs = (format, { quality, audio = [{}] } = {}) => [
+// Encoder arguments for a video file with the given audio tracks (streams from probe()). `soundFilter` changes all of them.
+export const videoArgs = (format, { quality, audio = [{}], soundFilter } = {}) => [
   ...pictureArgs(format, quality),
-  ...audio.flatMap((stream, track) => audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track })),
+  ...audio.flatMap((stream, track) => audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track, filter: soundFilter })),
   ...(format === 'MP4' ? ['-movflags', '+faststart'] : []),
 ];
 
@@ -94,23 +141,48 @@ export async function keepOff(job, name, bytes, sources) {
   return clearDefault(bytes, streams.filter(stream => stream.codec_type === 'subtitle' && stream.disposition?.default).map(stream => Number(stream.id)).filter(id => sources[id - 1]?.disposition?.default === 0));
 }
 // Arguments that take the cover pictures of input 0 along: `first` is the number of video tracks before them in the
-// output, `attached` the number of attachments. MP4 stores covers as pictures, MKV as attached files, WebM not at all.
-// With `start`, for an MP4 that begins later than its source, `inputs` belong between input 0 and the other arguments.
+// output, `attached` the number of attachments. MKV stores covers as attached files, WebM, WAV and Ogg not at all, and the
+// others as pictures. With `start`, for a file other than MKV that begins later than its source, `inputs` belong between
+// input 0 and the other arguments.
 export async function coverArgs(job, info, format, { first = 1, attached = 0, start = 0 } = {}) {
   const { cover } = tracksOf(info), args = [], inputs = [];
-  const kept = cover.filter(stream => ({ MP4: ['mjpeg', 'png', 'bmp'], MKV: ['mjpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] })[format]?.includes(stream.codec_name));
+  const kept = cover.filter(stream => ({ MP4: ['mjpeg', 'png', 'bmp'], M4A: ['mjpeg', 'png', 'bmp'], MP3: ['mjpeg', 'png'], FLAC: ['mjpeg', 'png'], MKV: ['mjpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] })[format]?.includes(stream.codec_name));
   for (const [i, { index, codec_name: codec }] of kept.entries()) {
     const track = ':v:' + (first + i);
-    if (format === 'MP4' && !start) { args.push('-map', '0:' + index, '-c' + track, 'copy'); continue; }
+    if (format !== 'MKV' && !start) { args.push('-map', '0:' + index, '-c' + track, 'copy'); continue; }
     const name = `cover${i || ''}.${codec === 'mjpeg' ? 'jpg' : codec}`;
     await job.exec(['-i', job.names[0], '-map', '0:' + index, '-c', 'copy', '-frames:v', '1', '-f', 'image2', '-update', '1', name]);
-    if (format === 'MP4') {
+    if (format !== 'MKV') {
       // A cover inside a video always has the time 0 and would be cut off. A picture file can be moved past the start.
       inputs.push('-framerate', '1000', '-itsoffset', String(start + .002), '-i', name);
       args.push('-map', `${1 + i}:0`, '-c' + track, 'copy', '-disposition' + track, 'attached_pic');
     } else args.push('-attach', name, `-metadata:s:t:${attached + i}`, 'mimetype=image/' + (codec === 'mjpeg' ? 'jpeg' : codec));
   }
   return { args, inputs, lost: cover.length - kept.length };
+}
+// Chapters as [{ start, end, tags }] in seconds from the beginning of a file, from a probe() result.
+export const chaptersOf = info => (info.chapters || []).map(({ start_time, end_time, tags = {} }) => {
+  const [start, end] = [start_time, end_time].map(time => Math.max(0, Number(time) - (Number(info.format.start_time) || 0)));
+  return { start, end, tags };
+});
+// Chapters for a file with another timing: `time` returns the new time for an old one, also when the sound runs backwards,
+// and `length` is that of the new file. A chapter of which nothing is left goes.
+export const moveChapters = (chapters, time, length = Infinity) => chapters.map(({ start, end, tags }) => {
+  const times = [start, end].map(at => Math.min(length, Math.max(0, time(at))));
+  return { start: Math.min(...times), end: Math.max(...times), tags };
+}).filter(({ start, end }) => end - start > .001).sort((a, b) => a.start - b.start);
+// Arguments that give an output these chapters in place of those of its inputs. `inputs` belong behind the other inputs,
+// of which there are `count`.
+export async function chapterArgs(job, chapters, count = 1) {
+  if (!chapters.length) return { inputs: [], args: ['-map_chapters', '-1'] };
+  const lines = chapters.flatMap(({ start, end }) => {
+    const from = Math.round(start * 1000);
+    return ['[CHAPTER]', 'TIMEBASE=1/1000', 'START=' + from, 'END=' + Math.max(from + 1, Math.round(end * 1000)), ''];
+  });
+  await job.ffmpeg.writeFile('chapters.txt', [';FFMETADATA1', '', ...lines].join('\n'), { signal: job.signal });
+  // As arguments the titles need no escaping. In the file a backslash at the end would take the line break along.
+  const names = chapters.flatMap(({ tags }, i) => Object.entries(tags).flatMap(([key, value]) => ['-metadata:c:' + i, `${key}=${value}`]));
+  return { inputs: ['-i', 'chapters.txt'], args: ['-map_chapters', String(count), ...names] };
 }
 const missing = { video: 'This file has no video track.', audio: 'This file has no sound.' };
 export function needTrack(info, kind) {
@@ -176,7 +248,8 @@ export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'Abort
 //   duration(kind, name)        length in seconds, measured when the file does not state it
 //   cueTimes(name)              start times of the cues in a file with one subtitle track
 //   fullPicture(from, to)       whether a picture that needs no earlier ones starts between two times of the first file
-//   result(name, { … })         reads an output after checking that it holds the expected tracks and is not empty
+//   result(name, { … })         reads an output after checking that it holds the expected tracks and is not empty. FFmpeg
+//                               cannot read the WebP files that it writes, so for these only the beginning is checked.
 // There is no time limit: `signal` stops the work.
 // With `inPlace` FFmpeg reads the files where the browser keeps them. They take no memory then and may be larger
 // than the limit, for sound and pictures that the app has made itself.
@@ -270,6 +343,11 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       return stored && Math.abs(stored - measured) < .15 ? stored : measured;
     };
     const result = async (name, { video = false, audio = false, empty = 'The result is empty, so no file was made. Check the start time and the other settings.' } = {}) => {
+      if (name.endsWith('.webp')) {
+        const bytes = await ffmpeg.readFile(name, undefined, { signal });
+        if (String.fromCharCode(...bytes.subarray(8, 12)) !== 'WEBP') throw new Error(empty);
+        return bytes;
+      }
       const info = await probe(name).catch(error => { if (signal?.aborted) throw error; });
       const tracks = info && tracksOf(info);
       if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error(empty);

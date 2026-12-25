@@ -185,13 +185,13 @@ export const subtitleNotes = (source, name = '', missing = 0) => {
     count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`,
   ].filter(Boolean);
 };
-// Only the lines with changed times are written anew.
-function rewriteAss({ lines, cues, comments }, shift, keep) {
+// Only the lines with changed times are written anew. `time` returns the new milliseconds for old ones, or is null.
+function rewriteAss({ lines, cues, comments }, time, speed, keep) {
   const changed = new Map();
   for (const { at } of cues) if (!keep.has(at)) changed.set(at, null);
   for (const { at, columns, values, ...cue } of [...cues, ...comments]) {
-    const [start, end] = [cue.start, cue.end].map(seconds => Math.max(0, seconds * 1000 + shift));
-    if (shift && start >= 0 && end >= 0 && !changed.has(at)) changed.set(at, lines[at].match(/^\s*\w+\s*:\s*/)[0] + values.map((value, i) => columns[i] === 'Start' ? clock(start, '.', true) : columns[i] === 'End' ? clock(end, '.', true) : value).join(','));
+    const [start, end] = [cue.start, cue.end].map(seconds => Math.max(0, time ? time(seconds * 1000) : seconds * 1000));
+    if (time && start >= 0 && end >= 0 && !changed.has(at)) changed.set(at, lines[at].match(/^\s*\w+\s*:\s*/)[0] + values.map((value, i) => columns[i] === 'Start' ? clock(start, '.', true) : columns[i] === 'End' ? clock(end, '.', true) : value).join(',').replace(KARAOKE, (_, name, length) => name + Math.round(length / speed)));
   }
   return lines.map((line, at) => changed.has(at) ? changed.get(at) : line).filter(line => line !== null).join('\n').replace(/\n*$/, '\n');
 }
@@ -207,24 +207,27 @@ function leftBehind({ format, cues }, target) {
     format === 'ASS' && target !== 'ASS' && /\\p[1-9]/.test(all) && 'drawings',
   ].filter(Boolean);
 }
-// Converts a subtitle file to 'SRT', 'VTT' or 'ASS' and moves all times by `shift` milliseconds. Cues that would end at
-// or before 0 are left out. Returns { text, count, dropped, unread, lost }: the new file, the number of cues in it, of
+// How long a word of a song is marked, in hundredths of a second
+const KARAOKE = /(\\(?:[kK]|kf|ko))(\d+)/g;
+// Converts a subtitle file to 'SRT', 'VTT' or 'ASS' and moves all times by `shift` milliseconds, then divides them by
+// `speed`. Cues that would end at or before 0 or begin at or after `until` are left out. Returns { text, count, dropped, unread, lost }: the new file, the number of cues in it, of
 // cues left out and of cues without readable times, and the kinds of styling that did not fit in.
-export function convertSubtitles(source, { name = '', target, shift = 0 }) {
+export function convertSubtitles(source, { name = '', target, shift = 0, speed = 1, until = Infinity }) {
   const subtitles = readSubtitles(source, name);
   const { format, cues, unread } = subtitles;
   if (!cues.length) throw new Error('No subtitle cues were found in this file.');
-  const kept = cues.filter(cue => !shift || cue.end + shift > 0);
+  const isMoved = shift !== 0 || speed !== 1 || until < Infinity, time = ms => Math.min(until, (ms + shift) / speed);
+  const kept = cues.filter(cue => !isMoved || ((cue.end + shift) / speed > 0 && (cue.start + shift) / speed < until));
   if (!kept.length) throw new Error('With this shift every cue would end before the start of the video, so nothing would be left. Choose a smaller shift.');
-  const moved = kept.map(cue => ({ ...cue, start: Math.max(0, cue.start + shift), end: cue.end + shift }));
+  const moved = kept.map(cue => ({ ...cue, start: Math.max(0, time(cue.start)), end: time(cue.end) }));
   const report = { count: kept.length, dropped: cues.length - kept.length, unread, lost: format === target ? [] : leftBehind(subtitles, target) };
   if (format === target) {
     if (format === 'SRT') return { text: writeSrt(moved), ...report };
-    if (format === 'ASS') return { text: rewriteAss(subtitles.ass, shift, new Set(kept.map(cue => cue.at))), ...report };
+    if (format === 'ASS') return { text: rewriteAss(subtitles.ass, isMoved ? time : null, speed, new Set(kept.map(cue => cue.at))), ...report };
     const shifted = new Map(kept.map((cue, i) => [cue, {
       ...moved[i],
       // Times inside the text say when each word appears.
-      text: cue.text.replace(new RegExp(`<(${CLOCK})>`, 'g'), (_, time) => `<${clock(milliseconds(time) + shift, '.')}>`),
+      text: cue.text.replace(new RegExp(`<(${CLOCK})>`, 'g'), (_, time) => `<${clock((milliseconds(time) + shift) / speed, '.')}>`),
     }]));
     const parts = subtitles.parts.map(part => typeof part === 'string' ? part : shifted.get(part) && vttCue(shifted.get(part))).filter(part => part !== undefined);
     return { text: (/^\s*WEBVTT/.test(parts[0]) ? '' : 'WEBVTT\n\n') + parts.join('\n\n') + '\n', ...report };

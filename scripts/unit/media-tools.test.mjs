@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clearDefault, flagArgs, keepOff, segmentRates } from '../../src/shared/media.js';
-import { channelWeights, levels, loudness, pauses, sampleRateOf, speakersOf, wavFile } from '../../src/shared/sound.js';
+import { channelWeights, levels, loudness, pauses, sampleRateOf, speakersOf, wavBlob } from '../../src/shared/sound.js';
 import { bareBraces, cueLines, engineText, plainBraces, readAss, withoutJoiners } from '../../src/shared/subtitles.js';
 import { convertSubtitles, readSubtitles } from '../../src/shared/subtitle-files.js';
 
@@ -33,11 +33,12 @@ test('LK-121 pauses need silence on every channel, and none lies before the firs
   assert.deepEqual(pauses([channel('..##....##...')], 0.1, 5), []);
   assert.deepEqual(pauses([channel('......')], 0.1, 1), []);
 });
-test('LK-121 WAV files hold every channel and name the speakers', () => {
-  const stereo = new DataView(wavFile([Float32Array.of(0.5, -2), Float32Array.of(-0.5, 2)], { sampleRate: 8000 }));
+test('LK-121 WAV files hold every channel and name the speakers', async () => {
+  const wavFile = async (channels, rate, speakers) => new DataView(await wavBlob(channels, rate, 1, speakers).arrayBuffer());
+  const stereo = await wavFile([Float32Array.of(0.5, -2), Float32Array.of(-0.5, 2)], 8000);
   assert.deepEqual([stereo.getUint16(20, true), stereo.getUint16(22, true), stereo.getUint32(24, true), stereo.getUint32(40, true), stereo.byteLength], [1, 2, 8000, 8, 52]);
-  assert.deepEqual([44, 46, 48, 50].map((at) => stereo.getInt16(at, true)), [16384, -16383, -32767, 32767]);
-  const six = new DataView(wavFile(Array.from({ length: 6 }, () => new Float32Array(3)), { sampleRate: 48000, speakers: speakersOf(6, '5.1') }));
+  assert.deepEqual([44, 46, 48, 50].map((at) => stereo.getInt16(at, true)), [16384, -16384, -32768, 32767]);
+  const six = await wavFile(Array.from({ length: 6 }, () => new Float32Array(3)), 48000, speakersOf(6, '5.1'));
   assert.deepEqual([six.getUint16(20, true), six.getUint32(40, true), six.byteLength, six.getUint32(4, true)], [0xfffe, 0x3f, 104, 96]);
 });
 

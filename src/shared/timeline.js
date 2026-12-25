@@ -6,7 +6,7 @@
 // Trims are seconds of the source file, fades are seconds as they are heard. `crop` is { x, y, w, h } in shares of the picture in the file. Crop
 // comes first, then the flips, then the rotation (clockwise). `text` is { str, size, color, x, y } in the exported frame.
 import { clamp } from '../tools/schema.js';
-import { frameRate, tempoFilter, tracksOf } from './media.js';
+import { frameRate, stereoFilter, tempoFilter, tracksOf } from './media.js';
 
 // Pictures per second of the preview, and of an export whose clips do not say theirs.
 export const RATE = 30;
@@ -138,7 +138,7 @@ function soundFilters(clip, track, rate, later) {
     later && `asetpts=PTS${later}`,
     `atrim=start=0:end=${short(endOf(clip) - startOf(clip))}`, 'aresample=48000:async=1:first_pts=0',
     // The engine makes one channel quieter when it turns it into two.
-    track.channels === 1 ? 'pan=stereo|c0=c0|c1=c0' : 'aformat=channel_layouts=stereo',
+    track.channels === 1 ? 'pan=stereo|c0=c0|c1=c0' : stereoFilter(track),
     clip.speed !== 1 && tempoFilter(clip.speed),
     clip.volume !== 1 && `volume=${short(clip.volume)}`,
     up > 0 && `afade=t=in:d=${short(up)}`, down > 0 && `afade=t=out:st=${short(length - down)}:d=${short(down)}`,

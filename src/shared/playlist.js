@@ -17,7 +17,9 @@ export function parsePlaylist(text) {
   let title = null;
   for (const raw of text.split(/\r\n?|\n/)) {
     const line = raw.trim();
-    if (line.startsWith('#EXTINF')) title = line.replace(/^#EXTINF:[^,]*,?/, '').trim() || null;
+    // The title begins after the first comma that is not inside the quotes of an attribute such as tvg-name="Hello, World".
+    // Without a closing quote it is simply the first comma.
+    if (line.startsWith('#EXTINF')) title = (line.match(/^#EXTINF:(?:[^,"]|"[^"]*")*,(.*)$/) || line.match(/^#EXTINF:[^,]*,(.*)$/))?.[1].trim() || null;
     else if (line && !line.startsWith('#')) { tracks.push({ title: title || trackName(line), path: line }); title = null; }
   }
   return tracks;

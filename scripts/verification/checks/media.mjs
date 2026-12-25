@@ -743,7 +743,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('stereo.wav'), ...source('color=red:s=300x300'), '-map', '0', '-map', '1', '-frames:v', '1', '-c:a', 'libmp3lame', '-c:v', 'mjpeg', '-disposition:v', 'attached_pic', song]);
       for (const format of ['M4A', 'OGG', 'MP3']) {
         const result = (await run(open, 'ringtone-maker', { files: song, duration: 3, format })).read();
-        assert.deepEqual([result.video.length, result.audio.length], [0, 1], format);
+        assert.deepEqual([result.video.length, result.audio.length], [format === 'OGG' ? 0 : 1, 1], format);
       }
     },
   },

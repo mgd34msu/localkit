@@ -8,9 +8,9 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
-import { askBeforeLeaving, recordingName, rescue } from './shared/recordings.js';
+import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, keptRows, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { slug } from './shared/words.js';
 // A thousandth is added, so that a second that lacks a few samples is not shown as 0.9.
 const fmtT = s => { const t = Math.max(0, s) + 0.001; return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}.${Math.floor((t % 1) * 10)}`; };
@@ -23,8 +23,12 @@ const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 // Decodes at the rate of the mix, so that sound is converted once at most, and without opening an audio device.
 const decode = data => new OfflineAudioContext(1, 1, SR).decodeAudioData(data);
 const copyTrack = t => ({ ...t, eq: { ...t.eq } });
+// Changes are heard while the mix plays, unless it is longer than this. The old and the new mix are in memory for a
+// moment, and ten minutes take 200 MB each.
+const LIVE = 600;
+let lastKey = 0; // tells the tracks apart, also after Undo, and is not stored
 const newTrack = (name, buffer, source = null) => ({
-  name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
+  key: ++lastKey, name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
   offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
   mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
 });
@@ -138,7 +142,7 @@ export function mountAudioStudio(host, app) {
             <span data-export-link></span>
           </div>
           <progress data-export-progress max="100" value="0" style="width:100%" hidden></progress>
-          <p class="muted" data-export-status>Exports sound like Play mix. Normalize and Master above set their level.</p>
+          <p class="muted" data-export-status>Exports sound like Play mix. Normalize and Master in the bar at the top of the Studio set their level.</p>
         </div>
       </aside>
     </div>
@@ -175,7 +179,7 @@ export function mountAudioStudio(host, app) {
   const links = fileLinks();
   let actx = null;
   let left = false;
-  const endAsking = askBeforeLeaving(() => Boolean(recording));
+  const endAsking = askBeforeLeaving(() => Boolean(recording || unsaved));
   const audioCtx = () => actx ||= new (window.AudioContext || window.webkitAudioContext)();
   let tracks = [];
   let selected = -1;
@@ -188,7 +192,8 @@ export function mountAudioStudio(host, app) {
   let dragView = null; // the length of the timeline while a clip is dragged
   // The tracks of a session that is still loading. The steps made meanwhile hold this list and get the tracks when they are there.
   let loading = null;
-  const sources = new Set(); // files that Undo can bring back
+  let drag = null; // { key, id, part, x, from, old, moved } while a waveform is dragged
+  let changes = 0; // counts the changes to the mix, so that one is heard that comes while the mix is rendered
   const track = () => tracks[selected] || null;
   const anySolo = () => tracks.some(t => t.solo);
   const audible = t => !t.mute && (!anySolo() || t.solo);
@@ -196,21 +201,26 @@ export function mountAudioStudio(host, app) {
   const viewLen = () => dragView ?? (viewWindow === 'auto' ? Math.max(1, totalLength()) : Number(viewWindow));
   const stepTracks = step => [...(step.before || []), ...step.tracks];
   const history = createHistory({
-    capture: () => ({ tracks: tracks.map(copyTrack), before: loading, selected, normalize }),
+    capture: () => ({ tracks: tracks.map(copyTrack), before: loading, normalize }),
     restore(step) {
+      const before = new Map(tracks.map(t => [t.key, t])), shown = track();
+      drag = null;
       tracks = stepTracks(step).map(copyTrack);
-      selected = clampN(Math.max(0, step.selected) + (step.before?.length || 0), -1, tracks.length - 1);
+      // The track that changed or came back is selected, otherwise the one that was selected before.
+      const changed = tracks.findIndex(t => !sameState(before.get(t.key), t)), same = tracks.findIndex(t => t.key === shown?.key);
+      selected = changed >= 0 ? changed : same >= 0 ? same : clampN(selected, 0, tracks.length - 1);
       normalize = step.normalize;
+      if (!tracks.length) stopPlayback();
       syncLevel();
       renderTrackList();
       syncTrackFields(track());
     },
     same: (a, b) => a.normalize === b.normalize && sameState(stepTracks(a), stepTracks(b)),
     maxBytes: 1024 ** 3,
-    onChange: now => { $('[data-undo-btn]').disabled = !now.canUndo; $('[data-redo-btn]').disabled = !now.canRedo; },
+    onChange: now => { hearChanges(); $('[data-undo-btn]').disabled = !now.canUndo; $('[data-redo-btn]').disabled = !now.canRedo; },
   });
-  const undo = () => { const label = history.steps[history.index]; say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.'); };
-  const redo = () => { say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.'); };
+  const undo = () => { finishTyping(); const label = history.steps[history.index]; say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.'); };
+  const redo = () => { finishTyping(); say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.'); };
   const trackWav = buffer => wavBlob(channelsOf(buffer), buffer.sampleRate);
   // The file that a track came from is stored as it is. A track that was made here, or whose file is gone, becomes a WAV.
   const trackFile = ({ source, buffer }) => source ? {
@@ -220,18 +230,20 @@ export function mountAudioStudio(host, app) {
   const autosave = makeAutosaver('autosave-audio', {
     host, say,
     capture: file => ({
-      tracks: tracks.map(({ buffer, source, ...t }) => ({ ...t, eq: { ...t.eq }, file: file('track', source || buffer, trackFile({ source, buffer })) })),
-      selected, normalize, viewWindow, projectName, exportName: $('[data-export-name]').value,
+      tracks: tracks.map(({ buffer, source, key, ...t }) => ({ ...t, eq: { ...t.eq }, file: file('track', source || buffer, trackFile({ source, buffer })) })),
+      selected, normalize, viewWindow, projectName, fadesAsHeard: true, exportName: $('[data-export-name]').value,
       master: { volume: $('[data-master-volume]').value, mute: $('[data-master-mute]').checked },
     }),
-    keep: () => [...sources],
+    // Undo and Redo need the files of removed tracks.
+    keep: () => history.states.flatMap(step => stepTracks(step).map(t => t.source || t.buffer)),
     title: ({ tracks: list = [], projectName: name }) => list.length ? name || andMore(list.map(t => t.name || 'Track')) : '',
     async restore(state, session) {
       stopPlayback();
+      finishTyping();
+      const unreadNote = stopReading();
       const list = state.tracks || [], before = loading = [];
       tracks = [];
       selected = -1;
-      sources.clear();
       // Version 1.1.0 stored the gain that its Normalize button had set.
       normalize = Boolean(list.length && (state.normalize ?? (state.normalizeGain ?? 1) !== 1));
       history.reset();
@@ -252,7 +264,8 @@ export function mountAudioStudio(host, app) {
         if (session.stopped) return;
         if (!buffer) continue;
         session.link(source, name);
-        sources.add(source);
+        // Earlier versions divided the fades by the speed when they made the mix.
+        if (!state.fadesAsHeard) for (const fade of ['fadeIn', 'fadeOut']) t[fade] = (t[fade] || 0) / (t.speed || 1);
         // Decoding again can give a few samples more or less.
         const whole = Math.abs(t.trimEnd - buffer.duration) < 0.001 || !(t.trimEnd <= buffer.duration);
         restored.push({ ...newTrack('Track', buffer), ...t, trimEnd: whole ? buffer.duration : t.trimEnd, file: name, buffer, source });
@@ -266,7 +279,7 @@ export function mountAudioStudio(host, app) {
       renderTrackList();
       if (tracks.length) selectTrack(selected);
       const gone = list.length - restored.length;
-      say(restored.length || !list.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.');
+      say((restored.length || !list.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.') + unreadNote);
     },
   });
   const waves = new WeakMap();
@@ -339,14 +352,18 @@ export function mountAudioStudio(host, app) {
       ctx.moveTo(x - 5, 0); ctx.lineTo(x + 5, 0); ctx.lineTo(x, 7); ctx.closePath(); ctx.fill();
     }
   };
+  let typing = null; // the number field whose new value is not reported yet
+  host.addEventListener('input', ({ target }) => { if (target.matches('[type=number]')) typing = target; }, true);
+  for (const name of ['change', 'focusout']) host.addEventListener(name, ({ target }) => { if (target === typing) typing = null; }, true);
   const syncTrackFields = t => {
     if (!t) { $('[data-track-info]').textContent = 'No track selected.'; return; }
+    const written = typing?.value;
     $('[data-offset]').value = thousandths(t.offset);
     $('[data-gain]').value = t.gainDb;
     $('[data-pan]').value = Math.round(t.pan * 100);
     $('[data-speed]').value = t.speed;
-    $('[data-fade-in]').value = t.fadeIn;
-    $('[data-fade-out]').value = t.fadeOut;
+    $('[data-fade-in]').value = thousandths(t.fadeIn);
+    $('[data-fade-out]').value = thousandths(t.fadeOut);
     $('[data-mute]').checked = t.mute;
     $('[data-solo]').checked = t.solo;
     $('[data-reverse]').checked = t.reverse;
@@ -354,6 +371,7 @@ export function mountAudioStudio(host, app) {
     $('[data-trim-end]').value = thousandths(t.trimEnd);
     host.querySelectorAll('[data-eq]').forEach(s => { s.value = t.eq[s.dataset.eq]; });
     host.querySelectorAll('[data-eq-value]').forEach(s => { s.textContent = t.eq[s.dataset.eqValue]; });
+    if (typing) typing.value = written;
     syncTrackInfo();
   };
   const syncTrackInfo = () => {
@@ -361,7 +379,10 @@ export function mountAudioStudio(host, app) {
     if (!t) { $('[data-track-info]').textContent = 'No track selected.'; return; }
     $('[data-track-info]').textContent = `${t.name} · trim ${fmtT(t.trimStart)} → ${fmtT(t.trimEnd)} (${fmtT(t.trimEnd - t.trimStart)}) · offset ${t.offset.toFixed(1)}s · total mix ${fmtT(totalLength())}`;
   };
+  // A value that is still being typed belongs to the track that is selected now. The field reports it when it loses the focus.
+  const finishTyping = () => typing?.blur();
   const selectTrack = (i, soft = false) => {
+    if (i !== selected) finishTyping();
     selected = i;
     const t = track();
     if (soft) {
@@ -372,106 +393,136 @@ export function mountAudioStudio(host, app) {
     renderTrackList();
     syncTrackFields(t);
   };
-  const renderTrackList = () => {
-    const box = $('[data-track-list]');
-    dragView = null;
-    // The control that has the focus is made again and gets it back.
-    const focused = box.contains(document.activeElement) && [...document.activeElement.attributes].find(({ name }) => name.startsWith('data-track-'));
-    box.innerHTML = tracks.map((t, i) => `<div class="track-row ${i === selected ? 'is-active' : ''}" data-track-row="${i}">
-      <div class="track-head">
-        <input type="text" data-track-name="${i}" value="${esc(t.name)}" aria-label="Track name">
-        <small>${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${Math.round(t.gainDb * 10) / 10}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}</small>
+  // The rows stay in the page as long as their track does, so that a press on one is not lost when a field reports its value.
+  const indexOf = key => tracks.findIndex(t => t.key === key);
+  const showRows = keptRows($('[data-track-list]'), {
+    make({ key }) {
+      const row = document.createElement('div');
+      row.innerHTML = `<div class="track-head">
+        <input type="text" data-track-name aria-label="Track name">
+        <small></small>
         <span class="track-btns">
-          <button type="button" data-track-mute="${i}" aria-pressed="${t.mute}" title="Mute">M</button>
-          <button type="button" data-track-solo="${i}" aria-pressed="${t.solo}" title="Solo">S</button>
-          <button type="button" data-track-dup="${i}" title="Duplicate track" aria-label="Duplicate track">⧉</button>
-          <button type="button" data-track-del="${i}" title="Remove track" aria-label="Remove track">✕</button>
+          <button type="button" data-track-mute title="Mute">M</button>
+          <button type="button" data-track-solo title="Solo">S</button>
+          <button type="button" data-track-dup title="Duplicate track" aria-label="Duplicate track">⧉</button>
+          <button type="button" data-track-del title="Remove track" aria-label="Remove track">✕</button>
         </span>
       </div>
-      <canvas data-wave="${i}" width="900" height="64" role="img" aria-label="Waveform for ${esc(t.name)}. Drag edges to trim, drag body to move."></canvas>
-    </div>`).join('') || '<p class="muted">No tracks yet. Add files or create a project with the demo groove.</p>';
-    box.querySelectorAll('[data-track-row]').forEach(row => row.addEventListener('click', event => {
-      if (event.target.closest('button,input')) return;
-      selectTrack(Number(row.dataset.trackRow));
-    }));
-    box.querySelectorAll('[data-track-name]').forEach(input => input.addEventListener('change', () => {
-      const t = tracks[Number(input.dataset.trackName)];
-      if (!t) return;
-      const name = input.value.trim();
-      if (!name || name === t.name) { input.value = t.name; return; }
-      t.name = name;
-      history.commit('Rename track');
-      say('Track renamed to ' + name + '.');
-    }));
-    box.querySelectorAll('[data-track-mute]').forEach(btn => btn.addEventListener('click', () => { selectTrack(Number(btn.dataset.trackMute), true); toggleTrack('mute'); }));
-    box.querySelectorAll('[data-track-solo]').forEach(btn => btn.addEventListener('click', () => { selectTrack(Number(btn.dataset.trackSolo), true); toggleTrack('solo'); }));
-    box.querySelectorAll('[data-track-dup]').forEach(btn => btn.addEventListener('click', () => duplicateTrack(Number(btn.dataset.trackDup))));
-    box.querySelectorAll('[data-track-del]').forEach(btn => btn.addEventListener('click', () => deleteTrack(Number(btn.dataset.trackDel))));
-    box.querySelectorAll('[data-track-name]').forEach(input => input.addEventListener('focus', () => {
-      const i = Number(input.dataset.trackName);
-      if (i !== selected) selectTrack(i, true);
-    }));
-    if (focused) box.querySelector(`[${focused.name}="${focused.value}"]`)?.focus({ preventScroll: true });
-    box.querySelectorAll('[data-wave]').forEach(canvas => {
-      const i = Number(canvas.dataset.wave);
-      drawWave(canvas, tracks[i]);
-      let drag = null;
-      const secondsAt = event => { const { left: from, width } = canvas.getBoundingClientRect(); return (event.clientX - from) / width * viewLen(); };
-      // Edges are caught within some pixels on the screen, but never on more than half of a short clip.
-      const partAt = event => {
-        const second = canvas.getBoundingClientRect().width / viewLen(), at = secondsAt(event), [from, to] = spanOf(tracks[i]);
-        const near = Math.min(event.pointerType === 'touch' ? 20 : 8, (to - from) * second / 4) / second;
-        const [toStart, toEnd] = [Math.abs(at - from), Math.abs(at - to)], most = 8 / second;
-        if (toStart > (at < from ? most : near) && toEnd > (at > to ? most : near)) return 'move';
-        return toStart < toEnd ? 'start' : 'end';
-      };
-      const showPart = part => { canvas.style.cursor = part === 'move' ? 'grab' : 'ew-resize'; };
-      canvas.addEventListener('pointerdown', event => {
-        if (drag || event.button) return;
-        if (i !== selected) selectTrack(i, true);
-        const { trimStart, trimEnd, offset } = tracks[i];
-        try { canvas.setPointerCapture(event.pointerId); } catch { /* synthetic */ }
-        drag = { id: event.pointerId, part: partAt(event), x: event.clientX, from: secondsAt(event), old: { trimStart, trimEnd, offset }, moved: false };
-        canvas.dataset.drag = drag.part;
-        showPart(drag.part);
-      });
-      canvas.addEventListener('pointermove', event => {
-        if (!drag) { showPart(partAt(event)); return; }
-        if (event.pointerId !== drag.id || (!drag.moved && Math.abs(event.clientX - drag.x) < 2)) return;
-        drag.moved = true;
-        dragView ??= viewLen();
-        const t = tracks[i], { old, part } = drag, by = secondsAt(event) - drag.from;
-        if (part === 'move') t.offset = clampN(old.offset + by, 0, 3600);
-        else trimTo(t, (part === 'start') !== t.reverse ? { trimStart: old.trimStart + (t.reverse ? -by : by) * t.speed } : { trimEnd: old.trimEnd + (t.reverse ? -by : by) * t.speed });
-        drawWave(canvas, t);
-        drawRuler();
-        syncTrackFields(t);
-      });
-      const end = event => {
-        if (!drag || event.pointerId !== drag.id) return;
-        const { moved, part, old } = drag;
-        drag = null;
-        delete canvas.dataset.drag;
-        if (!moved) return;
-        // The browser has taken over the touch, for example to scroll.
-        if (event.type === 'pointercancel') Object.assign(tracks[i], old);
-        else history.commit(part === 'move' ? 'Move clip' : 'Trim clip');
+      <canvas data-wave width="900" height="64" role="img"></canvas>`;
+      const on = (name, type, run) => row.querySelector(`[data-${name}]`).addEventListener(type, run);
+      row.addEventListener('click', event => { if (!event.target.closest('button,input')) selectTrack(indexOf(key)); });
+      on('track-name', 'change', ({ target: input }) => {
+        const t = tracks[indexOf(key)], name = input.value.trim();
+        input.value = name || t.name;
+        if (!name || name === t.name) return;
+        t.name = name;
         renderTrackList();
-        syncTrackFields(track());
-      };
-      canvas.addEventListener('pointerup', end);
-      canvas.addEventListener('pointercancel', end);
+        syncTrackInfo();
+        history.commit('Rename track');
+        say('Track renamed to ' + name + '.');
+      });
+      on('track-name', 'focus', () => { if (indexOf(key) !== selected) selectTrack(indexOf(key), true); });
+      for (const kind of ['mute', 'solo']) on('track-' + kind, 'click', () => { selectTrack(indexOf(key), true); toggleTrack(kind); });
+      on('track-dup', 'click', () => duplicateTrack(indexOf(key)));
+      on('track-del', 'click', () => deleteTrack(indexOf(key)));
+      dragWave(row.querySelector('canvas'), key);
+      return row;
+    },
+    update(row, t, i) {
+      const input = row.querySelector('[data-track-name]'), wave = row.querySelector('canvas');
+      row.className = `track-row ${i === selected ? 'is-active' : ''}`;
+      row.dataset.trackRow = i;
+      for (const name of ['name', 'mute', 'solo', 'dup', 'del']) row.querySelector(`[data-track-${name}]`).setAttribute('data-track-' + name, i);
+      // A name that is being typed stays.
+      if (input !== document.activeElement) input.value = t.name;
+      row.querySelector('small').textContent = `${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${Math.round(t.gainDb * 10) / 10}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}`;
+      for (const kind of ['mute', 'solo']) row.querySelector(`[data-track-${kind}]`).setAttribute('aria-pressed', t[kind]);
+      wave.dataset.wave = i;
+      wave.setAttribute('aria-label', `Waveform for ${t.name}. Drag edges to trim, drag body to move.`);
+      drawWave(wave, t);
+    },
+    empty: '<p class="muted">No tracks yet. Add files or create a project with the demo groove.</p>',
+  });
+  const dragWave = (canvas, key) => {
+    const own = () => tracks[indexOf(key)];
+    const secondsAt = event => { const { left: from, width } = canvas.getBoundingClientRect(); return (event.clientX - from) / width * viewLen(); };
+    // Edges are caught within some pixels on the screen, but never on more than half of a short clip.
+    const partAt = event => {
+      const second = canvas.getBoundingClientRect().width / viewLen(), at = secondsAt(event), [from, to] = spanOf(own());
+      const near = Math.min(event.pointerType === 'touch' ? 20 : 8, (to - from) * second / 4) / second;
+      const [toStart, toEnd] = [Math.abs(at - from), Math.abs(at - to)], most = 8 / second;
+      if (toStart > (at < from ? most : near) && toEnd > (at > to ? most : near)) return 'move';
+      return toStart < toEnd ? 'start' : 'end';
+    };
+    const showPart = part => { canvas.style.cursor = part === 'move' ? 'grab' : 'ew-resize'; };
+    canvas.addEventListener('pointerdown', event => {
+      if (drag || event.button) return;
+      finishTyping();
+      if (indexOf(key) !== selected) selectTrack(indexOf(key), true);
+      const { trimStart, trimEnd, offset } = own();
+      try { canvas.setPointerCapture(event.pointerId); } catch { /* synthetic */ }
+      drag = { key, id: event.pointerId, part: partAt(event), x: event.clientX, from: secondsAt(event), old: { trimStart, trimEnd, offset }, moved: false };
+      canvas.dataset.drag = drag.part;
+      showPart(drag.part);
     });
+    const isDragged = event => drag?.key === key && event.pointerId === drag.id;
+    canvas.addEventListener('pointermove', event => {
+      if (!drag) { showPart(partAt(event)); return; }
+      if (!isDragged(event) || (!drag.moved && Math.abs(event.clientX - drag.x) < 2)) return;
+      drag.moved = true;
+      dragView ??= viewLen();
+      const t = own(), { old, part } = drag, by = secondsAt(event) - drag.from;
+      if (part === 'move') t.offset = clampN(old.offset + by, 0, 3600);
+      else if (part === 'end') trimTo(t, t.reverse ? { trimStart: old.trimStart - by * t.speed } : { trimEnd: old.trimEnd + by * t.speed });
+      else {
+        // The rest of the clip keeps its place, so the left edge can go back to the start of the timeline at most.
+        const cut = clampN(by, -old.offset, 3600 - old.offset) * t.speed;
+        trimTo(t, t.reverse ? { trimEnd: old.trimEnd - cut } : { trimStart: old.trimStart + cut });
+        t.offset = Math.max(0, old.offset + (t.reverse ? old.trimEnd - t.trimEnd : t.trimStart - old.trimStart) / t.speed);
+        drag.stuck = by < -old.offset && (t.reverse ? t.trimEnd < t.buffer.duration : t.trimStart > 0);
+      }
+      drawWave(canvas, t);
+      drawRuler();
+      syncTrackFields(t);
+    });
+    const end = event => {
+      delete canvas.dataset.drag;
+      if (!isDragged(event)) return;
+      const { moved, part, old, stuck } = drag;
+      drag = null;
+      if (!moved) return;
+      // The browser has taken over the touch, for example to scroll.
+      if (event.type === 'pointercancel') Object.assign(own(), old);
+      else history.commit(part === 'move' ? 'Move clip' : 'Trim clip');
+      renderTrackList();
+      syncTrackFields(track());
+      if (stuck && event.type === 'pointerup') say('The clip begins at the start of the timeline. To get back more of its beginning, move it to the right first or type a ' + (own().reverse ? 'later Trim end.' : 'smaller Trim start.'));
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  };
+  const renderTrackList = () => {
+    const box = $('[data-track-list]');
+    if (drag && indexOf(drag.key) < 0) drag = null; // its track is gone
+    if (!drag) dragView = null;
+    const focused = box.contains(document.activeElement) && document.activeElement;
+    const name = focused && [...focused.attributes].map(({ name }) => name).find(name => name.startsWith('data-track-')), at = selected;
+    showRows(tracks);
+    // The control that had the focus is gone with its track. The same one of the track in its place gets it.
+    if (focused && !focused.isConnected) box.querySelector(`[${name}="${at}"]`)?.focus({ preventScroll: true });
     $('[data-export-wav]').disabled = !tracks.length;
     $('[data-export-mp3]').disabled = !tracks.length;
     $('[data-timeline-info]').textContent = tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix length ${fmtT(totalLength())} · window ${viewWindow === 'auto' ? 'auto-fit' : fmtT(Number(viewWindow))}` : 'No tracks yet.';
     if (!playing) $('[data-playback-time]').textContent = `0:00.0 / ${fmtT(totalLength())}`;
+    showProject();
     drawRuler();
     autosave.schedule();
   };
+  const showProject = () => {
+    $('[data-project-info]').textContent = projectName || tracks.length ? `${projectName ? `Project "${projectName}"` : 'Project without a name'} · ${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix ${fmtT(totalLength())}.` : 'No project yet. Tracks play in parallel from their offsets.';
+  };
   const addTracks = (added, label) => {
     tracks.push(...added);
-    for (const { source } of added) if (source) sources.add(source);
     if (selected < 0) selected = 0;
     renderTrackList();
     syncTrackFields(track());
@@ -492,6 +543,7 @@ export function mountAudioStudio(host, app) {
     syncLevel();
   };
   const deleteTrack = i => {
+    finishTyping();
     const idx = i ?? selected;
     if (idx < 0) return;
     tracks.splice(idx, 1);
@@ -503,22 +555,33 @@ export function mountAudioStudio(host, app) {
     say('Track removed. Undo restores it.');
   };
   const duplicateTrack = i => {
+    finishTyping();
     const idx = i ?? selected;
     const src = tracks[idx];
     if (!src) return;
-    tracks.splice(idx + 1, 0, { ...copyTrack(src), name: src.name + ' copy' });
+    tracks.splice(idx + 1, 0, { ...copyTrack(src), key: ++lastKey, name: src.name + ' copy' });
     selected = idx + 1;
     selectTrack(selected);
     history.commit('Duplicate track');
     say('Track duplicated.');
   };
+  // For another project: files that were chosen for the one before do not get into it. Returns a sentence about them.
+  let reading = new AbortController(), unfinished = [];
+  const stopReading = () => {
+    const names = unfinished.map(file => file.name), one = names.length === 1;
+    reading.abort();
+    [reading, unfinished] = [new AbortController(), []];
+    return names.length ? ` Not added, because ${one ? 'it was' : 'they were'} still being read: ${andMore(names)}. Add ${one ? 'it' : 'them'} again.` : '';
+  };
   onFiles($('[data-add-tracks]'), async files => {
-    const added = [], unread = [];
+    const added = [], unread = [], { signal } = reading;
+    unfinished.push(...files);
     say(files.length === 1 ? `Opening ${files[0].name}…` : `Opening ${files.length} files…`);
     for (const file of files) {
       try { added.push(newTrack(file.name.replace(/\.[^.]+$/, ''), await decode(await file.arrayBuffer()), file)); } catch { unread.push(file.name); }
-      if (left) return;
+      if (signal.aborted) return;
     }
+    unfinished = unfinished.filter(file => !files.includes(file));
     if (added.length) addTracks(added, 'Add tracks');
     say([
       added.length && `Added ${added.length} track${added.length === 1 ? '' : 's'}.`,
@@ -527,6 +590,7 @@ export function mountAudioStudio(host, app) {
   });
   const recordButton = $('[data-record]');
   let recording = null; // { stream, recorder } while the microphone is on
+  let unsaved = 0; // recordings that have ended and are no tracks yet
   let asking = false;
   const microphoneOff = stream => stream.getTracks().forEach(t => t.stop());
   const endRecording = () => { if (recording.recorder.state !== 'inactive') recording.recorder.stop(); };
@@ -546,16 +610,24 @@ export function mountAudioStudio(host, app) {
         recordButton.textContent = 'Record mic';
         recordButton.setAttribute('aria-pressed', 'false');
         const blob = new Blob(parts, { type: recorder.mimeType || 'audio/webm' });
-        const save = () => blob.size && rescue(app, blob, recordingName('audio-recording', blob.type));
-        if (left) { await save(); return; }
+        if (!blob.size) { say('Nothing was recorded.'); return; }
+        const file = recordingName('audio-recording', blob.type);
+        unsaved++;
         try {
-          const buffer = await decode(await blob.arrayBuffer());
-          if (left) { await save(); return; }
+          if (!left) say('Opening the recording…');
+          const buffer = left ? null : await decode(await blob.arrayBuffer()).catch(() => null);
+          if (left) { await rescue(app, blob, file); return; }
+          if (!buffer) {
+            const kept = await app.keep(blob, file);
+            if (!kept) downloadFile(blob, file);
+            say(`This browser cannot open the recording as a track. ${kept ? `It is kept in Your Files as ${file}.` : `It was downloaded as ${file}, because Your Files does not keep it.`}`);
+            return;
+          }
           const name = 'Recording ' + (tracks.length + 1);
           addTracks([newTrack(name, buffer, blob)], 'Add recording');
           selectTrack(tracks.length - 1);
           say(`Added ${name} (${fmtT(buffer.duration)}).`);
-        } catch { say('Recording could not be decoded.'); }
+        } finally { unsaved--; }
       };
       recorder.start();
       recording = { stream, recorder };
@@ -720,7 +792,7 @@ export function mountAudioStudio(host, app) {
       gain.channelCountMode = 'explicit';
       const g = gainOf(t.gainDb);
       const [t0, t1] = spanOf(t), [leastIn, leastOut] = edgeFades({ from: t.trimStart, to: t.trimEnd, length: t.buffer.duration, reverse: t.reverse });
-      const [fadeIn, fadeOut] = fitFades(t1 - t0, Math.max(leastIn, t.fadeIn / t.speed), Math.max(leastOut, t.fadeOut / t.speed));
+      const [fadeIn, fadeOut] = fitFades(t1 - t0, Math.max(leastIn, t.fadeIn), Math.max(leastOut, t.fadeOut));
       gain.gain.setValueAtTime(fadeIn ? 0 : g, t0);
       if (fadeIn) gain.gain.linearRampToValueAtTime(g, t0 + fadeIn);
       if (fadeOut) {
@@ -792,10 +864,63 @@ export function mountAudioStudio(host, app) {
     drawRuler();
     $('[data-playback-time]').textContent = `0:00.0 / ${fmtT(totalLength())}`;
   };
+  // The sound that is to begin now has to be told a moment earlier. Otherwise it begins late and is behind the time shown.
+  const AHEAD = 0.03;
+  // Plays a mix from the place on that belongs to `when`, a time of the audio context. `gain` is its level.
+  const playFrom = (mix, when, gain) => {
+    const source = actx.createBufferSource();
+    source.buffer = mix.buffer;
+    source.connect(gain).connect(playing.analyser);
+    source.onended = () => { if (playing?.source === source) stopPlayback('The mix has ended.'); };
+    source.start(when, when - playing.startedAt);
+    Object.assign(playing, { source, gain, mix });
+  };
+  // Called for every change to the mix. While it plays, it is made again and goes on where it was, one after the other
+  // until the last change is heard.
+  let hearing = false;
+  const hearChanges = async () => {
+    changes++;
+    if (!playing || hearing) return;
+    hearing = true;
+    try {
+      while (playing && playing.changes !== changes) {
+        // Moves of a slider come one after the other. What else is said about the change comes first.
+        await new Promise(resolve => setTimeout(resolve, 60));
+        if (!playing) return;
+        if (Math.max(totalLength(), playing.mix.buffer.duration) > LIVE) {
+          playing.changes = changes;
+          if (playing.isTold) continue;
+          const before = status.textContent === playing.said ? '' : status.textContent + ' ';
+          playing.isTold = true;
+          say(before + 'The mix is longer than 10 minutes, so changes are heard from the next Play mix on.');
+          playing.said = status.textContent;
+          continue;
+        }
+        const own = playRun, now = changes, mix = await renderMix().catch(() => null);
+        if (own !== playRun || !playing) continue;
+        playing.changes = now;
+        if (!mix) continue;
+        const from = Math.max(playing.startedAt, actx.currentTime + AHEAD), end = from + 0.015, { source: old, gain: faded } = playing, isShown = status.textContent === playing.said;
+        if (from - playing.startedAt >= mix.buffer.duration) { stopPlayback('The mix has ended.'); return; }
+        // One goes over into the other within some milliseconds, so that nothing clicks.
+        const gain = actx.createGain();
+        gain.gain.setValueAtTime(0, from);
+        gain.gain.linearRampToValueAtTime(levelOf(mix), end);
+        faded.gain.cancelScheduledValues(0);
+        faded.gain.setValueAtTime(levelOf(playing.mix), from);
+        faded.gain.linearRampToValueAtTime(0, end);
+        playFrom(mix, from, gain);
+        old.stop(end);
+        playing.said = playingText(mix);
+        if (isShown) say(playing.said);
+      }
+    } finally { hearing = false; }
+  };
+  const playingText = mix => `Playing mix (${fmtT(mix.buffer.duration)}).${levelNote(mix)}`;
   const startPlayback = async () => {
     if (!tracks.length) { say('Add tracks first.'); return; }
     stopPlayback();
-    const own = playRun;
+    const own = playRun, now = changes;
     preparing = true;
     showPlaying(true);
     say('Rendering preview mix…');
@@ -805,30 +930,26 @@ export function mountAudioStudio(host, app) {
       const ctx = audioCtx();
       await ctx.resume();
       if (own !== playRun) return;
-      const source = ctx.createBufferSource();
-      source.buffer = mix.buffer;
-      const gain = ctx.createGain();
+      const gain = ctx.createGain(), analyser = ctx.createAnalyser();
       gain.gain.value = levelOf(mix);
-      const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
-      source.connect(gain).connect(analyser).connect(ctx.destination);
+      analyser.connect(ctx.destination);
       const data = new Float32Array(analyser.fftSize);
-      const startedAt = ctx.currentTime;
       const tick = () => {
-        if (playing?.source !== source) return;
+        if (playing?.analyser !== analyser) return;
         analyser.getFloatTimeDomainData(data);
         drawMeter(peakOf([data]));
-        const pos = ctx.currentTime - startedAt;
+        const pos = ctx.currentTime - playing.startedAt;
         drawRuler(pos);
-        $('[data-playback-time]').textContent = `${fmtT(pos)} / ${fmtT(mix.buffer.duration)}`;
+        $('[data-playback-time]').textContent = `${fmtT(pos)} / ${fmtT(playing.mix.buffer.duration)}`;
         playing.raf = requestAnimationFrame(tick);
       };
-      source.onended = () => { if (playing?.source === source) stopPlayback('The mix has ended.'); };
-      source.start();
-      const said = `Playing mix (${fmtT(mix.buffer.duration)}).${levelNote(mix)}`;
-      playing = { source, gain, mix, said, raf: requestAnimationFrame(tick) };
+      playing = { analyser, startedAt: ctx.currentTime + AHEAD, changes: now, said: playingText(mix), raf: requestAnimationFrame(tick) };
+      playFrom(mix, playing.startedAt, gain);
       preparing = false;
-      say(said);
+      say(playing.said);
+      // Something may have been changed while the mix was rendered.
+      if (now !== changes) hearChanges();
     } catch (error) {
       if (own !== playRun) return;
       preparing = false;
@@ -940,26 +1061,32 @@ export function mountAudioStudio(host, app) {
   $('[data-create-go]').addEventListener('click', async () => {
     const tmpl = $('[data-create-template]').value;
     const name = $('[data-create-name]').value.trim() || 'Untitled mix';
+    finishTyping();
+    const unreadNote = stopReading(), { signal } = reading;
     autosave.startNew();
     projectName = name;
     tracks = [];
     selected = -1;
     loading = null;
-    sources.clear();
     emptied();
     $('[data-export-name]').value = slug(name, { fallback: 'mixdown' });
     renderTrackList();
     syncTrackFields(null);
     history.reset();
+    let failed = false;
     if (tmpl !== 'blank') {
-      try {
-        addTracks([newTrack(tmpl === 'groove' ? 'Demo groove' : 'Test tones', await generateBuffer(tmpl))]);
-        history.reset();
-      } catch { say('Template generation failed.'); }
+      const sound = await generateBuffer(tmpl).catch(() => null);
+      if (signal.aborted) return; // another project was created or opened, or the Studio was left
+      failed = !sound;
+      if (sound) {
+        const own = newTrack(tmpl === 'groove' ? 'Demo groove' : 'Test tones', sound), isFirst = !tracks.length;
+        // What the user has added meanwhile stays a step of its own.
+        addTracks([own], isFirst ? '' : 'Add template');
+        if (isFirst) history.reset();
+      }
     }
-    $('[data-project-info]').textContent = `Project "${name}" · ${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix ${fmtT(totalLength())}.`;
     closeCreateDialog();
-    say(`Created project "${name}".`);
+    say(`Created project "${name}"${failed ? ' without its template, because this browser could not make the sound. The project has no tracks yet' : ''}.${unreadNote}`);
   });
   $('[data-create-open-tracks]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-tracks]')?.click(); });
   const shortcuts = bindShortcuts(host, [
@@ -1014,6 +1141,7 @@ export function mountAudioStudio(host, app) {
   return Object.assign(() => {
     autosave.close();
     left = true;
+    reading.abort();
     endAsking();
     shortcuts.dispose();
     controller?.abort();

@@ -45,13 +45,50 @@ function elements(data, wanted) {
 const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 // AAC at a low rate can hold a part that doubles the rate, which often shows only when it is decoded.
 const plainAac = rate => rate > 24000 ? rate : 0;
+// Rate in the settings of an AAC decoder: 5 bits for the kind and 4 bits for the rate, where 15 means that 24 bits with
+// the rate follow, then 4 bits for the channels. A doubled rate follows after the kinds 5 and 29, or behind the settings.
+function aacRate(settings) {
+  let bits = Array.from(settings.subarray(0, 20), byte => byte.toString(2).padStart(8, '0')).join('');
+  const take = count => { const value = parseInt(bits.slice(0, count), 2); bits = bits.slice(count); return value; };
+  const rate = () => { const index = take(4); return (index === 15 ? take(24) : AAC_RATES[index]) || 0; };
+  const kind = take(5), first = rate();
+  if (kind === 31) return 0;
+  take(4);
+  if (kind === 5 || kind === 29) return rate();
+  bits = bits.slice(3);
+  if (take(11) === 0x2b7 && take(5) === 5 && take(1)) return rate();
+  return plainAac(first);
+}
+// The parts of an esds box have a kind and a length in groups of seven bits. Returns the kind of sound and the settings.
+function soundSettings(data) {
+  let at = 4, kind = 0;
+  while (at < data.length) {
+    const tag = data[at++];
+    let size = 0;
+    do size = size << 7 | data[at] & 127; while (data[at++] & 128);
+    if (tag === 5) return { kind, settings: data.subarray(at, at + size) };
+    // The first part has a number and flags, and what these announce. The second one has the kind and 12 further bytes.
+    if (tag === 3) { const flags = data[at + 2]; at += 3 + (flags & 128 ? 2 : 0) + (flags & 64 ? 1 + data[at + 3] : 0) + (flags & 32 ? 2 : 0); }
+    else if (tag === 4) { kind = data[at]; at += 13; }
+    else at += size;
+  }
+  return { kind, settings: new Uint8Array() };
+}
 function mp4Rate(bytes) {
   const inside = (data, ...path) => path.reduce((list, name) => list.flatMap(data => boxes(data, name)), [data]);
   const track = inside(bytes, 'moov', 'trak', 'mdia').find(data => boxes(data, 'hdlr').some(box => nameAt(box, 8) === 'soun'));
   const [table] = track ? inside(track, 'minf', 'stbl', 'stsd') : [];
   if (!table || table.length < 44) return 0;
-  const codec = nameAt(table, 12), rate = viewOf(table).getUint16(40);
-  return codec === 'Opus' ? 48000 : codec === 'mp4a' ? plainAac(rate) : codec === 'fLaC' ? rate : 0;
+  // The entry states a rate too, but only up to 65535. For more, some programs write half of it and some nothing.
+  const codec = nameAt(table, 12), more = table.subarray(44 + ([0, 16, 36][viewOf(table).getUint16(24)] || 0));
+  if (codec === 'Opus') return 48000;
+  if (codec === 'fLaC') { const [data] = boxes(more, 'dfLa'); return data?.length > 20 ? data[18] << 12 | data[19] << 4 | data[20] >> 4 : 0; }
+  // MOV files have the settings one level deeper.
+  const [data] = codec === 'mp4a' ? [more, ...boxes(more, 'wave')].flatMap(part => boxes(part, 'esds')) : [];
+  if (!data) return 0;
+  const { kind, settings } = soundSettings(data);
+  // 0x40 and 0x66 to 0x68 stand for AAC, others for example for MP3.
+  return /^(?:64|10[2-4])$/.test(kind) ? aacRate(settings) : viewOf(table).getUint16(40);
 }
 function webmRate(bytes) {
   const inside = (data, ...path) => path.reduce((list, id) => list.flatMap(data => elements(data, id)), [data]);
@@ -82,7 +119,7 @@ export function sampleRateOf(bytes) {
   if (text(0, 4) === 'OggS') {
     const at = 27 + bytes[26];
     if (text(at, 8) === 'OpusHead') return 48000;
-    return text(at, 7) === '\x01vorbis' ? view.getUint32(at + 12, true) : 0;
+    return text(at, 7) === '\x01vorbis' && at + 16 <= bytes.length ? view.getUint32(at + 12, true) : 0;
   }
   // Tags at the start, with their length in groups of seven bits.
   let at = 0;
@@ -156,24 +193,6 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
     // The slim edition has no media engine, and files above its limit do not go in. Browsers read many formats themselves.
     try { return await decode(await file.arrayBuffer(), Math.max(stated || 48000, lowest), 32); } catch { throw error; }
   }
-}
-
-// A WAV file with 16 bits per sample. With more than two channels it names the speakers.
-export function wavFile(channels, { sampleRate, speakers = 0 }) {
-  const count = channels.length, length = channels[0].length, head = count > 2 ? 68 : 44, bytes = length * count * 2;
-  const buffer = new ArrayBuffer(head + bytes), view = new DataView(buffer);
-  const ascii = (at, value) => [...value].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
-  ascii(0, 'RIFF'); view.setUint32(4, head - 8 + bytes, true); ascii(8, 'WAVEfmt ');
-  view.setUint32(16, head - 28, true); view.setUint16(20, count > 2 ? 0xfffe : 1, true); view.setUint16(22, count, true);
-  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * count * 2, true); view.setUint16(32, count * 2, true); view.setUint16(34, 16, true);
-  if (count > 2) {
-    view.setUint16(36, 22, true); view.setUint16(38, 16, true); view.setUint32(40, speakers, true);
-    [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71].forEach((value, i) => view.setUint8(44 + i, value));
-  }
-  ascii(head - 8, 'data'); view.setUint32(head - 4, bytes, true);
-  const samples = new Int16Array(buffer, head);
-  channels.forEach((channel, i) => { for (let from = 0, to = i; from < length; from++, to += count) samples[to] = Math.round(Math.min(1, Math.max(-1, channel[from])) * 32767); });
-  return buffer;
 }
 
 // Positions in the middle of every pause of at least `shortest` samples in which all channels stay below `limit`.
@@ -302,17 +321,22 @@ export function edgeFades({ from, to, length, reverse = false }) {
 }
 
 const FRAMES = 2 ** 20;
-// The parts of a 16-bit WAV file: the header and then about a million samples of every channel at a time.
-export function* wavParts(channels, rate, gain = 1) {
-  const count = channels.length, length = channels[0].length, bytes = length * count * 2;
-  if (bytes + 36 > 0xffffffff) throw new Error(`A WAV file holds up to 4 GB, which is ${Math.floor(0xffffffff / (rate * count * 2) / 3600)} hours of this sound.`);
-  const header = new DataView(new ArrayBuffer(44));
+// The parts of a 16-bit WAV file: the header and then about a million samples of every channel at a time. For more than two
+// channels it can name the `speakers`, as speakersOf() returns them.
+export function* wavParts(channels, rate, gain = 1, speakers = 0) {
+  const count = channels.length, length = channels[0].length, bytes = length * count * 2, named = count > 2 && speakers > 0, head = named ? 68 : 44;
+  if (bytes + head - 8 > 0xffffffff) throw new Error(`A WAV file holds up to 4 GB, which is ${Math.floor(0xffffffff / (rate * count * 2) / 3600)} hours of this sound.`);
+  const header = new DataView(new ArrayBuffer(head));
   const text = (at, value) => [...value].forEach((letter, i) => header.setUint8(at + i, letter.charCodeAt(0)));
-  text(0, 'RIFF'); header.setUint32(4, bytes + 36, true); text(8, 'WAVEfmt ');
-  header.setUint32(16, 16, true); header.setUint16(20, 1, true); header.setUint16(22, count, true);
+  text(0, 'RIFF'); header.setUint32(4, bytes + head - 8, true); text(8, 'WAVEfmt ');
+  header.setUint32(16, head - 28, true); header.setUint16(20, named ? 0xfffe : 1, true); header.setUint16(22, count, true);
   header.setUint32(24, rate, true); header.setUint32(28, rate * count * 2, true);
   header.setUint16(32, count * 2, true); header.setUint16(34, 16, true);
-  text(36, 'data'); header.setUint32(40, bytes, true);
+  if (named) {
+    header.setUint16(36, 22, true); header.setUint16(38, 16, true); header.setUint32(40, speakers, true);
+    [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71].forEach((value, i) => header.setUint8(44 + i, value));
+  }
+  text(head - 8, 'data'); header.setUint32(head - 4, bytes, true);
   yield header;
   for (let from = 0; from < length; from += FRAMES) {
     const frames = Math.min(FRAMES, length - from), part = new Int16Array(frames * count);
@@ -326,4 +350,4 @@ export function* wavParts(channels, rate, gain = 1) {
     yield part;
   }
 }
-export const wavBlob = (channels, rate, gain) => new Blob([...wavParts(channels, rate, gain)], { type: 'audio/wav' });
+export const wavBlob = (...sound) => new Blob([...wavParts(...sound)], { type: 'audio/wav' });

@@ -488,7 +488,7 @@ export const checks = [
       await setField(page, '[data-reverse]', true);
       [from, to] = await place();
       near(from, 4, 0.05, 'reversed: begins'); near(to, 5, 0.05, 'reversed: ends');
-      // Cuts two seconds from the left, which are the last ones of the file.
+      // Cuts two seconds from the left, which are the last ones of the file. The rest keeps its place.
       const box = await waveBox(page);
       assert.equal(await drag(page, 2, 2 + box.width * 0.4), 'start');
       near(Number(await fieldOf(page, '[data-trim-end]')), 3, 0.05, 'trim end');
@@ -496,10 +496,12 @@ export const checks = [
       const loud = quarters((await mix(page))[0]).map((value) => value > 0.4);
       assert.deepEqual(loud, Array.from({ length: loud.length }, (_, i) => i >= loud.length - 4));
       [from, to] = await place();
-      near(from, 2 / 3 * 5, 0.1, 'trimmed: begins'); near(to, 5, 0.1, 'trimmed: ends');
-      assert.equal(await drag(page, -2, -2 - box.width / 3), 'end');
+      near(from, 4, 0.1, 'trimmed: begins'); near(to, 5, 0.1, 'trimmed: ends');
+      assert.equal(await fieldOf(page, '[data-trim-start]'), '0');
+      near(Number(await fieldOf(page, '[data-offset]')), 2, 0.05, 'offset');
+      assert.equal(await drag(page, -2, -2 - box.width / 5), 'end');
       near(Number(await fieldOf(page, '[data-trim-start]')), 1, 0.05, 'trim start');
-      assert.equal(peak((await mix(page))[0], 0, 80000), 0);
+      assert.equal(peak((await mix(page))[0]), 0);
     },
   },
   {

@@ -33,7 +33,7 @@ test('LK-120 LK-467 WebM uses VP8 and Opus stays at the level the engine can run
 });
 test('LK-467 every speaker layout goes into one that Opus knows', () => {
   const layout = (channels, name) => audioArgs('OPUS', { channels, layout: name }).join(' ').match(/-channel_layout:a:0 (\S+)/)?.[1];
-  const cases = [[1, 'mono'], [2, 'stereo'], [3, '3.0', '3.0'], [3, '2.1', '5.1'], [4, 'quad', 'quad'], [4, '4.0', 'quad'], [4, '3.1', '5.1'], [4, undefined, 'quad'], [5, '5.0(side)', '5.0'], [5, '4.1', '5.1'], [6, '5.1(side)', '5.1'], [7, '6.1', '6.1'], [7, '7.0', '7.1'], [8, '7.1(wide)', '7.1']];
+  const cases = [[1, 'mono'], [2, 'stereo'], [3, '3.0', '3.0'], [3, '2.1', '5.1'], [4, 'quad', 'quad'], [4, '4.0', '6.1'], [4, '3.1', '5.1'], [4, undefined, 'quad'], [5, '5.0(side)', '5.0'], [5, '4.1', '6.1'], [6, '5.1(side)', '5.1'], [7, '6.1', '6.1'], [7, '7.0', '7.1'], [8, '7.1(wide)', '5.1'], [8, undefined, '7.1'], [12, '12 channels (FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR+TBL+TBR)', '7.1']];
   for (const [channels, name, expected] of cases) assert.equal(layout(channels, name), expected, name);
 });
 test('encoder settings can be limited to one video track', () => {
