@@ -70,7 +70,9 @@ const opens = { '{': '{', for: 'do', select: 'do', while: 'do', until: 'do', if:
 const closes = { '}': '{', done: 'do', fi: 'if', esac: 'case' };
 const functionName = header => (/(?:^|[\s(])([\w.:-]+)\s*\(\s*\)$/.exec(header) || /^function\s+([\w.:-]+)$/.exec(header))?.[1];
 // The program a command runs, without keywords, brackets and variables set before it.
-const withoutKeywords = command => command.trimStart().replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
+// Also without the pattern of a branch of case, such as x86_64) or *).
+const casePattern = String.raw`(?:"[^"]*"|'[^']*'|[^\s()<>"'])+\)\s*(?=[^\s<>|&;)])`, caseStart = new RegExp(String.raw`^(?:case\s[^;]*?\sin\s+\(?(?=${casePattern}))?(?:${casePattern})?`);
+const withoutKeywords = command => command.trimStart().replace(caseStart, '').replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
 const programOf = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\(|\w+=\S*\s+)*/, '').split(/[\s;)<>]/, 1)[0];
 const downloadWord = /(?:^|[\s($/`])(?:curl|wget)(?:\.exe)?\s/;
 

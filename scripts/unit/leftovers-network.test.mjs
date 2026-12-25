@@ -41,14 +41,15 @@ test('the installation command of a LinuxServer.io image gives a Compose file wi
 // --- Dockerfile Linter ---
 test('a downloaded script that a shell runs after then, do or { is found', async () => {
   const { runsDownload } = await import('../../src/shared/dockerfile.js');
-  for (const script of ['if true; then bash <(curl u); fi', 'for i in 1; do bash <(curl u); done', 'test -x a || { bash <(curl u); }', 'if a; then\n  sudo bash <(curl u)\nfi', 'cd /x && bash <(curl u)']) assert.equal(runsDownload(script), 'run', script);
-  for (const script of ['if true; then diff <(curl u) f; fi', 'for i in 1; do cat <(curl u); done', '{ bash f <(curl u); }']) assert.equal(runsDownload(script), '', script);
+  for (const script of ['if true; then bash <(curl u); fi', 'for i in 1; do bash <(curl u); done', 'test -x a || { bash <(curl u); }', 'if a; then\n  sudo bash <(curl u)\nfi', 'cd /x && bash <(curl u)',
+    'case x in a) bash <(curl u);; esac', 'case "$(uname -m)" in x86_64) echo a;; *) sh <(curl u);; esac', 'case $a in (a) bash <(curl u);; esac', 'case $a in "x y"|b)\n bash <(curl u);; esac', '(cd /x; curl u -o f; sh f)']) assert.equal(runsDownload(script), 'run', script);
+  for (const script of ['if true; then diff <(curl u) f; fi', 'for i in 1; do cat <(curl u); done', '{ bash f <(curl u); }', 'case x in a) cat <(curl u);; esac', 'case bash in sh) curl u -o f;; esac']) assert.equal(runsDownload(script), '', script);
 });
 test('Dockerfile Linter takes no longer per character for a long run of spaces', async () => {
   const { lintDockerfile, readDockerfile } = await import('../../src/shared/dockerfile.js');
   const gap = ' '.repeat(30000);
   const time = await cpu(() => {
-    for (const line of [`RUN curl u |${gap}sh`, `ENV A${gap}1`, `RUN apt-get${gap}install${gap}x`, `FROM${gap}a:1${gap}AS${gap}b`]) lintDockerfile('FROM alpine:3.20\n' + line);
+    for (const line of [`RUN curl u |${gap}sh`, `RUN case${gap}a in${gap}b) curl u${gap}`, `RUN case a${' in'.repeat(10000)} b) sh <(curl u)`, `RUN case a in ${'"a"'.repeat(10000)}`, `ENV A${gap}1`, `RUN apt-get${gap}install${gap}x`, `FROM${gap}a:1${gap}AS${gap}b`]) lintDockerfile('FROM alpine:3.20\n' + line);
   });
   assert.ok(time < 1, `${time} s`);
   const parts = readDockerfile('  FROM   a:1  AS b  \nWORKDIR\nRUN \t echo  "a  b" \t').map(({ name, args }) => [name, args]);
@@ -77,6 +78,17 @@ test('mail records ask for the domain and leave out a report address that is not
   await assert.rejects(records({ dmarcMail: 'reports' }), /"reports" is not an email address/);
   assert.equal((await records({ spfIncludes: '_spf.x.example\n192.0.2.0/24\nmx' })).spf, 'v=spf1 include:_spf.x.example ip4:192.0.2.0/24 mx ~all');
   assert.equal((await records({ spfIncludes: 'v=spf1 a -all' })).spf, 'v=spf1 a -all');
+});
+test('an SPF record is read from the output of dig, and a name with a star gets only that record', async () => {
+  const spf = async (spfIncludes) => (await records({ spfIncludes })).spf;
+  for (const typed of ['"v=spf1 include:x.example -all"', 'example.com. 300 IN TXT "v=spf1 include:x.exa" "mple -all"', '"v=spf1 include:x.example"\n"-all"'.replace('"\n"', ' ')]) assert.equal(await spf(typed), 'v=spf1 include:x.example -all', typed);
+  assert.equal(await spf('"include:a.example"\n"include:b.example"'), 'v=spf1 include:a.example include:b.example ~all');
+  const { table, text, note } = await net('mail-auth-records', { domain: '*.Example.com', dkimKey: rsaKey });
+  assert.deepEqual(table.rows, [['*.example.com', 'TXT', 'v=spf1 include:_spf.google.com ~all']]);
+  assert.match(text, /^\*\.example\.com\. IN TXT "v=spf1 [^\n]*"$/);
+  assert.match(note, /Only the SPF record can stand at \*\.example\.com\. For DKIM and DMARC enter example\.com,/);
+  assert.equal((await net('mail-auth-records', {})).note, undefined);
+  for (const domain of ['*', 'a.*.example', '*.*.example']) await assert.rejects(records({ domain }), /not a valid part of a host name/);
 });
 
 // --- SSH ---
@@ -114,7 +126,7 @@ test('the nginx file has names without port and path, in the form that browsers 
   for (const id of ['nginx-generator', 'reverse-proxy-generator']) {
     for (const [domain, name, note] of [
       ['https://app.example.local/path', 'app.example.local', /^\/path was left out/], ['app.example.local:8443', 'app.example.local', /^:8443 was left out.*after listen\.$/],
-      ['Bücher.example', 'xn--bcher-kva.example', /written as xn--/], ['*.bücher.example', '*.xn--bcher-kva.example', /written as/], ['[fd00::5]:8443', '[fd00::5]', /^:8443/], ['app.example.local app.example.local:8443', 'app.example.local', /8443/],
+      ['Bücher.example', 'xn--bcher-kva.example', /written as xn--/], ['*.bücher.example', '*.xn--bcher-kva.example', /written as/], ['[fd00::5]:8443', '[fd00::5]', /^:8443/], ['FD00:0:0::5', '[fd00::5]', /written as \[fd00::5\]/], ['https://fd00::5/path', '[fd00::5]', /^\/path was left out.*\n?.*written as/], ['app.example.local app.example.local:8443', 'app.example.local', /8443/],
     ]) {
       const { text, notes } = await net(id, { domain });
       assert.match(text, new RegExp(`server_name ${name.replace(/[.*[\]]/g, '\\$&')};`), domain);
@@ -127,6 +139,7 @@ test('the nginx file has names without port and path, in the form that browsers 
       assert.deepEqual(notes, []);
     }
     await assert.rejects(net(id, { domain: ':8443' }), /no host name/);
+    await assert.rejects(net(id, { domain: 'a:b:c' }), /not an IPv6 address/);
   }
   assert.match((await net('caddyfile-generator', { domain: 'app.example.local:8443' })).text, /^app\.example\.local:8443 \{/);
 });
@@ -146,8 +159,10 @@ test('GitHub Actions Linter asks for the digest of an image and the commit of an
 });
 test('a text with several YAML documents is named as such, with the line', async () => {
   const input = 'services:\n  a:\n    image: x:1\n---\nservices:\n  b:\n    image: y:1';
-  for (const id of ['compose-analyzer', 'alertmanager-rules-validator', 'github-actions-linter']) await assert.rejects(net(id, { input }), (error) => /several documents.*--- on line 4\. Paste one of them/.test(error.message) && !/parseAllDocuments/.test(error.message), id);
+  for (const id of ['compose-analyzer', 'alertmanager-rules-validator', 'github-actions-linter']) await assert.rejects(net(id, { input }), (error) => /several documents\. The next one starts on line 4\. Paste one of them/.test(error.message) && !/parseAllDocuments/.test(error.message), id);
   await assert.rejects(play('openapi-explorer', { input: 'paths: {}\n---\npaths: {}' }), /several documents.*line 2/);
+  // After ... the next document needs no --- line.
+  await assert.rejects(net('compose-analyzer', { input: 'a: 1\n...\nb: 2' }), /The next one starts on line 3\./);
   assert.equal((await net('compose-analyzer', { input: '---\nservices:\n  a:\n    image: x:1\n' })).stats.Services, 1);
 });
 test('the WireGuard server sends only the address of a peer to it, not its whole network', async () => {
@@ -160,6 +175,9 @@ test('the WireGuard server sends only the address of a peer to it, not its whole
 test('ufw gets the name of an application as one word', async () => {
   const rules = (await net('ufw-builder', { rules: "Nginx Full\nallow Nginx Full comment 'web'\nufw limit Apache Secure\n'Nginx HTTP'\nOpenSSH\n22/tcp\nssh comment 'my ssh'\nallow from 10.0.0.0/8 to any port 22\nin on eth0\ndeny out 25" })).text.split('\n').slice(2, 12);
   assert.deepEqual(rules, ["ufw allow 'Nginx Full'", "ufw allow 'Nginx Full' comment web", "ufw limit 'Apache Secure'", "ufw allow 'Nginx HTTP'", 'ufw allow OpenSSH', 'ufw allow 22/tcp', "ufw allow ssh comment 'my ssh'", 'ufw allow from 10.0.0.0/8 to any port 22', 'ufw allow in on eth0', 'ufw deny out 25']);
+  const more = [['allow in Nginx Full', "allow in 'Nginx Full'"], ['allow log Nginx Full', "allow log 'Nginx Full'"], ['allow from 10.0.0.0/8 to any app Nginx Full', "allow from 10.0.0.0/8 to any app 'Nginx Full'"], ['allow from 10.0.0.0/8 app Open SSH to any app Nginx Full comment my web server', "allow from 10.0.0.0/8 app 'Open SSH' to any app 'Nginx Full' comment 'my web server'"],
+    ['delete allow Nginx Full', "delete allow 'Nginx Full'"], ['route allow in on eth0 out on eth1', 'route allow in on eth0 out on eth1'], ['insert 1 allow in from 192.0.2.4', 'insert 1 allow in from 192.0.2.4'], ['allow proto tcp from any to any port 80,443', 'allow proto tcp from any to any port 80,443']];
+  assert.deepEqual((await net('ufw-builder', { rules: more.map(([typed]) => typed).join('\n') })).text.split('\n').slice(2, 2 + more.length), more.map(([, written]) => 'ufw ' + written));
 });
 
 // --- Requests ---
@@ -234,6 +252,10 @@ test('Cookie Inspector reads lines with their header name, also inside a whole r
   assert.deepEqual(await names('Set-Cookie: a=b; Secure\nset-cookie:c=d\ne=f:g; Path=/'), ['a', 'c', 'e']);
   assert.deepEqual(await names('HTTP/1.1 200 OK\nContent-Type: text/html; charset=utf-8\nSet-Cookie: a=b\nX-Empty:\n'), ['a']);
   assert.deepEqual(await names('> GET / HTTP/1.1\n* Connected\n< HTTP/2 200\n< set-cookie: a=b\n< date: x\n'), ['a']);
+  // The page behind the headers is no cookie. A list of plain cookies may have empty lines.
+  assert.deepEqual(await names('HTTP/2 200\nset-cookie: a=b\n\n<html>\nx=1</html>'), ['a']);
+  assert.deepEqual(await names('> GET / HTTP/1.1\n> \n< HTTP/1.1 302 Found\n< Set-Cookie: a=b\n< \n{ [5 bytes data]\n< HTTP/1.1 200 OK\n< Set-Cookie: c=d\n< \n<p>x=1'), ['a', 'c']);
+  assert.deepEqual(await names('a=b\n\nc=d'), ['a', 'c']);
   await assert.rejects(names('Content-Type: text/html'), /No cookies were found/);
 });
 test('Base64 in a data: address may write its last characters as %3D', async () => {

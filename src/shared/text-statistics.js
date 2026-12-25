@@ -5,7 +5,8 @@ import { countCharacters, sentenceRanges, unwrap, words } from './words.js';
 // at a blank line if possible, then behind a sentence, a line or a word.
 // Sentences go on across the end of a part, except at a blank line. So the text between two blank lines is looked at as a
 // whole, and each part counts the sentences that end in it, with NEAR characters on both sides to judge its first and last one.
-const LEAST = 4000, MOST = 12000, NEAR = 600;
+// Without any of these in reach, as in a long run of letters and digits, a part goes on to the next one, up to FAR characters.
+const LEAST = 4000, MOST = 12000, NEAR = 600, FAR = 200000;
 const endings = [/\n[^\S\n]*\n(?:[^\S\n]*\n)*/, /[.!?…。！？]["'”’»)\]」』]*[^\S\n]*\n/, /\n/, /[.!?…]["'”’»)\]]*[^\S\n]+(?=[^\p{Ll}])|[。！？][」』”’）]*/u, /\s/];
 // Returns the end of the part, and whether no sentence can go on behind it.
 function partEnd(text, from) {
@@ -15,7 +16,8 @@ function partEnd(text, from) {
     const found = window.match(ending);
     if (found) return [from + LEAST + found.index + found[0].length, ending === endings[0]];
   }
-  return [from + MOST - (/[\ud800-\udbff]/.test(text[from + MOST - 1]) ? 1 : 0), false];
+  const next = text.slice(from + MOST, from + FAR).search(/[\s。！？]/), to = next < 0 ? Math.min(from + FAR, text.length) : from + MOST + next + 1;
+  return [to - (/[\ud800-\udbff]/.test(text[to - 1]) ? 1 : 0), to === text.length];
 }
 function countPart(text) {
   const list = words(text);

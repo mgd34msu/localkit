@@ -312,7 +312,8 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
     // nginx compares only the name with the request, in the form in which browsers send it.
     const notes = [], names = which === 'Caddy' ? hosts : [...new Set(hosts.map(typedName => {
       if (/^["~]/.test(typedName)) return typedName;
-      const [, host, rest] = /^(\[[^\]]*\]|[^/?#:]*)([^]*)$/.exec(typedName), name = asciiHost(host);
+      // An IPv6 address may be typed without the brackets that browsers send around it.
+      const [, host, rest] = /^(\[[^\]]*\]|[\da-f.]*:[\da-f.]*:[\da-f:.]*|[^/?#:]*)([^]*)$/.exec(typedName), name = /^[^[]*:/.test(host) ? `[${readIPv6(host).text}]` : asciiHost(host);
       if (!host) throw new Error(`"${typedName}" has no host name.`);
       if (rest) notes.push(`${rest} was left out, because server_name takes only the name.${rest[0] === ':' ? ' The port that nginx answers on stands after listen.' : ''}`);
       if (name !== host) notes.push(`${host} is written as ${name}, which is what browsers send.`);
@@ -485,21 +486,24 @@ function dkimTags(input) {
 }
 tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a domain.', [field('domain', 'Domain', 'example.local'), text('spfIncludes', 'SPF includes, one per line', 'include:_spf.google.com'), field('dkimSelector', 'DKIM selector', 'mail'), text('dkimKey', 'DKIM public key (optional)', ''), choice('dmarcPolicy', 'DMARC policy', ['none', 'quarantine', 'reject']), field('dmarcMail', 'DMARC reports to', 'dmarc@example.local')], ({ domain, spfIncludes, dkimSelector, dkimKey, dmarcPolicy, dmarcMail }) => {
   if (!domain.trim()) throw new Error('Enter the domain, such as example.com.');
-  const name = asciiHost(readHostName(domain.toLowerCase()));
-  // A name alone is meant as an include, an address as ip4. A whole record brings its own start and maybe its end.
-  const parts = spfIncludes.split(/\s+/).filter(part => part && !/^v=spf1$/i.test(part)).map(part => /^\d+(?:\.\d+){3}(?:\/\d+)?$/.test(part) ? 'ip4:' + part : /^[\w-]+(?:\.[\w-]+)+$/.test(part) ? 'include:' + part : part);
+  // An SPF record may stand at *.example.com. The other two records belong to the domain itself.
+  const [, star = '', base] = /^(\*\.)?([^]*)$/.exec(domain.trim().toLowerCase()), name = star + asciiHost(readHostName(base));
+  // A name alone is meant as an include, an address as ip4. A whole record brings its own start and maybe its end. In the
+  // output of dig it is in quotes, and a long one is in several pieces.
+  const quoted = /"v=spf1\b[^"]*"(?:\s*"[^"]*")*/i.exec(spfIncludes)?.[0];
+  const parts = (quoted ? quoted.slice(1, -1).replace(/"\s*"/g, '') : spfIncludes.replaceAll('"', ' ')).split(/\s+/).filter(part => part && !/^v=spf1$/i.test(part)).map(part => /^\d+(?:\.\d+){3}(?:\/\d+)?$/.test(part) ? 'ip4:' + part : /^[\w-]+(?:\.[\w-]+)+$/.test(part) ? 'include:' + part : part);
   const spf = ['v=spf1', ...parts, ...parts.some(part => /^[-~?+]?all$|^redirect=/i.test(part)) ? [] : ['~all']].join(' ');
   const rows = [[name, 'TXT', spf]];
-  if (dkimKey.trim()) {
+  if (dkimKey.trim() && !star) {
     if (!dkimSelector.trim()) throw new Error('Enter the DKIM selector, which your mail server names together with the key.');
     rows.push([`${dkimSelector.trim()}._domainkey.${name}`, 'TXT', dkimTags(dkimKey)]);
   }
   const reports = dmarcMail.split(/[\s,]+/).filter(Boolean).map(address => address.replace(/^mailto:/i, ''));
   const wrong = reports.find(address => !/^[^@]+@[^@]+$/.test(address));
   if (wrong) throw new Error(`"${wrong}" is not an email address for DMARC reports.`);
-  rows.push([`_dmarc.${name}`, 'TXT', [`v=DMARC1; p=${dmarcPolicy}`, ...reports.length ? ['rua=' + reports.map(address => 'mailto:' + address.replaceAll(';', '%3B')).join(',')] : []].join('; ')]);
+  if (!star) rows.push([`_dmarc.${name}`, 'TXT', [`v=DMARC1; p=${dmarcPolicy}`, ...reports.length ? ['rua=' + reports.map(address => 'mailto:' + address.replaceAll(';', '%3B')).join(',')] : []].join('; ')]);
   const zone = rows.map(([owner, type, data]) => `${owner.replace(/\.?$/, '.')} IN TXT ${zoneText(data)}`).join('\n');
-  return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')] };
+  return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')], note: star ? `Only the SPF record can stand at ${name}. For DKIM and DMARC enter ${name.slice(2)}, whose DMARC record also applies to the names below it.` : undefined };
 });
 tools['hosts-file-editor'] = tool('Clean a hosts file: sort entries and report conflicting names.', [text('input', 'Hosts file', '192.168.1.20 nas.local\n192.168.1.21 nas.local # duplicate name\n127.0.0.1 localhost\n'), toggle('sort', 'Sort by address', true), toggle('stripComments', 'Strip comments', false)], ({ input, sort, stripComments }) => {
   const entries = [], conflicts = [], notes = [];
@@ -870,11 +874,21 @@ tools['common-ports-reference'] = tool('Look up common service ports on a LAN.',
   const rows = commonPorts.filter(([port, protocol, service]) => !needle || port.includes(needle) || protocol.includes(needle) || service.toLowerCase().includes(needle));
   return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: 'No matches. Try a port number or a service name.' }) };
 });
-// The words of a ufw rule. The name of an application may be typed without quotes, as in Nginx Full.
-const ufwWord = /^(?:from|to|in|out|on|proto|log|log-all|any|comment)$/;
+// The words of a ufw rule. The name of an application may be typed without quotes, as in Nginx Full. It stands behind the
+// action, in, out or log, or behind the word app. A comment takes the rest of the line.
+const ufwWord = /^(?:from|to|in|out|on|proto|port|app|log|log-all|any|comment)$/;
 function ufwName(rule) {
-  const from = rule.findIndex(word => /^(?:allow|deny|reject|limit)$/.test(word)) + 1, comment = rule.indexOf('comment', from), to = comment < 0 ? rule.length : comment;
-  return from && /^[A-Za-z]/.test(rule[from] ?? '') && !ufwWord.test(rule[from]) ? [...rule.slice(0, from), rule.slice(from, to).join(' '), ...rule.slice(to)] : rule;
+  let first = rule.findIndex(word => /^(?:allow|deny|reject|limit)$/.test(word)) + 1;
+  if (!first) return rule;
+  while (/^(?:in|out|log|log-all)$/.test(rule[first] ?? '')) first++;
+  const words = rule.slice(0, first);
+  for (let i = first, end; i < rule.length; i = end) {
+    end = i + 1;
+    if (rule[i - 1] === 'comment') end = rule.length;
+    else if (rule[i - 1] === 'app' || i === first && /^[a-z]/i.test(rule[i]) && !ufwWord.test(rule[i])) while (end < rule.length && !ufwWord.test(rule[end])) end++;
+    words.push(rule.slice(i, end).join(' '));
+  }
+  return words;
 }
 // Addresses separated by commas or line breaks, each with an optional prefix length, as one WireGuard list.
 function addressList(value, what) {

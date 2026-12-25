@@ -4,7 +4,7 @@ import { marked } from 'marked';
 import { decodeText, encodeText, windows1252Char } from '../../src/shared/decode.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from '../../src/shared/text-editing.js';
 import { createTextCounter, outline } from '../../src/shared/text-statistics.js';
-import { words } from '../../src/shared/words.js';
+import { countWords, words } from '../../src/shared/words.js';
 
 let seed = 7;
 const random = most => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % most; };
@@ -144,6 +144,11 @@ test('LK-414 whole words are found in every script', () => {
 });
 
 const count = text => { const parts = createTextCounter()(text); for (;;) { const { done, value } = parts.next(); if (done) return value; } };
+test('a long run of characters without a space is one word', () => {
+  for (const [text, words] of [['x'.repeat(30000), 1], ['One ' + 'x'.repeat(150000) + ' two.\nThree', 4], ['这是一个很长的字幕'.repeat(4000), countWords('这是一个很长的字幕'.repeat(4000))]]) assert.equal(count(text).words, words);
+  // An endless one is still cut into parts, so that the page can respond.
+  assert.deepEqual([count('x'.repeat(500000)).characters, count('😀'.repeat(200000)).characters], [500000, 200000]);
+});
 test('LK-808 statistics count characters, words and sentences in any script', () => {
   const numbers = text => { const { characters, words, sentences, paragraphs, lines } = count(text); return [characters, words, sentences, paragraphs, lines]; };
   assert.deepEqual(numbers(''), [0, 0, 0, 0, 0]);

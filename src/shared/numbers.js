@@ -283,7 +283,7 @@ export const valueText = value => isNested(value) ? stringifyJSON(value) : Strin
 export async function parseYAML(text, options = {}) {
   const document = await readYAML('parseDocument', text, options);
   const [error] = document.errors;
-  if (error?.code === 'MULTIPLE_DOCS') throw new Error(`The text holds several documents. The next one starts at the --- on line ${error.linePos[0].line}. Paste one of them at a time.`);
+  if (error?.code === 'MULTIPLE_DOCS') throw new Error(`The text holds several documents. The next one starts on line ${error.linePos[0].line}. Paste one of them at a time.`);
   if (error) throw error;
   return shortIntegers(document.toJS(options));
 }

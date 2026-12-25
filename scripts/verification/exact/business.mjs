@@ -254,8 +254,6 @@ export const exact = {
     },
   },
   'content-calendar': {
-    // The middle of the file is the random name of the second event.
-    varies: [/UID:/, /^content-calendar\.ics, capital letters$/],
     stats: { Posts: '3', Platforms: '3' },
     table: [
       ['2026-01-05', 'Instagram', 'Post the offline reel'],
@@ -274,6 +272,10 @@ export const exact = {
       ]);
       // RFC 5545: DTEND is the first day after the event.
       assert.deepEqual(list.map((event) => event.DTEND), ['20260106', '20260108', '20260113'], 'End of the events');
+      // The first 32 digits of sha256sum for ["2026-01-05","Instagram","Post the offline reel"] and so on. They have to stay
+      // as they are: a calendar takes a post with another id for a new event.
+      const ids = ['6fba6b2e31e350a9a77b82147c0f3792', '55475fd58b87ea909399116928e77af4', 'aa4588888e92ead7652fc3af74a9ad75'];
+      assert.deepEqual(list.map((event) => event.UID), ids.map((id) => id + '@localkit'));
     },
   },
   'latex-editor': {
