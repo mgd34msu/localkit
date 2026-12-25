@@ -689,7 +689,7 @@ export const checks = [
       await page.reload();
       await page.waitForSelector('#tool-widget [data-open]', { state: 'attached' });
       await picker(page, '[data-open]').setInputFiles({ name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('nothing') });
-      await says(page, /^Could not open that PDF/);
+      await says(page, /^broken\.pdf was not opened, because it is damaged or not a PDF file\.$/);
       assert.equal(await pageCount(page), 3);
       await page.reload();
       await says(page, /^Restored/);

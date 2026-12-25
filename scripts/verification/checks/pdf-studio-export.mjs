@@ -293,7 +293,7 @@ export const checks = [
     await app.click('[data-menu-action="undo"]');
     await app.settle();
     await page.locator('[data-merge-file]').setInputFiles(file('broken.pdf', '%PDF-1.4 broken'));
-    await app.until(/^Could not merge/);
+    await app.until(/^broken\.pdf was not merged, because it is damaged or not a PDF file\.$/);
     await app.click('[data-menu-action="redo"]');
     await app.until(/^Redo: Add text annotation/);
     assert.equal(await page.locator('.anno-text').count(), 1);

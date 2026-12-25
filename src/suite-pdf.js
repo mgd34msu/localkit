@@ -1041,7 +1041,13 @@ export function mountPdfStudio(host) {
     const { tools } = await import('./tools/pdf.js');
     const { files: [plain] } = await tools['pdf-unlock'].run({ files: [file], password }, { progress() {} });
     const doc = await read(new Uint8Array(await plain.blob.arrayBuffer()));
-    return { doc, note: sentence(endNote(file), isProtected && 'The password protection or restrictions of this file are not part of what you export here.') };
+    return { doc, note: sentence(endNote(file), isProtected && `The password protection or restrictions of “${file.name}” are not part of what you export here.`) };
+  };
+
+  // What to say about a file that could not be read. Of several files each one is named, and what they have in common once.
+  const unread = (file, what, error) => {
+    const problem = loadProblem(error);
+    return problem ? [problem, `${file.name} was not ${what}.`] : [`${file.name} was not ${what}, because it is damaged or not a PDF file.`];
   };
 
   let keyMoves = 0; // counts the moves with the arrow keys, because many of them are one step in the history
@@ -1060,8 +1066,9 @@ export function mountPdfStudio(host) {
     change();
     if (isEarlier) reading.before = work();
   };
-  // Puts a document in the place of the current one, which stays as an earlier project. Returns whether it did.
-  const adoptDocument = async (doc, name, own, note = '') => {
+  // Puts a document in the place of the current one, which stays as an earlier project. Returns whether it did. `names` are
+  // the files that wait for that, `note` tells about this one, and `notes` and `aside` are those of loadPdf().
+  const adoptDocument = async (doc, name, own, { names = [name], note = '', notes = [], aside = '' } = {}) => {
     autosave.interrupt();
     const bytes = await saveDocument(doc);
     if (own !== opened) return false;
@@ -1072,7 +1079,8 @@ export function mountPdfStudio(host) {
     if (!isUnchanged(reading)) {
       close(view);
       autosave.keepWork();
-      say(`${name} was not opened, because you changed the document in the meantime. Open it again to replace the document.`);
+      const [verb, them] = names.length === 1 ? ['was', 'it'] : ['were', 'them'];
+      say(sentence(...notes, `${new Intl.ListFormat('en').format(names)} ${verb} not opened, because you changed the document in the meantime. Open ${them} again to replace the document.`, aside));
       return false;
     }
     autosave.startNew();
@@ -1088,29 +1096,35 @@ export function mountPdfStudio(host) {
     selectedSet = new Set(order.length ? [0] : []);
     resetHistory();
     syncMetaInputs();
-    say(sentence(`Loaded ${name} — ${count(order.length, 'page')}.`, note, missing));
+    notes.push(note, missing);
+    say(sentence(`Loaded ${name} — ${count(order.length, 'page')}.`, ...new Set(notes), aside));
     await refreshAll();
     autosave.flush();
     return true;
   };
-  // `aside` says what else to know about the choice of the file.
-  const loadPdf = async (file, aside = '') => {
+  // Opens the first of these files that can be opened and returns those behind it, or none when no file was opened. `notes`
+  // collects what to know about each file, for the message about the next one, and `aside` tells about the choice.
+  const loadPdf = async (files, { notes = [], aside = '' } = {}) => {
     say('Loading PDF…');
     autosave.interrupt();
     const own = ++opened;
     reading = { before: work() };
-    let reason = `${file.name} was not opened, because it needs a password.`;
-    try {
-      const found = await readPdf(file);
-      if (found) { if (own === opened) await adoptDocument(found.doc, file.name, own, sentence(found.note, aside)); return; }
-    } catch (error) { reason = loadProblem(error) || 'Could not open that PDF. It is damaged or not a PDF file.'; }
-    if (own !== opened) return;
+    for (const [i, file] of files.entries()) {
+      try {
+        const found = await readPdf(file);
+        if (own !== opened) return [];
+        if (found) return await adoptDocument(found.doc, file.name, own, { names: files.slice(i).map(({ name }) => name), note: found.note, notes, aside }) ? files.slice(i + 1) : [];
+        notes.push(`${file.name} was not opened, because it needs a password.`);
+      } catch (error) { notes.push(...unread(file, 'opened', error)); }
+      if (own !== opened) return [];
+    }
     const resumed = autosave.resume();
     const now = opened;
     await resumed;
-    if (now === opened) say(sentence(reason, aside));
+    if (now === opened) say(sentence(...new Set(notes), aside));
+    return [];
   };
-  onFiles($('[data-open]'), ([file]) => loadPdf(file), { keep: true });
+  onFiles($('[data-open]'), ([file]) => loadPdf([file]), { keep: true });
   const addBlankPage = (afterIndex = null) => inTurn(async during => {
     const doc = workDoc;
     if (!doc) { say('Open a PDF first.'); return; }
@@ -1141,22 +1155,24 @@ export function mountPdfStudio(host) {
   });
   $('[data-add-blank]').addEventListener('click', () => addBlankPage());
   $('[data-add-blank2]').addEventListener('click', () => addBlankPage());
-  const mergePdf = (file, aside = '') => {
+  // `notes` and `aside` as for loadPdf()
+  const mergePdf = (file, { notes = [], aside = '' } = {}) => {
     if (!workDoc) { say('Open a PDF first, then merge into it.'); return undefined; }
     const begin = () => say(`Merging ${file.name}…`);
     begin();
     return inTurn(async during => {
       if (!left) begin(); // It can have waited for another one.
       const main = workDoc;
-      const refuse = why => say(`${file.name} was not merged, because ${why}`);
+      const refuse = (...why) => { notes.push(...why); say(sentence(...new Set(notes), aside)); };
+      const because = why => refuse(`${file.name} was not merged, because ${why}`);
       try {
         const extra = await readPdf(file);
         if (left) return;
-        if (!extra) { refuse('it needs a password.'); return; }
+        if (!extra) { because('it needs a password.'); return; }
         const sources = [main, extra.doc].flatMap(source => source.getPageIndices().map(index => ({ document: source, index })));
         const { document, report } = await assemblePdf(sources, { main });
         const view = await openPreview(document, await saveDocument(document)), missing = await previewNote(document, view, main.getPageCount());
-        if (left || workDoc !== main) { close(view); if (!left) refuse('you changed the document in the meantime. Merge it again.'); return; }
+        if (left || workDoc !== main) { close(view); if (!left) because('you changed the document in the meantime. Merge it again.'); return; }
         applyAddition(during, () => {
           finishDrag();
           pushHistory('Merge PDF');
@@ -1166,9 +1182,10 @@ export function mountPdfStudio(host) {
           order.push(...added.map(i => ({ src: base + i, rot: 0, crop: null })));
           annotations.push(...added.map(() => blankAnno()));
         });
-        say(sentence(`Merged ${file.name} — now ${order.length} pages.`, assemblyNote(report), extra.note, missing, aside));
+        notes.push(assemblyNote(report), extra.note, missing);
+        say(sentence(`Merged ${file.name} — now ${order.length} pages.`, ...new Set(notes), aside));
         await refreshAll();
-      } catch (error) { if (!left) say(loadProblem(error) || 'Could not merge that PDF. It is damaged or not a PDF file.'); }
+      } catch (error) { if (!left) refuse(...unread(file, 'merged', error)); }
     });
   };
   onFiles($('[data-merge-file]'), ([file]) => mergePdf(file));
@@ -1184,13 +1201,11 @@ export function mountPdfStudio(host) {
     const toList = event.target.closest('.pdf-pages-rail, [data-merge-file]'), [first, ...more] = pdfs;
     if (!toList) {
       const waiting = more.length === 1 ? `${more[0].name} was not opened, because one PDF is open at a time. Drop it` : more.length && `The other ${more.length} PDFs were not opened, because one is open at a time. Drop them`;
-      loadPdf(first, sentence(waiting && `${waiting} on the page list to add ${more.length === 1 ? 'it' : 'them'} to the document.`, ignored));
+      loadPdf([first], { aside: sentence(waiting && `${waiting} on the page list to add ${more.length === 1 ? 'it' : 'them'} to the document.`, ignored) });
       return;
     }
-    const isFirst = !workDoc;
-    if (isFirst) await loadPdf(first, ignored);
-    if (!workDoc) return;
-    for (const file of isFirst ? more : pdfs) await mergePdf(file, ignored);
+    const about = { notes: [], aside: ignored };
+    for (const file of workDoc ? pdfs : await loadPdf(pdfs, about)) if (!left) await mergePdf(file, about);
   });
   const movePageTo = async (from, to) => {
     if (from === to || from < 0 || to < 0 || from >= order.length || to >= order.length) return;
@@ -1506,7 +1521,7 @@ export function mountPdfStudio(host) {
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     autosave.schedule();
     clearTimeout(moveTimer);
-    moveTimer = setTimeout(() => { if (marks.get(el) === item) say(`${nameOf(item)} moved: ${placeText(item)}.`); }, 400);
+    moveTimer = setTimeout(() => { if ([...marks.values()].includes(item)) say(`${nameOf(item)} moved: ${placeText(item)}.`); }, 400);
   });
   const innerEl = $('[data-inner]');
   // The mark that a pointer gets: the one that it is on, or else the nearest of those that are so thin or small that a place

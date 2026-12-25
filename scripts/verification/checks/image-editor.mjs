@@ -463,6 +463,21 @@ export const checks = [
   },
   {
     tool: 'image-editor',
+    name: 'Enter in a field of the dialog Canvas size resizes the document once',
+    async run({ open }) {
+      const it = await editor(open, plain('base.png', '400x300', 'white'));
+      await it.menu('canvas-size');
+      await it.page.locator('[data-doc-width]').fill('200');
+      await it.page.locator('[data-doc-height]').fill('150');
+      await it.page.locator('[data-doc-height]').press('Enter');
+      await it.says(/^Document resized to 200×150/);
+      const { steps, at } = await it.history();
+      assert.equal(at, 1, JSON.stringify(steps));
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
     name: 'A picture keeps fine detail when it is made half as large or a little less, in browsers that skip pixels',
     async run({ open }) {
       const side = 1200, rings = magick(['-', '-depth', '8', 'png:-'], Buffer.concat([Buffer.from(`P5 ${side} ${side} 255\n`), Buffer.from(Uint8Array.from({ length: side * side }, (_, i) => 127.5 + 127.5 * Math.sin(((i % side - side / 2) ** 2 + (Math.floor(i / side) - side / 2) ** 2) / 450)))]));

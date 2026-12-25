@@ -2178,7 +2178,7 @@ export function mountImageEditor(host) {
   if (panel) panel.append(canvasModal);
   const docGroup = $('[data-doc-width]')?.closest('.editor-group');
   if (docGroup) canvasModal.querySelector('[data-canvas-modal-body]').append(docGroup);
-  const openCanvasModal = makeDialog(canvasModal, { closer: '[data-canvas-close]' }).open;
+  const openCanvasModal = makeDialog(canvasModal, { closer: '[data-canvas-close]', submit: '[data-doc-resize]' }).open;
   let createTab = 'Recommended';
   const renderPresets = () => {
     const grid = dialog.querySelector('[data-create-presets]');

@@ -356,6 +356,22 @@ export const checks = [
     const list = await page.locator('.menu-list:visible').boundingBox();
     for (const part of [0.1, 0.5, 0.95]) assert.match(await at(list.x + 40, list.y + list.height * part), /menu-list/);
   }, { viewport: { width: 390, height: 844 } }),
+  social('of several files dropped on the design the first picture is taken, and the message says that it is the only one', async (page) => {
+    const drop = (...names) => page.evaluate((names) => {
+      const dataTransfer = new DataTransfer(), dot = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (char) => char.charCodeAt(0));
+      for (const name of names) dataTransfer.items.add(new File([/bad|txt/.test(name) ? 'text' : dot], name, { type: /txt/.test(name) ? 'text/plain' : 'image/png' }));
+      document.querySelector('[data-stage]').dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+    }, names);
+    const says = (words) => page.waitForFunction((words) => document.querySelector('#tool-widget [role=status]:not(.dialog-status)').textContent.includes(words), words, { timeout: 30000 }).catch(async () => assert.fail(`"${await status(page)}" instead of "${words}"`));
+    await drop('notes.txt', 'one.png', 'two.png');
+    await says('Subject loaded: one.png (1×1). Only one.png was taken, because a design has one subject.');
+    await drop('two.png');
+    await says('Subject loaded: two.png (1×1).');
+    assert.doesNotMatch(await status(page), /Only/);
+    await drop('bad.png', 'one.png');
+    await page.waitForFunction(() => !/^Opening|two\.png/.test(document.querySelector('#tool-widget [role=status]:not(.dialog-status)').textContent));
+    assert.match(await status(page), /could not be read\..* Only bad\.png was taken, because a design has one subject\.$/);
+  }),
   {
     tool: 'content-calendar',
     name: 'LK-653 lines that are left out are named, and ideas keep their "|"',

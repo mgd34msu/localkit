@@ -476,7 +476,7 @@ export const checks = [
     await app.stored();
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /geheim/);
     await page.locator('[data-merge-file]').setInputFiles(file('broken.pdf', 'nothing'));
-    await app.until(/^Could not merge that PDF/);
+    await app.until(/^broken\.pdf was not merged, because it is damaged or not a PDF file\.$/);
   }, 90000),
   check('LK-395 a line that is moved keeps its length and direction', async ({ open }) => {
     const app = await studio(open, file('one.pdf', letter(1)));
@@ -1436,6 +1436,60 @@ export const checks = [
     await drop(page, '.pdf-pages-rail', [2, 3].map((n) => file(`part${n}.pdf`, letter(n))));
     await app.until(/^Merged part3\.pdf — now 5 pages/);
     assert.equal((await app.rail()).length, 5);
+  }),
+  check('files dropped on the page list that cannot be opened are named at the end, and the others are in the document', async ({ open }) => {
+    const names = async (app) => words(await app.exported()).match(/Page \d/g);
+    const [two, three] = [2, 3].map((n) => file(`part${n}.pdf`, letter(n))), [bad, empty] = [file('bad.pdf', 'not a pdf'), file('empty.pdf', '')], photo = file('photo.png', picture('-size', '4x4', 'xc:red', 'png:-'), 'image/png');
+    const locked = file('locked.pdf', await protect(letter(1), 'geheim', 'owner')), damaged = (name, what) => `${name} was not ${what}, because it is damaged or not a PDF file.`;
+    const said = async (app, files, last) => {
+      await drop(app.page, '.pdf-pages-rail', files);
+      await app.until(new RegExp(`^${last.replace(/[.()]/g, '\\$&')}$`));
+      await app.settle();
+    };
+    // The first one, one in the middle, and the last one
+    let app = await studio(open);
+    await said(app, [bad, two, empty, three], `Merged part3.pdf — now 5 pages. ${damaged('bad.pdf', 'opened')} ${damaged('empty.pdf', 'merged')}`);
+    assert.deepEqual(await names(app), ['Page 1', 'Page 2', 'Page 1', 'Page 2', 'Page 3']);
+    await said(app, [three, bad, photo], `${damaged('bad.pdf', 'merged')} 1 file is not a PDF and is not used.`);
+    assert.equal((await app.rail()).length, 8);
+    // None can be opened
+    app = await studio(open);
+    await said(app, [bad, empty], `${damaged('bad.pdf', 'opened')} ${damaged('empty.pdf', 'opened')}`);
+    assert.equal((await app.rail()).length, 0);
+    // A file whose password nobody enters does not hold up the others either.
+    await drop(app.page, '.pdf-pages-rail', [locked, two]);
+    await app.page.locator('[data-password-dialog] .button[data-password-close]').click();
+    await app.until(/^Loaded part2\.pdf — 2 pages\. locked\.pdf was not opened, because it needs a password\.$/);
+    assert.equal((await app.rail()).length, 2);
+  }, 90000),
+  check('the move of a mark with the arrow keys is told although the page is drawn again right after it', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await app.tool('rect');
+    await app.drag(0.2, 0.2, 0.5, 0.4);
+    await listen(page);
+    await page.evaluate(() => {
+      const old = document.querySelector('[data-annotations] > *');
+      old.focus();
+      old.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      window.old = old;
+      document.querySelector('[data-zoom-fit]').click();
+    });
+    await page.waitForFunction(() => !window.old.isConnected);
+    await app.until(/^Rectangle moved: /);
+    // Not when the mark is gone by then
+    await page.evaluate(() => { window.said = []; document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })); });
+    await app.settle(700);
+    assert.deepEqual(await page.evaluate(() => window.said.filter((text) => /moved/.test(text))), []);
+  }),
+  check('the buttons above the page list stand 8 pixels apart in one row, on a phone, a tablet and a wide screen', async ({ open }) => {
+    for (const width of [360, 390, 768, 1280]) {
+      const { page } = await studio(open, null, { viewport: { width, height: 844 } });
+      const boxes = await page.locator('.pdf-pages-rail .widget-controls button').evaluateAll((nodes) => nodes.map((node) => { const { left, right, top } = node.getBoundingClientRect(); return { left, right, top }; }));
+      assert.equal(boxes.length, 3);
+      const inRow = boxes.slice(1).map((box, i) => [box, boxes[i]]).filter(([box, before]) => box.top === before.top);
+      assert.ok(width > 1100 || inRow.length === 2, `${width}: ${JSON.stringify(boxes)}`);
+      for (const [box, before] of inRow) assert.ok(Math.abs(box.left - before.right - 8) < 0.1, `${width}: ${box.left - before.right} pixels`);
+    }
   }),
   check('Enter in a field of the New dialog creates the document, and its tabs name the chosen one', async ({ open }) => {
     const app = await studio(open), { page } = app, tabs = page.getByRole('dialog', { name: 'Create new PDF document' }).getByRole('tab');

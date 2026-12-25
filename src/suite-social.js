@@ -475,23 +475,30 @@ export function mountSocialStudio(host) {
   stage.addEventListener('pointerup', onStageUp);
   stage.addEventListener('pointercancel', onStageUp);
 
-  const openSubject = fileOpener(file => pictureOf(file, { side: 1600 }), setStatus);
-  async function loadSubject(file) {
+  let aside = ''; // what to say about the files that were dropped together with this one
+  const openSubject = fileOpener(file => pictureOf(file, { side: 1600 }), text => setStatus(text + aside));
+  async function loadSubject(file, others = '') {
     if (!file || !isPicture(file)) { setStatus('Choose an image file for the subject.'); return; }
+    aside = others;
     const project = projects;
     await restored;
     const bmp = await openSubject(file);
     if (!bmp) return;
-    if (project !== projects) { bmp.close?.(); setStatus(`${file.name} was not opened, because you went on to another design in the meantime. Open it again.`); return; }
+    if (project !== projects) { bmp.close?.(); setStatus(`${file.name} was not opened, because you went on to another design in the meantime. Open it again.` + others); return; }
     subject = { name: file.name, bitmap: bmp };
     renderPreview();
     history.commit('Picture');
-    setStatus(`Subject loaded: ${file.name} (${bmp.width}×${bmp.height}).`);
+    setStatus(`Subject loaded: ${file.name} (${bmp.width}×${bmp.height}).${others}`);
   }
   onFiles($('[data-subject]'), ([file]) => loadSubject(file));
   stage.addEventListener('dragover', e => e.preventDefault());
   // The app must not open the file in another tool as well.
-  stage.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); loadSubject(e.dataTransfer?.files?.[0]); });
+  stage.addEventListener('drop', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const files = [...(e.dataTransfer?.files || [])], file = files.find(isPicture);
+    loadSubject(file, files.length > 1 ? ` Only ${file?.name} was taken, because a design has one subject.` : '');
+  });
 
   for (const sel of ['[data-preset]', '[data-fit]', '[data-circle]', '[data-guides]', '[data-vignette]', '[data-bg-mode]', '[data-bg-a]', '[data-bg-b]', '[data-pattern]']) {
     $(sel).addEventListener('input', renderPreview);

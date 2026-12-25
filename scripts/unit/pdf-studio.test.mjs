@@ -1,5 +1,6 @@
 // Parts of PDF Studio: which pictures keep their file on a page, places on turned pages, and what lies under a mark.
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { boxShape, coveredNote, frameShapes, layUnder, lineShape, overlap } from '../../src/shared/pdf-covered.js';
@@ -127,4 +128,13 @@ test('the note about covered fields and annotations', () => {
   assert.equal(coveredNote({}), '');
   assert.equal(coveredNote({ fields: 1, notes: 2, above: 1 }), '1 form field under what you added is now part of the page and can no longer be filled in. 2 annotations under what you added are now drawn on the page itself. 1 form field or annotation may cover a part of what you added.');
   assert.match(coveredNote({ fields: 12, above: 12 }), /^12 form fields under what you added are now .* 12 form fields or annotations may cover/);
+});
+
+test('Enter works in every dialog that has a field and a button for it', () => {
+  // These listen for Enter themselves: Vault Studio with a listener of its own, the password of a PDF with a form. The
+  // camera has a button and no field, and in the others there are several parts, each with its own button, or no text field.
+  const own = /data-(create-cancel\]', first: '\[data-new-label|change-cancel|import-cancel|password-close|cancel\]', first: '\[data-capture|dock-close|adjust-close|export-close|export-cancel)/;
+  const folder = new URL('../../src/', import.meta.url);
+  const without = readdirSync(folder).filter((name) => name.endsWith('.js')).flatMap((name) => [...readFileSync(new URL(name, folder), 'utf8').matchAll(/makeDialog\(.*(?:\n\s+closer.*)?/g)].map(([call]) => `${name}: ${call}`)).filter((call) => !/submit: /.test(call) && !own.test(call));
+  assert.deepEqual(without, []);
 });
