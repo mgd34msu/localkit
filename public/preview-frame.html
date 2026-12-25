@@ -9,6 +9,8 @@
     const show = ({ source, data }) => {
       if (source !== parent || typeof data?.page !== 'string') return;
       removeEventListener('message', show);
+      // The first script of the page takes it away again, before any script of the user runs.
+      self.previewWord = data.word;
       document.open();
       document.write(data.page);
       document.close();

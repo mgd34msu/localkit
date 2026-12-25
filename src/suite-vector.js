@@ -452,14 +452,17 @@ export function mountVectorStudio(host) {
   const holderOf = (el, kept) => !kept ? 'g' : /<\/svg>\s*<svg\b/.test(el.rawInner) ? 'a' : 'switch';
   // The ids of the definitions that kept parts need and do not hold themselves. Rules can need the id of a group whose parts
   // became several elements. It stands around each of them then, with only that part, and what reuses the group needs the
-  // whole one. The definition can have groups around it for the rules.
+  // whole one. The definition can have groups around it for the rules. A group stands before what is in it: the first of
+  // two gradients with the same id is the one that counts, and only in its group do the rules for that group reach it.
   const neededBy = (raws, defs, sheet) => {
     const inside = new Set(raws.flatMap(el => idsOf(el.rawInner)));
     const isPart = id => {
       const tag = sheet && [...defs[id].matchAll(/<(?:g|a|svg|switch)\b[^>]*>/g)].find(([text]) => idsOf(text).includes(id));
       return Boolean(tag) && !raws.some(el => el.rawInner.includes(defs[id].slice(tag.index, defs[id].length - [...defs[id].slice(0, tag.index).matchAll(/<([\w:]+)/g)].reduce((sum, [, name]) => sum + `</${name}>`.length, 0))));
     };
-    return { inside, ids: [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && (!inside.has(id) || isPart(id))) };
+    const ids = [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && (!inside.has(id) || isPart(id)));
+    const sizes = sheet && new Map(ids.map(id => [id, idsOf(defs[id]).length]));
+    return { inside, ids: sizes ? ids.sort((a, b) => sizes.get(b) - sizes.get(a)) : ids };
   };
   // The definitions of such parts, in a picture as the parts themselves are, so that rules for the drawing reach them.
   const inDefs = (markup, kept) => markup && `<defs class="${kept}"><svg>${markup}</svg></defs>`;

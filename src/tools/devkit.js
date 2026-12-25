@@ -219,7 +219,7 @@ tools['iban-validator'] = tool('Check whether an IBAN (international bank accoun
   const count = Math.abs(iban.length - expected), many = `${count} character${count === 1 ? '' : 's'}`;
   const problems = [
     !pattern && `${country} is not in the IBAN registry, so there is no IBAN of that country.`,
-    !fits && `The length is wrong: ${iban.length} characters instead of ${expected}. ${iban.length < expected ? `${many} ${count === 1 ? 'is' : 'are'} missing` : `${many} too many`}.`,
+    !fits && `The length is wrong: ${iban.length} ${iban.length === 1 ? 'character' : 'characters'} instead of ${expected}. ${iban.length < expected ? `${many} ${count === 1 ? 'is' : 'are'} missing` : `${many} too many`}.`,
     place && `The structure is wrong: ${place}.`,
     !checked && 'The check digits do not match the rest. Look for a mistyped character.',
   ].filter(Boolean);

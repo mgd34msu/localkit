@@ -830,12 +830,13 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     }
     if (looks === inheritedColors && !/currentcolor/i.test(copy.outerHTML)) copy.removeAttribute('color');
     let markup = toMarkup(copy);
-    // Rules can ask for the elements around a definition.
+    // Rules can ask for the elements around a definition. An id that a <use> looks for has to stay the only one.
     if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
-      const names = Object.entries(namesOf(around)).map(([name, value]) => ` ${name}="${quoted(value)}"`).join(''), name = around.localName;
+      const id = around.id && !uses.has('#' + around.id) && isAsked('id', around.id) ? { id: around.id } : {};
+      const names = Object.entries({ ...id, ...namesOf(around) }).map(([name, value]) => ` ${name}="${quoted(value)}"`).join(''), name = around.localName;
       if (names || name !== 'defs') markup = `<${name}${names}>${markup}</${name}>`;
     }
-    return isMeasured(node) ? frameOf(markup) : markup;
+    return isMeasured(node) || rest && groups.has(node.localName) && [...node.querySelectorAll(Object.keys(usualSides).join())].some(isMeasured) ? frameOf(markup) : markup;
   };
   // An inner picture without a width or a height is as large as the one around it. A <use> can give a size to what it shows.
   const isUnsized = (node, shown) => ['width', 'height'].some(side => [node, shown].every(part => !part?.hasAttribute(side) || /auto/.test(part.getAttribute(side))));
@@ -874,6 +875,8 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
       needs.add(id);
       if (!Object.hasOwn(defs, id)) defs[id] = definition(node);
       look.push(...idsIn(defs[id]));
+      // Rules for a group that a <use> looks for reach a definition only in that group.
+      if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) if (around.id && uses.has('#' + around.id) && isAsked('id', around.id)) look.push(around.id);
     }
     return [...needs];
   };

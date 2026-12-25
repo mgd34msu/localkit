@@ -296,4 +296,10 @@ test('two digits follow \\x, and more are refused in every tool that takes typed
   assert.throws(() => fromHex('\\X' + 'a'.repeat(1e5)), /^Error: "\\Xa{17}\u2026" has more/);
   for (const [input, bytes] of Object.entries({ '\\x43\\x61': '4361', '\\x43 af': '43af', '\\xA': '0a', '\\x4': '04', '0x43af': '43af', '43af': '43af' })) assert.equal(asHex(fromHex(input)), bytes, input);
   await assert.rejects(async () => data['msgpack-viewer'].run({ input: '\\x43af' }), long);
+  // Every tool leaves the blanks to this reader: behind one, the next byte starts.
+  const [{ tools: files }, { tools: security }, { tools: developer }] = await Promise.all(['files', 'security', 'developer'].map((name) => import(`../../src/tools/${name}.js`)));
+  const file = new File(['0123456789'], 'a.bin'), patched = await files['hex-patcher'].run({ files: [file], offset: 2, patch: '\\x43 af 0x4 0x8', mode: 'Replace' });
+  assert.equal(patched.stats['Patched bytes'], 4);
+  assert.equal((await developer['hex-decoder'].run({ input: '\\x43 61 \\x66' })).text ?? await developer['hex-decoder'].run({ input: '\\x43 61 \\x66' }), 'Caf');
+  for (const id of ['rc4-cipher', 'xor-cipher']) assert.equal((await security[id].run({ input: '\\x43 af 1 2', mode: 'Decrypt', key: 'k', hexKey: false })).text, (await security[id].run({ input: '43af12', mode: 'Decrypt', key: 'k', hexKey: false })).text, id);
 });

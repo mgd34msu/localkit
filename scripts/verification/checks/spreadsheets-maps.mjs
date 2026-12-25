@@ -160,7 +160,8 @@ check('data-suite', 'LK-377 text files open in UTF-16, Windows-1252 and with a z
   const opens = async (name, bytes, expected, rest = '') => {
     // A new workbook, so that an earlier result does not count.
     await page.evaluate(() => document.querySelector('[data-menu-action="new-book"]').click());
-    assert.equal(await openData(page, file(name, bytes)), `Loaded ${name} — ${expected.length - 1} rows × ${expected[0].length} columns.${rest}`);
+    const [rows, columns] = [[expected.length - 1, 'row'], [expected[0].length, 'column']].map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
+    assert.equal(await openData(page, file(name, bytes)), `Loaded ${name} — ${rows} × ${columns}.${rest}`);
     assert.deepEqual(await grid(page), expected, name);
   };
   await opens('excel-unicode.txt', wide(text), table);

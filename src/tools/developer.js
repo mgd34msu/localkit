@@ -49,12 +49,6 @@ function parseBytes(value, base) {
   });
   return decoder.decode(Uint8Array.from(parts, part => parseInt(part, base)));
 }
-// In program code \x takes two digits, and what follows is ordinary text: \x43af is "Caf".
-function hexBytes(input) {
-  const [long] = /\\x[\da-f]{3,}/i.exec(input) ?? [];
-  if (long) throw new Error(`"${long.length > 20 ? long.slice(0, 19) + '…' : long}" has more than two digits after \\x. Write each byte as \\x and two digits.`);
-  return fromHex(input);
-}
 function decodeURL(input) {
   try { return decodeURIComponent(input.replaceAll('+', ' ')); }
   catch { throw new Error('This is not valid percent encoding. Every % needs two hexadecimal digits after it, and the bytes must be UTF-8.'); }
@@ -80,7 +74,7 @@ const codecs = [
   ['html-entities', 'Escape special characters as HTML entities.', escapeHTML],
   ['html-decode', 'Decode named and numeric HTML entities.', decodeHTML],
   ['hex-encoder', 'Encode Unicode text as hexadecimal UTF-8 bytes.', input => asHex(utf8(input))],
-  ['hex-decoder', 'Decode hexadecimal bytes as UTF-8 text.', input => decoder.decode(hexBytes(input))],
+  ['hex-decoder', 'Decode hexadecimal bytes as UTF-8 text.', input => decoder.decode(fromHex(input))],
   ['rot13', 'Hide or read text with ROT13, which moves each Latin letter by thirteen places.', input => input.replace(/[A-Za-z]/g, char => String.fromCharCode((char.charCodeAt(0) - (char < 'a' ? 65 : 97) + 13) % 26 + (char < 'a' ? 65 : 97)))],
   ['unicode-inspector', 'Show the code point and UTF-8 bytes of each character in a text.', input => ({ table: { headers: ['Character', 'Code point', 'UTF-8 bytes'], rows: [...input].map(char => [char, 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'), asHex(utf8(char)).match(/../g).join(' ')]) } })],
   ['regex-escape', 'Escape special characters for a literal regular expression.', input => input.replace(/[.*+?${}()|[\]\\]/g, '\\$&')],
@@ -1132,7 +1126,7 @@ function applyUnifiedPatch(source, patch) {
     const before = changes.findIndex(([marker]) => marker !== ' '), after = changes.length - 1 - changes.findLastIndex(([marker]) => marker !== ' ');
     const { at, places } = findHunk(sourceLines, old.map(([, content]) => content), { guess, from: cursor, atStart: before >= 0 && before < after && start <= 0, atEnd: before >= 0 && after < before, lastLine: oldOpen && !newline });
     if (at < 0) {
-      if (guess >= sourceLines.length) throw new Error(`The patch starts a hunk at line ${start + 1}, but the text has ${sourceLines.length} lines${old.length ? ', and the lines of the hunk stand nowhere in it' : ''}.`);
+      if (guess >= sourceLines.length) throw new Error(`The patch starts a hunk at line ${start + 1}, but the text has ${sourceLines.length} ${sourceLines.length === 1 ? 'line' : 'lines'}${old.length ? ', and the lines of the hunk stand nowhere in it' : ''}.`);
       const wrong = old.findIndex(([, content], n) => sourceLines[guess + n] !== content), [marker, content] = old[wrong];
       throw new Error(`${marker === ' ' ? 'Context' : 'Removed line'} mismatch at line ${guess + wrong + 1}: expected "${content}", found "${sourceLines[guess + wrong] ?? ''}". The lines of hunk ${hunks} stand nowhere else in the text either.`);
     }
@@ -1379,7 +1373,7 @@ const segwitPrefixes = ['bc', 'tb', 'bcrt'];
 function segwitProgram([version, ...words], variant) {
   if (version === undefined || version > 16) throw new Error('This is not a Bitcoin address: the witness version after the "1" must be 0 to 16.');
   const program = Uint8Array.from(convertBits(words, 5, 8, false));
-  if (program.length < 2 || program.length > 40) throw new Error(`This is not a Bitcoin address: the witness program has ${program.length} bytes instead of 2 to 40.`);
+  if (program.length < 2 || program.length > 40) throw new Error(`This is not a Bitcoin address: the witness program has ${program.length} ${program.length === 1 ? 'byte' : 'bytes'} instead of 2 to 40.`);
   if (version === 0 && ![20, 32].includes(program.length)) throw new Error(`This is not a Bitcoin address: a version 0 program has 20 or 32 bytes, not ${program.length}.`);
   const needed = version === 0 ? 'Bech32' : 'Bech32m';
   if (variant !== needed) throw new Error(`This is not a Bitcoin address: version ${version} needs a ${needed} checksum, and this one is ${variant}.`);

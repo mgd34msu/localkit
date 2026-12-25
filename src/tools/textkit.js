@@ -151,7 +151,7 @@ tools['base64-file-converter'] = tool('Convert a file to Base64 text, or decode 
   try { bytes = fromBase64(trimmed); }
   catch { throw new Error('This is not valid Base64 text. Check that it was copied completely.'); }
   const name = (fileName || 'decoded.bin').trim() || 'decoded.bin';
-  return { text: `${bytes.length} bytes decoded.`, files: [download(name, new Blob([bytes])), ], stats: { Bytes: bytes.length } };
+  return { text: `${bytes.length} ${bytes.length === 1 ? 'byte' : 'bytes'} decoded.`, files: [download(name, new Blob([bytes])), ], stats: { Bytes: bytes.length } };
 });
 
 // --- Phone formatter ---

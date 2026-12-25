@@ -67,7 +67,7 @@ export async function readDicom(file) {
       return values.join('\\') + (data.length > 64 * width ? '…' : '');
     }
     if (vr === 'AT' && data.length % 4 === 0) return Array.from({ length: Math.min(data.length / 4, 64) }, (_, i) => tagOf(source.getUint16(i * 4, little), source.getUint16(i * 4 + 2, little))).join('\\');
-    if (/^O/.test(vr)) return `<${data.length} bytes>`;
+    if (/^O/.test(vr)) return `<${data.length} ${data.length === 1 ? 'byte' : 'bytes'}>`;
     // Elements of unknown type are shown as text when they hold nothing else.
     if (data.length && data.every((byte, i) => (byte >= 32 && byte < 127) || (!byte && i === data.length - 1))) return bytesToBinary(data).replace(/[\0 ]+$/, '');
     return Array.from(data.subarray(0, 16), byte => byte.toString(16).padStart(2, '0')).join('') + (data.length > 16 ? '…' : '');

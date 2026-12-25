@@ -101,12 +101,14 @@ export const checks = [
     },
   },
   {
-    tool: 'mermaid-studio', name: 'type names in angle brackets stay readable and nothing is struck through', timeout,
+    tool: 'mermaid-studio', name: 'type names in angle brackets and every > stay readable, and nothing is struck through', timeout,
     async run({ open }) {
       const session = await open();
       for (const [input, names] of [
         ['classDiagram\n class Shop {\n  +get(x: List<S>) int\n  +put(List<U> a, B b) void\n }', ['List<S>', 'List<U>']],
         ['flowchart LR\n A["Stream<S> then more"] --> B["Map<B, S> x"]', ['Stream<S> then more', 'Map<B, S> x']],
+        ['---\ntitle: a > b\n---\nflowchart LR\n A{"amount > 100?"} -->|x => y| B[Menu > File] -- c >= d --> C(["e -> f"]) --> D>flag g > h]\n subgraph "s > t"\n  E["<b>u > v</b> w"]\n end',
+          ['a > b', 'amount > 100?', 'x => y', 'Menu > File', 'c >= d', 'e -> f', 'flag g > h', 's > t', 'u > v w']],
       ]) {
         const { files } = await run(session, 'mermaid-studio', { input });
         const svg = files.find(({ name }) => name.endsWith('.svg')).bytes.toString();

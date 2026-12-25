@@ -545,7 +545,7 @@ export const checks = [
         await upload(page, name, text);
         await says(page, 'Loaded ' + name);
         const status = await studio.status();
-        assert.ok(status.startsWith(`Loaded ${name} — 2 rows × ${name === 'r.jsonl' ? 2 : 1} columns.${note}`), status);
+        assert.ok(status.startsWith(`Loaded ${name} — 2 rows × ${name === 'r.jsonl' ? '2 columns' : '1 column'}.${note}`), status);
         if (!note) assert.doesNotMatch(status, /more than once/);
       }
       assert.deepEqual(errors(), []);

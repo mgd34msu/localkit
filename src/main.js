@@ -2335,7 +2335,7 @@ async function renderStorageInventory() {
     return { key, short, text, own, bytes: text + bytesOf(own) };
   }).sort((a, b) => b.bytes - a.bytes);
   const total = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-  host.innerHTML = `<p class="muted">${entries.length} keys · ${size(total)} in the profile “${esc(currentProfile())}”.</p>`
+  host.innerHTML = `<p class="muted">${entries.length === 1 ? '1 key' : `${entries.length} keys`} · ${size(total)} in the profile “${esc(currentProfile())}”.</p>`
     + entries.map(entry => `<div class="storage-row"><span><code>${esc(entry.short)}</code> · ${size(entry.text)}${entry.own.length ? ` and ${about(entry.own)}` : ''}</span><button type="button" class="text-button" data-action="delete-storage-key" data-key="${esc(entry.key)}" aria-label="Delete ${esc(entry.short)}">Delete</button></div>`).join('')
     + (free.length ? `<div class="storage-row"><span>Left-over files that no list shows · ${about(free)}</span><button type="button" class="text-button" data-action="delete-leftover-files" aria-label="Delete left-over files">Delete</button></div>` : '');
 }

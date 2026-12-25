@@ -62,7 +62,7 @@ function driver(page) {
 // ---- Opening
 check('LK-009 opening a file adds a sheet to the workbook, and Undo takes it away', async (studio, page) => {
   await studio.type('A1', 'HANDTYPED');
-  assert.equal(await studio.open('Data.csv', 'a,b\n1,2\n'), 'Loaded Data.csv — 1 rows × 2 columns. Added as a new sheet.');
+  assert.equal(await studio.open('Data.csv', 'a,b\n1,2\n'), 'Loaded Data.csv — 1 row × 2 columns. Added as a new sheet.');
   assert.deepEqual([await studio.tabs(), await studio.grid()], [['Sheet1', 'Data'], [['a', 'b'], ['1', '2']]]);
   await studio.open('Data.csv', 'c\n3\n');
   assert.deepEqual(await studio.tabs(), ['Sheet1', 'Data', 'Data 2']);

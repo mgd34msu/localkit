@@ -101,7 +101,7 @@ export function readTar(bytes) {
       }
       realSize = numberAt(header, 483, 12);
     }
-    if (start + size > bytes.length) throw new Error(`The TAR archive is cut off: "${name}" should have ${size} bytes, but only ${Math.max(0, bytes.length - start)} are there.`);
+    if (start + size > bytes.length) throw new Error(`The TAR archive is cut off: "${name}" should have ${size} ${size === 1 ? 'byte' : 'bytes'}, but only ${Math.max(0, bytes.length - start)} are there.`);
     let data = bytes.subarray(start, start + size);
     at = start + Math.ceil(size / BLOCK) * BLOCK;
     if (flag === 'L') { longName = nameText(data); continue; }

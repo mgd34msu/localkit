@@ -104,12 +104,12 @@ export const checks = [
       await page.waitForFunction(() => document.querySelector('[data-sql-run]').textContent === 'Run SQL', null, { timeout: 60000 });
       return page.locator('[data-sql-out]').textContent();
     };
-    assert.equal(await sql("SELECT 1 AS a; SELECT * FROM data WHERE act='delete'"), '1 rows × 2 columns\nact | n\ndelete | 2');
+    assert.equal(await sql("SELECT 1 AS a; SELECT * FROM data WHERE act='delete'"), '1 row × 2 columns\nact | n\ndelete | 2');
     assert.match(await studio.status(), /gave 2 results, and this is the last one/);
     // The next query reads the table of the grid again, also behind a prepared statement that changes the copy.
     await sql('PREPARE i AS DELETE FROM data WHERE n = 1');
     await sql('EXECUTE i');
-    assert.equal(await sql('SELECT count(*) AS n FROM data'), '1 rows × 1 columns\nn\n3');
+    assert.equal(await sql('SELECT count(*) AS n FROM data'), '1 row × 1 column\nn\n3');
   } },
   check('bank-statement-normalizer', 'whole amounts such as 1200.- are positive', async run => {
     const bank = await run({ input: 'Date,Description,Amount\n2026-01-05,Miete,1200.-\n2026-01-06,Kaffee,4.50' });

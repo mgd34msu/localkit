@@ -169,7 +169,13 @@ export const checks = [
     name: 'values keep their weight against style rules that stay in the file',
     async run({ open }) {
       const box = (attributes, x = 20) => `<rect ${attributes} x="${x}" y="20" width="60" height="100"/>`, red = '@media (min-width:1px){.a{fill:red}}';
+      const fades = '<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>';
       const files = await sameAll(open, {
+        // A rule can name a group in which a gradient stands.
+        around: svg(`<style>@media (min-width:1px){#q stop{stop-color:#0a0}}</style><g id="q">${fades}${box('fill="url(#g)"')}</g>`),
+        aroundReused: svg(`<style>@media (min-width:1px){#q stop:first-child{stop-color:#0a0}}</style><g id="q">${fades}${box('fill="url(#g)"')}</g><use href="#q" x="80"/>`),
+        aroundMeasured: svg(`<style>@media (min-width:1px){#q stop:first-child{stop-color:#0a0}}</style><g id="q">${fades.replace('id="g"', 'id="g" gradientUnits="userSpaceOnUse" x1="10%" x2="70%"')}${box('fill="url(#g)"')}</g><use href="#q" x="80"/>`),
+        aroundTwice: svg(`<style>@media (min-width:1px){#q>g[id=p] stop{stop-color:#0a0}}</style><g id="q"><g id="p">${fades}</g>${box('fill="url(#g)"')}</g>${box('fill="url(#g)"', 100)}`),
         attribute: svg(`<style>${red}</style>${box('class="a" style="fill:blue"')}`),
         id: svg(`<style>#q{fill:blue}${red}</style>${box('id="q" class="a"')}`),
         later: svg(`<style>${red}.a{fill:blue}</style>${box('class="a"')}`),

@@ -171,6 +171,16 @@ fetch('/api/stats').then(() => console.log('fetch open'), () => console.log('fet
     assert.deepEqual([text, error], ['before\nThe page opened another address, which this preview cannot show, because it has no network access.', undefined]);
     assert.ok(Date.now() - started < 45000);
     await until(async () => /Run it again to see it/.test(await frame.locator('body').textContent().catch(() => '')), 'The preview does not say that the page can be run again');
+    // Chromium 153 does not say who has sent the message of a page that leaves. It is known by its word, and no other word counts.
+    await page.addInitScript(() => { if (self === top) { addEventListener('message', ({ source, data }) => { if (source && data?.word) window.word = data.word; }); } });
+    await run({ html: '<h1>Mine</h1>', script: "console.log('before', typeof previewWord)" });
+    const send = (word) => page.evaluate((word) => dispatchEvent(new MessageEvent('message', { data: { word: word ?? window.word, lines: ['before'], left: true }, source: null })), word);
+    await send('');
+    await send('1-2-3-4');
+    assert.deepEqual(await lines(1), ['before undefined']);
+    await send();
+    await until(async () => /Run it again to see it/.test(await frame.locator('body').textContent().catch(() => '')), 'A message without a sender was not recognized');
+    assert.equal((await lines(2))[1], 'The page opened another address, which this preview cannot show, because it has no network access.');
     assert.deepEqual(log.filter((line) => /requestfailed.*api|inline event handler/.test(line)), []);
   }),
   check('219', 'html-playground', 'early links and direct connections do not leave the frame', async (run, { page }) => {

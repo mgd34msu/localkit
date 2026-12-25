@@ -70,17 +70,22 @@ const patterns = [
   /\bname="?([^"\r\n;]{1,100})"?[^\n]{0,300}\r?\n(?:[^\r\n]+\r?\n){0,5}\r?\n([^\r\n]+)/giu,
 ];
 const inPatterns = text => inPairs(text) || patterns.some(pattern => [...text.matchAll(pattern)].some(([, name, ...values]) => { const value = values.find(Boolean) ?? ''; return !isBlank(value) && isLoginName(name, value); }));
+// Names of lists. Pins are often those of a board, and sessions those of a conference.
+const several = /^(?!(?:keys|pins|sessions)$).*[^s]s$/i;
 function inData(data, depth) {
   // The values still to look at, with the name that each belongs to. A list of its own, because data can be nested deeply.
   const open = [['', data]];
   while (open.length) {
     const [name, value] = open.pop();
     if (value !== null && typeof value === 'object') {
+      const isList = Array.isArray(value), isLogin = isLoginName(name, '');
       // { "name": "password", "value": "..." } and { "password": { "value": "..." } }
-      const title = Array.isArray(value) ? name : [value.name, value.key, value.id, value.field].find(item => typeof item === 'string');
+      const title = isList ? undefined : [value.name, value.key, value.id, value.field].find(item => typeof item === 'string');
       for (const [key, item] of Object.entries(value)) {
-        const own = !Array.isArray(value) && key === 'value' && title !== undefined && (isLoginName(title, '') || !isLoginName(name, ''));
-        open.push([own ? title : Array.isArray(value) || isLoginName(name, '') ? name : key, item]);
+        const own = key === 'value' && title !== undefined && (isLoginName(title, '') || !isLogin);
+        // { "passwords": ["..."] } and { "tokens": [{ "value": "..." }] }
+        const isOneOfMany = typeof item === 'string' && (isList || key === 'value') && several.test(name);
+        open.push([own ? title : isOneOfMany ? name.slice(0, -1) : isList || isLogin ? name : key, item]);
       }
     } else if (!['', null, true, false].includes(value) && (!isBlank(String(value)) && isLoginName(name, String(value)) || typeof value === 'string' && inText(value, depth))) return true;
   }

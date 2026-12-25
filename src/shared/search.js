@@ -38,6 +38,7 @@ const MOST_WORDS = 60, MOST_WITH_MISTAKES = 12;
 
 // Words that people use for the same thing. A word may stand in several lines.
 const ALIKE_WORDS = `photo picture image pic
+frame frames
 movie film video clip
 sound audio music song
 shrink compress reduce smaller minify minimize downsize optimize
@@ -154,12 +155,15 @@ function rootOf(word) {
   return roots.get(word);
 }
 function findRoot(word) {
-  if (word.length < 4 || /[^a-z]/.test(word)) return word;
+  // A frame is around a photo, and frames are the pictures of a film.
+  if (word.length < 4 || word === 'frames' || /[^a-z]/.test(word)) return word;
   const one = !word.endsWith('s') ? word : /(?:ss|sh|ch|x|z)es$/.test(word) ? word.slice(0, -2) : /[^aeiou]ies$/.test(word) ? `${word.slice(0, -3)}y` : /[^siu]s$/.test(word) ? word.slice(0, -1) : word;
   if (NO_ENDING.has(one)) return one;
   if (Object.hasOwn(FORMS, one)) return FORMS[one];
   // "minification" is "minify", and "analyse", "summarised" and "normalisation" are "analyze", "summarized" and "normalization".
   if (/[^aeiou]ification$/.test(one) && one !== 'certification') return `${one.slice(0, -7)}y`;
+  // An authorization and an organization are more than what "authorize" and "organize" say.
+  if (/^(?:author|organ)i[sz]ation$/.test(one)) return one.replace('s', 'z');
   const verb = one.match(/^([a-z]{2,}ly|[a-z]{2,}[^aeiou]i)[sz](?:e|ed|er|ing|ation)$/);
   if (verb) return `${verb[1]}z`;
   const ending = 'gdrn'.includes(one.at(-1)) ? ENDINGS.find(letters => one.endsWith(letters)) || '' : '';

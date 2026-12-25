@@ -96,16 +96,25 @@ test('long texts without spaces are converted in a time that grows with their le
   for (const text of ['https://a]', 'a_b@', 'https://e.com/a_b,', '!', ']', '(https://e.com/_', 'www.']) assert.ok(await seconds(() => htmlToMarkdown(`<p>${text.repeat(100000 / text.length)}x</p>`)) < 5, text);
 });
 
-test('type names in angle brackets are told from the tags of a Mermaid diagram', () => {
+test('type names in angle brackets are told from the tags of a Mermaid diagram, and the labels of a flowchart keep every >', async () => {
   const plain = (text) => { const { source, restore } = plainBrackets(text); assert.equal(restore(source), text); return source.replaceAll('\u1438', '(').replaceAll('\u1433', ')'); };
   for (const [text, shown] of [
     ['+get(x: List<S>) int', '+get(x: List(S)) int'], ['Map<String, List<int[]>> x', 'Map(String, List(int[])) x'], ['Promise<string | null>', 'Promise(string | null)'],
     ['A["x<y"] --> B', 'A["x(y"] --> B'], ['A -->|a<b| C{c>d}', 'A -->|a(b| C{c>d}'], ['List<B> and <b>bold</b><br/>x', 'List(B) and <b>bold</b><br/>x'],
     ['<<interface>> Shop', '<<interface>> Shop'], ['state f<<fork>>', 'state f<<fork>>'], ['A <|-- B', 'A <|-- B'], ['a["x"] b<["to"]>(right)', 'a["x"] b<["to"]>(right)'], ['A <--> B', 'A <--> B'], ['</b> x', '(/b> x'],
   ]) assert.equal(plain(text), shown);
+  // Mermaid drops every > from the labels of a flowchart. Arrows, tags, addresses and other diagrams keep theirs.
+  for (const [text, shown] of [
+    ['A{"amount > 100?"} --> B["a >= b"]', 'A{"amount ) 100?"} --> B["a )= b"]'], ['A[Menu > File] -->|a > b| B((x -> y))', 'A[Menu ) File] -->|a ) b| B((x -) y))'],
+    ['A -- a > b --> B == c>d ==> C -. e > f .-> D', 'A -- a ) b --> B == c)d ==> C -. e ) f .-> D'], ['A>flag a > b] --> B>c]', 'A>flag a ) b] --> B>c]'], ['A<-->B; B<==>C; C-.->D; D--xE', 'A<-->B; B<==>C; C-.->D; D--xE'],
+    ['subgraph one [s > t]', 'subgraph one [s ) t]'], ['A@{ shape: rect, label: "a > b } c > d" } --> B', 'A@{ shape: rect, label: "a ) b } c ) d" } --> B'], ['A["x<br>y > z"] --> B["<b>u > v</b>"]', 'A["x<br>y ) z"] --> B["<b>u ) v</b>"]'],
+    ['A["1 > 2"]\n click A "https://x.example/?a>b" "tip > x"\n%% u > v\nB[c > d]', 'A["1 ) 2"]\n click A "https://x.example/?a>b" "tip > x"\n%% u > v\nB[c ) d]'], ['A[text > b --> B', 'A[text > b --> B'],
+  ]) for (const head of ['flowchart LR\n ', 'graph TD; ', '\n---\ntitle: a > b\n---\n%% a > b\n\n%%{init: {"theme":"dark"}}%%\nflowchart LR\n']) assert.equal(plain(head + text), head + shown);
+  for (const text of ['stateDiagram-v2\n A --> B : if x > 3', 'classDiagram\n class A["x > y"]', 'sequenceDiagram\n A->>B: [x > 3]']) assert.equal(plain(text), text);
   // Letters of the source that look like the brackets stay letters.
   const own = plainBrackets('\u1438\u1433 List<S>');
   assert.equal(own.restore(own.source), '\u1438\u1433 List<S>');
+  for (const text of ['['.repeat(3e5), '"'.repeat(300001), '-- '.repeat(1e5), 'A[' + '<a '.repeat(1e5) + ']', '|"'.repeat(1e5), 'A[a > b] --> '.repeat(3e4)]) assert.ok(await seconds(() => plainBrackets('flowchart LR\n' + text)) < 2, text.slice(0, 12));
 });
 
 test('pay is calculated as far as the hours and weeks allow, and messages name the field', async () => {

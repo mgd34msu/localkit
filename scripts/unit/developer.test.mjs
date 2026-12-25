@@ -366,7 +366,7 @@ test('patch tools find a hunk that has moved, and say where', async () => {
   assert.deepEqual([(await apply('x\na\nb\nz\n')).text, (await apply('y\n', '@@ -9 +9 @@\n-y\n+z\n')).note], ['x\na\nc\nz\n', 'Hunk 1 was applied at line 1, 8 lines above the one that the patch names.']);
   assert.match((await apply('x\na\nb\na\nb\nz\n')).note, /Its lines stand in 2 places, so check that this is the right one\.$/);
   await assert.rejects(apply('x\na\nd\n'), /^Error: Context mismatch at line 1: expected "a", found "x"\. The lines of hunk 1 stand nowhere else in the text either\.$/);
-  await assert.rejects(apply('b\n', '@@ -7,0 +8 @@\n+z\n'), /starts a hunk at line 8, but the text has 1 lines\.$/);
+  await assert.rejects(apply('b\n', '@@ -7,0 +8 @@\n+z\n'), /starts a hunk at line 8, but the text has 1 line\.$/);
 });
 test('patch tools put a hunk that ends without a line break at the end of such a text', async () => {
   const block = 'if (x) {\n  run();\n}', changed = block.replace('run', 'stop');
@@ -500,10 +500,12 @@ test('a password or key is found in every address of a text, in a value that hol
     'https://x.example/?api_key=k2', 'http://127.0.0.1/healthz?token=abc&a=1', 'https://x.example/#access_token=abc', '{"callback":"https://x.example/?token=abc"}', 'see https://x.example/?access_token=abc for more',
     '<a href="https://x.example/?token=abc">', 'http://a/?q=1\nhttp://b/?token=y', 'https://x.example/?2fa_token=abc', 'u=https%3A%2F%2Fx.example%2F%3Ftoken%3Dabc', 'note:password=abc', 'a=b=password=c',
     '{"credentials":{"password":{"value":"abc"}}}', '{"password":{"value":"abc"}}', '{"password":[{"value":"abc"}]}', '{"token":{"name":"main","value":"abc"}}', '{"name":"password","value":"abc"}', '{"x":[{"key":"api_key","value":{"raw":"abc"}}]}',
+    '{"passwords":["abc"]}', '{"tokens":["abc"]}', '{"api_keys":["abc123def"]}', '{"clientSecrets":["a","b"]}', '{"tokens":[{"value":"abc"}]}', '{"tokens":[{"label":"main","value":"abc"}]}',
   ]) assert.equal(textHasLogin(text), true, text);
   for (const text of [
     'https://x.example/?q=1&page=2', 'https://x.example/?token=<token>', '{"callback":"https://x.example/?token={token}"}', 'see https://x.example/a:b?page=2', '12:30:01 GET https://x.example/ 200', 'https://x.example/#token',
     '{"color":{"value":"red"}}', '{"name":"color","value":"red"}', 'note:color=red', '', null,
+    '{"passwords":[]}', '{"passwords":["<password>"]}', '{"keys":["photo1.jpg"]}', '{"pins":[12,13],"sessions":["morning"]}', '{"access":["read"]}', '{"colors":["red1234"]}', '{"max_tokens":500,"tokens":3}', '{"tokens":[{"count":3}]}',
   ]) assert.equal(textHasLogin(text), false, String(text));
   assert.deepEqual(['https://x.example/?token=abc', 'https://x.example/?next=https%3A%2F%2Fy.example%2F%3Ftoken%3Dabc', 'https://x.example/?q=1'].map(addressHasLogin), [true, true, false]);
   const secret = async (id, values) => Boolean((await run(id, values)).secret);

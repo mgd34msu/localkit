@@ -182,9 +182,10 @@ function closeContacts(withoutContacts, print, makeEditor) {
 // and keeps the page in the frame. It uses nothing from outside its own body.
 function frameScript({ createConsole, createLines, withoutContacts, closeContacts, scriptEditor, typedCode, pageEditor, parser, busy, scriptName, found, thrown, firstLine, linesBefore }) {
   const page = parent, post = page.postMessage.bind(page), now = performance.now.bind(performance), later = setTimeout.bind(window);
-  const lines = createLines();
+  const lines = createLines(), { previewWord: word } = window;
+  delete window.previewWord;
   let waiting = false, settled = false;
-  const send = extra => { waiting = false; post({ lines: lines.list(), settled, ...extra }, '*'); };
+  const send = extra => { waiting = false; post({ word, lines: lines.list(), settled, ...extra }, '*'); };
   // Browsers write parts of the code into their messages, with the additions, and sometimes from the middle of one.
   const asTyped = text => typedCode(text).replaceAll('__place(...).', '').replace(/__place\((?:window\)\.)?\/\*\]lk\*\//g, '');
   const print = text => { lines.add(asTyped(text)); if (!waiting) { waiting = true; later(send, 50); } };
@@ -570,15 +571,17 @@ export async function previewPages({ html, css = '', script = '' }) {
   };
 }
 
-// One listener serves all frames, so nothing is left over from those that are gone.
-const frames = new WeakMap();
+// One listener serves all frames, so nothing is left over from those that are gone. Each frame gets a word that nobody
+// else knows, because Chromium 153 does not say whose message it is when the page has left by the time it arrives.
+const frames = new WeakMap(), words = new WeakMap();
 let listening = false;
 function listen() {
   if (listening) return;
   listening = true;
   addEventListener('message', ({ source, data }) => {
-    const frame = [...document.querySelectorAll('iframe[data-live-preview]')].find(({ contentWindow }) => contentWindow === source);
-    if (frame && data && typeof data === 'object') frames.get(frame)?.(data);
+    if (!data || typeof data !== 'object') return;
+    const frame = [...document.querySelectorAll('iframe[data-live-preview]')].find(one => source ? one.contentWindow === source : words.get(one) === data.word);
+    if (frame) frames.get(frame)?.(data);
   });
   // Safari refuses the other address without a word to the page, which then never ends its loading. Its last lines still arrive.
   if (hidesMistakes()) document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
@@ -602,6 +605,8 @@ export async function runPreview(page, { signal, stage } = {}) {
   // The policy of the frame's document takes its origin away. The attribute "sandbox" would do the same, but then
   // browsers do not ask the service worker for the document, and the preview would not work offline.
   element.src = address;
+  const word = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  words.set(element, word);
   let hidden = null, latest = [], followed = () => {}, answered = false, finished = false, reloads = false;
   // To the app, the frame is on another origin. This is one of the few things that are allowed there.
   const load = () => element.contentWindow.location.replace(address);
@@ -618,7 +623,7 @@ export async function runPreview(page, { signal, stage } = {}) {
     }
     signal?.addEventListener('abort', abort, { once: true });
     frames.set(element, data => {
-      if (data.ready) { answered = true; reloads = false; element.contentWindow.postMessage({ page }, '*'); return; }
+      if (data.ready) { answered = true; reloads = false; element.contentWindow.postMessage({ page, word }, '*'); return; }
       if (data.refused) { if (page === leftPage) return; data = { lines: latest, left: true }; }
       if (!Array.isArray(data.lines) || reloads) return;
       latest = data.lines.slice(0, 1001).map(String);

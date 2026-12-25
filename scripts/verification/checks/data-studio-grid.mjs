@@ -605,7 +605,7 @@ check('LK-060 a late SQL result does not replace another sheet', 'n\n1\n2\n', as
   await studio.sheet('contacts');
   const contacts = await studio.grid();
   await page.waitForFunction(() => /^SQL/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 60000 });
-  assert.equal(await studio.status(), 'SQL returned 1 rows. The grid stays as it is, because you changed the table or the sheet in the meantime.');
+  assert.equal(await studio.status(), 'SQL returned 1 row. The grid stays as it is, because you changed the table or the sheet in the meantime.');
   assert.deepEqual(await studio.grid(), contacts);
   await page.click('[data-sheet-tab="0"]');
   await page.click('[data-sql-run]');

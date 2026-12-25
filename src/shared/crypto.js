@@ -61,8 +61,8 @@ export async function pbkdf2(password, salt, { iterations, length = 32, algorith
 
 function checkAes(mode, key, iv) {
   if (!['AES-GCM', 'AES-CBC', 'AES-CTR'].includes(mode)) throw new Error(`Unknown cipher mode ${mode}.`);
-  if (![16, 24, 32].includes(key.length)) throw new Error(`The key is ${key.length} bytes; AES needs 16, 24, or 32 bytes.`);
-  if (mode !== 'AES-GCM' && iv.length !== 16) throw new Error(`The IV is ${iv.length} bytes; ${mode} needs 16 bytes (32 hex characters).`);
+  if (![16, 24, 32].includes(key.length)) throw new Error(`The key is ${key.length} ${key.length === 1 ? 'byte' : 'bytes'}; AES needs 16, 24, or 32 bytes.`);
+  if (mode !== 'AES-GCM' && iv.length !== 16) throw new Error(`The IV is ${iv.length} ${iv.length === 1 ? 'byte' : 'bytes'}; ${mode} needs 16 bytes (32 hex characters).`);
   if (!iv.length) throw new Error('AES-GCM needs an IV, usually 12 bytes.');
 }
 const aesParams = (mode, iv) => mode === 'AES-CTR' ? { name: mode, counter: iv, length: 128 } : { name: mode, iv };

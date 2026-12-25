@@ -28,6 +28,7 @@ const EXPONENT = /^-?\d(?:\.\d+)?e[-+]?\d{1,3}$/i; // 4.28571428571429e-7, as pr
 const OWN_TEXT = 'application/x-localkit-cell'; // on the clipboard: the text of one cell, which can have several lines
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const countOf = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+const sizeOf = (rows, headers) => `${countOf(rows.length, 'row')} × ${countOf(headers.length, 'column')}`;
 const MENUS = [
   ['File', [['New workbook', 'new-book'], ['New sheet…', 'create'], ['Close sheet', 'close-sheet'], ['Open data…', 'open'], ['Add row', 'add-row'], ['Add column', 'add-col'], ['Open / export…', 'doc-panel'], ['Export CSV', 'exp:csv'], ['Export TSV', 'exp:tsv'], ['Export JSON', 'exp:json'], ['Export Markdown', 'exp:md'], ['Export HTML', 'exp:html'], ['Export XLSX', 'exp:xlsx']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Delete selected row', 'del-row'], ['Delete selected column', 'del-col'], ['Show all rows', 'clear-filter']]],
@@ -445,8 +446,8 @@ export function mountDataStudio(host) {
   };
   const updateStats = () => {
     const st = columnStats(sel.c), { write } = calc();
-    $('[data-stats]').textContent = `${sheets[activeSheet]?.name || ''} · ${rows.length} rows × ${headers.length} columns` +
-      (viewRows ? ` · filter showing ${viewRows.length} rows` : '') +
+    $('[data-stats]').textContent = `${sheets[activeSheet]?.name || ''} · ${sizeOf(rows, headers)}` +
+      (viewRows ? ` · filter showing ${countOf(viewRows.length, 'row')}` : '') +
       (sortState ? ` · sorted by ${colLetter(sortState.c)} ${sortState.dir > 0 ? 'ascending' : 'descending'}` : '');
     const panel = $('[data-stats-panel]');
     if (!rows.length) { panel.textContent = 'No data yet.'; return; }
@@ -495,7 +496,7 @@ export function mountDataStudio(host) {
     if (i === activeSheet || i < 0 || i >= sheets.length) return;
     syncSheet();
     openSheet(i);
-    say(`Sheet "${sheets[i].name}" — ${rows.length} rows × ${headers.length} columns.`);
+    say(`Sheet "${sheets[i].name}" — ${sizeOf(rows, headers)}.`);
   };
   const closeSheet = i => {
     if (sheets.length <= 1) { say('Keep at least one sheet.'); return; }
@@ -1310,12 +1311,12 @@ export function mountDataStudio(host) {
       }, { signal: run.signal, seconds: 600, late: 'The query was still running after 10 minutes and was stopped.' });
       const { headers: names, rows: found, more, others, results } = await answer().catch(error => { if (refused && !run.signal.aborted) return answer(); throw error; });
       const texts = resultTexts(names, found, columns, cellText, { others, write: value => withMarks(showValue(value), marks) }), cut = (more ? ' Only the first 1,000,000 rows were read. Add LIMIT to the query to choose others.' : '') + (results.length > 1 ? ` The query gave ${results.length} results, and this is the last one.` : '');
-      print(`${texts.length} rows × ${names.length} columns\n` + previewText(names, found, texts));
+      print(`${sizeOf(texts, names)}\n` + previewText(names, found, texts));
       if ($('[data-sql-replace]').checked) storeWhileTyping();
-      if (!$('[data-sql-replace]').checked) say(`SQL returned ${texts.length} rows. Grid unchanged; result shown in the SQL panel.${cut}`);
+      if (!$('[data-sql-replace]').checked) say(`SQL returned ${countOf(texts.length, 'row')}. Grid unchanged; result shown in the SQL panel.${cut}`);
       else if (!names.length) say('The query returned no table. The grid stays as it is.');
-      else if (rows !== source[0] || headers !== source[1]) say(`SQL returned ${texts.length} rows. The grid stays as it is, because you changed the table or the sheet in the meantime.${cut}`);
-      else replaceTable('Run SQL', { headers: names, rows: texts.length ? texts : [Array(names.length).fill('')] }, `SQL returned ${texts.length} rows. Grid updated (Undo restores).${cut}`);
+      else if (rows !== source[0] || headers !== source[1]) say(`SQL returned ${countOf(texts.length, 'row')}. The grid stays as it is, because you changed the table or the sheet in the meantime.${cut}`);
+      else replaceTable('Run SQL', { headers: names, rows: texts.length ? texts : [Array(names.length).fill('')] }, `SQL returned ${countOf(texts.length, 'row')}. Grid updated (Undo restores).${cut}`);
     } catch (error) {
       if (run.signal.aborted) { say('The query was stopped.'); return; }
       const message = loadProblem(error, pageBuild().leftOut) || explain(String(error.message || error)), hint = textHint(message, columns);
@@ -1426,7 +1427,7 @@ export function mountDataStudio(host) {
     clearOptions();
     openSheet(clampN(active, 0, sheets.length - 1));
     resetHistory();
-    say(label || `Loaded ${rows.length} rows × ${headers.length} columns.`);
+    say(label || `Loaded ${sizeOf(rows, headers)}.`);
   };
   const sheetFromRows = (name, all) => {
     const width = extent([1, ...all.map(r => r.length)])[1];
@@ -1474,7 +1475,7 @@ export function mountDataStudio(host) {
   const baseName = file => file.name.replace(/\.[^.]+$/, '');
   const loadedText = (file, sheet, notes) => {
     const blank = sheet.rows.filter(row => row.every(cell => cell === '')).length;
-    return [`Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.`, blank && `${blank === 1 ? '1 row is' : blank + ' rows are'} blank.`, ...notes].filter(Boolean).join(' ');
+    return [`Loaded ${file.name} — ${sizeOf(sheet.rows, sheet.headers)}.`, blank && `${blank === 1 ? '1 row is' : blank + ' rows are'} blank.`, ...notes].filter(Boolean).join(' ');
   };
   // The CSV or TSV file opened last. `read` has the rows and headers of each way in which it was split, because Undo and
   // Redo bring the same ones back.
@@ -1557,7 +1558,7 @@ export function mountDataStudio(host) {
     const tmpl = $('[data-create-template]').value;
     grid.innerHTML = Object.entries(TEMPLATES).map(([key, t]) => {
       const name = key === 'blank' ? 'Blank grid' : key === 'sales' ? 'Sample sales' : 'Sample contacts';
-      const detail = t ? `${t.rows.length} rows · ${t.headers.join(', ')}` : 'Letter headers, your row and column counts';
+      const detail = t ? `${countOf(t.rows.length, 'row')} · ${t.headers.join(', ')}` : 'Letter headers, your row and column counts';
       const glyph = key === 'blank' ? '▦' : key === 'sales' ? '▭' : '▯';
       return `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${glyph}</span><strong>${name}</strong><small>${detail}</small></button>`;
     }).join('');
@@ -1571,7 +1572,7 @@ export function mountDataStudio(host) {
   const updateCreateSummary = () => {
     const tmpl = $('[data-create-template]').value;
     const t = TEMPLATES[tmpl];
-    $('[data-create-summary]').textContent = t ? `${t.headers.length} columns × ${t.rows.length} sample rows` :
+    $('[data-create-summary]').textContent = t ? `${countOf(t.headers.length, 'column')} × ${countOf(t.rows.length, 'sample row')}` :
       blankSize().map((count, i) => countOf(count, ['row', 'column'][i])).join(' × ');
   };
   const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]', submit: '[data-create-go]' });

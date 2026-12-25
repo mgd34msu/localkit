@@ -181,7 +181,7 @@ export const checks = [
       assert.equal(await query("SELECT * FROM data WHERE Units LIKE '1%'"), 'SQL failed: Units has whole numbers. For text functions write CAST(Units AS VARCHAR).');
       assert.equal(await query('SELECT Units, length(Day) FROM data'), 'SQL failed: Day has dates. For text functions write CAST(Day AS VARCHAR).');
       assert.equal(await query("SELECT * FROM data WHERE Units <> ''"), 'SQL failed: Units has whole numbers. To find empty cells write Units IS NULL.');
-      assert.match(await query("SELECT * FROM data WHERE CAST(Units AS VARCHAR) LIKE '1%'"), /^SQL returned 1 rows/);
+      assert.match(await query("SELECT * FROM data WHERE CAST(Units AS VARCHAR) LIKE '1%'"), /^SQL returned 1 row\./);
     }),
   },
   {

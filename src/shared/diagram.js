@@ -2,6 +2,31 @@
 import { canvasWorks, imageBlob } from './canvas.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';
+// Mermaid drops every ">" from the labels of a flowchart, so that "a > b" and "a >= b" say something else. These are the
+// places of the signs in `text`, without those of tags and arrows. A label stands in brackets, between two bars, in
+// quotation marks or inside of an arrow, as in A -- text --> B.
+const flowchart = /^(?:---[ \t]*\r?\n[\s\S]*?\n---[ \t]*\r?\n)?(?:[ \t]*(?:%%\{[\s\S]*?\}%%[ \t]*|%%(?!\{)[^\n]*)?\r?\n)*[ \t]*(?:flowchart|graph)\b/i;
+const labelEnds = { '[': '\\]', '(': '\\)', '{': '\\}', '|': '\\|', '>': '\\]', '"': '"', '--': '--+[-xo>]', '==': '==+[=xo>]', '-.': '-?\\.+-[xo>]?' };
+function signsInLabels(text) {
+  const lead = text.length - text.trimStart().length, begin = flowchart.exec(text.slice(lead)), places = [], ends = {};
+  if (!begin) return places;
+  // Lines with styles and addresses, whole arrows, or the beginning of a label.
+  const token = /(?<=\n)[ \t]*(?:(?:click|style|classDef|linkStyle|class)[ \t]|%%)[^\n]*|--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?|--|==|-\.|["[({|>]/g;
+  token.lastIndex = lead + begin[0].length;
+  for (let found; (found = token.exec(text));) {
+    const from = token.lastIndex, kind = found[0], end = labelEnds[kind];
+    // Without an end behind one label there is none behind the next one either.
+    if (!end || ends[kind] === null) continue;
+    const closer = ends[kind] ||= new RegExp(kind === '"' ? end : `"[^"]*"|${end}`, 'g');
+    closer.lastIndex = from;
+    let last = closer.exec(text);
+    while (last && kind !== '"' && last[0][0] === '"') last = closer.exec(text);
+    if (!last) { ends[kind] = null; continue; }
+    for (const { 0: sign, index } of text.slice(from, last.index).matchAll(/<\/?[a-z][\w-]*(?:\s[^<>]*)?\/?>|>/gi)) if (sign === '>') places.push(from + index);
+    token.lastIndex = last.index + last[0].length;
+  }
+  return places;
+}
 // Mermaid takes "<" before a letter for a tag, so that List<S> loses its <S> or strikes through what follows. In the source
 // for it, letters that look alike stand for every "<" that begins no tag and for the ">" that belongs to it. <br>, a closed
 // tag such as <b>…</b> and <<interface>> stay. Returns { source, restore } with restore(text) for what comes back.
@@ -25,6 +50,7 @@ export function plainBrackets(source) {
     else if (inside && chars[i] === '>') { chars[i] = more; inside--; }
     else if (inside && !/[\p{L}\p{M}\p{N}_ ,.?:|$*']/u.test(chars[i]) && !(chars[i] === '[' && chars[i + 1] === ']') && !(chars[i] === ']' && chars[i - 1] === '[')) inside = 0;
   }
+  for (const at of signsInLabels(chars.join(''))) chars[at] = more;
   return { source: chars.join(''), restore: text => text.replaceAll(less, '<').replaceAll(more, '>') };
 }
 const looks = { b: ['font-weight', 'bold'], strong: ['font-weight', 'bold'], i: ['font-style', 'italic'], em: ['font-style', 'italic'], u: ['text-decoration', 'underline'], s: ['text-decoration', 'line-through'] };

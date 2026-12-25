@@ -84,7 +84,7 @@ const FIRST = `
   grid-calculator: 8px | px grid | 8px grid calculator
   grid-playground: css grid
   keyframes-generator: css loader animation | css animation
-  mermaid-studio: mermaid flowchart | flowchart
+  mermaid-studio: mermaid flowchart | flowchart | org chart | organization chart | organisation chart
   palette-generator: color palette generator | color scheme generator
   pattern-generator: seamless pattern
   svg-optimizer: svg optimizer | shrink svg
@@ -93,6 +93,7 @@ const FIRST = `
   # developer
   base64: base64 encode | files to base64
   base64-decode: base64 decode | decode base64
+  basic-auth-header: authorization | authorisation | authorization token | bearer authorization
   binary-converter: text to binary | binary to text
   browser-info: what browser do i have
   chmod-calculator: chmod 755 | unix permissions
@@ -212,7 +213,7 @@ const FIRST = `
   gps-map-plot: where was this photo taken | map with my photos
   ico-extractor: ico to png | icon to png
   id-photo-sheet: passport photo
-  image-border: photo with white border
+  image-border: photo with white border | frame | photo frames | add frame
   image-combine: collage | collage maker | make collage
   image-compare: compare two images
   image-compress: make picture file size smaller | make image smaller | make photo smaller | make file smaller | reduce photo | how to compress jpg | make image size smaller | smaller image size | reduce photo size | reduce picture file size | reduce file size | compress photo size | compress photos for email
@@ -265,7 +266,7 @@ const FIRST = `
   chapter-editor: add chapters to mp4
   deshake: stabilize video | shaky video
   extract-audio: extract audio from video | mp4 to mp3 | mp4 to m4a | video to mp3 | video to audio | mp4 2 mp3 | mp4 to wav | converter mp4 to mp3 | mp4 to mp3 converter | mp4 to mp3 online | mp4 to mp3 free | convert mp4 file to mp3 | mp4 file to mp3 file | mp 4 to mp 3 | video to wav | extract audio | audio from video | mp3 from video | music from youtube video file
-  gif-frames: gif to frames | gif to images
+  gif-frames: gif to frames | gif to images | gif frames | extract frames
   gif-maker-media: png to gif | images to gif | jpg to gif | animated gif from photos
   metronome: metronome
   mute-video: remove sound from video | video without audio
@@ -284,7 +285,7 @@ const FIRST = `
   video-compress: compress video | make video smaller | compress video for whatsapp
   video-converter: convert video to mp4 | mov to mp4 | mov | .mov | convert to mp4 | mkv to mp4 | mp4 to webm | avi to mp4 | video converter | video converter online free | free video converter | converter mp4 | mp 4 | webm to mp4
   video-crop: crop video to vertical
-  video-frames: video to jpg | mp4 to jpg | mp4 to frames | video to images | video to frames | frames from video | screenshot from video | split video into pictures
+  video-frames: video to jpg | mp4 to jpg | mp4 to frames | video to images | video to frames | frames from video | screenshot from video | split video into pictures | frames | convert frames | frames converter
   video-inspector: video metadata
   video-joiner: merge videos
   video-rotate: rotate video | turn video upright
@@ -504,7 +505,7 @@ const FIRST = `
   timezone-converter: time zones | timezone converter | time zone converter
   tip-calculator: tip calculator | tip 20 percent
   typing-test: typing speed | learn typing
-  unit-converter: unit converter app
+  unit-converter: unit converter app | conversion table
   unix-timestamp: unix timestamp to date | timestamp to date | date to timestamp | epoch converter
   vat-calculator: vat | sales tax
   vcard-qr: contact qr

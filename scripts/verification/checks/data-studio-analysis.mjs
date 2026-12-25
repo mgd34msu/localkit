@@ -89,7 +89,7 @@ check('LK-069 pivot, filter, sort, duplicates and chart labels use the results o
 
 check('LK-070 SQL on the sample sales finds the largest and smallest numbers', null, async (studio, page) => {
   await studio.sheet('sales');
-  assert.match(await studio.sql('SELECT MIN(Units) AS low, MAX(Units) AS high, SUM(Revenue) AS total FROM data WHERE Units > 90'), /^SQL returned 1 rows/);
+  assert.match(await studio.sql('SELECT MIN(Units) AS low, MAX(Units) AS high, SUM(Revenue) AS total FROM data WHERE Units > 90'), /^SQL returned 1 row/);
   assert.deepEqual([await studio.heads(), await studio.grid()], [['low', 'high', 'total'], [['98', '158', '24090']]]);
   await page.click('[data-undo-btn]');
   assert.match(await page.locator('[data-sql-columns]').textContent(), /^Columns: Month \(text\), Product \(text\), Units \(whole numbers\), Revenue \(whole numbers\)\.$/);
@@ -103,7 +103,7 @@ check('LK-071 decimals, dates and formulas come back as they are, and what is on
   await page.click('[data-undo-btn]');
   await page.locator('[data-sql-replace]').evaluate(box => { box.checked = false; });
   assert.match(await studio.sql("SELECT CAST(price AS DECIMAL(10,2)) AS p, 0.1 + 0.2 AS s, day, NULL AS n, DATE '2022-02-03' AS d, TIME '10:00:00' AS t FROM data ORDER BY day LIMIT 1"), /Grid unchanged/);
-  assert.equal(await page.locator('[data-sql-out]').textContent(), '1 rows × 6 columns\np | s | day | n | d | t\n5.25 | 0.3 | 1999-01-02 | NULL | 2022-02-03 | 10:00:00');
+  assert.equal(await page.locator('[data-sql-out]').textContent(), '1 row × 6 columns\np | s | day | n | d | t\n5.25 | 0.3 | 1999-01-02 | NULL | 2022-02-03 | 10:00:00');
 });
 check('LK-071 a query can be stopped, ends with the tool and explains its errors', 'a\n1\n2\n', async (studio, page) => {
   await page.click('[data-data-tool="sql"]');

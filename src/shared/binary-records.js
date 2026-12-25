@@ -82,7 +82,7 @@ export function messagePackTime(data) {
   if (data.length === 4) seconds = BigInt(view.getUint32(0));
   else if (data.length === 8) [seconds, nanos] = [view.getBigUint64(0) & (1n << 34n) - 1n, view.getBigUint64(0) >> 34n];
   else if (data.length === 12) [seconds, nanos] = [view.getBigInt64(4), BigInt(view.getUint32(0))];
-  else throw new Error(`a time has ${data.length} bytes instead of 4, 8 or 12.`);
+  else throw new Error(`a time has ${data.length} ${data.length === 1 ? 'byte' : 'bytes'} instead of 4, 8 or 12.`);
   const total = seconds * 1000000000n + nanos, date = dateFrom(9)(total);
   return !Number.isNaN(date.getTime()) ? date : nanos ? exactNumber(decimalText(total, 9)) : shortInteger(seconds);
 }

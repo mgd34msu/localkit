@@ -1184,7 +1184,7 @@ export const checks = [
       const session = await open({ init: slowFiles });
       for (const [tool, first, second, done] of [
         ['pdf-suite', sourceFile('slow.pdf', await readFile(join(folder, 'sample.pdf'))), sourceFile('small.pdf', await small.save()), /^Loaded small\.pdf — 1 page\./],
-        ['data-suite', sourceFile('slow.xlsx', await readFile(join(folder, 'spreadsheet.xlsx'))), sourceFile('small.csv', 'a,b\n1,2'), /^Loaded small\.csv — 1 rows × 2 columns/],
+        ['data-suite', sourceFile('slow.xlsx', await readFile(join(folder, 'spreadsheet.xlsx'))), sourceFile('small.csv', 'a,b\n1,2'), /^Loaded small\.csv — 1 row × 2 columns/],
       ]) {
         const page = await session.openTool(tool);
         await page.locator('[data-open]').setInputFiles(first);

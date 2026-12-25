@@ -180,8 +180,12 @@ const base64Line = /^[A-Za-z0-9+/]+={0,2}$/, longBase64 = /^[A-Za-z0-9+/]{40,}={
 const mixed = text => /[A-Z]/.test(text) && /[a-z]/.test(text) && /\d/.test(text);
 // An empty setting such as DSN= or debug= looks like such a last line too. It is a name when it is letters of
 // one case, or when it ends in a letter or digit that base64 never has before a single =. Behind a single line, which is more
-// often a whole secret than the start of one, it is also a name when it is written like one: DB2NAME, s3scope or apiKeys.
-const emptySetting = (text, wrapped) => /^(?:[A-Z]+|[a-z]+|[A-Za-z][A-Za-z0-9]*[BCDFGHJKLNOPRSTVWXZabdefhijlmnpqrtuvxyz1235679])=$/.test(text) || (!wrapped && /^(?:[A-Z][A-Z0-9]*|[a-z][a-z0-9]*|[A-Za-z][a-z]+(?:[A-Z][a-z]+)+\d*)=$/.test(text));
+// often a whole secret than the start of one, it is also a name when it is written like one: DB2NAME, s3scope, apiKeys or
+// webUI. Lines are wrapped at 64 or 76 characters, as openssl and base64 write them, so behind others every short name is one.
+const surelyName = /^[A-Za-z][A-Za-z0-9]*[BCDFGHJKLNOPRSTVWXZabdefhijlmnpqrtuvxyz1235679]=$/;
+const likeName = /^(?:[A-Z][A-Z0-9]*|[a-z][a-z0-9]*|IPv[46]|(?:[a-z]|[A-Za-z][a-z]+)(?:[A-Z][a-z]+)+[A-Z]{0,3}\d*|[A-Za-z][a-z]{2,}[A-Z]{1,3}\d*)=$/;
+const mayGoOn = (run, wrapped) => wrapped || run.length === 64 || run.length === 76;
+const emptySetting = (text, run, wrapped) => surelyName.test(text) || (run && wrapped ? /^(?:[A-Z]+|[a-z]+)=$/ : run && !mayGoOn(run) ? /^[A-Za-z][A-Za-z0-9]{0,15}=$/ : likeName).test(text);
 // Without the backslash that carries a line on to the next one, as a shell reads it.
 const unbroken = text => text.endsWith('\\') ? text.slice(0, -1).trimEnd() : text;
 // `raw` is the text after the = as written, so that sorting changes no value. A quoted value may run over several lines.
@@ -195,7 +199,8 @@ function parseEnv(source) {
     const trimmed = all[index].trim(), at = index + 1;
     if (!trimmed || trimmed.startsWith('#')) { lead.push({ text: all[index].trimEnd(), kind: trimmed ? 'comment' : 'blank' }); run = ''; broken = false; continue; }
     const part = unbroken(trimmed);
-    const goesOn = base64Line.test(part) && (broken || !emptySetting(part, run && wrapped) && (run ? !part.endsWith('=') || (run.length + part.length) % 4 === 0 && mixed(run) : longBase64.test(part)));
+    const fits = run && part.endsWith('=') && (run.length + part.length) % 4 === 0 && mixed(run);
+    const goesOn = base64Line.test(part) && (broken || !emptySetting(part, run, wrapped) && (run ? !part.endsWith('=') || fits : longBase64.test(part)));
     if (goesOn) {
       // Such a line stays with the setting it follows.
       const rows = entries.length && !lead.length ? entries.at(-1).after : lead;
@@ -206,6 +211,7 @@ function parseEnv(source) {
       wrapped = true;
       continue;
     }
+    if (fits && mayGoOn(run, wrapped) && base64Line.test(part) && !surelyName.test(part) && entries.length) problems.push(`Line ${at} could be the end of the value of ${entries.at(-1).key}. If it is, put quotes around all of it.`);
     run = '';
     broken = false;
     const match = trimmed.match(/^(export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(\s*)([^]*)$/);

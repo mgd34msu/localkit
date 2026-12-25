@@ -1063,7 +1063,7 @@ tools['rc4-cipher'] = tool('RC4 stream cipher. Encrypt outputs hex; decrypt take
     const out = rc4Bytes(utf8(String(input)), keyB);
     return { text: asHex(out), stats: { Mode: mode, 'Ciphertext bytes': out.length } };
   }
-  const raw = fromHex(String(input).replace(/\s+/g, ''));
+  const raw = fromHex(String(input));
   const out = rc4Bytes(raw, keyB);
   return { text: decoder.decode(out), stats: { Mode: mode, 'Plaintext bytes': out.length } };
 }, { secret: true });
@@ -1072,7 +1072,7 @@ tools['xor-cipher'] = tool('Repeating-key XOR. Encrypt outputs hex; decrypt take
   asSecret(field('key', 'Key', 'key')), toggle('hexKey', 'Key above is hex', false),
 ], ({ input, mode, key, hexKey }) => {
   const keyB = keyBytes(key, hexKey);
-  const data = mode === 'Encrypt' ? utf8(String(input)) : fromHex(String(input).replace(/\s+/g, ''));
+  const data = mode === 'Encrypt' ? utf8(String(input)) : fromHex(String(input));
   const out = data.map((byte, i) => byte ^ keyB[i % keyB.length]);
   return {
     text: mode === 'Encrypt' ? asHex(out) : decoder.decode(out),
@@ -1151,7 +1151,7 @@ const parseAesKey = value => {
   try { hex = fromHex(raw); } catch { /* It is no hex. */ }
   const fits = bytes => [16, 24, 32].includes(bytes.length);
   const bytes = hex && (fits(hex) || /^0x|[\s:,\\]/i.test(raw)) ? hex : readBase64(raw, 'The key is neither valid hex nor valid base64.');
-  if (!fits(bytes)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
+  if (!fits(bytes)) throw new Error(`Key is ${bytes.length} ${bytes.length === 1 ? 'byte' : 'bytes'}; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
 // The IV behind "IV (hex):", or on the next line with letters or digits, as { values, below }, or null when it is cut. `least` is the
@@ -1178,7 +1178,7 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
 ], async ({ input, mode, key, iv }) => {
   const keyBytes = parseAesKey(key);
   if (mode.endsWith('key')) {
-    const source = fromHex(String(input).replace(/\s+/g, ''));
+    const source = fromHex(String(input));
     const output = await (mode === 'Wrap key' ? aesWrapKey : aesUnwrapKey)(keyBytes, source);
     return { text: asHex(output), stats: { Mode: mode, [mode === 'Wrap key' ? 'Wrapped bytes' : 'Key bytes']: output.length } };
   }

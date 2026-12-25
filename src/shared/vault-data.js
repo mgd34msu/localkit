@@ -117,6 +117,8 @@ function distance(a, b) {
 // have stored since. Returns null for a vault of a newer tab, and else the vault that such a tab has changed, for
 // mergeVaults(): the one of `versions`, the vaults that were stored before, with the same `seen` and the fewest
 // differences. When none of them is that vault, an empty one is returned, so that everything on both sides is kept.
+// That is also so when such a tab has deleted the last item, because no item is left to say what it has read. An entry
+// that comes back can be deleted once more, but one that such a tab never knew would be gone for good.
 export function startOfOldTab(theirs, versions) {
   if (!byOldTab.has(theirs)) return null;
   const mark = stampText(theirs), near = versions.filter(version => stampText(version) === mark).map(version => ({ version, away: distance(version, theirs) }));

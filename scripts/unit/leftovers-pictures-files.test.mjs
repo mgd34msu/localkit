@@ -69,6 +69,21 @@ test('empty settings with a digit in the name are kept below a long secret', asy
     const { text } = await homelab['env-example-generator'].run({ input: `SECRET=${secret}${'Ab3d'.slice(0, more)}\n${name}=\nZ=1\n`, files: [] }, {});
     assert.match(text, new RegExp(`^${name}=$`, 'm'), `${name} ${more}`);
   }
+  for (const length of [40, 41, 42, 43, 64, 76, 88]) for (const name of ['eMailTo', 'sshKeyA', 'webUI', 'IPv4', 'baseURL', ...(length === 64 || length === 76 ? [] : ['x2Y', 'DB2nameA', 'dB1A'])]) {
+    const { text } = await homelab['env-example-generator'].run({ input: `SECRET=${secret.repeat(3).slice(0, length)}\n${name}=\nZ=1\n`, files: [] }, {});
+    assert.equal(text, `SECRET=\n${name}=\nZ=\n`, `${name} ${length}`);
+  }
+  // openssl wraps at 64 characters and base64 at 76. A last line that is written like a name is kept, with a word about it.
+  const wrapped = async (first, last) => { const { text, note = '' } = await homelab['env-example-generator'].run({ input: `A=1\nSECRET=${first}\n${last}\nZ=1\n`, files: [] }, {}); return [text.includes(last), note.match(/Line \d+ [^.]*\./)?.[0]]; };
+  const said = 'Line 3 could be the end of the value of SECRET.', wide = secret.repeat(2);
+  for (const width of [64, 76]) {
+    assert.deepEqual(await wrapped(wide.slice(0, width), 'XjwuMys='), [true, said]);
+    assert.deepEqual(await wrapped(wide.slice(0, width), 'DSM='), [true, said]);
+    assert.deepEqual(await wrapped(wide.slice(0, width), 'x2Y='), [false, 'Line 3 is the end of a value that runs over several lines.']);
+    // Base64 never ends in a b before a single =, and these lengths do not fit together.
+    for (const name of ['DSb', 'DEBUG', 'apiKey']) assert.deepEqual(await wrapped(wide.slice(0, width), name + '='), [true, undefined], name);
+  }
+  for (const width of [40, 60, 72]) assert.deepEqual(await wrapped(wide.slice(0, width), 'DSM='), [true, undefined]);
   // The end of a key that was wrapped is still no setting.
   const { text } = await homelab['env-example-generator'].run({ input: `SECRET=${secret}\n${secret}\naB0=\nZ=1\n`, files: [] }, {});
   assert.doesNotMatch(text, /^aB0=/m);

@@ -746,7 +746,7 @@ tools['perceptual-duplicate-finder'] = tool('Find pairs of images that look alik
 });
 tools['hex-patcher'] = tool('Patch bytes in a file at an offset, or insert bytes there.', [single, number('offset', 'Offset (bytes)', 0, { min: 0 }), text('patch', 'Replacement bytes as hex', 'deadbeef'), choice('mode', 'Mode', ['Replace', 'Insert'])], async ({ files, offset, patch, mode }) => {
   const file = requireFile(files, 'file');
-  const replacement = fromHex(patch.replace(/\s+/g, ''));
+  const replacement = fromHex(patch);
   const at = Math.min(Number(offset), file.size);
   // The unchanged parts are taken from the file itself, so its size does not matter.
   const output = new Blob([file.slice(0, at), replacement, file.slice(mode === 'Replace' ? at + replacement.length : at)], { type: 'application/octet-stream' });
