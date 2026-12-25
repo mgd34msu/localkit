@@ -210,4 +210,30 @@ check('geojson-studio', 'u-data 7 coordinates in metres keep their proportions',
   }
 });
 
+check('yaml-json', 'look-data-3 a Compose file in which 18 services share settings is read', async (session) => {
+  const services = (name) => Array.from({ length: 9 }, (_, i) => `  ${name}${i}:\n    <<: *${name}\n    image: ${name}${i}\n`).join('');
+  const input = `x-log: &log\n  driver: json-file\nx-web: &web\n  restart: always\n  logging: *log\nx-job: &job\n  restart: "no"\n  logging: *log\nservices:\n${services('web')}${services('job')}`;
+  for (const id of ['yaml-json', 'yaml-formatter']) {
+    const { text, error } = await session.runTool(id, { input, mode: 'YAML to JSON' });
+    assert.equal(error, undefined, id);
+    assert.deepEqual(JSON.parse(text).services.job8, { restart: 'no', logging: { driver: 'json-file' }, image: 'job8' });
+  }
+  const studio = await session.runTool('yaml-studio', { input });
+  assert.deepEqual([studio.error, studio.text], [undefined, input]);
+  assert.equal((await session.runTool('compose-analyzer', { input })).error, undefined);
+  // 30 lists that each hold the one before it twice.
+  const growing = 'b0: &b0 [1]\n' + Array.from({ length: 30 }, (_, i) => `b${i + 1}: &b${i + 1} [*b${i}, *b${i}]\n`).join('');
+  assert.match((await session.runTool('yaml-json', { input: growing })).error, /The aliases in this YAML repeat other parts so often/);
+});
+
+check('average-calculator', 'look-data-3 amounts with a comma behind each one', async (session) => {
+  for (const input of ['1,234.50, 2,000.00, 875.25', '1,234.50,\n2,000.00,\n875.25']) {
+    const { stats, note } = await session.runTool('average-calculator', { input });
+    assert.deepEqual([stats.Count, stats.Minimum, stats.Maximum], ['3', '875.25', '2000']);
+    assert.match(note, /thousands separators: 1,234\.50 is 1234\.50/);
+  }
+  const weighted = await session.runTool('weighted-average', { input: '1,234.50, 2,000.00', weights: '1, 3' });
+  assert.deepEqual([weighted.error, weighted.stats['Weighted average']], [undefined, '1808.625']);
+});
+
 export { checks };

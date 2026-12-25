@@ -2,6 +2,7 @@
 // are written. No page access.
 import { ExactNumber, exactNumber, isNested, mapNumbers, parseJSON, parseYAMLDocuments, readYAMLStream, shortInteger, stringifyJSON } from './numbers.js';
 import { emptyObject, objectFrom } from './key-order.js';
+import { MERGE_LOOP } from './yaml-keys.js';
 import { dayExists } from '../tools/schema.js';
 
 export const listNames = (names, limit = 8) => names.slice(0, limit).join(', ') + (names.length > limit ? ` and ${names.length - limit} more` : '');
@@ -128,8 +129,9 @@ const MERGE_PROBLEM = /^Merge sources must be maps/;
 // Returns the values and the formatted text of a YAML file. Several documents give a list and `several` is true.
 export async function formatYAML(source, { indent = 2 } = {}) {
   const read = await parseYAMLDocuments(source), { documents } = read, several = documents.length > 1;
-  // Only the values take over the names behind the key <<. Where these are no mapping, it stays an ordinary key.
-  const { data } = source.includes('<<') ? await parseYAMLDocuments(source, { merge: true }).catch(error => { if (MERGE_PROBLEM.test(error.message)) return read; throw error; }) : read;
+  // Only the values take over the names behind the key <<. Where these are no mapping, or one that contains
+  // the key, it stays an ordinary key.
+  const { data } = source.includes('<<') ? await parseYAMLDocuments(source, { merge: true }).catch(error => { if (MERGE_PROBLEM.test(error.message) || error.message === MERGE_LOOP) return read; throw error; }) : read;
   const texts = documents.map((document, i) => {
     if (i) document.directives.docStart = true;
     const text = document.toString({ indent, flowCollectionPadding: false });
@@ -226,7 +228,7 @@ export async function readYAMLValues(input) {
     const Collection = (_, node) => { if (node.tag && !node.tag.startsWith('tag:yaml.org,2002:')) tags.add(node.tag); };
     yaml.visit(document, { Scalar, Collection });
     checkNames(document, yaml);
-    try { return document.toJS({ maxAliasCount: 100 }); } catch (error) {
+    try { return document.toJS(); } catch (error) {
       throw MERGE_PROBLEM.test(error.message) ? new Error('The key << takes over the names of another mapping, but its value here is none. Put << in quotes if it is an ordinary key.') : error;
     }
   });

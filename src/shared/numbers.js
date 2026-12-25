@@ -405,17 +405,17 @@ export async function parseYAML(text, options = {}) {
 }
 // `read` is the name of the function of the yaml package.
 async function readYAML(read, text, { uniqueKeys = true, ...options }) {
-  const [yaml, { addRepeatedKeys, keepKeyOrder }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
+  const [yaml, { addRepeatedKeys, keepKeyOrder, readAliases }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
   const lineCounter = new yaml.LineCounter();
   const found = yaml[read](text, { lineCounter, ...options, uniqueKeys: false, intAsBigInt: true });
   if (uniqueKeys) addRepeatedKeys(yaml, [found].flat(), text, options.lineCounter ?? lineCounter);
-  for (const document of [found].flat()) keepKeyOrder(yaml, document);
+  for (const document of [found].flat()) { keepKeyOrder(yaml, document); if (text.includes('*')) readAliases(yaml, document); }
   return found;
 }
 // Reads a YAML file with any number of documents, separated by ---. Each document keeps its comments: String(document)
 // writes it back with every number as it was typed. `data` holds the values, one per document, with decimals of many digits
 // as ExactNumber.
-export async function parseYAMLDocuments(text, { maxAliasCount = 100, ...options } = {}) {
+export async function parseYAMLDocuments(text, options = {}) {
   // A decimal with more digits than a Number holds is an ExactNumber.
   const read = tag => (text, ...rest) => {
     const digits = text.replaceAll('_', ''), exact = /^[+-]?(\.\d+|\d+(\.\d*)?)([eE][+-]?\d+)?$/.test(digits) && exactNumber(digits);
@@ -426,7 +426,7 @@ export async function parseYAMLDocuments(text, { maxAliasCount = 100, ...options
   const whole = { default: true, tag: 'tag:yaml.org,2002:float', test: /^[+-]?\d+$/, resolve: text => exactNumber(text), stringify: item => item.source };
   const documents = await readYAML('parseAllDocuments', text, { customTags: tags => [...tags.map(tag => typeof tag === 'object' ? typedNumber(tag) : tag), whole], ...options });
   for (const { errors } of documents) if (errors.length) throw errors[0];
-  return { documents, data: documents.map(document => shortIntegers(document.toJS({ maxAliasCount }))) };
+  return { documents, data: documents.map(document => shortIntegers(document.toJS())) };
 }
 // Every document of a YAML stream, read like parseYAML reads one, with comments. Unlike parseYAMLDocuments() it leaves
 // mistakes in each document's errors. Whole numbers in toJS() are BigInt: pass the result through shortIntegers().

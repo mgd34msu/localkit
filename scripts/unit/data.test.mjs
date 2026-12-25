@@ -321,3 +321,44 @@ test('u-data 8, u-developer 1: the YAML key << takes over the names of other map
   assert.deepEqual([studio.text, JSON.stringify(studio.tree)], [input, '{"a":{"x":1},"c":{"x":1,"y":2}}']);
   for (const text of ['a: {"<<": 1}\n', 'a: {<<: 5, b: 1}\n']) assert.equal((await formatYAML(text)).text, text);
 });
+
+const plain = (data) => JSON.parse(JSON.stringify(data));
+const levels = (count, line) => 'b0: &b0 {k: 1}\n' + Array.from({ length: count }, (_, i) => line(`b${i + 1}`, `b${i}`)).join('');
+test('look-data-3: a file with many merged mappings and aliases is read, and one that grows without end is refused', async () => {
+  // Common settings that hold an alias themselves, as in many Compose files.
+  const services = (name, count) => Array.from({ length: count }, (_, i) => [`${name}${i}`, i]);
+  const compose = (web, job) => 'x-log: &log\n  driver: json-file\nx-web: &web\n  restart: always\n  logging: *log\nx-job: &job\n  restart: "no"\n  logging: *log\nservices:\n'
+    + [['web', web], ['job', job]].flatMap(([name, count]) => services(name, count)).map(([name, i]) => `  ${name}:\n    <<: *${name.slice(0, 3)}\n    image: i${i}\n`).join('');
+  const logging = { driver: 'json-file' };
+  for (const [web, job] of [[9, 9], [20, 5], [150, 150]]) {
+    const input = compose(web, job), shared = { 'x-log': logging, 'x-web': { restart: 'always', logging }, 'x-job': { restart: 'no', logging } };
+    const expected = { ...shared, services: Object.fromEntries([['web', web], ['job', job]].flatMap(([name, count]) => services(name, count)).map(([name, i]) => [name, { ...shared[`x-${name.slice(0, 3)}`], image: `i${i}` }])) };
+    for (const id of ['yaml-json', 'yaml-formatter']) assert.deepEqual(JSON.parse((await run(id, { input, mode: 'YAML to JSON' })).text), expected, id);
+    const studio = await run('yaml-studio', { input });
+    assert.deepEqual([studio.text, plain(studio.tree), plain(await parseYAML(input, { merge: true }))], [input, expected, expected]);
+    assert.equal((await run('yaml-to-toml', { input })).text.match(/^image = /gm).length, web + job);
+    assert.equal((await run('yaml-outline', { input })).text.match(/driver: json-file/g).length, web + job + 3);
+  }
+  // Each level is allowed to build on the one before it.
+  assert.equal(Object.keys((await parseYAML(levels(30, (name, before) => `${name}: &${name} {<<: *${before}, ${name}: 1}\n`), { merge: true })).b30).length, 31);
+  assert.deepEqual(plain(await parseYAML('b: &b {z: 1}\nc: {<<: [&x {a: 1}, *b]}\nd: *x\nb2: &b {y: 1}\ne: {<<: [*x, *b]}', { merge: true })), { b: { z: 1 }, c: { a: 1, z: 1 }, d: { a: 1 }, b2: { y: 1 }, e: { a: 1, y: 1 } });
+  const tooLong = /^Error: The aliases in this YAML repeat other parts so often that the result would have more than 20 million characters\.$/;
+  for (const line of [(name, before) => `${name}: &${name} {<<: [*${before}, *${before}]}\n`, (name, before) => `${name}: &${name} [*${before}, *${before}]\n`, (name, before) => `${name}: &${name} {<<: *${before}, ${name}: [*${before}, *${before}]}\n`]) {
+    const input = levels(30, line), start = processorTime();
+    for (const id of ['yaml-json', 'yaml-formatter', 'yaml-studio', 'yaml-to-toml', 'yaml-outline']) await assert.rejects(run(id, { input, mode: 'YAML to JSON' }), tooLong, id);
+    await assert.rejects(parseYAML(input, { merge: true }), tooLong);
+    assert.ok(processorTime() - start < 2000);
+  }
+  await assert.rejects(parseYAML('a: {<<: &s [*s]}', { merge: true }), /^Error: Merge sources must be maps/);
+  await assert.rejects(parseYAML(`t: &t ${'x'.repeat(1e5)}\nl: [${Array(300).fill('*t')}]`), tooLong);
+});
+
+test('look-data-3: a mapping that is merged into itself is formatted, but has no values', async () => {
+  for (const input of ['a: &a {x: 1, <<: *a}\n', 'a: &a\n  p: &b\n    q:\n      <<: *a\n  y: *b\n']) {
+    const { data, text } = await formatYAML(input);
+    assert.equal(data.a['<<'] ?? data.a.p.q['<<'], data.a);
+    assert.equal(text, input);
+    assert.equal((await run('yaml-studio', { input })).text, input);
+    await assert.rejects(run('yaml-json', { input }), /The key << takes over the names of a mapping that contains it\./);
+  }
+});
