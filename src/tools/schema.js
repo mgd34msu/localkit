@@ -12,6 +12,8 @@ export const number = (id, label, value = 0, extra) => field(id, label, value, '
 export const color = (id, label, value = '#d3f578') => field(id, label, value, 'color');
 export const choice = (id, label, options, value = Array.isArray(options[0]) ? options[0][0] : options[0]) => ({ id, label, options, value, type: 'select' });
 export const toggle = (id, label, value = false) => field(id, label, value, 'checkbox');
+// For the tools that hide personal data, see shared/possible-numbers.js
+export const uncertainField = toggle('uncertain', 'Hide uncertain numbers too: possible phone numbers, cards, postcodes and IDs');
 export const files = (accept = '', multiple = false, label = multiple ? 'Choose files' : 'Choose a file', id = 'files') => ({ id, label, accept, multiple, type: 'files' });
 // A field that a tool uses only with a certain choice, such as { mode: 'ZIP archive' }. Choosing a file for the field, or
 // passing something on to it, sets that choice.
@@ -24,6 +26,7 @@ export const asSecret = entry => ({ ...entry, secret: true });
 //   notes    lines shown above the result, such as 'Showing 150 of 365 rows'
 //   secret   true when this one result holds login data, so it is not kept in Your Files
 //   skipped  input that could not be read, as [{ input: 'line 4: abc', reason: 'not a number' }]
+//   offer    a way to change this result with one button: { values: { uncertain: true }, label: 'Hide the 2 uncertain numbers too' } sets fields and runs again
 //   isReduced  true when the picture in `canvas` only illustrates the figures, so a download holds the figures without it
 // The option `secret: true` marks tools that make or show passwords, keys, recovery phrases or decrypted text.
 // Their results are never kept in Your Files.

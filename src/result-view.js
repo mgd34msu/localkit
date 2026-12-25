@@ -100,11 +100,13 @@ function enhanceTable(table, data) {
     });
   });
 }
-function notesMarkup(result) {
+function notesMarkup(result, pane) {
   const { notes, skipped } = resultNotes(result);
   const shown = skipped.slice(0, 20);
   return notes.map(note => `<p class="result-note">${esc(note)}</p>`).join('') + (skipped.length
-    ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '');
+    ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '')
+    // A result of a recipe has no form that could be changed.
+    + (result.offer && pane.form ? `<p class="result-note"><button type="button" class="button secondary-button" data-action="take-offer">${esc(result.offer.label)}</button></p>` : '');
 }
 // The part that reads dates loads for the first result that seems to hold one, so the button may appear a moment later. The one
 // of the result before goes at once.
@@ -242,7 +244,7 @@ export function showResult(pane, value) {
   const result = typeof value === 'string' || typeof value === 'number' ? { text: String(value) } : value ?? {};
   pane.output = result;
   const pieces = [];
-  pieces.push(notesMarkup(result));
+  pieces.push(notesMarkup(result, pane));
   if (result.stats) pieces.push(`<dl class="stats">${Object.entries(result.stats).map(([key, val]) => `<div><dt>${esc(key)}</dt><dd>${esc(val)}</dd></div>`).join('')}</dl>`);
   if (result.swatches) pieces.push(`<div class="swatches">${result.swatches.map(value => /^#[0-9a-f]{3,8}$/i.test(value) ? `<button data-copy-value="${esc(value)}" class="swatch" style="--swatch:${esc(value)}">${esc(value)}</button>` : '').join('')}</div>`);
   if (result.canvas) pieces.push('<div class="canvas-output"></div>');
@@ -408,6 +410,14 @@ export function presentationControls(panel, form, goToPage) {
 // The buttons of a result.
 export async function resultAction(control) {
   switch (control.dataset.action) {
+    case 'take-offer': {
+      const pane = paneOf(control), { values } = pane.output.offer;
+      pane.fill(values);
+      // The button goes away with this result, so the focus moves to the field that it has set.
+      pane.form.elements.namedItem(Object.keys(values)[0])?.focus({ preventScroll: true });
+      await pane.run({ pressed: true });
+      break;
+    }
     case 'copy-rich': {
       const { output } = paneOf(control), text = resultText(output);
       if (text == null) break;

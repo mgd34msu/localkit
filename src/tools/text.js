@@ -1,4 +1,4 @@
-import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
+import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate, uncertainField } from './schema.js';
 import { withFileText } from '../shared/decode.js';
 import { frontmatterNote, splitFrontmatter } from '../shared/frontmatter.js';
 import { characters, countCharacters, words, countWords, READING_RATE, readingMinutes, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
@@ -17,8 +17,8 @@ let findHashtags;
 const needSocialText = async () => { ({ findHashtags } = await import('../shared/social-text.js')); };
 let findHexColors;
 const needColors = async () => { ({ findHexColors } = await import('../shared/hex-colors.js')); };
-let findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact;
-const needExtract = async () => { ({ findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact } = await import('../shared/extract.js')); };
+let findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, hidePersonal;
+const needExtract = async () => { ({ findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, hidePersonal } = await import('../shared/extract.js')); };
 
 export const tools = {};
 const input = text();
@@ -271,7 +271,12 @@ for (const [id, description] of Object.entries({
   'markdown-diff': 'Compare the source of two Markdown documents and highlight what was added and removed.',
 })) tools[id] = { ...diffTool, description };
 
-tools['text-redactor'] = tool('Replace names you list, emails, phone, card and bank account numbers in text with markers. Names match as whole words, in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true)], async ({ input, names, emails, phones, cards }) => { await needExtract(); return redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }); }, { live: true });
+tools['text-redactor'] = tool('Replace names you list, emails, phone, card and bank account numbers in text with markers. Names match as whole words, in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true), uncertainField], async ({ input, names, emails, phones, cards, uncertain }) => {
+  await needExtract();
+  const { findPossible, hiddenNote } = uncertain ? await import('../shared/possible-numbers.js') : {};
+  const { text, possible } = hidePersonal(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards, findPossible });
+  return uncertain ? { text, stats: { 'Uncertain numbers': possible }, note: hiddenNote(possible, '[number]') } : text;
+}, { live: true });
 
 tools['character-metrics'] = tool('Count graphemes, code points, UTF-16 units, and UTF-8 bytes.', [input], ({ input: value }) => {
   const codePoints = [...value].length;

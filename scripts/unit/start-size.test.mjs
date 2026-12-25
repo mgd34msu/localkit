@@ -26,7 +26,7 @@ test('001 an error of a missing part is told apart from the fault of a file', ()
 
 // Large modules that only a run needs, by their file name in src/shared.
 const LATER = ['pdf-pages', 'pdf-text', 'pdf-erase', 'pdf-open', 'psd', 'extract', 'social-text', 'svg', 'subtitles', 'subtitle-files', 'docker', 'dockerfile', 'render',
-  'binary-records', 'rtf', 'odt', 'docx', 'quote', 'media', 'sound', 'sheets', 'pictures', 'config-text', 'code-format', 'nginx', 'ssh', 'ics', 'invoice', 'word-lists', 'certificates', 'tex', 'console-text', 'gif', 'likeness', 'personal-data', 'secrets', 'document-metadata', 'password-guesses'];
+  'binary-records', 'rtf', 'odt', 'docx', 'quote', 'media', 'sound', 'sheets', 'pictures', 'config-text', 'code-format', 'nginx', 'ssh', 'ics', 'invoice', 'word-lists', 'certificates', 'tex', 'console-text', 'gif', 'likeness', 'personal-data', 'possible-numbers', 'secrets', 'document-metadata', 'password-guesses'];
 test('001 no module that the start page loads imports a part that only a run needs', () => {
   const seen = new Map(), tools = readdirSync(new URL('src/tools', root)).filter(name => name.endsWith('.js') && !name.endsWith('-worker.js'));
   const follow = (path, from) => {
