@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import './asset-urls.mjs';
 import { redact } from '../../src/shared/extract.js';
-import { processorTime } from './processor-time.mjs';
+import { leastTimes } from './processor-time.mjs';
 
 let seed = 1;
 const random = (below) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % below; };
@@ -14,15 +14,12 @@ function measure() {
   const text = (line) => { let all = ''; while (all.length < 60000) all += `${line()}\n`; return all; };
   const contacts = text(() => written('Anna Berg, +49 171 NXXXXXXX, (NXX) NXX-XXXX, Hauptstr. 12, NXXXX Berlin'));
   const table = text(() => Array.from({ length: 20 }, () => String(random(100))).join(' '));
-  const time = (value) => { const start = processorTime(); redact(value, {}); return processorTime() - start; };
-  // In turns, so that a busy computer slows both down.
-  const times = Array.from({ length: 5 }, () => [time(contacts), time(table)]);
-  return [0, 1].map((at) => Math.min(...times.map((pair) => pair[at])));
+  return leastTimes([contacts, table].map((value) => () => redact(value, {})));
 }
 
 // This file starts itself again to measure. In one process of ten Node runs the search in the table at half the speed until the end, so up to three
 // processes are asked.
-if (process.env.LOCALKIT_MEASURE_PHONES) console.log(JSON.stringify(measure()));
+if (process.env.LOCALKIT_MEASURE_PHONES) console.log(JSON.stringify(await measure()));
 else
   test('a table of plain numbers does not take many times as long as a list of contacts', () => {
     const { NODE_TEST_CONTEXT: _, ...env } = process.env, seen = [];

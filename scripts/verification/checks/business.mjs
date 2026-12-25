@@ -199,6 +199,10 @@ export const checks = [
       assert.equal(await textOf(page('<script>const text = "<noscript>";</script>' + note, '<p>&lt;noscript&gt; is an element.</p><!-- <noscript> --><p>More</p>')), '<noscript> is an element.\n\nMore');
       // Text outside of every element keeps its lines.
       assert.equal(await textOf(note + 'one\ntwo'), 'one\ntwo');
+      // The same in the tools that write Markdown. A picture that the page loads late stays, one that counts visitors does not.
+      const pixel = '<noscript><img height="1" width="1" style="display:none" src="https://t.test/p?noscript=1"></noscript>', late = '<noscript><img src="https://example.org/cat.jpg" alt="Cat"></noscript>';
+      for (const tool of ['html-to-markdown', 'html-article-extractor']) for (const input of [page(note, '<p>Text</p>'), page(note + pixel, `${note}<p>Text</p>${pixel}`), note + '<p>Text</p>']) assert.equal((await session.runTool(tool, { input })).text.trim(), 'Text', `${tool}: ${input}`);
+      assert.equal((await session.runTool('html-to-markdown', { input: page(note, `<p>Text</p>${late}`) })).text.trim(), 'Text\n\n![Cat](https://example.org/cat.jpg)');
     },
   },
   {

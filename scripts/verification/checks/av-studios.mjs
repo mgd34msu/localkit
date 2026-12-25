@@ -6,6 +6,7 @@ import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { av1Problem } from '../../../src/shared/media.js';
 import { toolCommand } from '../fixtures.mjs';
+import { silentNumbers } from '../other-browsers.mjs';
 import { manualPdf } from '../pdf-samples.mjs';
 
 const video = (...args) => ({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: toolCommand('ffmpeg', ['-v', 'error', ...args, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']) });
@@ -1013,15 +1014,7 @@ export const checks = [
     tool,
     name: `Undo works in a number field, one press is one step${silent ? ', also in a browser that sends no change for the value of its last one' : ''}`,
     async run({ open }) {
-      // Firefox compares with the value of its last `change`, not with what the page has written since then.
-      const init = () => {
-        const last = new WeakMap();
-        window.addEventListener('change', (event) => {
-          if (!event.isTrusted || event.target.type !== 'number') return;
-          if (last.get(event.target) === event.target.value) event.stopImmediatePropagation(); else last.set(event.target, event.target.value);
-        }, true);
-      };
-      const page = await (await open({ plainHttp: true, ...(silent && { init }) })).openTool(tool), isSound = tool === 'audio-suite';
+      const page = await (await open({ plainHttp: true, ...(silent && { init: silentNumbers }) })).openTool(tool), isSound = tool === 'audio-suite';
       if (isSound) await addSounds(page, sound('a.wav')); else await addClips(page, video('-f', 'lavfi', '-i', 'color=red:s=64x64:r=10:d=1', '-f', 'lavfi', '-i', 'sine=d=1'));
       await page.locator(panel).click();
       const field = page.locator(`[data-${name}]`), values = [], presses = async (key, times) => { for (let i = 0; i < times; i++) { await page.keyboard.press(key); values.push(Number(await field.inputValue()) - start); } };

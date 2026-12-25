@@ -8,7 +8,7 @@ import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { tools } from '../../src/tools/security.js';
 import { jpegOf, samples, unzip, zip } from '../verification/metadata-samples.mjs';
 import { pemBlock } from '../verification/scanner-samples.mjs';
-import { processorTime } from './processor-time.mjs';
+import { assertEven } from './processor-time.mjs';
 
 const run = (id, values) => tools[id].run({ files: [], ...values }, { progress() {} });
 const scrub = async (files) => {
@@ -186,23 +186,14 @@ test('no preview of Secret Scanner shows a value that was found', async () => {
     assert.ok(rows.some((row) => row[2] === preview), JSON.stringify(rows));
   }
 });
-// Eight times as much text may take at most 24 times as long. Work that grows with the square of the length takes 64 times.
-function assertEven(make, work, count, name) {
-  const time = (input) => { const before = processorTime(); work(input); return processorTime() - before; };
-  const few = make(count), many = make(count * 8);
-  let short = 0, rounds = 0;
-  while (short < 100) { short += time(few); rounds++; }
-  const long = Math.min(time(many), time(many));
-  assert.ok(long < 24 * short / rounds, `${name}: ${long} ms, and ${short / rounds} ms for an eighth`);
-}
 test('long texts of BEGIN lines, digits and spaces are read in even time', async () => {
   const { findSecrets } = await import('../../src/shared/secrets.js'), { pemBlocks } = await import('../../src/shared/certificates.js');
   const begin = '-----BEGIN PRIVATE KEY-----\n', letters = (input) => tools['a1z26-codec'].run({ input, mode: 'Numbers to Letters' });
-  assertEven((count) => begin.repeat(count) + begin.replace('BEGIN', 'END'), findSecrets, 2000, 'findSecrets');
-  for (const unit of ['token = # todo ', 'password: // ', 'token= #"', 'password: "a1b2c3d4" # ', 'key: “', 'key: “\n']) assertEven((count) => unit.repeat(count), findSecrets, 1500, unit);
-  assertEven((count) => begin.repeat(count) + begin.replace('BEGIN PRIVATE', 'END OTHER'), pemBlocks, 2000, 'pemBlocks');
-  assertEven((count) => `1 ${' '.repeat(count)}&`, letters, 20000, 'spaces');
-  assertEven((count) => ','.repeat(count), letters, 20000, 'commas');
+  await assertEven((count) => begin.repeat(count) + begin.replace('BEGIN', 'END'), findSecrets, 2000, 'findSecrets');
+  for (const unit of ['token = # todo ', 'password: // ', 'token= #"', 'password: "a1b2c3d4" # ', 'key: “', 'key: “\n']) await assertEven((count) => unit.repeat(count), findSecrets, 1500, unit);
+  await assertEven((count) => begin.repeat(count) + begin.replace('BEGIN PRIVATE', 'END OTHER'), pemBlocks, 2000, 'pemBlocks');
+  await assertEven((count) => `1 ${' '.repeat(count)}&`, letters, 20000, 'spaces');
+  await assertEven((count) => ','.repeat(count), letters, 20000, 'commas');
 });
 
 test('AES Cipher says that the IV in the text is cut', async () => {

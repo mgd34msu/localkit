@@ -5,7 +5,7 @@ import './asset-urls.mjs';
 import { plainDigits } from '../../src/shared/extract-phones.js';
 import { findPhones, redact } from '../../src/shared/extract.js';
 import { findPersonalData } from '../../src/shared/personal-data.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const phones = (text) => findPhones(text).map((phone) => phone.text);
 // Each line: what Text Redactor makes of it, and the phone numbers that are listed.
@@ -618,15 +618,8 @@ test('a list goes on behind a number that is hidden already, names may stand beh
   for (const text of ['Calls per phone;x\n1712345678;4', 'iPhone;x\n1712345678;4', 'phone_id,x\n1712345678,2', 'ts;phone_verified\n1;1712345678', '1712345678901 (mobile)', '4917612345678 mobile phones sold', 'x;phone\n\n1;1712345678']) compare({ [text]: [text] });
 });
 
-test('the time grows with the length of a row of numbers and of a table, not with its square', () => {
-  const time = (text) => Math.min(...Array.from({ length: 3 }, () => { const start = processorTime(); findPhones(text); return processorTime() - start; }));
-  for (const [front, unit] of [['', '01 - 02 - '], ['', '01 02 03 04 05 06 07 08 09 10 11 12 '], ['', '10 - 20 - 30 '], ['', '00 33 6 '], ['x;phone\n', '1712345678;1712345678\n']]) {
-    const [short, long] = [16000, 128000].map((size) => time(front + unit.repeat(size / unit.length)));
-    assert.ok(long < Math.max(short, 20) * 24, `${JSON.stringify(unit)}: ${Math.round(short)} and ${Math.round(long)} ms`);
-  }
+test('the time grows with the length of a row of numbers and of a table, not with its square', async () => {
+  for (const [front, unit] of [['', '01 - 02 - '], ['', '01 02 03 04 05 06 07 08 09 10 11 12 '], ['', '10 - 20 - 30 '], ['', '00 33 6 '], ['x;phone\n', '1712345678;1712345678\n']]) await assertEven((size) => front + unit.repeat(size / unit.length), findPhones, 16000, JSON.stringify(unit), { doublings: 0 });
   // Time stamps in one long line, as in minified JSON
-  for (const unit of ['{"t":1712345678},', '1712345678;']) {
-    const [short, long] = [32000, 256000].map((size) => time(`x\n${unit.repeat(size / unit.length)}`));
-    assert.ok(long < Math.max(short, 20) * 24, `${unit}: ${Math.round(short)} and ${Math.round(long)} ms`);
-  }
+  for (const unit of ['{"t":1712345678},', '1712345678;']) await assertEven((size) => `x\n${unit.repeat(size / unit.length)}`, findPhones, 32000, unit, { doublings: 0 });
 });

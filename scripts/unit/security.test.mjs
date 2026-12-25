@@ -8,7 +8,7 @@ import { tools as files } from '../../src/tools/files.js';
 import { tools } from '../../src/tools/security.js';
 import { findSecrets } from '../../src/shared/secrets.js';
 import { gpsExif, gpsJpeg, pixel as tinyJpeg, samples, unzip, zip } from '../verification/metadata-samples.mjs';
-import { processorTime } from './processor-time.mjs';
+import { assertEven } from './processor-time.mjs';
 
 const run = (id, values) => tools[id].run({ files: [], ...values }, { progress() {} });
 const redacted = async (input) => (await run('secret-scanner', { mode: 'Text', input })).text.replaceAll('[REDACTED Private key]', '<KEY>').replaceAll('[REDACTED Password assignment]', '#');
@@ -145,21 +145,11 @@ test('Secret Scanner hides all of a curl password with a quotation mark behind a
     ['{"p":"curl -u \\"bob:\\",\\"x\\" y"}', '{"p":"curl -u \\"bob:\\",\\"x\\" y"}'],
   ]) assert.equal(await redacted(input), clean);
 });
-test('keys in Base64 and logins of curl are searched in even time', () => {
-  const start = 'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCg==', time = (text) => { const before = processorTime(); findSecrets(text); return processorTime() - before; };
-  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd', `${start} `, `${start}\\n"\n + "`, `${start}\n# `, 'curl -u a:bcd ', "curl ' -u a:bcd ", '"curl",\n"-u",\n"a:bcd",\n', 'docker run -u a:bcd curl ', 'curl -u "a:\\x', 'curl -u a:b\\"cd ', 'docker run --name curl -e \\"a -u a:bcd ', 'docker run -e "a curl -u a:bcd ']) {
-    let few = 20000;
-    while (time(unit.repeat(few / unit.length)) < 20) few *= 2;
-    const short = Math.min(...Array.from({ length: 3 }, () => time(unit.repeat(few / unit.length))));
-    // Other programs can slow down a single run, so a long time is measured again. Longer texts also cost more memory: up to 14 times the time of an
-    // eighth on a quiet computer, up to 30 times on a busy one. When the time grows with the square of the length, it is 64 times.
-    const limit = 40 * Math.max(short, 5);
-    let long = Infinity;
-    for (let tries = 0; tries < 4 && long >= limit; tries++) long = Math.min(long, time(unit.repeat(few * 8 / unit.length)));
-    assert.ok(long < limit, `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
-  }
+test('keys in Base64 and logins of curl are searched in even time', async () => {
+  const start = 'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCg==';
+  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd', `${start} `, `${start}\\n"\n + "`, `${start}\n# `, 'curl -u a:bcd ', "curl ' -u a:bcd ", '"curl",\n"-u",\n"a:bcd",\n', 'docker run -u a:bcd curl ', 'curl -u "a:\\x', 'curl -u a:b\\"cd ', 'docker run --name curl -e \\"a -u a:bcd ', 'docker run -e "a curl -u a:bcd ']) await assertEven((length) => unit.repeat(length / unit.length), findSecrets, 20000, JSON.stringify(unit));
   // Spaces between a quotation mark and the end of the line: 7,600 ms when each number of them was tried.
-  assert.ok(time(`${start.slice(0, -4)}"${' '.repeat(100000)}x`) < 1000);
+  await assertEven((length) => `${start.slice(0, -4)}"${' '.repeat(length)}x`, findSecrets, 12500, 'spaces');
 });
 
 test('Metadata Scrubber finds article threads that only the pages refer to, and XMP data of a thread', async () => {
@@ -211,13 +201,8 @@ test('Metadata Scrubber finds article threads that only the pages refer to, and 
 
 test('Metadata Scrubber reads SVG pictures with many open comments, tags and quotes in even time', async () => {
   const parts = await unzip(await samples['letter.docx']());
-  const time = async (text) => { const file = new File([await zip({ ...parts, 'word/media/a.svg': text })], 'a.docx'), before = processorTime(); await run('metadata-scrubber', { files: [file] }); return processorTime() - before; };
-  for (const unit of ['<!--', '<![CDATA[', '<!--<![CDATA[', '--><!--', '<a ', '<a "', '<a b="c" d', `<a${' '.repeat(50)}`]) {
-    let few = 64 * 1024;
-    while (await time(unit.repeat(few / unit.length)) < 20 && few < 128 * 1024) few *= 2;
-    const short = Math.min(await time(unit.repeat(few / unit.length)), await time(unit.repeat(few / unit.length))), long = await time(unit.repeat(few * 8 / unit.length));
-    assert.ok(long < 24 * Math.max(short, 10), `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
-  }
+  const make = (unit) => async (length) => new File([await zip({ ...parts, 'word/media/a.svg': unit.repeat(length / unit.length) })], 'a.docx');
+  for (const unit of ['<!--', '<![CDATA[', '<!--<![CDATA[', '--><!--', '<a ', '<a "', '<a b="c" d', `<a${' '.repeat(50)}`]) await assertEven(make(unit), (file) => run('metadata-scrubber', { files: [file] }), 64 * 1024, JSON.stringify(unit), { doublings: 1 });
 });
 
 test('AES Cipher names the IV in the text when its line was cut, whatever is left of it', async () => {

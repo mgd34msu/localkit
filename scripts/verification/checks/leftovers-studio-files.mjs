@@ -225,6 +225,10 @@ export const checks = [
       await page.evaluate(() => { for (const action of ['export', 'fliph']) document.querySelector(`[data-menu-action="${action}"]`).click(); });
       assert.equal((await saved).suggestedFilename(), 'video-studio.mp4');
       await says(page, /^Downloaded video-studio\.mp4\. It is the video from before your last changes/);
+      const sound = page.waitForEvent('download', { timeout: 60000 });
+      await page.evaluate(() => { for (const action of ['export-audio', 'fliph']) document.querySelector(`[data-menu-action="${action}"]`).click(); });
+      assert.match((await sound).suggestedFilename(), /\.mp3$/);
+      await says(page, /^Downloaded [\w-]+\.mp3\. It is the sound from before your last changes/);
       assert.deepEqual(await links(page), []);
       await offered(page, () => press(page, 'frame'), 'frame.png', { 'clearing the timeline': () => press(page, 'clear') });
       assert.deepEqual(errors(session), []);

@@ -4,7 +4,7 @@ import './asset-urls.mjs';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const source = new URL('../../src/', import.meta.url);
 const shared = (name) => import(new URL(`shared/${name}.js`, source));
@@ -131,8 +131,7 @@ test('the time for a long text grows with its length, not with the square of it'
   time(dots(1000));
   // 20,000 dots took a second, eight times as many a minute.
   assert.ok(time(dots(320000)) < 2000);
-  const table = (length) => 'one,two\n'.repeat(length / 8), short = time(table(1000000)), long = time(table(8000000));
-  assert.ok(long < Math.max(short, 20) * 24, `${short} ms, ${long} ms`);
+  await assertEven((length) => 'one,two\n'.repeat(length / 8), textKind, 1000000, 'table', { doublings: 0 });
 });
 
 // ---- Profile import ----

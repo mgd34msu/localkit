@@ -1242,7 +1242,21 @@ function stopWatching() {
   watchState.queued?.abort();
   Object.assign(watchState, { handle: null, watcher: null, work: null, release: null, queued: null, other: false, waiting: '', done: [] });
 }
-// Only one tab watches, so that a file is not processed twice. The tab in which the user picks a folder takes over.
+// Only one tab watches, so that a file is not processed twice. The tab in which the user picks a folder takes over. The others
+// wait in a queue for its end, also those that were open before.
+let watchChannel = null;
+try {
+  watchChannel = new BroadcastChannel('localkit-watch-folder');
+  watchChannel.addEventListener('message', () => { void joinWatching(); });
+} catch { /* BroadcastChannel unavailable */ }
+async function joinWatching() {
+  try {
+    const handle = await watchIdb('get');
+    // Version 1.1.0 forgot the folder on 'Stop watching' but kept its name.
+    if (!handle && state.prefs.watchName) { changePrefs({ watchName: undefined }, true); showWatchStatus(); }
+    if (handle && await handle.queryPermission({ mode: 'read' }) === 'granted' && !watchState.work) await startWatching(handle, false);
+  } catch { /* no saved watch folder */ }
+}
 async function startWatching(handle, picked = true) {
   stopWatching();
   watchState.work = new AbortController();
@@ -1251,11 +1265,13 @@ async function startWatching(handle, picked = true) {
     await new Promise(granted => {
       if (!picked) watchState.queued = new AbortController();
       const held = () => signal.aborted ? granted() : new Promise(release => { Object.assign(watchState, { release, queued: null, other: false }); granted(); });
-      navigator.locks.request('localkit-watch-folder', picked ? { steal: true } : { signal: watchState.queued.signal }, held).catch(async () => {
-        if (watchState.handle !== handle) return;
+      navigator.locks.request('localkit-watch-folder', picked ? { steal: true } : { signal: watchState.queued.signal }, held).catch(error => {
+        granted();
+        if (signal.aborted) return;
+        // Another tab took over, maybe before this one began to read the folder.
         stopWatching();
-        watchState.other = Boolean(await watchIdb('get').catch(() => null));
         showWatchStatus();
+        if (error.name === 'AbortError') void joinWatching();
       });
       if (!picked) navigator.locks.query().then(({ held: locks }) => { if (watchState.queued) { watchState.other = locks.some(lock => lock.name === 'localkit-watch-folder'); showWatchStatus(); } });
     });
@@ -1263,6 +1279,7 @@ async function startWatching(handle, picked = true) {
     if (!picked) handle = await watchIdb('get').catch(() => null);
     if (signal.aborted) return;
     if (!handle) { stopWatching(); showWatchStatus(); return; }
+    if (picked) watchChannel?.postMessage('picked');
   }
   watchState.handle = handle;
   changePrefs({ watchName: handle.name }, true);
@@ -3345,14 +3362,7 @@ try {
     takeOver('*');
   });
 } catch { /* BroadcastChannel unavailable */ }
-(async () => {
-  try {
-    const handle = await watchIdb('get');
-    // Version 1.1.0 forgot the folder on 'Stop watching' but kept its name.
-    if (!handle && state.prefs.watchName) { changePrefs({ watchName: undefined }, true); showWatchStatus(); }
-    if (handle && await handle.queryPermission({ mode: 'read' }) === 'granted') await startWatching(handle, false);
-  } catch { /* no saved watch folder */ }
-})();
+void joinWatching();
 const placeAtStart = placeInHistory();
 render();
 if (placeAtStart) goTo(placeAtStart);

@@ -360,6 +360,10 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
   const { default: Turndown } = await import('turndown');
   const service = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', ...options });
   service.remove(['script', 'style', 'title']);
+  // What stands in <noscript> is for browsers without scripts: a request to turn them on, or a picture of one pixel that counts visitors.
+  // Only the pictures of a page that loads them late belong to the text. A book is mostly read without scripts.
+  const isSeen = picture => Number(picture.getAttribute('width') || 2) > 1 && !/display\s*:\s*none/i.test(picture.getAttribute('style') || '');
+  if (!plain) service.addRule('withoutScripts', { filter: 'noscript', replacement: (content, node) => /\S/.test(node.textContent) || ![...node.querySelectorAll('img')].some(isSeen) ? '' : content });
   let written = text => text; // see writeAddresses(). `node` is the element that the text is from.
   let isStruck = () => false; // whether an element stands in a part that is struck out
   const done = text => text.replace(/.$/gm, '$&' + DONE);

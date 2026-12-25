@@ -30,3 +30,27 @@ export const processorTime = () => {
   last = used();
   return time;
 };
+
+const timeOf = async (work) => { const before = processorTime(); await work(); return processorTime() - before; };
+
+// The least time of each piece of work, as a list. They are measured in turns, so that a busy computer slows down all of them. It
+// ends as soon as isEnough(times) is true.
+export async function leastTimes(works, isEnough = () => false, turns = 5) {
+  const least = works.map(() => Infinity);
+  for (let turn = 0; turn < turns && !(turn && isEnough(least)); turn++) for (const [at, work] of works.entries()) least[at] = Math.min(least[at], await timeOf(work));
+  return least;
+}
+
+// Fails when work(input) takes much longer than the input grows. make(count) gives the input, and its time is not counted.
+// Longer inputs also need more memory: eight times the length takes up to 14 times the time on a quiet computer and up to 30
+// times on a busy one. When the time grows with the square of the length, it takes 64 times.
+const MOST = 40;
+export async function assertEven(make, work, count, name = '', { doublings = 6 } = {}) {
+  let small = await make(count);
+  // The first run also compiles the code, and a time of a few milliseconds says nothing.
+  await work(small);
+  for (let i = 0; i < doublings && await timeOf(() => work(small)) < 20; i++) small = await make(count *= 2);
+  const large = await make(count * 8), [short] = await leastTimes([() => work(small)], undefined, 3), limit = MOST * Math.max(short, 5);
+  const [long] = await leastTimes([() => work(large)], ([time]) => time < limit, 4);
+  if (long >= limit) throw new Error(`${name}: ${Math.round(long)} ms, and ${Math.round(short)} ms for an eighth`);
+}

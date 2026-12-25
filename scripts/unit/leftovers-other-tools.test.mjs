@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readLink } from '../../src/shared/page-link.js';
-import { processorTime } from './processor-time.mjs';
+import { leastTimes, processorTime } from './processor-time.mjs';
 
 globalThis.CSS ??= { supports: (_, value) => /^#[\da-f]{3,8}$/i.test(value) };
 const load = async (name) => (await import(`../../src/tools/${name}.js`)).tools;
@@ -19,7 +19,6 @@ const run = async (id, values = {}) => {
 const fails = async (id, values) => { try { await run(id, values); } catch (error) { return error.message; } return 'no error'; };
 const has = (program) => !spawnSync(program, ['--version']).error;
 const cpu = async (work) => { const from = processorTime(); await work(); return (processorTime() - from) / 1000; };
-const least = async (times, work) => { let best = Infinity; for (let i = 0; i < times; i++) best = Math.min(best, await cpu(work)); return best; };
 const file = (name, data) => new File([data], name);
 const bytesOf = async (entry) => new Uint8Array(await entry.blob.arrayBuffer());
 const zipNames = async (entry) => {
@@ -278,7 +277,7 @@ test('JSON to XML takes no longer for 100,000 objects than the plain way of writ
   };
   const plain = () => `<?xml version="1.0" encoding="UTF-8"?>\n<root>\n${write('item', JSON.parse(input), 1)}\n</root>\n`;
   let text = '';
-  const now = await least(3, async () => { ({ text } = await run('json-to-xml', { input })); }), before = await least(3, plain);
+  const isRight = ([now, before]) => now < before * 1.5, times = await leastTimes([async () => { ({ text } = await run('json-to-xml', { input })); }, plain], isRight);
   assert.equal(text, plain());
-  assert.ok(now < before * 1.5, `${now.toFixed(2)} s instead of ${before.toFixed(2)} s`);
+  assert.ok(isRight(times), `${Math.round(times[0])} ms instead of ${Math.round(times[1])} ms`);
 });

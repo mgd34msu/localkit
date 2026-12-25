@@ -196,6 +196,26 @@ export const checks = [
     await page.close();
     await until(async () => /watching "inbox"/.test(await other.locator('.watch-section', { hasText: 'Watch folder' }).textContent()), 'takeover');
   }, { init: folders }),
+  check('watch folder', 'a tab that was open before the folder was picked waits for its turn too', async (session) => {
+    const page = await openWith(session, { preferences: { watchRules: [{ ext: 'txt', action: 'tool:text-analyzer' }] } }, 'settings'), other = await session.context.newPage();
+    const status = (tab) => tab.locator('[data-watch-status]').textContent();
+    await show(session, 'settings', other);
+    assert.equal(await status(other), 'not watching');
+    for (const folder of ['inbox', 'second']) {
+      await page.evaluate((name) => { window.nextFolder = name; }, folder);
+      await page.click('[data-action="watch-pick"]');
+      await until(async () => await status(page) === `watching "${folder}"`, `folder "${folder}" in the first tab`);
+      await until(async () => await status(other) === 'another LocalKit tab is watching', `note about "${folder}" in the other tab`, 15000);
+    }
+    await writeFiles(page, 'second', { 'note.txt': 'hello' });
+    await page.waitForFunction(() => location.hash === '#/tool/text-analyzer', null, { timeout: 20000 });
+    await wait(4000);
+    assert.match(other.url(), /#\/settings$/);
+    await page.close();
+    await until(async () => await status(other) === 'watching "second"', 'takeover');
+    await other.click('[data-action="watch-stop"]');
+    await until(async () => await status(other) === 'not watching', 'end');
+  }, { init: folders }),
 
   // ---- Saving to a folder ----
   check('zip-tool', 'LK-051 files of the same name are all saved, and existing files stay', async (session) => {

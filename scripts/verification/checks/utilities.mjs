@@ -230,13 +230,16 @@ check('svg-optimizer', 'a drawing that is cut off is refused when nothing is lef
   const bare = '<path d="M0 0h9v9z"/></svg>';
   for (const input of [head + square + '</svg>', head + square + '<br/><circle r="9"/></svg>', head + '</svg>', `<svg width="9">&nbsp;<use xlink:href="#a"/>${bare}`, `<p>One<br>two</p><svg width="9">${bare}<p>Three`, `<svg width="9">${bare}<svg width="8">${bare}`,
     `<svg width="9" data-tooltip="<b>Hi</b>" aria-label="a < b" @click="open = true" :class="{ on: open }" class="a" class="b">${bare}`,
-    `<svg width=9 hidden><path fill=red d="M0 0h9v9z"></path></svg>`, `<br><svg width="9"><svg width="3">${bare}${bare}`, `<svg width="9"><foreignObject width="9" height="9"><div>One<br>two</div></foreignObject>${bare}`]) {
+    `<svg width=9 hidden><path fill=red d="M0 0h9v9z"></path></svg>`, `<br><svg width="9"><svg width="3">${bare}${bare}`, `<svg width="9"><foreignObject width="9" height="9"><div>One<br>two</div></foreignObject>${bare}`,
+    // Nothing that can be seen is lost here.
+    `<svg width="9">${square}<br/><title>Square</title></svg>`, `<svg width="9">${square}<p>One</p></svg>`]) {
     const { error, content } = await session.runTool('svg-tools', { input });
     assert.equal(error, undefined, input);
     assert.doesNotMatch(content, /cut off or damaged/, input);
   }
-  // In a page these tags end the drawing, so the shapes behind them are lost.
-  for (const input of [head + square + '<br><circle r="9"/></svg>', `<svg width="9">${square}<br/><circle r="9"/></svg>`, '<svg width="9"><text y="9">a <b>b</b></text><circle r="9"/></svg>'])
+  // In a page these tags end the drawing, so what is behind them is lost: shapes, words, or the colors of a shape.
+  for (const input of [head + square + '<br><circle r="9"/></svg>', `<svg width="9">${square}<br/><circle r="9"/></svg>`, '<svg width="9"><text y="9">a <b>b</b></text></svg>', '<svg width="9"><text y="9">a <i>and b</i></text></svg>',
+    '<svg width="9"><rect width="9" height="9" fill="url(#g)"/><br/><linearGradient id="g"><stop stop-color="red"/></linearGradient></svg>', `<svg width="9">${square}<br/><style>path{fill:blue}</style></svg>`, '<svg width="9"><text y="9">a <b>b</b></text><circle r="9"/></svg>'])
     assert.match((await session.runTool('svg-tools', { input })).content, /The SVG is cut off or damaged, so a part/, input);
 });
 check('ics-generator', 'the note about a repeating event has the present name of the time zone', async ({ open }) => {

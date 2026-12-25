@@ -34,7 +34,7 @@
 //   ];
 //
 // open({ plainHttp: true }) shows the page as a phone on the local network sees it.
-// fixtures() returns a folder with sample images, PDFs, audio, video and archives.
+// fixtures() returns a folder with sample images, PDFs, audio, video and archives. Each check has its own, and can write into it.
 // Await everything that a check starts, also a page.waitForEvent(). What fails without being awaited makes the check fail.
 // Checks also run on slow and busy computers. So wait for what the page shows, never for a time, and leave the limits of
 // waitFor and waitForFunction as they are. Put texts of many lines into a field with fillText() or paste() from
@@ -48,7 +48,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
-import { sharedSamples } from './verification/samples.mjs';
+import { ownSamples, sharedSamples } from './verification/samples.mjs';
 import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
 import { needsChromium, whyNot } from './verification/other-browsers.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
@@ -78,11 +78,12 @@ async function checkRunner() {
   const { origin, samples } = job;
   const browser = await launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   let made;
-  const fixtures = () => (made ??= sharedSamples(samples));
   async function run({ file, index }) {
     if (!browser.isConnected()) return { undone: true };
     const check = (await loadChecks(file))[index];
     const sessions = [];
+    let own;
+    const fixtures = () => (own ??= (made ??= sharedSamples(samples)).then((shared) => ownSamples(shared, samples)));
     const open = async (options) => {
       const session = await openSession(browser, origin, { slow, ...options });
       sessions.push(session);
@@ -113,6 +114,7 @@ async function checkRunner() {
       Promise.all(sessions.map((session) => session.close().catch(() => {}))).then(() => true),
       new Promise((resolve) => setTimeout(resolve, 10000, false)),
     ]);
+    if (own && closed && !late) await own.then((path) => rm(path, { recursive: true, force: true }), () => {}); // The check has told why there are no samples.
     const forgotten = unseen ?? (await unseenFailure());
     if (!failure && !leftOut && forgotten) failure = 'Something failed that the check did not wait for: ' + forgotten.slice(0, 600);
     // A page stuck in an endless loop cannot be closed, and a check that took too long still goes on. Neither may disturb the next check.

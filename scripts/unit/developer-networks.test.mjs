@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse, print } from 'graphql';
 import { tools } from '../../src/tools/developer.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven } from './processor-time.mjs';
 
 const run = async (id, values = {}) => {
   const fields = Object.fromEntries(tools[id].fields.map((field) => [field.id, field.type === 'files' ? [] : field.value]));
@@ -430,17 +430,9 @@ test('LK-530 the Lockfile Analyzer names npm workspaces after their packages', a
 });
 
 test('LK-530 reading a large pnpm lockfile takes time in step with its size', async () => {
-  const cpu = async (count) => {
-    const input = "lockfileVersion: '9.0'\n\npackages:\n\n" + Array.from({ length: count }, (_, i) => `  pkg-${i}@1.0.0:\n    resolution: {integrity: sha512-a}\n`).join('');
-    const before = processorTime();
-    assert.equal((await run('lockfile-analyzer', { input })).stats.Packages, count);
-    return processorTime() - before;
-  };
-  // Without this the first measurement also holds the time in which Node compiles the code.
-  for (let i = 0; i < 2; i++) await cpu(2000);
-  const small = await cpu(2000), large = await cpu(16000);
-  // Eight times the packages: about 4 to 8 times as long, and over 30 times where every key is compared with every other.
-  assert.ok(large < 16 * small, `${large} ms for 16000 packages, ${small} ms for 2000`);
+  const make = (count) => ({ count, input: "lockfileVersion: '9.0'\n\npackages:\n\n" + Array.from({ length: count }, (_, i) => `  pkg-${i}@1.0.0:\n    resolution: {integrity: sha512-a}\n`).join('') });
+  // From 8,000 packages on, comparing every key with every other takes more time than anything else.
+  await assertEven(make, async ({ count, input }) => assert.equal((await run('lockfile-analyzer', { input })).stats.Packages, count), 8000, 'packages', { doublings: 0 });
 });
 
 test('LK-531 the Changelog Generator keeps words that look like a short hash', async () => {

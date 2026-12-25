@@ -1,5 +1,5 @@
 // The sample files of a run, made by the first process that needs them. Others wait for it.
-import { link, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, link, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const make = async (folder) => (await import('./fixtures.mjs')).makeFixtures(folder);
@@ -10,6 +10,14 @@ const runs = (pid) => {
     return false;
   }
 };
+
+// A copy of the samples for one check, inside `folder`. Checks write files of their own beside them, and two checks that run
+// at the same time often choose the same names.
+export async function ownSamples(samples, folder) {
+  const own = await mkdtemp(join(folder, 'check-'));
+  await cp(samples, own, { recursive: true, preserveTimestamps: true });
+  return own;
+}
 
 // Why samples could not be made, in one line: what the program said, or that it is missing or gave no answer.
 export function sampleProblem(error) {

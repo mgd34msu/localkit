@@ -1324,7 +1324,7 @@ export function mountVideoStudio(host) {
       const isCurrent = offerFile(result, name, since);
       const note = (isTooFast ? ` Browsers show a GIF with more than ${GIF_MOST} pictures per second too slowly, so this one has ${GIF_MOST}.` : '') + damaged + await subtitleNote(burn, subtitles);
       exportStatus(`Exported ${name} (${(result.size / 1024).toFixed(0)} KB${audioOnly ? '' : `, ${tenth(rate)} pictures per second`}).${note}`);
-      say((isCurrent ? 'Export ready: ' + name : `Downloaded ${name}. It is the video from before your last changes`) + (note || !isCurrent ? '.' : '') + note);
+      say((isCurrent ? 'Export ready: ' + name : `Downloaded ${name}. It is the ${audioOnly ? 'sound' : 'video'} from before your last changes`) + (note || !isCurrent ? '.' : '') + note);
     } catch (error) {
       if (run !== controller) return;
       const message = error.name === 'AbortError' ? 'Export stopped.' : 'Export failed: ' + await reason(error, list, subtitles);

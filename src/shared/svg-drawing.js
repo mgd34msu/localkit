@@ -164,7 +164,7 @@ function dashes(kind, width, length, isClosed = false) {
   const best = narrow <= 0 || Math.abs(wide - gap) < Math.abs(narrow - gap) ? wide : narrow;
   return kind === 'dotted' ? { 'stroke-dasharray': `0 ${width + best}`, 'stroke-linecap': 'round' } : { 'stroke-dasharray': `${dash} ${best}` };
 }
-const SQUARED = 'round corners of a dashed or dotted border';
+const SQUARED = 'round corners of a dashed or dotted border', ROUNDED = 'round corners that cut off the whole drawing';
 // Browsers draw the padding and the border of the svg element at the left and at the top, and move the drawing by that, without
 // making the picture larger. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the
 // border as shapes below it. Returns that { root, size }, or null when there is no padding and no border. With `isCounted`,
@@ -173,6 +173,8 @@ function framed(size, root, isCounted, removed) {
   const page = root.ownerDocument, look = page.defaultView.getComputedStyle(root), { board } = size, px = board.px ?? 1;
   const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
   const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
+  // To cut off every part at the corners would leave none that can be edited.
+  if (['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].some(corner => parseFloat(look[`border${corner}Radius`]))) removed.push(ROUNDED);
   if (![...border, ...padding].some(Boolean)) return null;
   const make = (name, attributes) => { const node = page.createElementNS(SVG, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); return node; };
   const w = x + board.w + padding[1] + border[1], h = y + board.h + padding[2] + border[2], outer = make('svg', {}), group = make('a', {}); // Rules can name a g.
@@ -839,6 +841,13 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
   // Definitions, with the values that they take from the elements around them.
   const defs = {}, sheet = [fonts, rest].filter(Boolean).join('\n'), sheetIds = idsIn(rest);
   const inPercent = /="[^"]*\d%[\s",;)]/, frameOf = inner => `<svg width="${tidy(space.w)}" height="${tidy(space.h)}" overflow="visible">${inner}</svg>`;
+  let linked; // the ids that something in the drawing refers to
+  const standIn = part => {
+    const copy = page.createElementNS(part.namespaceURI, part.localName);
+    linked ??= new Set(idsIn(root.outerHTML));
+    for (const { name, value, namespaceURI } of part.attributes) if (isAsked(name, value) && !(name === 'id' && linked.has(value))) copy.setAttributeNS(namespaceURI, name, value);
+    return toMarkup(copy);
+  };
   const definition = node => {
     const copy = node.cloneNode(true), looks = inherited[node.localName];
     if (looks) for (let around = node.parentNode; around && around !== page; around = around.parentNode) {
@@ -849,7 +858,9 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     if (looks === inheritedColors && !/currentcolor/i.test(copy.outerHTML)) copy.removeAttribute('color');
     let markup = toMarkup(copy);
     // Rules can ask for the elements around a definition. An id that a <use> looks for has to stay the only one.
-    if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
+    if (rest) for (let inside = node, around = node.parentNode; around && around !== root; inside = around, around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
+      // They can also look at its neighbors, as :only-child does. Empty elements with the same names stand in for these.
+      if (together.has(around) && around.children.length < 200) markup = [...around.children].map(part => part === inside ? markup : standIn(part)).join('');
       const id = around.id && !uses.has('#' + around.id) && isAsked('id', around.id) ? { id: around.id } : {};
       const names = Object.entries({ ...id, ...namesOf(around) }).map(([name, value]) => ` ${name}="${quoted(value)}"`).join(''), name = around.localName;
       if (names || name !== 'defs') markup = `<${name}${names}>${markup}</${name}>`;

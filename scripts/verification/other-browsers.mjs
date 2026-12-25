@@ -43,6 +43,15 @@ export const cannotWork = [
   ['webkit', 'vector-studio-drawing', 'LK-097 the Pen makes corners', wholePixels],
   ['webkit', 'vector-studio-drawing', 'LK-430 what is drawn lies under the pointer', wholePixels],
 ];
+// For pages: Firefox sends no `change` for a number field that comes back to the value of its last one. It compares with the value of that event,
+// not with what the page has written since then.
+export function silentNumbers() {
+  const last = new WeakMap();
+  window.addEventListener('change', (event) => {
+    if (!event.isTrusted || event.target.type !== 'number') return;
+    if (last.get(event.target) === event.target.value) event.stopImmediatePropagation(); else last.set(event.target, event.target.value);
+  }, true);
+}
 export const whyNot = (engine, { area, name }) => cannotWork.find(([browser, file, begin]) => browser === engine && file === area && name.startsWith(begin))?.[3];
 // What Playwright says about newCDPSession() and page.pdf() in other browsers.
 export const needsChromium = (message) => /CDP session is only available in Chromium|PDF generation is only supported/.test(message);

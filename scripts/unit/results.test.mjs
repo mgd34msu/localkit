@@ -10,7 +10,7 @@ import { readDates } from '../../src/shared/extract-values.js';
 import { anyDate, dateText, handover, resultText, standsInColumns } from '../../src/shared/results.js';
 import { sortedIndexes, tableMarkup, tableText } from '../../src/shared/tables.js';
 import { tools as dataTools } from '../../src/tools/data.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const sorted = (cells, options) => sortedIndexes(cells, { dayFirst: false, ...options }).map((i) => cells[i]);
 // Each list is in the right order. Sorting it from another order has to give the same list again.
@@ -322,10 +322,6 @@ test('the quick test for the calendar button lets every form of a date through t
   assert.ok(read > 1200, String(read));
   for (const text of ['no date', '3 of 2024 rows', 'version 10.0.19041', '192.168.100.200', '12 boxes 2024', '1.2.3', '']) assert.ok(!anyDate.test(text), text);
 });
-test('the quick test for a date takes time in proportion to the length of the text', () => {
-  const time = (text) => { const start = processorTime(); assert.ok(!anyDate.test(text)); return processorTime() - start; };
-  for (const make of [(n) => '5' + ' '.repeat(n) + 'x', (n) => '3 m' + 'a'.repeat(n), (n) => '12. '.repeat(n), (n) => '3 maart '.repeat(n), (n) => 'May 5 '.repeat(n)]) {
-    const [short, long] = [200000, 1600000].map((n) => time(make(n)));
-    assert.ok(long < Math.max(short, 20) * 24, `${short} and ${long} ms`);
-  }
+test('the quick test for a date takes time in proportion to the length of the text', async () => {
+  for (const make of [(n) => '5' + ' '.repeat(n) + 'x', (n) => '3 m' + 'a'.repeat(n), (n) => '12. '.repeat(n), (n) => '3 maart '.repeat(n), (n) => 'May 5 '.repeat(n)]) await assertEven(make, (text) => assert.ok(!anyDate.test(text)), 200000, make(1), { doublings: 0 });
 });

@@ -3,6 +3,7 @@
 // numbers, 07 45 03, take about six times as long as a list of contacts: several seconds for 1 MB. No page access.
 //
 //   findPersonalData(text)   [{ type, value, start, end }] in order, without overlaps
+//   findDoubtful(text, found)   the numbers beside these that could be phone numbers or cards as well
 //
 // The tool hides things before a text is passed on, so a number that stays readable is worse than one that is replaced in vain:
 // - A number written like a card, with the first digits of a card and the right check digit, is one, whatever stands around it.
@@ -990,6 +991,31 @@ const finders = [
   ['IP address', (text, source) => [text.replace(writtenOut, zeros)].flatMap(plain => [...findIPs(plain), ...findIPv4(plain)]).filter(({ index, text: value }) => !isVersion(source, index, value))],
   ['SSN', text => findSsnsInside(text.replace(writtenOut, zeros))],
 ];
+// Where a phone number in a row of digits begins and ends is often open: 3162 0244 2100 is 3162 0244 and a postcode, or a postcode and 0244 2100,
+// and 659 007 500 2100 begins with 659 007 500 or with 007. Whatever rule found the number, the groups beside it are hidden too if they belong to it
+// in the other reading: with them the row, or all of it but the last group, is written like a phone number. A year or an amount is none, nor
+// is 01 at the beginning of a line, which counts the lines, nor the day in "le 05 06 28 60 64 47". 06 and 07 begin the mobile numbers of France.
+const frontOf = /(?<![\d.,:/+(-])(?:0[1-9](?:[ \u00a0]\d\d){1,3}|\d{1,5})[ \u00a0]$/, behindOf = /^[ \u00a0]\d{1,5}(?!\d|[.,:/-]\d)/;
+const noFront = /^(?:19\d\d|20[0-4]\d|0[1-589])\D$/, lineNumber = /(?:^|\n)[ \t]*0\d[ \u00a0]$/;
+const wholeRow = new RegExp(`^(?:${[...clearLayouts, ...vagueLayouts].join('|')}|20 [378]\\d{3} \\d{4}|0[1-9](?: \\d\\d){4}|0[1-9]\\d{1,3} \\d{6,8})$`);
+function withNeighbors(text, found) {
+  let last = 0;
+  return found.map((match, i) => {
+    const { type, index, text: value } = match, end = index + value.length, from = last;
+    last = end;
+    if (type !== 'Phone' && type !== 'Credit card' || !/^\d[\d \u00a0]*$/.test(value)) return match;
+    const front = frontOf.exec(text.slice(Math.max(from, index - 13), index))?.[0];
+    if (front && !noFront.test(front) && !lineNumber.test(text.slice(Math.max(0, index - 20), index))) {
+      const row = evenSpaces(front + value), before = digitsBefore(text, index - front.length);
+      if ([row, row.slice(0, row.lastIndexOf(' '))].some(part => wholeRow.test(part)) && !otherNumber.test(sameCell(before)) && !amountInFront.test(before + front)) return { type, index: index - front.length, text: front + value };
+    }
+    // Of 12 20 7823 7936 10115 some rules find 12 20 7823, which is no number.
+    const behind = type === 'Phone' && /^[1-9]/.test(value) && !wholeRow.test(evenSpaces(value)) && behindOf.exec(text.slice(end, end + 8))?.[0];
+    if (!behind || !wholeRow.test(evenSpaces(value + behind).replace(/^\d+ /, '')) || found[i + 1]?.index < end + behind.length) return match;
+    last = end + behind.length;
+    return { type, index, text: value + behind };
+  });
+}
 export const personalDataTypes = ['IBAN', 'Credit card', 'Email', 'SSN', 'Phone', 'IP address'];
 function blankOut(text, matches) {
   const pieces = [];
@@ -1069,6 +1095,15 @@ function findPhonesAsBefore(source, found) {
   return phones;
 }
 
+// What findPersonalData() has left readable although it could be a phone number or card, as Text Redactor takes it for one: rows of small numbers,
+// sizes, parts of longer numbers. The rules above have a reason in each case, but only who knows the text can tell. Not among them are numbers
+// that nobody would take for one: part numbers, 114.61 0 256, 2026 -0400, 0000 0001 and 4294967295.
+const isFigure = value => notPhone.test(value) || /\d\.\d.*[ \u00a0]|[ \u00a0].*\d\.\d|[ \u00a0]-\.?\d/.test(value) || /^[01\D]*$/.test(value) || isPowerOfTwo(value);
+const isPowerOfTwo = value => /^\d{8,}$/.test(value) && [-1, 0, 1].some(more => Number.isInteger(Math.log2(Number(value) + more)));
+export function findDoubtful(written, found) {
+  const text = blankOut(plainDigits(written), found.map(({ start, value }) => ({ index: start, text: value })));
+  return [...new Set(addMatches(text, cardsAndPhones(text), findPhones(text)).filter(({ text: value }) => !isFigure(value)).map(({ index, text: value }) => written.substr(index, value.length)))];
+}
 // written may have digits of other scripts: ４１１１, ٤١١١. The finders read them as 0 to 9, and the result shows what was written.
 export function findPersonalData(written) {
   try { return findAllData(written); } finally { lastRead = null; }
@@ -1087,6 +1122,6 @@ function findAllData(written) {
   }
   // What overlaps is one. The rules above name it if they found a part of it.
   for (const matches of findAsBefore(source)) found = addMatches(source, found, matches);
-  found = addMatches(source, found, findPhonesAsBefore(withoutDumps(source), found));
+  found = withNeighbors(source, addMatches(source, found, findPhonesAsBefore(withoutDumps(source), found)));
   return found.map(({ type, index, text: value }) => ({ type, value: written.substr(index, value.length), start: index, end: index + value.length }));
 }

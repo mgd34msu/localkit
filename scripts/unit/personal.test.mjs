@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findAccountNumbers, redact } from '../../src/shared/extract.js';
-import { findPersonalData } from '../../src/shared/personal-data.js';
+import { findDoubtful, findPersonalData } from '../../src/shared/personal-data.js';
 import { NUMBER_WORDS, PHONE_NAMES } from '../../src/shared/phone-words.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const marks = { IBAN: '[account]', 'Credit card': '[card]', Phone: '[phone]' };
 const scan = (text) => { let out = '', at = 0; for (const { start, end, type } of findPersonalData(text)) { out += text.slice(at, start) + (marks[type] ?? `[${type}]`); at = end; } return out + text.slice(at); };
@@ -430,7 +430,7 @@ test('the number of a row stays when a card in this row or beside it is blanked 
   assert.equal(scan(list.join('\n')), [7, 8, 9].map((number) => `${number} [phone] [card]`).join('\n'));
 });
 
-test('the time for long tables, lists and texts with many names grows with their length and not with its square', () => {
+test('the time for long tables, lists and texts with many names grows with their length and not with its square', async () => {
   let state = 7;
   const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
   const make = (row, size) => { let text = ''; while (text.length < size) text += row(); return text; };
@@ -445,10 +445,33 @@ test('the time for long tables, lists and texts with many names grows with their
     'a list with names': () => `Ada 555-0${100 + random(900)}\n`,
     'rows of a dump': () => `000000${10 + random(90)}  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|\n`,
   };
-  for (const [name, row] of Object.entries(rows)) {
-    const text = `Tel: ${make(row, 128000)}`, time = (size) => { const start = processorTime(); findPersonalData(text.slice(0, size)); redact(text.slice(0, size), { names: ['Işık', 'Νίκος'] }); return processorTime() - start; };
-    time(16000);
-    const short = Math.max(20, time(16000)), long = time(128000);
-    assert.ok(long < short * 24, `${name}: ${Math.round(short)} ms and ${Math.round(long)} ms`);
-  }
+  for (const [name, row] of Object.entries(rows)) await assertEven((size) => `Tel: ${make(row, size)}`, (text) => { findPersonalData(text); redact(text, { names: ['Işık', 'Νίκος'] }); }, 16000, name, { doublings: 0 });
+});
+
+test('a phone number that can be read in two ways beside a postcode or another number is hidden whole in both tools', () => {
+  const lines = {
+    'Anna 2062 0244 2100': 'Anna [phone]', 'Anna 3162 0244 2100 København': 'Anna [phone] København', 'Zeile 3162 0244 2100': 'Zeile [phone]', // 3162 0244 or 0244 2100
+    'Anna 659 007 500 2100': 'Anna [phone]', 'Tel. 639 036 549 2100': 'Tel. [phone]', '942 021 219 2100': '[phone]', 'No. 7 701 049 247 2100': 'No. 7 [phone]',
+    'Order 4711, 06 04 85 29 54 12': 'Order 4711, [phone]',
+  };
+  for (const [line, hidden] of Object.entries(lines)) both(line, hidden);
+  // The code of London without its zero. Text Redactor leaves the postcode, which PII Scanner takes for a part of the number in some of them.
+  for (const line of ['Tel. 20 7431 7683 10115 Berlin', 'Order 4711, 20 7090 4493 2100 København', '12 20 7823 7936 10115 Berlin']) assert.doesNotMatch(scan(line), /20 |7431|7683|7090|4493|7823|7936/, line);
+  assert.doesNotMatch(scan('Tel. 06 00 95 88 12 2026'), /06|00|95|88|12/);
+  // Years, amounts, days and the numbers of lines stay.
+  for (const [line, hidden] of Object.entries({ 'since 2019 6307 8557': 'since 2019 [phone]', '$450 020 7946 0958': '$450 [phone]', 'le 05 06 28 60 64 47': 'le 05 [phone]', '01 06 12 34 56 78\n02 06 98 76 54 32': '01 [phone]\n02 [phone]' })) assert.equal(scan(line), hidden, line);
+});
+
+test('numbers that stay readable in the PII Scanner although they could be phone numbers or cards are named', async () => {
+  const doubtful = (text) => findDoubtful(text, findPersonalData(text));
+  for (const [text, named] of [
+    ['Building 26 - 171 2431424 10115 Berlin', ['171 2431424']], ['Room 3 12 25 33 41 49', ['3 12 25 33 41 49']], ['٢٠ ٧٩٤٦ ٠٩٥٨', ['٢٠ ٧٩٤٦ ٠٩٥٨']],
+    ['Building 26 - 171 2431424\nBuilding 27 - 171 2431424\nAda, +49 171 2345678', ['171 2431424']], // what is hidden is not named, and a number that occurs twice is named once
+    ['Ada, +49 171 2345678, 4111 1111 1111 1111, 2024-01-05 10:30, order 4711', []],
+    ['CVE-2026-54369, 10.0.19041.1234, 114.61 0 256, 2026 -0400, 0000 0001, 4294967295 and 2147483648', []],
+  ]) assert.deepEqual(doubtful(text), named, text);
+  const { tools } = await import('../../src/tools/security.js'), notes = async (input) => (await tools['pii-scanner'].run({ input, redact: true }, { progress() {} })).notes;
+  assert.deepEqual((await notes('Building 26 - 171 2431424 10115 Berlin'))[0], 'Not counted as personal data, but possibly a phone number or card: “171 2431424”.');
+  assert.match((await notes(Array.from({ length: 11 }, (_, i) => `171 24314${i + 10}`).join('\n')))[0], /^Not counted as personal data, but possibly phone numbers or cards: “171 2431410”, .*“171 2431417” and 3 more\.$/);
+  assert.equal((await notes('Ada, +49 171 2345678')).length, 1);
 });

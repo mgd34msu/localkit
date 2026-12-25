@@ -7,8 +7,8 @@ import { once } from '../shared/once.js';
 // These parts load with the first run that uses them, because every page loads this file.
 let compareTexts;
 const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
-let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid;
-const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } = await import('../shared/render.js')); };
+let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, showMarkdown, tableGrid;
+const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, showMarkdown, tableGrid } = await import('../shared/render.js')); };
 let markdownToDocx, xmlText;
 const needDocx = async () => { ({ markdownToDocx, xmlText } = await import('../shared/docx.js')); };
 let beginning, breather, pdfText;
@@ -580,7 +580,7 @@ tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter i
 const hiddenStyle = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i;
 tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
   await needRender();
-  const doc = new DOMParser().parseFromString(input, 'text/html');
+  const { ownerDocument: doc } = readPage(input);
   // The checkboxes of a list say which of its tasks are done. Hidden ones only open and close a part of the page.
   doc.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, svg, button, input:not(li input[type=checkbox i]), select, textarea, datalist').forEach(node => node.remove());
   doc.querySelectorAll('input').forEach(node => { if (node.hasAttribute('hidden') || hiddenStyle.test(node.getAttribute('style'))) node.remove(); });

@@ -2,6 +2,7 @@
 // fields for its place, and anchors can be added and deleted with buttons. Labels name the element, and the focus can be seen.
 import assert from 'node:assert/strict';
 import { near } from '../compare.mjs';
+import { silentNumbers } from '../other-browsers.mjs';
 
 const phone = { context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, plainHttp: true };
 async function studio(open, options) {
@@ -610,6 +611,19 @@ export const checks = [
     await s.keys('ArrowUp', 'Control+z');
     assert.equal(JSON.stringify(await s.svg()), drawing);
   }),
+  vector('each press of an arrow key in a field is one step for Undo, also in a browser that sends no change for the value of its last one', async s => {
+    const { page } = s;
+    await s.file('<path d="M20 20L80 20L80 90Z" fill="red"/>', '200 200');
+    await page.locator('[data-el-row] .el-kind').first().click();
+    for (const selector of ['[data-pr-x]', '[data-anchor-x]']) {
+      if (selector === '[data-anchor-x]') { await s.pick('nodes'); await s.keys('Enter'); }
+      const field = page.locator(selector), start = Number(await field.inputValue()), values = [];
+      await field.focus();
+      // The third press brings back the value of the last event.
+      for (const key of ['ArrowUp', 'ArrowUp', 'Control+z', 'ArrowUp', 'ArrowUp', 'Control+z', 'Control+z', 'Control+z']) { await s.keys(key); values.push(Number(await field.inputValue()) - start); }
+      assert.deepEqual(values, [1, 2, 1, 2, 3, 2, 1, 0], selector);
+    }
+  }, { init: silentNumbers }),
   // Firefox measures these in the space around the viewBox, the other browsers in the space of the viewBox.
   vector('a clip path and a filter of an inner picture with a viewBox cut what they cut in this browser', async s => {
     const clip = '<clipPath id="c"><rect width="50" height="60"/></clipPath>', view = 'x="50" y="50" width="100" height="100" viewBox="0 0 50 50"', ball = '<circle cx="25" cy="25" r="25" fill="red"/>';
@@ -636,6 +650,7 @@ export const checks = [
       'an attribute': media('[id="logo"] path{fill:orange}[id$=q]{fill:lime}') + logo,
       'only the original': media('svg #logo path{fill:orange}#logo rect{fill:lime}') + logo,
       'rules in rules': media('#logo{#p{fill:lime}#q{fill:orange}}') + logo,
+      'a rule about its neighbors': '<style>@media (min-width:1px){#m:only-child{stroke:#0a0;stroke-width:11px}}</style><g transform="translate(20 20)"><path id="m" d="M0 0h50v50z"/><rect x="70" width="30" height="30"/></g><g transform="translate(5 18)"><use href="#m" x="60" y="90"/></g>',
       'reused in what is reused': `${media('#logo path{fill:orange}#o rect{fill:lime}')}<g id="o">${logo}</g><use href="#o" x="50" y="100"/>`,
     }, true);
   }),
@@ -659,7 +674,8 @@ export const checks = [
     add('uneven, round', 'border-style:solid;border-width:30px 8px 10px 12px;border-color:#a80 red green blue;border-radius:50px 20px 60px 10px;transform:scale(.5)');
     const said = await allAlike(s, files);
     assert.match(said.double, /: 3 elements (?!.*stay)/);
-    assert.match((await compared(s, shape, `${size} style="border:9px dashed red;border-left:5px solid;border-radius:30px"`)).said, /Left out of a\.svg: round corners of a dashed or dotted border\./);
+    assert.match((await compared(s, shape, `${size} style="border:9px dashed red;border-left:5px solid;border-radius:30px"`)).said, /Left out of a\.svg: .*round corners of a dashed or dotted border\./);
+    assert.match((await compared(s, shape, `${size} style="border-radius:60px"`)).said, /Left out of a\.svg: round corners that cut off the whole drawing\./);
   }),
   {
     tool: 'svg-optimizer',

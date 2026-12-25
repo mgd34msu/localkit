@@ -216,11 +216,14 @@ function parseSVG(source) {
   return new DOMParser().parseFromString(text, 'text/html').querySelector('svg');
 }
 
+// What can be seen of a drawing, or changes how it looks
+const SEEN = 'path, rect, circle, ellipse, line, polyline, polygon, text, tspan, textPath, image, use, foreignObject, linearGradient, radialGradient, stop, pattern, mask, clipPath, filter, filter > *, marker, symbol, style, animate, animateMotion, animateTransform, set';
 // Whether readSVG() can give only a part of a drawing: it is cut off or damaged, or the HTML reader ended it at a tag such as <br> or <b> that
-// stands between the shapes.
+// stands between the shapes, in a text or in front of a gradient.
 export function isPartOnly(source) {
-  const whole = parseDrawing(source), shapes = root => root.querySelectorAll('path, rect, circle, ellipse, line, polyline, polygon, text, image, use').length;
-  return !whole || shapes(whole) > shapes(parseSVG(source) ?? whole);
+  const whole = parseDrawing(source), read = whole && (parseSVG(source) ?? whole);
+  const words = root => [...root.querySelectorAll('text')].reduce((sum, { textContent }) => sum + textContent.replace(/\s+/g, '').length, 0);
+  return !whole || whole.querySelectorAll(SEEN).length > read.querySelectorAll(SEEN).length || words(whole) > words(read);
 }
 
 // Parts of selectors that look at the address of a link, up to the name of the attribute. Quoted texts and escaped

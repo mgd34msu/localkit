@@ -7,7 +7,7 @@ import { indexedPicture } from '../../src/shared/png.js';
 import { rememberNote, rememberRemoved, withRemovedNotes } from '../../src/shared/removed-notes.js';
 import { pageNotes, pageText } from '../../src/tools/images.js';
 import { avifSample, heicSample } from '../verification/heif-samples.mjs';
-import { processorTime } from './processor-time.mjs';
+import { assertEven } from './processor-time.mjs';
 
 // The answer of the OCR engine for words given as 'word:confidence'
 const answer = (list) => {
@@ -222,14 +222,10 @@ test('with more colors than allowed, a soft shadow and a smooth gradient still u
   assert.equal(cloud.palette.length, 256);
 });
 
-test('the time for a palette grows with the picture, not faster', () => {
-  const time = (side) => {
-    const many = new Uint32Array(side * side).map((_, i) => 0xff000000 | (i * 7919 % 20011) * 513), pixels = new Uint8ClampedArray(many.buffer);
-    const start = processorTime();
-    indexedPicture(pixels, side, 256, false);
-    return processorTime() - start;
+test('the time for a palette grows with the picture, not faster', async () => {
+  const make = (count) => {
+    const side = Math.round(Math.sqrt(count)), many = new Uint32Array(side * side).map((_, i) => 0xff000000 | (i * 7919 % 20011) * 513);
+    return { side, pixels: new Uint8ClampedArray(many.buffer) };
   };
-  time(200);
-  const short = time(424), long = time(1200);
-  assert.ok(long < 24 * Math.max(20, short), `${short} ms and ${long} ms`);
+  await assertEven(make, ({ side, pixels }) => indexedPicture(pixels.slice(), side, 256, false), 424 * 424, 'pixels', { doublings: 0 });
 });

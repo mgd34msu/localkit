@@ -2,6 +2,7 @@ import { icon } from './icons.js';
 import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
+import { reportEveryNumber } from './shared/number-fields.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
@@ -406,11 +407,15 @@ export function mountVectorStudio(host) {
   // How many pictures are being loaded, and whether one of them was missing when it was to be drawn. The artboard is drawn
   // again when all are there, and not for each of them.
   let loading = 0, isMissing = false;
-  const pictureOf = (el, from = extras) => {
-    if (!pictures.has(from)) pictures.set(from, new Map());
-    const known = pictures.get(from);
-    if (known.has(el.rawInner)) return known.get(el.rawInner);
-    const { x, y, w, h } = el.view, scale = el.rawInner.includes('vector-effect') ? 1 : 2000 / Math.max(w, h);
+  // `size` is the number of pixels of a unit of the artboard in a file. There the picture is drawn without being scaled, and it begins and ends
+  // at a whole unit, because browsers round the tiles of a pattern up: 20.000001 pixels become 21, with soft edges. Such pictures
+  // are kept in `known`, and those for the screen as long as the file is open.
+  const pictureOf = (el, from = extras, size = 0, known = pictures.get(from) ?? pictures.set(from, new Map()).get(from)) => {
+    let { x, y, w, h } = el.view;
+    const [a, b, c, d] = el.m, exact = size * Math.max(Math.hypot(a, b), Math.hypot(c, d)), longer = Math.max(w, h), isScaled = !(exact > 0 && exact * (longer + 2) <= 8192);
+    const scale = el.rawInner.includes('vector-effect') ? 1 : isScaled ? 2000 / longer : exact, key = size ? `${scale} ${el.rawInner}` : el.rawInner;
+    if (known.has(key)) return known.get(key);
+    if (scale === exact && longer > 8) [x, y, w, h] = [Math.floor(x), Math.floor(y), Math.ceil(x + w) - Math.floor(x), Math.ceil(y + h) - Math.floor(y)];
     // Browsers draw such a picture as lines and areas at every size, but only whole pixels keep its proportions.
     const wide = Math.max(1, Math.ceil(w * scale)), high = Math.max(1, Math.ceil(h * scale));
     const image = new Image(), picture = { image, area: [x, y, wide / scale, high / scale], loaded: false, failed: false };
@@ -430,7 +435,7 @@ export function mountVectorStudio(host) {
     const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), reused = kept && kept + '-reused', holder = holderOf(el, kept);
     const needed = neededBy([el], defs, sheet).ids.map(id => defs[id]).join(''), plain = `${kept ? inDefs(needed, kept) : `<defs>${needed}</defs>`}<${holder}${kept ? ` class="${kept}"` : ''}>${el.rawInner}</${holder}>`, drawn = kept ? reusedInClass(plain, reused) : plain;
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn === plain ? '' : reused) : sheet)}${drawn}</svg>`);
-    known.set(el.rawInner, picture);
+    known.set(key, picture);
     return picture;
   };
   // Rules of the opened file are for the parts that came with them, and not for other shapes or the background. So these
@@ -480,17 +485,22 @@ export function mountVectorStudio(host) {
     ctx.globalAlpha = opacity;
     ctx.drawImage(layer, left, top);
   };
+  let forFile = null; // the pictures for the file that is being drawn
   const drawEl = (ctx, el) => {
     if (el.hidden) return;
     const opacity = el.opacity ?? 1;
     ctx.save();
     if (el.type === 'raw') {
-      const { image, area, loaded, failed } = pictureOf(el);
+      const { image, area, loaded, failed } = forFile?.get(el) ?? pictureOf(el);
       if (!loaded && !failed) isMissing = true;
       ctx.globalAlpha = opacity;
       if (el.blend) ctx.globalCompositeOperation = el.blend === 'plus-lighter' ? 'lighter' : el.blend;
       ctx.transform(...el.m);
-      if (loaded) ctx.drawImage(image, ...area);
+      const { a, b, c, d, e, f } = ctx.getTransform(), [x, y, w, h] = area;
+      if (loaded && !b && !c && [w * a - image.width, h * d - image.height].every(rest => Math.abs(rest) < 1e-6)) {
+        ctx.setTransform(1, 0, 0, 1, e + x * a, f + y * d);
+        ctx.drawImage(image, 0, 0);
+      } else if (loaded) ctx.drawImage(image, x, y, w, h);
       ctx.restore();
       return;
     }
@@ -869,6 +879,7 @@ export function mountVectorStudio(host) {
     syncSelectionReadout();
   };
   // The changes that one control makes until it reports `change` are one step.
+  reportEveryNumber(host);
   $('[data-props]').addEventListener('input', ({ target }) => {
     const name = target.getAttributeNames().find(name => name.startsWith('data-pr-'));
     if (name) history.commit('Edit properties', { merge: `${selectedId} ${name}` });
@@ -1437,7 +1448,8 @@ export function mountVectorStudio(host) {
     const scale = clampN(Number($('[data-png-scale]').value) || 2, 1, 4);
     // At 1x, a drawing whose file asks for more than one pixel per unit gets as many as that, within reason.
     const size = scale * Math.max(1, Math.min(board.px ?? 1, 4096 / Math.max(board.w, board.h))), canvas = mkCanvas(board.w * size, board.h * size);
-    const list = wholeOnes(), left = unfinishedNote(), waiting = list.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el));
+    const list = wholeOnes(), left = unfinishedNote(), known = new Map(), pixels = canvas.width / board.w;
+    const exact = new Map(list.filter(el => el.type === 'raw' && !el.hidden).map(el => [el, pictureOf(el, extras, pixels, known)])), waiting = [...exact.values()];
     await Promise.all(waiting.map(({ ready }) => ready));
     if (!canvasWorks(canvas)) {
       say(`This browser cannot create a PNG of ${canvas.width}×${canvas.height} pixels. Choose a smaller ${scale > 1 ? 'PNG scale' : 'artboard'}.`);
@@ -1446,7 +1458,8 @@ export function mountVectorStudio(host) {
     const ctx = canvas.getContext('2d'), before = offer.changes;
     ctx.scale(canvas.width / board.w, canvas.height / board.h);
     if (boardBg === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, board.w, board.h); }
-    drawAll(ctx, list);
+    forFile = exact;
+    try { drawAll(ctx, list); } finally { forFile = null; }
     let blob;
     try { blob = await imageBlob(canvas); }
     catch (error) { say(error.message); return; }

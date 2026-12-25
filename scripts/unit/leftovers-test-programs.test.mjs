@@ -12,7 +12,7 @@ import { tools } from '../../src/tools/developer.js';
 import { alteredServer } from '../verification/altered-server.mjs';
 import { checkResult, exact } from '../verification/check-result.mjs';
 import { imageDimensions } from '../verification/images.mjs';
-import { sampleProblem, sharedSamples } from '../verification/samples.mjs';
+import { ownSamples, sampleProblem, sharedSamples } from '../verification/samples.mjs';
 import { schedule } from '../verification/schedule.mjs';
 import { askServer, serverProblem } from '../verification/target.mjs';
 
@@ -142,6 +142,14 @@ test('sample files are made once, and again when their maker was stopped in the 
   assert.equal(await first, await second);
   assert.equal(made, 1);
   assert.equal(await readFile(join(await first, 'a.txt'), 'utf8'), 'a');
+});
+
+test('two checks can write files with the same name and change a sample at the same time', async (t) => {
+  const folder = await temporary(t), samples = await sharedSamples(folder, async (samples) => { await mkdir(join(samples, 'more')); await writeFile(join(samples, 'more', 'a.txt'), 'sample'); });
+  const own = await Promise.all([1, 2].map(() => ownSamples(samples, folder))), names = ['own.txt', join('more', 'a.txt')];
+  for (const [i, path] of own.entries()) for (const name of names) await writeFile(join(path, name), `check ${i}`);
+  for (const [i, path] of own.entries()) assert.deepEqual(await Promise.all(names.map((name) => readFile(join(path, name), 'utf8'))), [`check ${i}`, `check ${i}`]);
+  assert.equal(await readFile(join(samples, 'more', 'a.txt'), 'utf8'), 'sample');
 });
 
 test('the reason why sample files cannot be made is named', async (t) => {

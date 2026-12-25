@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { blue, editor, near, none, plain, red, white } from '../image-editor-page.mjs';
+import { silentNumbers } from '../other-browsers.mjs';
 import { withoutSmoothing } from './leftovers-pictures.mjs';
 
 const phone = { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } };
@@ -200,6 +201,23 @@ export const checks = [
       assert.deepEqual(await keys.numbers(), [50, 60, 100, 40]);
       await keys.press('Control+d');
       assert.deepEqual(await keys.numbers(), [0, 0, 400, 300]);
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'A number typed again after Undo is a step of its own, also in a browser that sends no change for the value of its last one',
+    async run({ open }) {
+      const it = await withLayer((options) => open({ ...options, init: silentNumbers }), '60x40'), { page } = it, field = page.locator('[data-prop-x]'), start = Number(await field.inputValue()), values = [];
+      const type = async (number) => { await field.focus(); for (const key of ['Control+a', ...String(number), 'Enter']) await page.keyboard.press(key); };
+      const undo = async () => { await page.keyboard.press('Control+z'); values.push(Number(await field.inputValue()) - start); };
+      await type(start + 5);
+      await undo();
+      await type(start + 5);
+      await type(start + 7);
+      await undo();
+      await undo();
+      assert.deepEqual(values, [0, 5, 0]);
       it.clean();
     },
   },

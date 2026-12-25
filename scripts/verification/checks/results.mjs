@@ -707,6 +707,19 @@ export const checks = [
         await session.runTool('sort-lines', { input: 'Abgabe\n12 boxes 2024' });
         assert.equal(await button.isVisible(), false);
       }
+      // The button of the result before is gone when the new result is there, also when that one holds something like a date.
+      await page.addInitScript(() => {
+        window.shown = [];
+        new MutationObserver(() => {
+          const button = document.querySelector('.result-tools [data-action="ics-export"]'), text = document.querySelector('#result .text-output')?.textContent;
+          if (button && !button.hidden && text) window.shown.push(text);
+        }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+      });
+      await session.runTool('sort-lines', { input: 'Abgabe 24.12.2026' });
+      await button.waitFor();
+      await session.runTool('sort-lines', { input: 'only 2026-02-30' });
+      await page.waitForTimeout(300);
+      assert.deepEqual([...new Set(await page.evaluate(() => window.shown))], ['Abgabe 24.12.2026']);
     },
   },
   {

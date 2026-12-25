@@ -13,7 +13,7 @@ import { htmlToMarkdown, markdownTable } from '../../src/shared/render.js';
 import { addLinks, linkTarget, styledFace, textStyles, withoutMarks } from '../../src/shared/text-styles.js';
 import { numberWordLists, prepareWordText, wordLeftOut } from '../../src/shared/word-lists.js';
 import { tools } from '../../src/tools/business.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, leastTimes } from './processor-time.mjs';
 
 const run = (id, values = {}) => {
   const tool = tools[id];
@@ -85,11 +85,9 @@ test('rest-48 005 which addresses a link in a file can have', () => {
   for (const [href, target] of [['https://example.com/ü', 'https://example.com/%C3%BC'], ['//example.com/x', 'https://example.com/x'], [' mailto:a@b.c ', 'mailto:a@b.c'], ['#t%C3%A4', '#tä'], ['#', ''], ['other.html', ''], ['javascript:alert(1)', ''], ['https://', '']]) assert.equal(linkTarget(href), target, href);
 });
 
-test('rest-48 005 a long formatted text takes time in proportion to its length', () => {
-  const styles = textStyles(), time = (words) => { const text = 'some words '.repeat(words), start = processorTime(); assert.equal(styles.split(styles.mark(text, { bold: true }) + 'x').length, 2); return processorTime() - start; };
-  time(2000);
-  const short = time(6000);
-  assert.ok(time(48000) < Math.max(short, 20) * 24);
+test('rest-48 005 a long formatted text takes time in proportion to its length', async () => {
+  const styles = textStyles();
+  await assertEven((words) => 'some words '.repeat(words), (text) => assert.equal(styles.split(styles.mark(text, { bold: true }) + 'x').length, 2), 6000, 'words', { doublings: 0 });
 });
 
 // ---- Word files
@@ -205,11 +203,10 @@ test('rules stay rules in a struck-out part, and code stands between tags', asyn
   assert.equal(await htmlToMarkdown('<del><p>a</p><hr><pre><code>k</code></pre></del>', { plain: true }), 'a\n\n* * *\n\n```\nk\n```');
 });
 
-test('a table without aligned columns is not measured', () => {
+test('a table without aligned columns is not measured', async () => {
   const rows = Array.from({ length: 6000 }, (_, i) => [`${i} 😀`, 'a 👩‍👩‍👧 b', '東京']);
-  const time = (aligned) => { const start = processorTime(); markdownTable(rows, { aligned }); return processorTime() - start; };
-  time(false);
-  assert.ok(time(false) * 3 < time(true));
+  const isFaster = ([plain, aligned]) => plain * 3 < aligned, times = await leastTimes([false, true].map((aligned) => () => markdownTable(rows, { aligned })), isFaster);
+  assert.ok(isFaster(times), `${times} ms`);
   assert.equal(markdownTable([['a', '東京'], ['😀😀😀']], { aligned: false, align: ['right', 'center'] }), '| a | 東京 |\n| --: | :-: |\n| 😀😀😀 |  |');
 });
 

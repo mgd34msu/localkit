@@ -92,7 +92,33 @@ const focused = page => page.evaluate(() => { const node = document.activeElemen
 const yellow = '<rect width="200" height="200" fill="#ffcc00"/>', mixed = 'mix-blend-mode:multiply', blue = `<rect x="50" y="50" width="100" height="100" fill="#00ccff" style="${mixed}"/>`;
 const clip = '<clipPath id="c"><rect x="50" y="50" width="100" height="100"/></clipPath>';
 
+// How many pixels of a PNG are clearly different from the browser's own drawing of an SVG in that size, and how large it is
+const unlike = (page, markup, png) => page.evaluate(async ([markup, png]) => {
+  const [drawing, picture] = await Promise.all([markup, png].map(async link => { const image = new Image(); image.src = link; await image.decode(); return image; })), { naturalWidth: w, naturalHeight: h } = picture;
+  const [a, b] = [drawing, picture].map(image => { const to = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d'); to.drawImage(image, 0, 0, w, h); return to.getImageData(0, 0, w, h).data; });
+  let count = 0;
+  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2, 3].some(k => Math.abs((k === 3 ? a[i + 3] : a[i + k] * a[i + 3] / 255) - (k === 3 ? b[i + 3] : b[i + k] * b[i + 3] / 255)) > 12)) count++;
+  return [count, w, h];
+}, [linkTo(markup), png]);
+
 export const checks = [
+  {
+    tool: 'vector-suite',
+    name: 'the tiles of a pattern have sharp edges in the PNG too, at every PNG scale and also in parts that were moved',
+    async run({ open }) {
+      const { session, page } = await studio(open), tiles = '<pattern id="t" width="20" height="20" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="#0a0"/><circle cx="15" cy="15" r="4" fill="#0cf"/></pattern>';
+      const drawing = (inner, size = 200) => svg(tiles + inner, `viewBox="0 0 200 200" width="${size}" height="${size}"`), part = '<rect x="84" y="103" width="35" height="66" fill="url(#t)"/>';
+      for (const [name, inner] of Object.entries({ one: part, group: `<g transform="translate(11 10)">${part}<rect x="7" y="4" width="41" height="33" fill="url(#t)"/></g>`, reused: `<g id="p">${part}</g><use href="#p" x="-49" y="-23"/>`, larger: `<g transform="scale(2)"><rect x="13" y="7" width="35" height="41" fill="url(#t)"/></g>` })) {
+        await openMarkup(page, drawing(inner), name + '.svg');
+        for (const scale of [1, 2, 3, 4]) assert.deepEqual(await unlike(page, drawing(inner, 200 * scale), await exported(page, 'png', String(scale))), [0, 200 * scale, 200 * scale], `${name} at ${scale}×`);
+      }
+      await openMarkup(page, drawing(part), 'moved.svg');
+      await page.locator('[data-stage]').focus();
+      for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+      assert.deepEqual((await unlike(page, drawing(`<g transform="translate(-3 0)">${part}</g>`), await exported(page, 'png')))[0], 0, 'moved with the arrow keys');
+      assert.deepEqual(session.log.filter(line => /pageerror/.test(line)), []);
+    },
+  },
   {
     tool: 'vector-suite',
     name: 'blend modes look the same in isolated groups, in groups with an opacity and in groups that stay as in the file',

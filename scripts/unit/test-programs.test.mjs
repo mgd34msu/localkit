@@ -14,6 +14,7 @@ import { openSession } from '../verification/browser.mjs';
 import { checkResult, exact } from '../verification/check-result.mjs';
 import { carelessCatches, readModule } from '../verification/load-catches.mjs';
 import { cannotWork, needsChromium, whyNot } from '../verification/other-browsers.mjs';
+import { assertEven } from './processor-time.mjs';
 
 test('a request that the page canceled is no fault, whatever the browser calls it, and every other failed request is', async () => {
   const page = new EventEmitter();
@@ -95,6 +96,17 @@ test('unit tests measure processor time only with processorTime(), which knows h
   const direct = 'process.' + 'cpuUsage';
   const texts = await textsIn('./');
   assert.deepEqual(texts.filter(({ name, text }) => name.endsWith('.test.mjs') && text.includes(direct)).map(({ name }) => name), []);
+});
+
+test('unit tests that compare two measured times do it with assertEven() or leastTimes(), which measure again before they fail', async () => {
+  // Such as `long < Math.max(short, 20) * 24`, where both were measured once
+  const compared = /assert\.ok\([^;\n]*\b(?:short|small|usual)\b[^;\n]*\*|assert\.ok\([^;\n]*\*[^;\n]*\b(?:short|small|usual)\b|assert\.ok\(time\([^;\n]*[<>][^;\n]*time\(/;
+  const places = [];
+  for (const { name, text } of await textsIn('./')) if (name.endsWith('.test.mjs') && /processorTime\(/.test(text)) text.split('\n').forEach((line, i) => { if (compared.test(line)) places.push(`${name}:${i + 1}`); });
+  assert.deepEqual(places, []);
+  const steps = (count) => { let sum = 0; for (let i = 0; i < count; i++) sum += Math.sqrt(i % 7 + sum % 3); return sum; };
+  await assertEven((count) => count, (count) => steps(count * 100), 20000);
+  await assert.rejects(assertEven((count) => count, (count) => steps(count * count / 2), 1500, 'square', { doublings: 0 }), /^Error: square: \d+ ms, and \d+ ms for an eighth$/);
 });
 
 test('random pictures are the same in every run: -seed stands in front of plasma:, behind it has no effect on it', async () => {

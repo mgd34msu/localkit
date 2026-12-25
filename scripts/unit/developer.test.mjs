@@ -12,7 +12,7 @@ import { looksLike } from '../../src/shared/look-alikes.js';
 import { readTimestamp } from '../../src/shared/timestamps.js';
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as playgrounds } from '../../src/tools/playgrounds.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven } from './processor-time.mjs';
 
 const run = async (id, values = {}, tools = developer) => {
   const result = await tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.type === 'files' ? [] : field.value])), ...values }, {});
@@ -513,11 +513,6 @@ test('a password or key is found in every address of a text, in a value that hol
   assert.equal(await secret('curl-converter', { input: `curl https://x.example/ -d '{"webhook":"https://x.example/hook?api_key=k2"}'` }), true);
   assert.equal(await secret('curl-converter', { input: `curl https://x.example/ -d '{"webhook":"https://x.example/hook?page=2"}'` }), false);
 });
-test('looking for logins takes time in proportion to the length', () => {
-  for (const part of ['a=', 'https://a.example/?b=c&d=e ', 'http://a?b=', '{"a":"https://a.example/?b=c"},']) {
-    const time = (length) => { const text = part.repeat(length / part.length); const start = processorTime(); textHasLogin(text); return processorTime() - start; };
-    time(1e5);
-    const [short, long] = [time(1e5), time(8e5)];
-    assert.ok(long < Math.max(short, 20) * 24, `${part}: ${short} and ${long} ms`);
-  }
+test('looking for logins takes time in proportion to the length', async () => {
+  for (const part of ['a=', 'https://a.example/?b=c&d=e ', 'http://a?b=', '{"a":"https://a.example/?b=c"},']) await assertEven((length) => part.repeat(length / part.length), textHasLogin, 1e5, part);
 });

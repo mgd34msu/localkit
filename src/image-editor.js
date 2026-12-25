@@ -6,6 +6,7 @@ import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdF
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, joinCover, paintPixels, posterizePixels, similarPixels } from './shared/retouch.js';
 import { characters } from './shared/words.js';
+import { reportEveryNumber } from './shared/number-fields.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
 import { loadProblem } from './shared/loading.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
@@ -713,6 +714,7 @@ export function mountImageEditor(host) {
     history.reset(label);
     original = history.state;
   };
+  reportEveryNumber(host);
   // What is done with one control becomes one step until it is let go of, also while an arrow key is held.
   const stepPerUse = box => {
     let byArrows = false, used = null;

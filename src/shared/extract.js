@@ -66,10 +66,11 @@ function namePattern(names) {
   return new RegExp(parts.join('|'), 'giu');
 }
 // How many characters in front of a phone number may belong to it as well. 07 06 28 60 64 47 can also be read as 07 06 28 60 64, 93718 06436 2024
-// as 93718 06436 and a year or, with six digits, an Indian postcode, and 512 762 0171 4621191 as 512 762 0171 and a local number.
+// as 93718 06436 and a year or, with six digits, an Indian postcode, 659 007 500 2100 as 659 007 500 and a postcode, and 512 762 0171 4621191 as
+// 512 762 0171 and a local number.
 export function lengthInFront(...texts) {
   const [value, before] = texts.map(plainDigits);
-  const first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:(?:19|20)\d\d|[1-8]\d{5})$/.test(value) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
+  const first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:(?:19|20)\d\d|[1-8]\d{5})$/.test(value) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d\d([ \u00a0])\d{3}\1\d{1,5}$/.test(value) ? /(?<![\d.,:/-])[4-9]\d\d[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
   return first && before.slice(-20).match(first)?.[0].length || 0;
 }
 // Replaces addresses, bank accounts, cards and phone numbers first and names last, so that a name never splits an address or a marker.

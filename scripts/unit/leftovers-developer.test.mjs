@@ -2,7 +2,7 @@
 // converters between YAML, JSON, TOML and XML, file names in archives and CSV rows.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { processorTime } from './processor-time.mjs';
+import { leastTimes, processorTime } from './processor-time.mjs';
 
 const load = async name => (await import(`../../src/tools/${name}.js`)).tools;
 const run = async (name, id, values = {}, helpers = {}) => {
@@ -173,8 +173,8 @@ test('JSON to XML stays quick for many objects and manages deeply nested data', 
   const { tools } = await import('../../src/tools/devkit.js'), convert = input => tools['json-to-xml'].run({ input, root: 'root' });
   const many = JSON.stringify(Array.from({ length: 50000 }, (_, id) => ({ id, name: 'n' + id, tags: ['a', 'b'] })));
   // About 0.4 s here, before 1.1 s. The limit leaves room for slower computers.
-  const parsed = await seconds(() => { for (let i = 0; i < 6; i++) JSON.parse(many); }), used = await seconds(() => convert(many));
-  assert.ok(used < Math.max(1, parsed * 6), `${used} s, reading six times ${parsed} s`);
+  const isQuick = ([parsed, used]) => used < Math.max(1000, parsed * 6), times = await leastTimes([() => { for (let i = 0; i < 6; i++) JSON.parse(many); }, () => convert(many)], isQuick);
+  assert.ok(isQuick(times), `reading six times takes ${Math.round(times[0])} ms, the tool ${Math.round(times[1])} ms`);
   const deep = (await convert('['.repeat(3000) + '7' + ']'.repeat(3000))).text;
   assert.equal(deep.match(/<item>/g).length, 3000);
   await assert.rejects(async () => convert('['.repeat(50000) + ']'.repeat(50000)), /more than 500 million characters/);

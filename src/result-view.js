@@ -106,18 +106,19 @@ function notesMarkup(result) {
   return notes.map(note => `<p class="result-note">${esc(note)}</p>`).join('') + (skipped.length
     ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '');
 }
-// The part that reads dates loads for the first result that seems to hold one, so the button may appear a moment later.
+// The part that reads dates loads for the first result that seems to hold one, so the button may appear a moment later. The one
+// of the result before goes at once.
+let calendar;
 async function offerCalendar(pane, text) {
   const button = pane.root.querySelector('.result-tools [data-action="ics-export"]');
   if (!button) return;
-  const { output } = pane;
-  let found = false;
-  if (text && anyDate.test(text)) {
-    loadsUnasked++;
-    try { found = (await import('./shared/ics.js')).holdsDates(text); } catch { /* The result itself is there. */ }
-    loadsUnasked--;
-  }
-  if (pane.output === output) button.hidden = !found;
+  const { output } = pane, seemsDated = Boolean(text) && anyDate.test(text), offer = () => { button.hidden = !(seemsDated && calendar?.holdsDates(text)); };
+  offer();
+  if (!seemsDated || calendar) return;
+  loadsUnasked++;
+  try { calendar = await import('./shared/ics.js'); } catch { /* The result itself is there. */ }
+  loadsUnasked--;
+  if (pane.output === output) offer();
 }
 function updateResultButtons(pane) {
   const text = resultText(pane.output);

@@ -732,8 +732,8 @@ tools['gps-map-plot'] = tool('Plot GPS coordinates from photos on a static offli
   };
 });
 tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SSN, IBAN, IP) and optionally redact it.', [text('input', 'Text to scan', 'Contact Ada Lovelace at ada@example.local or +1 312-555-0147.\nPayment card: 4111 1111 1111 1111\nSSN 078-05-1120, server 192.168.1.20'), toggle('redact', 'Redact matches', true)], async ({ input, redact }) => {
-  const { findPersonalData, personalDataTypes } = await import('../shared/personal-data.js');
-  const found = findPersonalData(input);
+  const { findDoubtful, findPersonalData, personalDataTypes } = await import('../shared/personal-data.js');
+  const found = findPersonalData(input), doubtful = findDoubtful(input, found), shown = doubtful.slice(0, 8).map(value => `“${value}”`);
   const label = { IBAN: '[IBAN]', 'Credit card': '[CARD]', Email: '[EMAIL]', SSN: '[SSN]', Phone: '[PHONE]', 'IP address': '[IP]' };
   const stats = { Matches: found.length };
   for (const type of personalDataTypes) { const n = found.filter(item => item.type === type).length; if (n) stats[type] = n; }
@@ -741,7 +741,10 @@ tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SS
   for (const item of found) { redacted += input.slice(cursor, item.start) + label[item.type]; cursor = item.end; }
   redacted += input.slice(cursor);
   return {
-    note: 'Names, street addresses, dates of birth and other ID numbers are not recognised, and unusual spellings can be missed. Read the text yourself before you share it.',
+    notes: [
+      doubtful.length && `Not counted as personal data, but possibly ${doubtful.length === 1 ? 'a phone number or card' : 'phone numbers or cards'}: ${doubtful.length > 8 ? `${shown.join(', ')} and ${doubtful.length - 8} more` : new Intl.ListFormat('en').format(shown)}.`,
+      'Names, street addresses, dates of birth and other ID numbers are not recognised, and unusual spellings can be missed. Read the text yourself before you share it.',
+    ].filter(Boolean),
     stats, table: found.length ? { headers: ['Type', 'Value', 'Index'], rows: found.map(item => [item.type, redact ? label[item.type] : item.value, item.start]) } : undefined, text: redact ? redacted : input,
   };
 });

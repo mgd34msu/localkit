@@ -25,7 +25,7 @@ import { readTimestamp } from '../../src/shared/timestamps.js';
 import { tools as data } from '../../src/tools/data.js';
 import { asHex, fromHex } from '../../src/tools/schema.js';
 import { mixedLines, mixedText } from '../verification/pdf-line-samples.mjs';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const root = new URL('../../src/', import.meta.url);
 const read = (name) => readFileSync(new URL(name, root), 'utf8');
@@ -57,7 +57,7 @@ test('a field of one line gets one line of a text', () => {
   assert.deepEqual(fitText(line, '\n \n'), { text: '', lines: 0 });
 });
 
-test('hex colors in lists, tables, code and beside an emoji are found', () => {
+test('hex colors in lists, tables, code and beside an emoji are found', async () => {
   const cases = {
     // Lists with slashes
     '#ec3d25/#297cfc/#ffffff': '#ec3d25 #297cfc #ffffff',
@@ -83,12 +83,7 @@ test('hex colors in lists, tables, code and beside an emoji are found', () => {
   };
   for (const [text, colors] of Object.entries(cases)) assert.equal(findHexColors(text).map(({ index, text: color }) => { assert.equal(text.slice(index, index + color.length), color); return color; }).join(' '), colors, text);
   assert.equal(findHexColors(Array(3000).fill('#ec3d25').join('/')).length, 3000);
-  const time = (unit, length) => { const start = processorTime(); findHexColors(unit.repeat(length / unit.length)); return processorTime() - start; };
-  for (const unit of ['#fff/', 'https://a.org,#fff\n', '#fff\\n']) {
-    time(unit, 5e4);
-    const short = time(unit, 1e5), long = time(unit, 8e5);
-    assert.ok(long < Math.max(short, 20) * 24, `${unit}: ${Math.round(short)} ms, ${Math.round(long)} ms`);
-  }
+  for (const unit of ['#fff/', 'https://a.org,#fff\n', '#fff\\n']) await assertEven((length) => unit.repeat(length / unit.length), findHexColors, 1e5, unit);
 });
 
 test('bytes are read as hex from dumps, lists and program code', () => {

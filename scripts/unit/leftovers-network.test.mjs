@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const load = async (name) => (await import(`../../src/tools/${name}.js`)).tools;
 const homelab = await load('homelab'), developer = await load('developer'), playgrounds = await load('playgrounds');
@@ -432,10 +432,7 @@ test('a script is prepared in a time that grows with its length, and typedCode()
   const { editScript, typedCode } = await import('../../src/shared/script-guard.js');
   const options = { guard: '__guard', place: '__place' };
   const code = (count) => Array.from({ length: count }, (_, i) => `function f${i}(a){return a+${i}}`).join('\n');
-  for (let i = 0; i < 3; i++) await editScript(code(4000), options);
-  const short = await cpu(() => editScript(code(4000), options)), long = await cpu(() => editScript(code(32000), options));
-  // Eight times the length. When the time grew with its square, it took more than 20 times as long.
-  assert.ok(long < short * 15, `${short} s and ${long} s`);
+  await assertEven(code, (source) => editScript(source, options), 8000, 'functions', { doublings: 0 });
   assert.equal(typedCode(await editScript(code(200), options)), code(200));
   for (const source of ['const a = 4 /location.x/ 2', 'for (const x of [1]) /a/.test(x)', 'x => /b/', 'const f = () => 1 /(() => 2)()', 'while (0) for (;0;) if (1) /a/;', 'async function f() { for (const a of /x/[Symbol.matchAll]("x")) yield_(a) }\nfunction yield_() {}']) {
     const made = await editScript(source, options);

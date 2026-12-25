@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { findHexColors } from '../../src/shared/hex-colors.js';
 import { tools } from '../../src/tools/text.js';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const run = async (id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...(typeof values === 'string' ? { input: values } : values) });
 const program = (name, args, input) => execFileSync(name, args, { input, env: { ...process.env, LC_ALL: 'C.UTF-8' } }).toString();
@@ -60,12 +60,7 @@ test('the parts of a word with hyphens give its syllables, and short parts do no
 });
 
 test('a long run of words with hyphens is counted in one pass', async () => {
-  for (const unit of ['ab-', "ab-'"]) {
-    const time = async (length) => { const start = processorTime(), text = unit.repeat(length / unit.length); await run('word-counter', text); await run('readability-scorer', text); return processorTime() - start; };
-    await time(6e4);
-    const short = await time(12e4), long = await time(96e4);
-    assert.ok(long < Math.max(short, 20) * 24, `${Math.round(short)} ms, ${Math.round(long)} ms`);
-  }
+  for (const unit of ['ab-', "ab-'"]) await assertEven((length) => unit.repeat(length / unit.length), async (text) => { await run('word-counter', text); await run('readability-scorer', text); }, 12e4, unit);
 });
 
 test('the line break at the end of a text is not one more line', async () => {
@@ -105,12 +100,7 @@ test('hex colors are not mistaken for numbered characters and web addresses', as
     '#abcd #abcdef01': '#abcd #abcdef01',
   };
   for (const [text, colors] of Object.entries(cases)) assert.equal(findHexColors(text).map(({ index, text: color }) => { assert.equal(text.slice(index, index + color.length), color); return color; }).join(' '), colors, text);
-  const time = (unit, length) => { const start = processorTime(); findHexColors(unit.repeat(length / unit.length)); return processorTime() - start; };
-  for (const unit of ['#fff', '#fff ', 'https://a.org/#fff', 'a(#fff', '#', '5px#000 ']) {
-    time(unit, 1e5);
-    const short = time(unit, 25e4), long = time(unit, 2e6);
-    assert.ok(long < Math.max(short, 20) * 24, `${unit}: ${Math.round(short)} ms, ${Math.round(long)} ms`);
-  }
+  for (const unit of ['#fff', '#fff ', 'https://a.org/#fff', 'a(#fff', '#', '5px#000 ']) await assertEven((length) => unit.repeat(length / unit.length), findHexColors, 25e4, unit);
 });
 
 test('a value in capital and in small letters is counted once', async () => {
