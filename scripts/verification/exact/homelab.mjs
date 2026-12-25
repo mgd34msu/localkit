@@ -76,6 +76,7 @@ const mailRecords = {
 const mailZone = `example.local. IN TXT "${mailRecords.spf}"\n_dmarc.example.local. IN TXT "${mailRecords.dmarc}"`;
 const wakePacket = Buffer.concat([Buffer.alloc(6, 0xff), ...Array(16).fill(Buffer.from('001122334455', 'hex'))]);
 const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkvzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl demo@example';
+const faultyKeys = [publicKey.replace('dh2l9GKJl', ''), publicKey.replace('ssh-ed25519', 'ssh-rsa')];
 const wireguardPublic = (key) => {
   const header = Buffer.from('302e020100300506032b656e04220420', 'hex');
   const secret = createPrivateKey({ key: Buffer.concat([header, Buffer.from(key, 'base64')]), format: 'der', type: 'pkcs8' });
@@ -179,12 +180,19 @@ export const exact = {
     files: { 'ssh_config.snippet': /^Host nas\n(?=[\s\S]*HostName 192\.168\.1\.30)(?=[\s\S]*Port 2200)/ },
   },
   'authorized-keys-linter': {
-    input: { input: publicKey },
-    stats: { Keys: '1' },
+    // A good key, one that lost its last ten signs, and one that names another type than it has
+    input: { input: [publicKey, ...faultyKeys].join('\n') },
+    stats: { Keys: '3' },
     async check({ table }, { save, run }) {
-      const [, fingerprint] = run('ssh-keygen', ['-l', '-f', await save('key.pub', publicKey + '\n')]).toString().split(' ');
-      assert.equal(table.length, 1);
-      assert.deepEqual(table[0], ['ssh-ed25519', publicKey.split(' ')[1].slice(0, 18) + '…', fingerprint, 'None']);
+      const fingerprint = async (key) => run('ssh-keygen', ['-l', '-f', await save('key.pub', key + '\n')]).toString().split(' ')[1];
+      for (const key of faultyKeys) await assert.rejects(fingerprint(key), 'ssh-keygen takes the faulty key');
+      const start = publicKey.split(' ')[1].slice(0, 18) + '…';
+      assert.deepEqual(table.map((row) => row.slice(0, 3)), [['ssh-ed25519', start, await fingerprint(publicKey)], ['ssh-ed25519', start, '—'], ['ssh-rsa', start, '—']]);
+      assert.deepEqual(table.map((row) => row[3]), [
+        'None',
+        'Key data is not valid base64. It may be cut off.',
+        'Key blob type "ssh-ed25519" does not match the prefix. RSA keys depend on the negotiated signature algorithm; prefer Ed25519.',
+      ]);
     },
   },
   'known-hosts-hasher': {
@@ -213,7 +221,7 @@ export const exact = {
   },
   'wake-on-lan-builder': {
     stats: { MAC: '00:11:22:33:44:55', 'Packet bytes': '102' },
-    text: (text) => assert.deepEqual(Buffer.from(text.replace(/\s/g, ''), 'hex'), wakePacket),
+    text: [...wakePacket].map((byte) => byte.toString(16).padStart(2, '0')).join(' '),
     files: { 'wake-packet.bin': wakePacket },
   },
   'prometheus-config-generator': {

@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { createCipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BlobReader, TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import QRCode from 'qrcode';
@@ -11,8 +12,11 @@ import { writePsd } from 'ag-psd';
 export const fixturePassphrase = 'a sample fixture passphrase';
 export const encryptedSample = 'Alpine 🔐';
 
+// Poppler draws and measures letters with the fonts named in fonts.conf, whatever this computer has.
+export const fontsFor = (program) => (program.startsWith('pdf') ? { env: { ...process.env, FONTCONFIG_FILE: fileURLToPath(new URL('./fonts.conf', import.meta.url)) } } : {});
+
 export function toolCommand(program, args, input) {
-  return execFileSync(program, args, { input, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 60000, maxBuffer: 256 * 1024 * 1024 });
+  return execFileSync(program, args, { ...fontsFor(program), input, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 60000, maxBuffer: 256 * 1024 * 1024 });
 }
 
 // Puts an Exif block with GPS coordinates (degrees, minutes, seconds, direction) into a JPEG file.
@@ -44,7 +48,7 @@ function withPlace(jpeg, latitude, longitude) {
 
 export async function makeFixtures(directory) {
   const path = (name) => join(directory, name);
-  for (const folder of ['folder', 'changed', 'old/site', 'new/site']) await mkdir(path(folder), { recursive: true });
+  for (const folder of ['folder', 'changed', 'old/site', 'new/site', 'sizes/sub']) await mkdir(path(folder), { recursive: true });
   await Promise.all([
     writeFile(path('alpha.txt'), 'Alpha fixture\n'),
     writeFile(path('sample.sha256'), createHash('sha256').update('Alpha fixture\n').digest('hex') + '  alpha.txt\n'),
@@ -54,6 +58,9 @@ export async function makeFixtures(directory) {
     writeFile(path('matching.txt'), 'Alpha fixture\n'),
     writeFile(path('folder/alpha.txt'), 'Alpha fixture\n'),
     writeFile(path('folder/beta.txt'), 'Beta fixture.\n'),
+    writeFile(path('sizes/small.txt'), 'abc'),
+    writeFile(path('sizes/large.txt'), 'a'.repeat(30)),
+    writeFile(path('sizes/sub/middle.txt'), 'a'.repeat(12)),
     writeFile(path('changed/alpha.txt'), 'Alpha changed!'),
     writeFile(path('old/site/index.html'), '<p>Welcome</p>'),
     writeFile(path('new/site/index.html'), '<p>Welcome</p>'),

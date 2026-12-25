@@ -293,9 +293,13 @@ function straightBars(svg, wanted, text) {
   near(first[0] - first[4] / 2, width - last[0] - last[4] / 2, unit, 'White on the left and right');
   const heights = [...svg.matchAll(/ d="([^"]*)"/g)].flatMap(([, line]) => line.match(/-?[\d.]+/g).filter((_, i) => i % 2).map(Number));
   near(Math.min(...heights), height - Math.max(...heights), 3 * unit, 'White above and below');
-  if (text) sameSigns(svg.match(/<path d="([^"]*)"/)[1], text);
+  const [, outlines] = svg.match(/<path d="([^"]*)"/) ?? [];
+  assert.ok(outlines, `The text ${text} is missing under the bars`);
+  // Capital letters: places from the corner of the picture, as sameSigns reads them
+  assert.match(outlines, /^[MLHVCSQTZ\d\s.,-]+$/);
+  sameSigns(outlines, text);
 }
-// The number under the bars: one shape for each digit, and the same digit has the same shape at every place.
+// The text under the bars: one shape for each sign, and the same sign has the same shape at every place.
 function sameSigns(outlines, text) {
   const signs = [];
   for (const part of outlines.match(/M[^M]*/g)) {
@@ -307,12 +311,12 @@ function sameSigns(outlines, text) {
     else signs.push({ left, right, at });
   }
   signs.sort((a, b) => a.left - b.left);
-  assert.equal(signs.length, text.length, 'Digits under the bars');
+  assert.equal(signs.length, text.length, 'Signs under the bars');
   const top = Math.min(...signs.flatMap(({ at }) => at.filter((_, i) => i % 2)));
   const same = (a, b) => a.at.length === b.at.length && a.at.every((value, i) => Math.abs(value - b.at[i] - (i % 2 ? 0 : a.left - b.left)) < 0.05);
   assert.ok(top > 0);
   for (let i = 0; i < text.length; i++)
-    for (let k = 0; k < i; k++) assert.equal(same(signs[i], signs[k]), text[i] === text[k], `Digits ${k + 1} and ${i + 1} under the bars`);
+    for (let k = 0; k < i; k++) assert.equal(same(signs[i], signs[k]), text[i] === text[k], `Signs ${k + 1} and ${i + 1} under the bars`);
 }
 const csvRecords = [
   ['Name', 'City', 'Score'],
@@ -473,7 +477,7 @@ export async function verifyDownloads(id, files, context) {
     assert.equal(derived[0], 'ssh-ed25519');
   } else if (qr[id] || barcode[id]) {
     if (qr[id]) sameSquares(files);
-    else straightBars(bytes.toString(), barcodeBars[id], id === 'barcode-generator' ? undefined : barcode[id]);
+    else straightBars(bytes.toString(), barcodeBars[id], barcode[id]);
     for (const file of files) {
       const decoded = decodeCode(file.bytes, barcodeFormats[id] ?? BarcodeFormat.QR_CODE);
       const expected = qr[id] || barcode[id];

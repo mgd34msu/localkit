@@ -39,7 +39,7 @@ const zipList = {
 };
 const fileList = (names) => async ({ table, stats }, { sample }) => {
   const rows = await Promise.all(names.map(async ([name, type]) => [name, String((await sample(name)).length), type]));
-  assert.deepEqual([...table].sort(), rows.sort());
+  assert.deepEqual(table, rows);
   assert.equal(stats.Bytes, String(rows.reduce((sum, row) => sum + Number(row[1]), 0)));
 };
 const byDate = async ({ table, files }, { samplePath, sample }) => {
@@ -77,11 +77,13 @@ export const exact = {
   'zip-tool': zipList,
   'zip-browser': zipList,
   'zip-create': { stats: { Files: '2' } },
-  'file-size-analyzer': { stats: { Files: '2' }, check: fileList([['alpha.txt', 'text/plain'], ['chart.png', 'image/png']]) },
-  'folder-inspector': { stats: { Files: '2' }, check: fileList([['folder/alpha.txt', 'text/plain'], ['folder/beta.txt', 'text/plain']]) },
+  // The largest file comes first.
+  'file-size-analyzer': { stats: { Files: '2' }, check: fileList([['chart.png', 'image/png'], ['alpha.txt', 'text/plain']]) },
+  'folder-inspector': { input: { files: 'sizes' }, stats: { Files: '3' }, check: fileList(['large', 'sub/middle', 'small'].map((name) => [`sizes/${name}.txt`, 'text/plain'])) },
   'folder-size-report': {
-    stats: { Files: '2', 'Total bytes': '28' },
-    rows: [['folder/beta.txt', '14', '50%'], ['folder/alpha.txt', '14', '50%']],
+    input: { files: 'sizes' },
+    stats: { Files: '3', 'Total bytes': '45' },
+    table: [['sizes/large.txt', '30', /^(67|66\.7)%$/], ['sizes/sub/middle.txt', '12', /^(27|26\.7)%$/], ['sizes/small.txt', '3', /^(7|6\.7)%$/]],
   },
   'batch-rename': { table: [['alpha.txt', 'result.txt'], ['chart.png', 'chart.png']] },
   'duplicate-files': { stats: { 'Duplicate groups': '1' }, table: [['alpha.txt, matching.txt', '2', alphaSum]] },
@@ -245,16 +247,14 @@ export const exact = {
   'folder-compare': {
     input: { folderA: 'old/site', folderB: 'new/site' },
     stats: { 'Only in A': '1', 'Only in B': '1', Changed: '1', Same: '1' },
-    async check({ table, text }) {
-      const rows = table.map(([path, a, b, status]) => [path.split('/').at(-1), a, b, status]).sort();
-      assert.deepEqual(rows, [
-        ['about.html', '14', '15', 'Changed'],
-        ['index.html', '14', '14', 'Same'],
-        ['new.html', rows[2][1], '14', 'Only in B'],
-        ['old.html', '14', rows[3][2], 'Only in A'],
-      ]);
-      for (const [name, , , status] of rows) assert.match(text, new RegExp(`^${status}: .*${name}$`, 'm'));
-    },
+    // In the order of the names
+    table: [
+      ['about.html', '14', '15', 'Changed'],
+      ['index.html', '14', '14', 'Same'],
+      ['new.html', '—', '14', 'Only in B'],
+      ['old.html', '14', '—', 'Only in A'],
+    ],
+    text: 'Changed: about.html\nSame: index.html\nOnly in B: new.html\nOnly in A: old.html',
   },
   'empty-folders': {
     input: { files: 'old' },
@@ -340,7 +340,10 @@ export const exact = {
       ]);
     },
   },
-  'file-inspector': about('alpha.txt', { 'Reported MIME': 'text/plain', 'Detected MIME': 'Unknown', 'Detected extension': '—' }),
-  'hex-viewer': about('alpha.txt', { 'Reported MIME': 'text/plain', 'Detected MIME': 'Unknown', 'Detected extension': '—' }),
+  ...Object.fromEntries(['file-inspector', 'hex-viewer'].map((id) => [id, {
+    ...about('alpha.txt', { 'Reported MIME': 'text/plain', 'Detected MIME': 'Unknown', 'Detected extension': '—' }),
+    // As hexdump -C writes it, with one space instead of several
+    text: (text) => assert.equal(text.trim().replaceAll(/ +/g, ' '), '00000000 41 6c 70 68 61 20 66 69 78 74 75 72 65 0a |Alpha fixture.|'),
+  }])),
   'file-type-detector': about('chart.png', { 'Reported MIME': 'image/png', 'Detected MIME': 'image/png', 'Detected extension': 'png' }),
 };

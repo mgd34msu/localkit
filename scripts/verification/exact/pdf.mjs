@@ -62,9 +62,27 @@ function sameSquares(run, shown, wanted, label, allowed = 45) {
   assert.deepEqual(size, other, `Size of ${label}`);
   const [columns, rows] = size.map((length) => Math.ceil(length / 8));
   const [a, b] = [shown, wanted].map((picture) => pixelData(run('magick', ['-', '-alpha', 'remove', '-scale', `${columns}x${rows}!`, 'png:-'], picture)));
+  let whole;
+  // Two programs may round the place of a letter to different dots, so the wanted square may lie one dot aside.
+  const aside = (column, row, channel) =>
+    [-1, 0, 1].flatMap((down) =>
+      [-1, 0, 1].map((right) => {
+        const [left, top] = [Math.round((column * size[0]) / columns), Math.round((row * size[1]) / rows)];
+        let sum = 0;
+        for (let i = 0; i < 64; i++) {
+          const x = Math.min(size[0] - 1, Math.max(0, left + right + (i % 8)));
+          const y = Math.min(size[1] - 1, Math.max(0, top + down + (i >> 3)));
+          sum += whole[(y * size[0] + x) * 4 + channel];
+        }
+        return sum / 64;
+      }),
+    );
   for (let i = 0; i < a.length; i++) {
-    const [x, y] = [(i >> 2) % columns, Math.floor((i >> 2) / columns)].map((square) => Math.round((square * 8) / dots));
-    assert.ok(Math.abs(a[i] - b[i]) <= allowed, `${label} differs at ${x}, ${y} points from the corner: ${a[i]} instead of ${b[i]}`);
+    if (Math.abs(a[i] - b[i]) <= allowed) continue;
+    const [column, row] = [(i >> 2) % columns, Math.floor((i >> 2) / columns)];
+    whole ??= pixelData(run('magick', ['-', '-alpha', 'remove', 'png:-'], wanted));
+    const [x, y] = [column, row].map((square) => Math.round((square * 8) / dots));
+    assert.ok(aside(column, row, i % 4).some((value) => Math.abs(a[i] - value) <= allowed), `${label} differs at ${x}, ${y} points from the corner: ${a[i]} instead of ${b[i]}`);
   }
 }
 // Every page of the export against a sheet. `args` are for Poppler, `change` prepares the expected sheet.
@@ -119,6 +137,14 @@ const stamped = (lines, boxes, ink = 0x20, more = {}) => ({
     near(darkest(run, path, 2), ink, 3, 'Strength of the letters');
   },
   ...more,
+});
+// The same line on each page. Everything else stays as it was.
+const placed = (line, box) => ({
+  stats: { Pages: '3' },
+  async check(shown, tools) {
+    await stamped(three(line), [box]).check(shown, tools);
+    await unchangedOutside(box).check(shown, tools);
+  },
 });
 // The box of a line in Noto Sans, which reaches from 1.069 of its size above the line to 0.293 below
 const notoAt = (left, line, width, size) => [left, line - 1.069 * size, left + width, line + 0.293 * size];
@@ -278,10 +304,11 @@ export const exact = {
   'pdf-header-footer': stamped(three('Header fixture', 'Footer fixture'), [notoAt(36, 36, 74.9, 11), notoAt(36, 246, 70.6, 11)]),
   // 16 points, 36 from both edges
   'pdf-add-date': stamped(three('2024-06-23'), [notoAt(36, 52, 83.5, 16)]),
-  // 16 point letters at 36, 36 from the upper left corner
-  'pdf-sign': unchangedOutside([36, 32, 170, 60]),
-  'pdf-annotate': unchangedOutside([36, 32, 190, 60]),
-  'pdf-editor': unchangedOutside([36, 32, 170, 60]),
+  // 16 point letters at 36, 36 from the upper left corner. The signature is in Times Italic, whose letters are 5.805 times
+  // the size long in Adobe's table of widths, and reach from 0.683 above the line to 0.217 below.
+  'pdf-sign': placed('Fixture Signer', [36, 52 - 0.683 * 16, 36 + 92.9, 52 + 0.217 * 16]),
+  'pdf-annotate': placed('Visible annotation', notoAt(36, 52, 135.3, 16)),
+  'pdf-editor': placed('Edited label', notoAt(36, 52, 87.8, 16)),
   'pdf-watermark': {
     input: { files: 'letter.pdf' },
     stats: { Pages: '1' },

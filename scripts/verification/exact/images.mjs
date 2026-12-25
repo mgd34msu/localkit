@@ -460,15 +460,26 @@ export const exact = {
       },
     },
   ],
+  // The row comes first in the name of a tile. No two tiles of the photo look alike.
+  'image-split': {
+    input: { files: photo, rows: 2, columns: 3 },
+    async check({ files }, { run, sample }) {
+      const source = await sample(photo);
+      const tiles = await readEntries(files[0].bytes);
+      const names = [1, 2].flatMap((row) => [1, 2, 3].map((column) => `tile-${row}-${column}.png`));
+      assert.deepEqual([...tiles.keys()], names);
+      for (const [i, name] of names.entries())
+        samePixels(tiles.get(name), run('magick', ['-', '-crop', `128x128+${(i % 3) * 128}+${Math.floor(i / 3) * 128}`, '+repage', 'png:-'], source), 0, name);
+    },
+  },
   'placeholder-image': {
     stats: { Dimensions: '800 × 600' },
-    check({ files }) {
+    async check({ files }, tools) {
       const picture = { size: [800, 600], bytes: files[0].bytes };
-      const letters = areas(picture, '#263229', 8, 60).sort((a, b) => a.left - b.left);
-      // 8 0 0 × 6 0 0
-      assert.equal(letters.length, 7, 'Signs');
-      near((letters[0].left + letters.at(-1).right) / 2, 400, 4, 'Middle');
-      near((letters[0].top + letters[0].bottom) / 2, 300, 12, 'Middle');
+      // The words may take up 88 % of the width.
+      const [left, top, right, bottom] = await sameWords(files[0].bytes, '800 × 600', tools, { colour: '#263229', room: 704 });
+      near((left + right) / 2, 400, 4, 'Middle');
+      near((top + bottom) / 2, 300, 12, 'Middle');
       assert.ok(areas(picture, '#ffffff', 2)[0].pixels > 400000);
     },
   },

@@ -56,13 +56,6 @@ export const exact = {
     { input: { from: 'EU', size: '44' }, stats: { US: '10', UK: '9', EU: '44' } },
   ],
   'clothing-size-converter': { stats: { US: 'M', UK: 'M', EU: '48-50', Chest: '38-41 in' }, table: [['M', 'M', '48-50', '38-41']] },
-  'random-color': {
-    check({ text, swatches }) {
-      const colours = text.split('\n');
-      assert.deepEqual(swatches, colours);
-      assert.ok(new Set(colours).size > 3 && colours.every((colour) => /^#[0-9a-f]{6}$/.test(colour)));
-    },
-  },
   'ics-generator': {
     varies: [/UID:/],
     check({ text, files }) {
@@ -107,7 +100,7 @@ export const exact = {
       table.slice(0, 42).forEach(([, , split], i) => assert.match(split, /^0?4:59$/, `Kilometre ${i + 1}`));
       const [head, ...rows] = files[0].bytes.toString().trim().split(/\r?\n/);
       assert.match(head, /^Point,Clock,\w/);
-      assert.equal(rows.length, 43);
+      assert.deepEqual(rows.map((row) => row.split(',')[0].replaceAll('"', '')), [...points, 'Finish']);
       for (const [i, source] of [table, rows.map((row) => row.replaceAll('"', '').split(','))].entries()) {
         const seconds = source.map((row) => row[1].split(':').reduce((sum, part) => sum * 60 + Number(part), 0));
         seconds.forEach((value, at) => near(value, pace * Math.min(at + 1, 42.195), 0.51, `Clock in row ${at + 1} of the ${i ? 'file' : 'table'}`));
@@ -209,6 +202,8 @@ export const exact = {
   'billable-report': {
     stats: { Clients: '2', 'Total billable': '$475.00' },
     table: [['Ada', '2', '3.5', '$280.00'], ['Lin', '1', '3', '$195.00']],
+    // Amounts as numbers, so that a spreadsheet can add them up
+    files: { 'billable-summary.csv': /^Client,Entries,Hours,Amount[^\n]*\r?\nAda,2,3\.5,280\.00\r?\nLin,1,3,195\.00\s*$/ },
   },
   'address-labels': {
     stats: { Labels: '2', Pages: '1' },
@@ -257,6 +252,8 @@ export const exact = {
     },
   },
   'content-calendar': {
+    // The middle of the file is the random name of the second event.
+    varies: [/UID:/, /^content-calendar\.ics, capital letters$/],
     stats: { Posts: '3', Platforms: '3' },
     table: [
       ['2026-01-05', 'Instagram', 'Post the offline reel'],
@@ -267,6 +264,7 @@ export const exact = {
       framed(files[0].bytes.toString());
       const list = events(files[0].bytes.toString());
       list.forEach(madeNow);
+      assert.equal(files[0].bytes.toString().match(/^DT(START|END);VALUE=DATE:\d{8}\r?$/gm)?.length, 6, 'Events for whole days');
       assert.deepEqual(list.map((event) => [event.DTSTART, event.SUMMARY]), [
         ['20260105', 'Instagram: Post the offline reel'],
         ['20260107', 'X: Thread: five tools'],

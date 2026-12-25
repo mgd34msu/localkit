@@ -187,9 +187,9 @@ test('LK-272 the self-test changes each value of a result on its own', async () 
   }
   assert.deepEqual(names, [
     ...['Total', 'Name'],
-    ...['row 1, City: Oslo', 'row 1, Score: 7', 'row 2, City: Rome', 'row 2, Score: 9', 'last row'],
-    ...['line 1: first line', 'line 2: second line 2', 'last line'],
-    ...['a.csv, line 1: City,Score', 'a.csv, line 2: Oslo,7', 'a.csv, last line'],
+    ...['row 1, City: Oslo', 'row 1, Score: 7', 'row 2, City: Rome', 'row 2, Score: 9', 'last row', 'order of the rows'],
+    ...['line 1: first line', 'line 2: second line 2', 'last line', 'capital letters', 'order of the lines'],
+    ...['a.csv, line 1: City,Score', 'a.csv, line 2: Oslo,7', 'a.csv, last line', 'a.csv, capital letters', 'a.csv, order of the lines'],
   ]);
   assert.equal(await movedFile('blob.bin', Buffer.from([0, 1, 2])), undefined);
 });

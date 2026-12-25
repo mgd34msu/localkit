@@ -108,7 +108,6 @@ export const exact = {
       },
     },
   ],
-  'passphrase-generator': { stats: { Words: '7', 'Random bits': '77' } },
   'totp-generator': {
     varies: ['Seconds remaining at generation'],
     check: ({ stats }) => assert.ok(Number(stats['Seconds remaining at generation']) >= 1 && Number(stats['Seconds remaining at generation']) <= 30),
@@ -353,12 +352,12 @@ export const exact = {
     text(text) {
       const shares = text.split('\n');
       assert.equal(new Set(shares).size, 5);
+      assert.deepEqual(shares.map((share) => Buffer.from(share, 'base64url')[0]), [1, 2, 3, 4, 5], 'Numbers of the shares');
       for (const chosen of [[0, 1, 2], [4, 2, 0], [1, 3, 4]])
         assert.ok(combine(chosen.map((i) => shares[i])).includes('Correct horse battery staple'));
       assert.ok(!combine([shares[0], shares[1]]).includes('Correct horse'), 'Two shares are not enough');
     },
   },
-  'token-generator': { stats: { Tokens: '10', 'Characters each': '32' }, varies: ['text'], text: uniqueLines(10, /^[0-9a-f]{32}$/) },
   'password-strength': {
     stats: { Verdict: 'Excellent', 'Entropy bits': '118', Length: '18', 'Character pool': '95' },
     text(text) {
@@ -396,9 +395,6 @@ export const exact = {
       assert.equal(decipher.update(data, undefined, 'utf8') + decipher.final('utf8'), values.input);
     },
   },
-  'secret-generator': { varies: ['text'], stats: { Bytes: '32', 'Random bits': '256' } },
-  'random-hex': { stats: { Bytes: '32', 'Random bits': '256' }, varies: ['text'] },
-  'random-base64': { stats: { Bytes: '32', 'Random bits': '256' }, varies: ['text'] },
   'exif-remover': {
     stats: { Images: '1' },
     async check({ stats, files }, { sample }) {

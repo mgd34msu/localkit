@@ -53,47 +53,128 @@ export function treeText(value, label = 'Root') {
   const branches = Object.entries(value).map(([key, child]) => treeText(child, key));
   return `${label} ${kind} · ${branches.length}${branches.join('')}`;
 }
-// The words in a picture, one line in one colour. The browser draws the same words in the same kind of letters, then
-// both are cut to the letters, brought to one height and compared. `area` is the part of the picture to look at, as in
-// "384x64+0+192". Returns the box of the words in the picture: [left, top, right, bottom].
-export async function sameWords(bytes, words, { page, run }, { area, colour = '#ffffff', fuzz = 45, font = 'bold 96px system-ui', allowed = 0.28 } = {}) {
-  const drawn = await page.evaluate(
-    ([words, font]) => {
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      ctx.font = font;
-      canvas.width = Math.ceil(ctx.measureText(words).width) + 200;
-      canvas.height = 300;
-      Object.assign(ctx, { font, textBaseline: 'middle', fillStyle: '#000000' });
-      ctx.fillRect(0, 0, canvas.width, 300);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(words, 100, 150);
-      return canvas.toDataURL().split(',')[1];
-    },
-    [words, font],
-  );
+// The words in a picture, one line in one colour. The browser draws the same words in the same font and size, once as
+// they should be and, for each sign, with every other letter and digit in its place. The picture must resemble the right
+// sign most. So neither the font nor the smoothing of letters on this computer matters, but one wrong letter does.
+// `area` is the part of the picture to look at, as in "384x64+0+192". A line that would be wider than `room` is squeezed.
+// Returns the box of the words in the picture: [left, top, right, bottom].
+export async function sameWords(bytes, words, { page, run }, { area, colour = '#ffffff', fuzz = 45, font = 'bold 96px system-ui', room } = {}) {
   const cut = area ? ['-crop', area, '+repage'] : [];
   const letters = ['-alpha', 'remove', '-fuzz', `${fuzz}%`, '-fill', 'black', '+opaque', colour, '-fuzz', '0', '-fill', 'white', '+opaque', 'black'];
   const place = run('magick', ['-', ...cut, ...letters, '-format', '%@', 'info:-'], bytes).toString();
-  const [width, height, left, top] = place.match(/\d+/g).map(Number);
-  const [wide, high] = run('magick', ['-', '-alpha', 'off', '-format', '%@', 'info:-'], Buffer.from(drawn, 'base64')).toString().match(/\d+/g).map(Number);
-  near(width / height, wide / high, (wide / high) * 0.12, `Length of "${words}" for its height`);
-  const grid = ['-trim', '+repage', '-resize', `${Math.max(8, Math.round((wide / high) * 24))}x24!`, '-depth', '8', 'gray:-'];
-  const shown = run('magick', ['-', ...cut, ...letters, ...grid], bytes);
-  const wanted = run('magick', ['-', '-alpha', 'off', '-colorspace', 'gray', '-threshold', '50%', ...grid], Buffer.from(drawn, 'base64'));
-  // A wrong letter stands out in the part around it, not in the whole line.
-  const columns = wanted.length / 24;
-  for (let from = 0; from + 16 <= columns; from += 4) {
-    let [off, all] = [0, 0];
-    for (let y = 0; y < 24; y++)
-      for (let x = from; x < from + 16; x++) {
-        off += Math.abs(wanted[y * columns + x] - shown[y * columns + x]);
-        all += Math.max(wanted[y * columns + x], shown[y * columns + x]);
-      }
-    const share = off / Math.max(all, 24 * 255);
-    assert.ok(share < allowed, `The words are not "${words}": ${Math.round(share * 100)} % of a part of them differ`);
-  }
+  const [width, height, left, top] = place.match(/\d+/g)?.map(Number) ?? [];
+  assert.ok(width > 0 && height > 0, `The words "${words}" are missing`);
+  // Letters of 48 dots are large enough to tell them apart.
+  const scale = Math.min(1, 48 / height);
+  const size = [width, height].map((length) => Math.round(length * scale));
+  const shown = run('magick', ['-', ...cut, ...letters, '-crop', `${width}x${height}+${left}+${top}`, '+repage', '-resize', size.join('x') + '!', '-depth', '8', 'gray:-'], bytes);
+  const problem = await page.evaluate(compareSigns, { words, font, room: room && room * scale, width: size[0], height: size[1], shown: shown.toString('base64') });
+  assert.equal(problem, undefined, `The words are not "${words}": ${problem}`);
   return [left, top, left + width, top + height];
+}
+// Runs in the page. Says what is wrong, or nothing.
+function compareSigns({ words, font, room, width, height, shown }) {
+  const signs = [...words];
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const margin = 12;
+  let [wide, high] = [0, 0];
+  // The words in white on black, from `left` and the line at `line`, or only some signs, each where it stands in them
+  const draw = ({ size, squeeze, left, line }, some) => {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, wide, high);
+    ctx.font = font.replace(/[\d.]+px/, size + 'px');
+    ctx.fillStyle = '#ffffff';
+    ctx.setTransform(squeeze, 0, 0, 1, left, line);
+    if (!some) return ctx.fillText(words, 0, 0);
+    for (const [sign, start] of some) ctx.fillText(sign, start, 0);
+  };
+  const startOf = (i) => ctx.measureText(signs.slice(0, i + 1).join('')).width - ctx.measureText(signs[i]).width;
+  const read = (from, to) => {
+    const { data } = ctx.getImageData(from, 0, to - from, high);
+    return Float32Array.from({ length: data.length / 4 }, (_, i) => data[i * 4]);
+  };
+  const inkBox = () => {
+    const ink = read(0, wide);
+    let [left, top, right, bottom] = [wide, high, -1, -1];
+    ink.forEach((value, i) => {
+      if (value < 128) return;
+      const [x, y] = [i % wide, Math.floor(i / wide)];
+      [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
+    });
+    return { left, top, width: right - left + 1, height: bottom - top + 1 };
+  };
+  const smooth = (dots, columns) => {
+    const once = (from, step, inside) => from.map((value, i) => (2 * value + (inside(i, -1) ? from[i - step] : 0) + (inside(i, 1) ? from[i + step] : 0)) / 4);
+    const across = once(dots, 1, (i, by) => (i % columns) + by >= 0 && (i % columns) + by < columns);
+    return once(across, columns, (i, by) => i + by * columns >= 0 && i + by * columns < dots.length);
+  };
+  // 1 for the same shape, 0 for shapes that have nothing in common
+  const likeness = (a, b) => {
+    const [meanA, meanB] = [a, b].map((dots) => dots.reduce((sum, value) => sum + value, 0) / dots.length);
+    let [ab, aa, bb] = [0, 0, 0];
+    for (let i = 0; i < a.length; i++) {
+      const [x, y] = [a[i] - meanA, b[i] - meanB];
+      ab += x * y;
+      aa += x * x;
+      bb += y * y;
+    }
+    return aa && bb ? ab / Math.sqrt(aa * bb) : Number(aa === bb);
+  };
+
+  ctx.font = font.replace(/[\d.]+px/, '200px');
+  [wide, high] = [canvas.width, canvas.height] = [Math.ceil(ctx.measureText(words).width) + 200, 600];
+  draw({ size: 200, squeeze: 1, left: 100, line: 300 });
+  const large = inkBox();
+  const size = (200 * height) / large.height;
+  const squeeze = width / ((large.width * height) / large.height);
+  const fits = room ? Math.min(1, (room * 200) / size / ctx.measureText(words).width) : 1;
+  if (Math.abs(squeeze / fits - 1) > 0.12) return `${width} × ${height} is not the shape of this line`;
+
+  [wide, high] = [canvas.width, canvas.height] = [width + 2 * margin, height + 2 * margin];
+  const raw = Uint8Array.from(atob(shown), (sign) => sign.charCodeAt(0));
+  const picture = smooth(Float32Array.from({ length: wide * high }, (_, i) => {
+    const [x, y] = [(i % wide) - margin, Math.floor(i / wide) - margin];
+    return x >= 0 && x < width && y >= 0 && y < height ? raw[y * width + x] : 0;
+  }), wide);
+  // The exact size and place, which the edges of the letters give to a dot only
+  let best = { score: -1 };
+  for (const factor of [0.97, 1, 1.03]) {
+    const set = { size: size * factor, squeeze: squeeze / factor, left: margin, line: margin + height };
+    draw(set);
+    const box = inkBox();
+    set.squeeze *= width / box.width;
+    for (const dx of [-1, -0.5, 0, 0.5, 1])
+      for (const dy of [-1, -0.5, 0, 0.5, 1]) {
+        const at = { ...set, left: set.left + margin - box.left + dx, line: set.line + margin - box.top + dy };
+        draw(at);
+        const score = likeness(smooth(read(0, wide), wide), picture);
+        if (score > best.score) best = { ...at, score };
+      }
+  }
+  const others = [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-+'];
+  draw(best);
+  const places = signs.map((sign, i) => [sign, startOf(i), startOf(i) + ctx.measureText(sign).width]);
+  const reach = best.size * 0.08;
+  for (const [i, [sign, start, end]] of places.entries()) {
+    const [from, to] = [start - reach, end + reach]
+      .map((x) => Math.max(0, Math.min(wide, Math.round(best.left + x * best.squeeze))));
+    const columns = to - from;
+    // A letter may stand one dot further left or right.
+    const seen = [-1, 0, 1].map((shift) =>
+      Float32Array.from({ length: columns * high }, (_, k) => picture[Math.floor(k / columns) * wide + from + shift + (k % columns)] ?? 0));
+    const score = (other) => {
+      draw(best, [places[i - 1], [other, start], places[i + 1]].filter(Boolean));
+      const dots = smooth(read(from, to), columns);
+      return Math.max(...seen.map((part) => likeness(dots, part)));
+    };
+    const own = score(sign);
+    const [likest, most] = others.map((other) => [other, score(other)]).reduce((a, b) => (b[1] > a[1] ? b : a));
+    // Some fonts draw I and l alike.
+    if (most > own + 0.01) return `sign ${i + 1} looks like "${likest}" and not like "${sign}" (${most.toFixed(3)} and ${own.toFixed(3)})`;
+    if (own < (sign === ' ' ? 0.6 : 0.93)) return `sign ${i + 1} does not look like "${sign}" (${own.toFixed(3)})`;
+  }
 }
 // The default export of a JavaScript file. A file that was read once is read again under a new address only.
 let reads = 0;

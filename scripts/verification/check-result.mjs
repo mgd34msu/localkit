@@ -6,7 +6,7 @@
 //     input: { input: 'abc' },            form values, by field id; files are names in the sample folder
 //     stats: { CRC32: '352441c2' },       values by label
 //     table: [['a', '1']],                all rows
-//     rows: [['a', '1']],                 rows that must be there
+//     rows: [['a', '1']],                 rows that must be there, in this order
 //     text: 'whole text',                 or a pattern, or a function that asserts
 //     lines: ['a line of the text'],      in this order
 //     json: { a: 1 },                     the text, read as JSON
@@ -34,8 +34,8 @@ import { sameBytes, treeText } from './compare.mjs';
 import { imageDimensions, readEntries, verifyImages } from './images.mjs';
 import { verifyMedia } from './media.mjs';
 import { verifyDownloads } from './downloads.mjs';
-import { assertValue, verifyScreen } from './on-screen.mjs';
-import { toolCommand } from './fixtures.mjs';
+import { assertValue, rowsInOrder, sameRow, verifyScreen } from './on-screen.mjs';
+import { fontsFor, toolCommand } from './fixtures.mjs';
 
 const folder = fileURLToPath(new URL('./exact/', import.meta.url));
 export const exact = {};
@@ -68,15 +68,6 @@ const integrity = {
   '.zip': async (bytes) => (await readEntries(bytes)).size > 0,
 };
 
-const sameRow = (actual, wanted) => {
-  try {
-    assert.equal(actual.length, wanted.length);
-    wanted.forEach((cell, i) => assertValue(actual[i], cell, 'cell'));
-    return true;
-  } catch {
-    return false;
-  }
-};
 const brief = (value) => JSON.stringify(value)?.slice(0, 480);
 
 async function compareExact(id, wanted, shown, tools) {
@@ -88,11 +79,7 @@ async function compareExact(id, wanted, shown, tools) {
       assert.ok(sameRow(shown.table[i], row), `${id}: expected row ${brief(row)}, got ${brief(shown.table[i])}`),
     );
   }
-  for (const row of wanted.rows ?? [])
-    assert.ok(
-      shown.table.some((actual) => sameRow(actual, row)),
-      `${id}: missing row ${brief(row)} in ${brief(shown.table)}`,
-    );
+  if (wanted.rows) rowsInOrder(shown.table, wanted.rows, id);
   if (typeof wanted.text === 'function') await wanted.text(shown.text, tools);
   else if (wanted.text !== undefined) assertValue(shown.text, wanted.text, id);
   if (wanted.lines) {
@@ -166,7 +153,7 @@ const otherText = new Set([
   'torrent-viewer',
 ]);
 // Tables that describe the exported CSV instead of repeating it.
-const otherRows = new Set(['html-table-extractor', 'outlier-detector', 'race-splits-generator']);
+const otherRows = new Set(['billable-report', 'html-table-extractor', 'outlier-detector', 'race-splits-generator']);
 const textFile = /\.(txt|md|csv|tsv|jsonl?|jsonld|ndjson|ya?ml|html|css|sql|sh|ini|xml|svg|ics|conf|diff|patch|asc|pem|toml|service|snippet|example|env|editorconfig|srt|vtt|ass)$|^[^.]+$|^\.\w+$/i;
 
 // What the page says about an export must be true of the export.
@@ -251,7 +238,7 @@ export async function checkResult(id, shown, context) {
         return path;
       },
       run: (program, args, input) =>
-        execFileSync(program, args, { input, timeout: 60000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }),
+        execFileSync(program, args, { ...fontsFor(program), input, timeout: 60000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }),
     };
     await compareExact(id, wanted, shown, tools);
   }

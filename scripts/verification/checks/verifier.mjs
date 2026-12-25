@@ -17,7 +17,7 @@ const script = process.env.LOCALKIT_VERIFIER_SCRIPT || fileURLToPath(new URL('..
 // `stopAt` is an output after which the run gets the signal to stop, twice, as npm does it. `stopWhen` is a file or
 // folder of the run instead, such as "fixtures".
 const seconds = 230;
-async function verify(origin, args, { stopAt, stopWhen, env = {}, ...altered } = {}) {
+export async function verify(origin, args, { stopAt, stopWhen, env = {}, ...altered } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'lkv-'));
   const server = await alteredServer(origin, altered);
   const { LOCALKIT_CHECKS_JOB, LOCALKIT_TEST_PASSWORD, LOCALKIT_TEST_RESULTS, ...inherited } = process.env;
@@ -64,8 +64,8 @@ async function verify(origin, args, { stopAt, stopWhen, env = {}, ...altered } =
     await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
-const passed = (run, id) => assert.equal(run.results[id]?.status, 'pass', `${id}: ${run.output}`);
-const failed = (run, id, reason) => {
+export const passed = (run, id) => assert.equal(run.results[id]?.status, 'pass', `${id}: ${run.output}`);
+export const failed = (run, id, reason) => {
   assert.equal(run.results[id]?.status, 'fail', `${id} should fail: ${run.output}`);
   if (reason) assert.match(run.results[id].error, reason);
 };

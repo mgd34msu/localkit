@@ -223,10 +223,14 @@ export const exact = {
       const meter = ['-nostdin', '-i', samplePath('sound.wav'), '-af', 'loudnorm=I=-16:print_format=json', '-f', 'null', '-'];
       const report = run('sh', ['-c', 'exec ffmpeg "$@" 2>&1', 'ffmpeg', ...meter]).toString();
       const wanted = JSON.parse(report.slice(report.lastIndexOf('{'), report.lastIndexOf('}') + 1));
-      near(stats['Integrated loudness (LUFS)'], Number(wanted.input_i), 0.1, 'Integrated loudness');
-      near(stats['True peak (dBTP)'], Number(wanted.input_tp), 0.2, 'True peak');
-      assert.equal(JSON.parse(text).input_i, stats['Integrated loudness (LUFS)']);
-      near(stats['Gain to apply (dB)'], -16 - Number(wanted.input_i), 0.1, 'Gain to apply');
+      const { normalization_type: kind, ...measured } = JSON.parse(text);
+      assert.equal(kind, wanted.normalization_type);
+      delete wanted.normalization_type;
+      assert.deepEqual(Object.keys(measured), Object.keys(wanted));
+      for (const [name, value] of Object.entries(measured)) near(value, Number(wanted[name]), 0.05, name);
+      const shown = ['Integrated loudness (LUFS)', 'True peak (dBTP)', 'Loudness range (LU)', 'Gating threshold (LUFS)'].map((label) => stats[label]);
+      assert.deepEqual(shown, [measured.input_i, measured.input_tp, measured.input_lra, measured.input_thresh]);
+      near(stats['Gain to apply (dB)'], -16 - Number(measured.input_i), 0.006, 'Gain to apply');
     },
   },
   'vocal-remover': {
@@ -248,8 +252,8 @@ export const exact = {
   'silence-splitter': {
     input: { files: 'pause.wav' },
     stats: { Segments: '2' },
-    async check({ stats, files }, { save, page }) {
-      assert.equal(stats['Sample rate'], await page.evaluate(() => String(new AudioContext().sampleRate)));
+    async check({ stats, files }, { save, samplePath }) {
+      assert.equal(stats['Sample rate'], probe(samplePath('pause.wav')).streams[0].sample_rate);
       const parts = [...(await readEntries(files[0].bytes)).values()];
       assert.equal(parts.length, 2);
       for (const [i, wanted] of [440, 660].entries()) {
@@ -264,8 +268,8 @@ export const exact = {
   'audio-waveform': {
     input: { files: 'pause.wav' },
     stats: { 'Duration (s)': '3' },
-    async check({ stats, files }, { page }) {
-      assert.equal(stats['Sample rate'], await page.evaluate(() => String(new AudioContext().sampleRate)));
+    async check({ stats, files }, { samplePath }) {
+      assert.equal(stats['Sample rate'], probe(samplePath('pause.wav')).streams[0].sample_rate);
       const [[width, height]] = imageDimensions(files[0].bytes);
       const waves = areas({ size: [width, height], bytes: files[0].bytes }, '#a4be62', 70, 400).sort((a, b) => a.left - b.left);
       assert.equal(waves.length >= 2, true, `${waves.length} waves`);
@@ -277,22 +281,23 @@ export const exact = {
     },
   },
   'audio-spectrogram': {
-    // 440 Hz lies in the fifth band of 48000 / 512 Hz.
-    stats: { 'Strongest frequency (Hz)': '468.75', 'Maximum frequency (Hz)': '24000' },
+    // The sample has 22050 values in a second. 440 Hz is nearest to the tenth band of 22050 / 512 Hz.
+    stats: { 'Strongest frequency (Hz)': '430.6640625', 'Maximum frequency (Hz)': '11025' },
     check({ files }) {
       const [[width, height]] = imageDimensions(files[0].bytes);
       const pixels = pixelData(files[0].bytes);
       const light = Array.from({ length: height }, (_, y) => pixelOf(pixels, width, width >> 1, y).slice(0, 3).reduce((a, b) => a + b));
-      near(light.indexOf(Math.max(...light)) / height, 1 - 468.75 / 24000, 0.01, 'Height of the bright line');
+      near(light.indexOf(Math.max(...light)) / height, 1 - 440 / 11025, 0.01, 'Height of the bright line');
     },
   },
   'hls-ladder': {
     stats: { Variants: '3' },
-    async check({ text, files }, { save, samplePath }) {
+    async check({ stats, text, files }, { save, samplePath }) {
       const entries = await readEntries(files[0].bytes);
       assert.equal(entries.get('master.m3u8').toString(), text);
       const variants = [...text.matchAll(/BANDWIDTH=(\d+)[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g)];
       assert.deepEqual(variants.map((variant) => variant[3]), ['720', '480', '360']);
+      assert.equal(stats.Segments, String([...entries.keys()].filter((name) => name.endsWith('.ts')).length));
       for (const [, bandwidth, width, height, list] of variants) {
         const names = entries.get(list).toString().split('\n').filter((line) => line && !line.startsWith('#'));
         const parts = names.map((name) => entries.get(list.replace(/[^/]+$/, name)));

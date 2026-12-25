@@ -73,6 +73,8 @@ export const exact = {
     table: [['GET', '/items', 'List items', 'listItems'], ['POST', '/items', 'Create an item', 'createItem'], ['GET', '/items/{id}', 'Get one item', 'getItem']],
   },
   'mermaid-studio': {
+    // The first line has a random id, the middle is the style sheet of the drawing.
+    varies: [/^diagram\.svg, (line 1:|capital letters$)/],
     check({ files, html }) {
       const svg = files[0].bytes.toString();
       const words = (text) => text.replaceAll(/<style[\s\S]*?<\/style>|<title[\s\S]*?<\/title>/g, '').replaceAll(/<[^>]*>/g, ' ').replaceAll(/\s+/g, ' ');
@@ -360,8 +362,9 @@ export const exact = {
       assert.deepEqual(new Date(year, month - 1, day, hour, minute, second), weekdayRuns(0, 9, 1)[0]);
     },
     text(text) {
-      const shown = [...text.matchAll(/^- (?:\w+, )?(.*)$/gm)].map((match) => Date.parse(match[1]));
-      assert.deepEqual(shown, weekdayRuns(0, 9, 5).map(Number));
+      // toDateString() gives "Mon Dec 28 2026". British English writes September with four letters.
+      const wanted = weekdayRuns(0, 9, 5).map((time) => time.toDateString().replace(/(\w+) (\w+) (\d+) (\d+)/, '- $1, $3 $2 $4, 09:00'));
+      assert.deepEqual(text.replaceAll('Sept', 'Sep').split('\n').slice(3), wanted);
     },
   },
   'device-information': {
@@ -534,8 +537,8 @@ export const exact = {
     // The same moment in the time and the language of this computer
     check: async ({ stats }, { page }) => assert.equal(stats.Local, await page.evaluate(() => new Date(1704067200000).toLocaleString())),
   }])),
-  // downloads.mjs compares the bars, and the shapes of the digits with each other.
+  // In the order of the address, repeated names stay apart.
+  'query-string-parser': { input: { input: 'search=blue+sky&page=2&page=1&empty=&a=%C3%A9' }, table: [['search', 'blue sky'], ['page', '2'], ['page', '1'], ['empty', ''], ['a', 'é']] },
+  // downloads.mjs compares the bars, and the shapes of the letters and digits with each other.
   ...Object.fromEntries(['barcode-generator', 'ean-barcode', 'upc-barcode'].map((id) => [id, { varies: [/<path d=/] }])),
-  // Different at every run. on-screen.mjs checks the form and the number of the lines.
-  ...Object.fromEntries(['uuid-generator', 'nanoid-generator', 'random-number', 'random-string', 'pin-generator'].map((id) => [id, { varies: ['text'] }])),
 };

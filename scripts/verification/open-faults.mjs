@@ -3,9 +3,5 @@
 export const openFaults = {
   'a1z26-codec': ['LK-234', /85121215/],
   'gps-map-plot': ['LK-230', /With GPS: expected "2", got "0"/],
-  'hls-ladder': ['LK-616', /^BANDWIDTH=\d+ for/],
-  'loudness-analyzer': ['LK-207', /^Gain to apply: expected/],
-  'video-frames': ['LK-468', /is not the picture at/],
-  'video-thumbnails': ['LK-468', /is not the picture at/],
 };
 export const knownFault = (id, message) => (openFaults[id]?.[1].test(message) ? openFaults[id][0] : undefined);

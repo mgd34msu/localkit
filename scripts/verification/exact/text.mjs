@@ -5,10 +5,13 @@ import { paperLines, yaml } from '../compare.mjs';
 
 const letter = 'alpha\nold line\nnew line';
 const body = /<h1[^>]*>Local title<\/h1>\s*<h2[^>]*>Subheading<\/h2>\s*<p><a href="https:\/\/example\.test\/"[^>]*>Example<\/a> and <strong>bold<\/strong>\.<\/p>/;
+// The middle of the exported page is its style sheet, which is the tool's own choice.
+const ownStyle = /^document\.html, capital letters$/;
 const page = ({ html, files }) => {
   assert.match(html, body);
   const file = files[0].bytes.toString();
   assert.match(file, body);
+  assert.match(file, /<title>Local title<\/title>/);
   assert.match(file, /^<!doctype html>\s*<html[^>]*>\s*<head>\s*<meta charset="utf-8">\s*<meta name="viewport" content="width=device-width, initial-scale=1(\.0)?">[\s\S]*<\/head>\s*<body>[\s\S]*<\/body>\s*<\/html>\s*$/i);
 };
 // 'One two. Three four!\n\nFive?' and a text of 2000 words, read at 200 to 250 words in a minute and spoken at 120 to 150
@@ -39,10 +42,11 @@ const paragraphs = async (bytes) => {
 };
 
 export const exact = {
-  'markdown-editor': { check: page },
-  'markdown-preview': { check: page },
+  'markdown-editor': { check: page, varies: [ownStyle] },
+  'markdown-preview': { check: page, varies: [ownStyle] },
   'markdown-to-html': {
     check: page,
+    varies: [ownStyle],
     text: /^<h1 id="local-title">Local title<\/h1>\s*<h2 id="subheading">Subheading<\/h2>\s*<p><a href="https:\/\/example\.test\/">Example<\/a> and <strong>bold<\/strong>\.<\/p>\s*$/,
   },
   'text-diff': { stats: { Added: '1', Removed: '1' }, text: letter },
@@ -56,8 +60,8 @@ export const exact = {
   'extract-mac-addresses': {
     input: { input: 'a 00:11:22:33:44:55 b AA-BB-CC-DD-EE-FF c 00:11:22:33:44:55 d 00:11:22:33:44' },
     stats: { 'MAC addresses found': '2' },
-    table: [['00:11:22:33:44:55', '2'], [/^aa-bb-cc-dd-ee-ff$/i, '1']],
-    text: /^00:11:22:33:44:55\naa-bb-cc-dd-ee-ff$/i,
+    table: [['00:11:22:33:44:55', '2'], ['AA-BB-CC-DD-EE-FF', '1']],
+    text: '00:11:22:33:44:55\nAA-BB-CC-DD-EE-FF',
   },
   'extract-uuids': {
     stats: { 'UUIDs found': '1' },
@@ -178,6 +182,7 @@ export const exact = {
     stats: { Country: 'United Kingdom', E164: '+442079460018', Valid: 'Yes' },
     lines: ['Length check: valid length'],
     text(text) {
+      assert.deepEqual(text.split('\n').map((line) => line.split(':')[0]), ['E.164', 'International', 'National', 'Country', 'Length check']);
       const line = (label) => text.match(new RegExp(`^${label}: (.*)$`, 'm'))[1].replaceAll(/[ ()-]/g, '');
       assert.deepEqual(['E.164', 'International', 'National', 'Country'].map(line), ['+442079460018', '+442079460018', '02079460018', 'UnitedKingdom']);
     },

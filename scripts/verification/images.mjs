@@ -161,15 +161,10 @@ export async function verifyImages(id, exports, values, fixture, origin) {
     );
     return true;
   }
-  if (['image-split', 'batch-images', 'gif-frames'].includes(id)) {
+  if (['batch-images', 'gif-frames'].includes(id)) {
     const pictures = [...(await readEntries(bytes)).values()];
     const check = (expected) => assert.deepEqual(pictures.map((entry) => imageDimensions(entry)[0]), expected);
-    if (id === 'image-split') {
-      check(Array.from({ length: 4 }, () => [192, 128]));
-      const original = await readFile(join(fixture, 'chart.png'));
-      closeColor(sampleImage(pictures[0], 20, 20), sampleImage(original, 20, 20));
-      closeColor(sampleImage(pictures[3], 20, 20), sampleImage(original, 212, 148));
-    } else if (id === 'gif-frames') {
+    if (id === 'gif-frames') {
       check([size, size]);
       assert.notDeepEqual(sampleImage(pictures[0], 120, 20), sampleImage(pictures[1], 120, 20));
     } else check([[800, 533], [800, 533]]);

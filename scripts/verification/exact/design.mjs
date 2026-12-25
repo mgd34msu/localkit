@@ -1,7 +1,7 @@
 // Design tools. Colour values from Python (colorsys and the published OKLab, WCAG and Display P3 formulas). Pictures are
 // compared with the browser's own drawing of the CSS that the tool shows.
 import assert from 'node:assert/strict';
-import { defaultExport, json } from '../compare.mjs';
+import { defaultExport, json, near } from '../compare.mjs';
 import { pixelData, pixelOf, samePixels } from '../images.mjs';
 
 async function drawn(css, [width, height], page) {
@@ -31,6 +31,10 @@ const dots = {
       const pixels = pixelData(bytes);
       for (const [x, y, colour] of [[0, 0, base], [12, 12, ink], [23, 23, base], [36, 60, ink], [24, 12, base]])
         assert.deepEqual(pixelOf(pixels, 900, x, y).slice(0, 3), colour, `Pixel ${x}, ${y}`);
+      // A dot reaches 15 % of the tile of 24 pixels to each side. The strength of its pixels adds up to its area.
+      let area = 0;
+      for (let y = 24; y < 48; y++) for (let x = 24; x < 48; x++) area += (pixelOf(pixels, 900, x, y)[0] - base[0]) / (ink[0] - base[0]);
+      near(area, Math.PI * (0.15 * 24) ** 2, 1.5, 'Area of a dot');
     },
   },
 };
@@ -80,8 +84,8 @@ const contrasts = [
 ];
 
 export const exact = {
-  'gradient-generator': likeCSS,
-  'background-generator': likeCSS,
+  'gradient-generator': { ...likeCSS, text: 'background: linear-gradient(130deg, #d3f578, #6268d4, #ff8c85);' },
+  'background-generator': { ...likeCSS, text: 'background: radial-gradient(ellipse, #d3f578, #6268d4, #ff8c85);' },
   'mesh-gradient-generator': {
     ...likeCSS,
     // Two spots of the first colours on the third one

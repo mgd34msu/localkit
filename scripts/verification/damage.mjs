@@ -109,6 +109,25 @@ async function inAnotherPlace(name, bytes) {
   }
 }
 
+// The first two files of the same type with different contents, each with the contents of the other
+function twoOfAKind(files) {
+  for (const [i, [name, bytes]] of files.entries()) {
+    const other = files.slice(i + 1).find(([second, contents]) => extname(second) === extname(name) && !contents.equals(bytes));
+    if (other) return new Map([[name, other[1]], [other[0], bytes]]);
+  }
+}
+async function swappedEntries(name, bytes) {
+  if (!/\.(zip|cbz)$/i.test(name)) return;
+  try {
+    const files = [];
+    await changedArchive(bytes, (name, contents) => void files.push([name, contents]));
+    const pair = twoOfAKind(files);
+    return pair && (await changedArchive(bytes, (name) => pair.get(name)));
+  } catch {
+    // An archive with a password, for example
+  }
+}
+
 const values = (value) => (Array.isArray(value) ? value.map(values) : value === undefined ? undefined : 'BROKEN');
 const parts = {
   stats: (shown) => ({ stats: Object.fromEntries(Object.keys(shown.stats).map((label) => [label, 'BROKEN'])) }),
@@ -149,12 +168,28 @@ function changed(value) {
 }
 // Up to `limit` items, spread evenly.
 const some = (list, limit) => list.filter((_, i) => i % Math.max(1, Math.ceil(list.length / limit)) === 0);
+// One letter in the middle as a capital instead of a small one, or the other way round.
+function otherCase(text) {
+  const letters = [...text.matchAll(/[a-z]/gi)];
+  if (!letters.length) return;
+  const { index, 0: letter } = letters[letters.length >> 1];
+  return text.slice(0, index) + (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()) + text.slice(index + 1);
+}
+// The same items the other way round. Nothing when that makes no difference.
+function turned(list) {
+  const other = list.toReversed();
+  return JSON.stringify(other) === JSON.stringify(list) ? undefined : other;
+}
 function linesChanged(text, limit) {
   const lines = text.split('\n');
   const inside = lines.map((line, i) => [i, changed(line)]).filter(([, line]) => line !== undefined);
+  const cased = otherCase(text);
+  const order = turned(text.trimEnd().split('\n'));
   return [
     ...some(inside, limit).map(([i, line]) => [`line ${i + 1}: ${lines[i].trim().slice(0, 60)}`, lines.with(i, line).join('\n')]),
     ...(text.trimEnd().includes('\n') ? [['last line', text.trimEnd().split('\n').slice(0, -1).join('\n')]] : []),
+    ...(cased ? [['capital letters', cased]] : []),
+    ...(order ? [['order of the lines', order.join('\n')]] : []),
   ];
 }
 export const anotherPlace = ', in another place';
@@ -170,6 +205,8 @@ export async function* valueChanges(shown, limit) {
   for (const [r, c, cell] of some(cells, limit))
     yield ['table', `row ${r + 1}, ${shown.headers?.[c] || 'column ' + (c + 1)}: ${shown.table[r][c].slice(0, 40)}`, { table: shown.table.with(r, shown.table[r].with(c, cell)) }];
   if (shown.table.length > 1) yield ['table', 'last row', { table: shown.table.slice(0, -1) }];
+  const rows = turned(shown.table);
+  if (rows) yield ['table', 'order of the rows', { table: rows }];
   for (const [name, text] of linesChanged(shown.text ?? '', limit)) yield ['text', name, { text }];
   for (const [i, { name, bytes }] of shown.files.entries()) {
     const files = (bytes) => ({ files: shown.files.with(i, { ...shown.files[i], bytes }) });
@@ -177,7 +214,12 @@ export async function* valueChanges(shown, limit) {
     else if (i < limit) {
       const moved = await movedFile(name, bytes);
       if (moved) yield ['files', name + anotherPlace, files(moved)];
+      const swapped = await swappedEntries(name, bytes);
+      if (swapped) yield ['files', name + ', two files inside swapped', files(swapped)];
     }
   }
-  if (shown.files.length > 1) yield ['files', 'last file', { files: shown.files.slice(0, -1) }];
+  if (shown.files.length < 2) return;
+  yield ['files', 'last file', { files: shown.files.slice(0, -1) }];
+  const pair = twoOfAKind(shown.files.map(({ name, bytes }) => [name, bytes]));
+  if (pair) yield ['files', 'two files swapped', { files: shown.files.map((file) => ({ ...file, bytes: pair.get(file.name) ?? file.bytes })) }];
 }

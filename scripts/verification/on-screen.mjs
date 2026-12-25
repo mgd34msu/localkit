@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { createDecipheriv, createHash, createHmac, scryptSync } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { calculationInputs, numericalResults } from './calculations.mjs';
 import { sameBytes } from './compare.mjs';
 import { pixelData, pixelOf } from './images.mjs';
@@ -10,7 +9,6 @@ import { pixelData, pixelOf } from './images.mjs';
 const countText = 'One two. Three four!\n\nFive?';
 const messyLines = ' Beta \n\nAlpha\nAlpha';
 const caseText = 'BlueSky item_42';
-const uuid4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const digest = (message) => createHash('sha256').update(message).digest('hex');
 const bytes = Buffer.from('Alpha fixture\n');
 const privateCode = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -180,7 +178,8 @@ const exactText = {
   'smart-quotes': '"Hello" and \'goodbye\'.',
   'caption-formatter': 'First line\n\nSecond line',
   'line-break-formatter': 'First line\n\u2063\nSecond line',
-  'hashtag-formatter': /^#localkit #Other$/i,
+  // The last spelling of a repeated tag counts.
+  'hashtag-formatter': '#localkit #Other',
   'text-redactor': '[redacted] contacted [email].',
   'javascript-playground': '[4,9,25]',
   'css-minifier': 'main{color:red;margin:0;}',
@@ -257,10 +256,6 @@ const stats = {
 const tables = {
   'csv-analyzer': [['Score', 'Number', '0', '3', '4', '12', '9']],
   'csv-missing': [['City', '1', '25%']],
-  'query-string-parser': [
-    ['search', 'blue sky'],
-    ['page', '2'],
-  ],
   'unicode-inspector': [
     ['A', 'U+0041', '41'],
     ['é', 'U+00E9', 'c3 a9'],
@@ -287,33 +282,6 @@ const tables = {
 };
 const httpHost = 'https://example.test/path?original=a&utm_source=fixture#fragment';
 const properties = {
-  'random-number': (s) => everyLine(s.text, 5, /^(?:[1-9][0-9]?|100)$/),
-  'random-color': (s) => everyLine(s.text, 6, /^#[a-f0-9]{6}$/),
-  'random-name': (s) =>
-    everyLine(
-      s.text,
-      3,
-      /^(Ada Brooks|Lin Chen|Mo Patel|Avery Reed|Maya Khan|Jules Rivera|Noah Ellis|Sana Park|Remy Singh|Rafa Silva)$/,
-    ),
-  'random-picker': (s) => everyLine(s.text, 1, /^(Alpha|Beta|Gamma)$/),
-  'random-hex': (s) => assert.match(s.text, /^[a-f0-9]{64}$/),
-  'random-base64': (s) => assert.match(s.text, /^[A-Za-z0-9+/]{43}=$/),
-  'secret-generator': (s) => assert.match(s.text, /^[A-Za-z0-9_-]{43}$/),
-  'random-string': (s) => everyLine(s.text, 5, /^[A-Za-z0-9]{24}$/),
-  'pin-generator': (s) => everyLine(s.text, 5, /^\d{6}$/),
-  'passphrase-generator': (s) => {
-    const words = s.text.split('-');
-    assert.equal(words.length, 7);
-    assert.ok(words.every((word) => wordlist.includes(word)));
-  },
-  'uuid-generator': (s) => everyLine(s.text, 5, uuid4),
-  'nanoid-generator': (s) => everyLine(s.text, 5, /^[A-Za-z0-9_-]{21}$/),
-  'dice-roller': (s) => {
-    const faces = s.text.split(', ').map(Number);
-    assert.equal(faces.length, 2);
-    assert.ok(faces.every((n) => Number.isInteger(n) && n >= 1 && n <= 6));
-    assert.deepEqual([s.stats.Total, s.stats.Rolls], [String(faces[0] + faces[1]), '2']);
-  },
   'palette-generator': (s) => {
     everyLine(s.text, 5, /^#[a-f0-9]{6}$/);
     assert.equal(s.text.split('\n')[2], '#d3f578');
@@ -321,8 +289,12 @@ const properties = {
   'image-to-ascii': (s) => {
     const rows = s.text.split('\n');
     assert.equal(rows.length, 27);
-    assert.ok(rows.every((row) => row.length === 80));
-    assert.notEqual(rows[0], rows.at(-1));
+    // From black above to white below in ten steps. Every third row lies between two steps.
+    for (const [y, row] of rows.entries()) {
+      const step = ' .:-=+*#%@'.indexOf(row[0]);
+      assert.equal(row, row[0].repeat(80));
+      assert.ok(Math.abs(step - (y + 0.5) / 3) < 0.52, `Row ${y + 1} is drawn with "${row[0]}"`);
+    }
   },
   'image-to-base64': async (s, { fixture }) => {
     assert.ok(s.text.startsWith('data:image/png;base64,'));
@@ -371,7 +343,6 @@ const properties = {
     assert.ok(s.content.includes('Array · 2'));
   },
   'lorem-ipsum': (s) => assert.equal(s.text.split('\n\n').length, 3),
-  'shuffle-lines': (s) => assert.deepEqual(s.text.split('\n').sort(), messyLines.split('\n').sort()),
   'thread-splitter': (s, { values }) => {
     const posts = s.text.split('\n\n---\n\n');
     assert.ok(posts.length > 1);
@@ -400,8 +371,6 @@ const properties = {
         .digest('base64url'),
     );
   },
-  'hex-viewer': (s) => assert.match(s.text, /41 6c 70 68 61 20 66 69 78 74 75 72 65 0a/),
-  'file-inspector': (s) => assert.match(s.text, /41 6c 70 68 61 20 66 69 78 74 75 72 65 0a/),
   'pdf-viewer': (s) => assert.deepEqual(s.canvasSize, [450, 338]),
   'pdf-presentation': (s) => assert.deepEqual(s.canvasSize, [450, 338]),
   'pdf-structure': (s) => assert.ok(Number(s.stats.Objects) > 10),
@@ -448,6 +417,25 @@ export function assertValue(actual, wanted, label) {
   } else assert.ok(actual === wanted, `${label}: expected ${brief(wanted)}, got ${brief(actual)}`);
 }
 const brief = (value) => (JSON.stringify(value) ?? 'nothing').slice(0, 180);
+export function sameRow(actual, wanted) {
+  try {
+    assert.equal(actual.length, wanted.length);
+    wanted.forEach((cell, i) => assertValue(actual[i], cell, 'cell'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+// Each of the rows is there, one after the other. Other rows may stand between them.
+export function rowsInOrder(table, rows, id) {
+  let from = 0;
+  for (const row of rows) {
+    const at = table.findIndex((actual, i) => i >= from && sameRow(actual, row));
+    const where = table.some((actual) => sameRow(actual, row)) ? 'another place for the' : 'missing';
+    assert.ok(at >= 0, `${id}: ${where} row ${JSON.stringify(row, (_, value) => (value instanceof RegExp ? String(value) : value))} in ${JSON.stringify(table).slice(0, 480)}`);
+    from = at + 1;
+  }
+}
 export async function verifyScreen(id, summary, context) {
   const result = exactText[id] ?? stats[id];
   let checked = false;
@@ -460,11 +448,7 @@ export async function verifyScreen(id, summary, context) {
     checked = true;
   }
   if (tables[id]) {
-    for (const row of tables[id])
-      assert.ok(
-        summary.table.some((actual) => JSON.stringify(actual) === JSON.stringify(row)),
-        id + ' missing row ' + JSON.stringify(row) + ' in ' + JSON.stringify(summary.table).slice(0, 480),
-      );
+    rowsInOrder(summary.table, tables[id], id);
     checked = true;
   }
   if (properties[id]) {
