@@ -208,6 +208,8 @@ function withoutEntry(list, entry, index) {
   const at = index in list && same(list[index]) ? index : list.findIndex(same);
   return at < 0 ? undefined : list.toSpliced(at, 1);
 }
+// Asked before one entry of a stored list is deleted, because these lists have no Undo.
+const mayDelete = (what, name) => confirm(`Delete the ${what} “${shortName(name)}”? This cannot be undone.`);
 // Enter in one of these fields presses the button that adds the entry. What is still empty then gets the focus: the first
 // field after an entry was added, or the one that has to be filled in.
 function addOnEnter(button, fields, others = []) {
@@ -1230,6 +1232,7 @@ function mountSecureNotes(host) {
       if (copy) { void copyAndSay(shown[copy].body, text => { status.textContent = text; }); return; }
       if (!del) return;
       const own = form, note = shown[del], place = cache.notes.indexOf(note);
+      if (!mayDelete('note', note.title)) return;
       holdButton(event.target);
       const problem = await change(notes => withoutEntry(notes, note, place));
       if (form !== own) return;
@@ -1346,7 +1349,11 @@ function mountClipboardManager(host) {
   });
   list.addEventListener('click', async event => {
     const { copy, del } = event.target.closest('button')?.dataset || {};
-    if (del) { kept(changeStored(key, [], entries => withoutEntry(entries, shown[del], del)), 'The entry was not deleted.'); return; }
+    if (del) {
+      const entry = shown[del];
+      if (mayDelete('entry', entry.image ? `image ${Number(del) + 1}` : entry.text)) kept(changeStored(key, [], entries => withoutEntry(entries, entry, del)), 'The entry was not deleted.');
+      return;
+    }
     if (!copy) return;
     const entry = shown[copy];
     if (!entry.image) { await copyAndSay(entry.text, say); return; }
@@ -1383,7 +1390,10 @@ function mountSnippets(host) {
   list.addEventListener('click', event => {
     const { copy, del } = event.target.closest('button')?.dataset || {};
     if (copy) void copyAndSay(shown[copy].body, text => { status.textContent = text; });
-    else if (del) kept(changeStored(key, [], snippets => withoutEntry(snippets, shown[del], del)), 'The snippet was not deleted.');
+    else if (del) {
+      const snippet = shown[del];
+      if (mayDelete('snippet', snippet.name)) kept(changeStored(key, [], snippets => withoutEntry(snippets, snippet, del)), 'The snippet was not deleted.');
+    }
   });
   render();
   const endWatch = watchStored(key, render);
@@ -1491,7 +1501,7 @@ function mountBudgetTracker(host) {
     const { del } = event.target.closest('button')?.dataset || {};
     if (!del) return;
     const { entry, index } = shown[del];
-    kept(changeStored(key, [], entries => withoutEntry(entries, entry, index)), 'The entry was not deleted.');
+    if (mayDelete('entry', entry.label)) kept(changeStored(key, [], entries => withoutEntry(entries, entry, index)), 'The entry was not deleted.');
   });
   render();
   const endWatch = watchStored(key, render);
@@ -1871,7 +1881,7 @@ function mountCountdownBoard(host) {
       remove.type = 'button'; remove.className = 'button secondary-button'; remove.textContent = 'Remove';
       remove.setAttribute('aria-label', 'Remove ' + shortName(item.name));
       remove.addEventListener('click', () => {
-        kept(changeStored('countdowns', [], stored => withoutEntry(stored, item, index)), 'The countdown was not removed.');
+        if (mayDelete('countdown', item.name)) kept(changeStored('countdowns', [], stored => withoutEntry(stored, item, index)), 'The countdown was not removed.');
       });
       row.append(text, remove);
       return row;
@@ -2226,7 +2236,7 @@ function mountKanban(host) {
         card.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', JSON.stringify({ column: id, index, text })));
         const remove = card.querySelector('[data-delete]');
         remove.setAttribute('aria-label', 'Delete card ' + text);
-        remove.addEventListener('click', () => change(stored => {
+        remove.addEventListener('click', () => mayDelete('card', text) && change(stored => {
           const cards = withoutEntry(stored[id], text, index);
           return cards && { ...stored, [id]: cards };
         }, 'The card was not deleted.'));
@@ -3254,7 +3264,7 @@ function mountSubscriptions(host) {
     status.textContent = `${items.length} ${items.length === 1 ? 'subscription' : 'subscriptions'} · about ${(yearly / 12).toFixed(2)} per month (${yearly.toFixed(2)} per year).`;
     showRows(listEl, items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}" aria-label="Remove ${rowName(item.name)}">Remove</button></li>`).join(''));
     listEl.querySelectorAll('[data-remove]').forEach((button, i) => button.addEventListener('click', () => {
-      if (!changeStored(key, [], stored => withoutEntry(stored, items[i], i))) status.textContent = 'The subscription was not removed. ' + saveProblem();
+      if (mayDelete('subscription', items[i].name) && !changeStored(key, [], stored => withoutEntry(stored, items[i], i))) status.textContent = 'The subscription was not removed. ' + saveProblem();
     }));
   };
   addOnEnter(host.querySelector('[data-add]'), [nameInput, costInput]);

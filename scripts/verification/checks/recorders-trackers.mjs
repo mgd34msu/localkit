@@ -384,6 +384,40 @@ export const checks = [
       assert.equal(await stored(page, 'scratchpad'), '');
     },
   },
+  {
+    tool: 'snippets',
+    name: 'one entry of a stored list is deleted only after a question that names it',
+    async run({ open }) {
+      const lists = {
+        snippets: ['snippets', [{ name: 'Greeting', body: 'x' }, { name: 'b', body: 'y' }], '[data-del]', 'snippet “Greeting”'],
+        'clipboard-manager': ['clipboard-history', [{ text: 'first' }, { text: 'second' }], '[data-del]', 'entry “first”'],
+        'budget-tracker': ['budget', [{ id: 1, label: 'Rent', amount: 3, kind: 'out', date: '2026-01-01' }], '[data-del]', 'entry “Rent”'],
+        'kanban-board': ['kanban', { todo: ['Buy milk', 'b'], doing: [], done: [] }, '.kanban-card [data-delete]', 'card “Buy milk”'],
+        'subscriptions-tracker': ['widget:subscriptions', [{ name: 'Music', cost: 9, periodsPerYear: 12, label: 'month' }], '[data-remove]', 'subscription “Music”'],
+        'countdown-board': ['countdowns', [{ name: 'Trip', at: '2030-01-01T00:00:00.000Z' }], '[data-list] button', 'countdown “Trip”'],
+      };
+      const asked = (session) => session.log.filter((line) => line.startsWith('dialog confirm'));
+      const count = (value) => JSON.stringify(value).length;
+      for (const dialogs of ['dismiss', 'accept']) {
+        const session = await open({ dialogs });
+        for (const [tool, [key, data, button, name]] of Object.entries(lists)) {
+          const page = await withData(session, tool, { [key]: data }), before = await stored(page, key), questions = asked(session).length;
+          await page.locator(`${widget} ${button}`).first().click();
+          await until(() => asked(session).length, (now) => now === questions + 1, `${tool} does not ask`);
+          assert.ok(asked(session).at(-1).includes(`Delete the ${name}? This cannot be undone.`), asked(session).at(-1));
+          if (dialogs === 'accept') await until(() => stored(page, key), (now) => count(now) < count(before), `${tool} does not delete the entry`);
+          else { await pause(200); assert.deepEqual(await stored(page, key), before, tool); }
+        }
+        const page = await session.openTool('secure-notes');
+        await openVault(page, 'create');
+        await addNote(page, 'Router', 'admin');
+        await page.click('[data-del]');
+        await until(() => asked(session).at(-1), (line) => line.includes('Delete the note “Router”? This cannot be undone.'), 'Secure Notes does not ask');
+        if (dialogs === 'accept') await until(() => rowTexts(page), (rows) => !rows.length, 'the note is not deleted');
+        else { await pause(400); assert.equal((await rowTexts(page)).length, 1); }
+      }
+    },
+  },
   // ---- Whiteboard
   {
     tool: 'whiteboard',

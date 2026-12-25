@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 // Two tabs of one browser: each has its own copy of src/storage.js and its own view of localStorage. What one tab stores
@@ -201,4 +202,24 @@ test('LK-259 bar codes and 2D codes are read from pixels, also turned and white 
     assert.deepEqual(await readCodes(invert(picture), { thorough: true }), expected, bcid + ' white on black');
   }
   assert.deepEqual(await readCodes(paint([[1, 1, 1], [1, 1, 1]], 20), { thorough: true }), []);
+});
+
+test('what the user has stored is deleted only after a question, in every list of the page and the widgets', async () => {
+  const source = (name) => readFile(new URL(`../../src/${name}.js`, import.meta.url), 'utf8'), wrong = [];
+  // An entry leaves a list of a widget only through withoutEntry(). A card that moves to another column is not gone.
+  const lines = (await source('widgets')).split('\n');
+  const uses = lines.flatMap((line, i) => /withoutEntry\(/.test(line) && !/function withoutEntry|withoutEntry\(stored\[column\]/.test(line) ? [i] : []);
+  assert.ok(uses.length >= 7, `only ${uses.length} lists found`);
+  for (const i of uses) if (!lines.slice(i - 3, i + 1).some((line) => line.includes('mayDelete('))) wrong.push(`src/widgets.js:${i + 1}`);
+  // A rule for the watched folder is a setting of two fields, and files that are left over belong to nothing any more.
+  const allowed = ['delete-watch-rule', 'delete-leftover-files'];
+  for (const [name, wanted] of [['main', 12], ['your-files', 2]]) {
+    const cases = (await source(name)).split(/(?=\n {4}case ')/).filter((part) => /^\n {4}case '(?:[a-z]+-)?(?:delete|clear|erase)/.test(part));
+    assert.ok(cases.length >= wanted, `only ${cases.length} actions found in src/${name}.js`);
+    for (const part of cases) { const id = /case '([^']+)'/.exec(part)[1]; if (!allowed.includes(id) && !/confirm\(|eraseData|clearHistory/.test(part)) wrong.push(`src/${name}.js: ${id}`); }
+  }
+  const page = await source('recipes-page'), at = page.indexOf('dataset.recipeDelete');
+  assert.ok(at > 0);
+  if (!page.slice(at, at + 200).includes('confirm(')) wrong.push('src/recipes-page.js: data-recipe-delete');
+  assert.deepEqual(wrong, []);
 });
