@@ -28,6 +28,9 @@ function typedAction(words) {
   const found = [...new Set(words.map(actionOf).filter(Boolean))], negated = words.some(word => /^(?:not|don't|dont|never|no)$/i.test(word));
   return found.length !== 1 ? '' : !negated ? found[0] : found[0] === 'allow' ? 'deny' : '';
 }
+// Words that take an address out of a rule, as in "22/tcp except 192.168.1.10", and those that only join two words.
+const isExcept = /^(?:except(?:ing)?|exclud(?:e|es|ed|ing)|without|unless|minus|not|never)$/i, isJoiner = /^(?:and|or|&+|\+|\/|,|;|\|+)$/i;
+const exceptAt = words => words.findLastIndex((word, i) => isExcept.test(bareWord(word)) || /^no$/i.test(word) && !/^\d/.test(words[i + 1] ?? '') || /^but$/i.test(word) && i === words.length - 1);
 // Says what to do with the words behind a complete port or service, as in "22/tcp ssh" and "22/tcp 80/tcp".
 function behindPort(port, after) {
   const rest = after.trim(), [, face] = /^(?:in\s+)?on\s+(\S+)$/i.exec(rest) ?? [];
@@ -139,7 +142,7 @@ function longForm(head, what, proto, rest) {
 }
 // A service or application in front of from or to, or behind an interface.
 function writeName(rule) {
-  const from = bodyStart(rule), [name, ...rest] = rule.slice(from), [, ending] = /^[a-z\d-]+(?:\.[a-z\d-]+)+ (tcp|udp)$/.exec(name ?? '') ?? [];
+  const from = bodyStart(rule), [name, ...rest] = rule.slice(from), [, ending] = /^[a-z\d-]+(?:\.[a-z\d-]+)+ (tcp|udp)$/i.exec(name ?? '') ?? [];
   if (ending) throw new Error(ownProtocol(ending));
   if (!from || !name || keyword.test(name) || /^\d[\d,:]*(?:\/|$)/.test(name) || !rest.length && !rule.slice(0, from).includes('on')) return rule;
   const [, plain, proto] = /^([^]*?)(?:\/(tcp|udp))?$/.exec(name);
@@ -183,12 +186,14 @@ const looksLikePlace = word => (/^(?:\d+(?:\.\d+)+|[\da-f]*(?::[\da-f]*){2,}(?:\
 // the whole rule, or ''. The rule that is advised keeps the action, the interface, the ports and the protocol that were typed.
 function addressFault(rule, given) {
   const at = bodyStart(rule), body = rule.slice(at), places = {}, protos = new Set(), head = rule.slice(rule[0] === 'allow' ? 1 : 0, at);
-  let side = '', others = [], loose, bare = '', joined = '', twoPorts = false, list = false;
+  let side = '', others = [], loose, bare = '', joined = '', twoPorts = false, list = false, front = null;
   // The ports or application behind an address, or in front of all.
   const add = (ports, proto) => {
     if (proto) protos.add(proto.toLowerCase());
-    if (side ? places[side].ports : loose) twoPorts = true; else if (side) places[side].ports = ports; else loose = ports;
+    if (portsHere()) twoPorts = true; else setPorts(ports);
+    if (side === 'bare' && others.length) front ??= [...others];
   };
+  const portsHere = () => side ? places[side].ports : loose, setPorts = ports => { if (side) places[side].ports = ports; else loose = ports; };
   for (let i = 0; at && i < body.length; i++) {
     // Without the comma behind it, and an address without round brackets and the like, as in "ip=192.168.1.10".
     const [word, next] = body.slice(i, i + 2).map(part => part.replace(/(?<=[^,;])[,;]+$/, '')).map(part => { const inner = part.replace(/^(?:[a-z]+[=:@-](?=\d+(?:\.\d+){3}))?[(<{@#=]*|(?<![)>}.!?])[)>}.!?]+$/gi, ''); return looksLikePlace(inner) || placeAndPort(inner) ? inner : part; }), key = word.toLowerCase();
@@ -196,8 +201,9 @@ function addressFault(rule, given) {
     // Behind other words, 1.2 and the like are part of a name or remark.
     if (isSide || both || looksLikePlace(host) && (!i || /^(?:\d+\.){3}|:/.test(host))) {
       // An address in a remark behind a port is named too, because that port would be open for everybody.
-      if (!isSide && others.length && !places.bare && !(loose && isPlace(host))) return '';
+      if (!isSide && others.length && !places.bare && !(loose && isPlace(both?.host ?? host))) return '';
       while (/^(?:for|only|at|by|via|ip)$/i.test(others.at(-1) ?? '')) others.pop();
+      if (loose) front ??= [...others];
       if (!isSide && (places.bare || places[side] && !places[side].ports)) list = true;
       if (isSide) i++; else bare ||= word;
       side = isSide ? key : 'bare';
@@ -221,13 +227,20 @@ function addressFault(rule, given) {
       // 80, 443 and 6000 - 6007
       let ports = body[i];
       while (/^[\d,:-]+(?:\/(?:tcp|udp))?$/i.test(body[i + 1] ?? '') && /\d/.test(body[i + 1] + body[i + 2]?.[0]) && !looksLikePlace(body[i + 1]) && !ports.includes('/')) ports += ' ' + body[++i];
-      const [plain, proto] = ports.split('/');
-      add(['port', portText(plain.replace(/(?<![\s,])[\s,]+$/, ''))], proto);
-    } else if (service.test(key.replace(/\/(?:tcp|udp)$/, ''))) add(['port', key.split('/')[0]], key.split('/')[1]);
+      const [plain, proto] = ports.split('/'), here = portsHere(), typed = ['port', portText(plain.replace(/(?<![\s,])[\s,]+$/, ''))], before = body[i - 1] ?? '';
+      // The number in a remark, as in "22 laptop 2", and the port behind the name of its service, as in "ssh 22".
+      if (here && !proto && before === others.at(-1) && ![isJoiner, service, isExcept].some(words => words.test(before.toLowerCase())) && !/[,;]$/.test(before) && !protocol.test(next ?? '') && !service.test((next ?? '').toLowerCase())) others.push(ports);
+      else if (here && service.test(before.toLowerCase()) && here[1] === before.toLowerCase()) { others.push(before); setPorts(typed); if (proto) protos.add(proto.toLowerCase()); }
+      else add(typed, proto);
+    } else if (service.test(key) && /^\d/.test(portsHere()?.[1] ?? '') && !isJoiner.test(body[i - 1] ?? '') && !/[,;]$/.test(body[i - 1] ?? '')) others.push(word);
+    else if (service.test(key.replace(/\/(?:tcp|udp)$/, ''))) add(['port', key.split('/')[0]], key.split('/')[1]);
     else if (/^(?:and|or|&+|\+|-|–|to)$/.test(key) && (looksLikePlace(next ?? '') || placeAndPort(next ?? '')) && places.bare) list = true;
     else others.push(body[i]);
   }
-  if (!bare && !joined) return '';
+  // What stands between a port and an address can keep the address out, as "except" and "deny". Then the rest has a rule of its own.
+  const left = exceptAt(front ?? []), barred = loose ? typedAction(front ?? []) : '', usual = rule.find(word => action.test(word));
+  const exception = !front || !bare && left < 0 ? '' : barred ? barred !== usual && (given || /^(?:deny|reject)$/.test(barred)) ? barred : '' : left < 0 || front.some(actionOf) ? '' : usual === 'allow' ? 'deny' : 'allow';
+  if (!bare && !joined && !exception) return '';
   const everywhere = /^any$/i.test(places.bare?.host ?? '');
   if (everywhere) places.bare.host = 'any';
   if (bare && !everywhere && !isPlace(places.bare.host)) {
@@ -239,12 +252,19 @@ function addressFault(rule, given) {
   const wrong = others.map(word => placeFault(word) || (word.includes('.') ? hostFault(word) : '')).find(Boolean);
   if (wrong) return wrong;
   // An action, in or out behind the address belongs in front of the rule.
-  const act = typedAction(others), direction = others.length === 1 && !head.includes('on') ? /^(?:in|out)$/i.exec(others[0])?.[0].toLowerCase() : '';
+  if (exception) {
+    const found = head.findIndex(word => action.test(word));
+    if (found < 0) head.unshift(exception); else head[found] = exception;
+    others = others.filter((word, i) => i > left && !actionOf(word) && !isNot.test(word));
+  }
+  while (isJoiner.test(others[0] ?? '')) others.shift();
+  while (isJoiner.test(others.at(-1) ?? '')) others.pop();
+  const act = exception ? '' : typedAction(others), direction = others.length === 1 && !head.includes('on') ? /^(?:in|out)$/i.exec(others[0])?.[0].toLowerCase() : '';
   if (act && given && !head.includes(act) && act !== rule[0]) return `Write only one of "${rule.find(word => action.test(word))}" and "${act}", in front of the address.`;
   if (act) {
     others = others.filter(word => !actionOf(word) && !isNot.test(word));
     if (!given && act !== 'allow') head.unshift(act);
-  }
+  } else if (others.some(actionOf) && others.some(word => isNot.test(word))) others = others.filter(word => !actionOf(word) && !isNot.test(word));
   if (direction) { others = []; if (!head.includes(direction)) head.push(direction); }
   // A name behind an address without a port is that of a service, as nginx/tcp, or of an application, as Nginx Full. With
   // the name in a remark the rule would be for all ports.
@@ -264,7 +284,7 @@ function addressFault(rule, given) {
     return [...head, ...words, ...proto ? ['proto', proto] : []];
   };
   const { from, to } = places, own = places.bare && { ...places.bare, moves: true }, isRule = words => /^(?:route|insert|prepend|delete)$/.test(words[0]) || action.test(words[0]);
-  const rules = twoPorts ? [null] : !own ? [compose(from, to)] : from ? [compose(from, own)] : to ? [compose(own, to)] : everywhere ? [compose(undefined, own)] : [compose(own), compose(undefined, own)];
+  const rules = twoPorts ? [null] : !own ? [compose(from, to)] : exception && !from && !to ? [head.includes('out') ? compose(undefined, own) : compose(own)] : from ? [compose(from, own)] : to ? [compose(own, to)] : everywhere ? [compose(undefined, own)] : [compose(own), compose(undefined, own)];
   if (rules.includes(null)) return `Write each port on its own line, not ${shown(body.join(' '))}.`;
   const fault = rules.map(words => ufwFault(isRule(words) ? words : ['allow', ...words])).find(Boolean);
   if (fault) return fault;
@@ -274,14 +294,18 @@ function addressFault(rule, given) {
   if (isName) loose = undefined;
   const notes = isName ? `${either && !protos.size ? ` Write "app" in place of "port" if ${name} is an application.` : ''} If ${shown(name)} is a remark, write ${shown([...compose(own ?? from, own ? undefined : to), 'comment', name].join(' '))}, a rule for all ports.`
     : remark && !ending ? ` Write a remark at the end of the line, as "comment ${remark}".${whole || rules.some(words => words.includes('port') || words.includes('app')) ? '' : ' The rule is for all ports.'}` : '';
+  if (exception) return `For an exception, write ${first} on a line above the rule for the ${loose ? 'port' : 'address'}, because ufw uses the first rule that fits.${notes}`;
   return `${shown(bare || joined)} is an address${placeAndPort(bare || joined) ? ' with a port' : ''}. Write ${advice}.${notes}`;
 }
-// Why a host name with ports, as in nas.local:22 and localhost:80,443/tcp, is no address, or '' for another word. In tcp:22,
-// ssh:22 and Plex:32400 the name is none of a host.
-function hostFault(word) {
-  const [, name = ''] = /^([\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*):\d[\d:,-]*(?:\/(?:tcp|udp))?$/iu.exec(word) ?? [], small = name.toLowerCase();
-  const isHost = /\p{L}/u.test(name) && (name.includes('.') || name === small && ![keyword, protocol, action, service].some(words => words.test(small)) || small === 'localhost');
-  return isHost ? 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".' : '';
+// Why a host name with ports, as in nas.local:22 and localhost:80,443/tcp, is no address, or '' for another word. A single
+// word, as in nas:22 and wireguard:51820/udp, may also be the name of a service or application, but not behind from or to.
+// In tcp:22 and ssh:22 it is none of a host.
+function hostFault(word, behindSide = false) {
+  const [, name = '', list, proto] = /^([\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*):(\d[\d:,-]*)(?:\/(tcp|udp))?$/iu.exec(word) ?? [], small = name.toLowerCase();
+  if (!/\p{L}/u.test(name) || !behindSide && [keyword, protocol, action, service].some(words => words.test(small))) return '';
+  if (behindSide || name.includes('.') || small === 'localhost') return 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".';
+  const ports = portText(list), end = proto?.toLowerCase() ?? (/[,:]/.test(ports) ? 'tcp' : '');
+  return portFault(ports, end) || `ufw takes no name in front of a port. Write the port alone, as in ${shown(ports + (end && '/' + end))}, or the address if ${name} is a computer, as in ${shown(`from 192.168.1.10 to any port ${ports}${end && ' proto ' + end}`)}.`;
 }
 // Why a range of addresses, as in 192.168.1.10-20, or an address with a sign for any number, as in 192.168.1.*, is no
 // address, or '' for another word.
@@ -356,7 +380,7 @@ export function ufwFault(rule) {
     if (word === 'app') { apps.add(key); if (nameFault(value)) return nameFault(value); }
     if (word === 'proto' && !protocols.includes(value)) return `${shown(value)} is not a protocol that ufw knows. Write tcp or udp.`;
     if ((word === 'from' || word === 'to') && value !== 'any') {
-      try { versions.add(readPlace(value).version); } catch (error) { return placeFault(value) || hostFault(value) || error.message; }
+      try { versions.add(readPlace(value).version); } catch (error) { return placeFault(value) || hostFault(value, true) || error.message; }
       if (value.includes('%')) return `ufw takes no interface name behind the address. Leave out ${/%[^/]*/.exec(value)[0]}.`;
     }
   }

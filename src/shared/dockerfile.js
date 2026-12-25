@@ -740,6 +740,7 @@ function oneSlip(a, b) {
   const [x, y] = [a, b].map(word => word.slice(start, word.length - end));
   return Math.max(x.length, y.length) < 2 || x.length === 2 && x === y[1] + y[0];
 }
+const meantBy = name => instructions.find(other => oneSlip(name, other));
 // "# syntax=" at the top may name another reader than Docker's own, which can have instructions of its own.
 const otherSyntax = source => {
   const image = /^(?:[^\S\n]*#[^\S\n]*\w+[^\S\n]*=[^\n]*\n)*?[^\S\n]*#[^\S\n]*syntax[^\S\n]*=[^\S\n]*(\S+)/i.exec(source)?.[1];
@@ -761,7 +762,12 @@ export function lintDockerfile(source) {
     const { line, name, args, flags, heredocs, onbuild } = item;
     if (onbuild && /^(?:FROM|ONBUILD|MAINTAINER)?$/.test(name)) { note(line, 'Error', name ? `${name} cannot stand behind ONBUILD.` : 'The instruction behind ONBUILD is missing.'); continue; }
     // The lines of a block that is never closed are no instructions.
-    if (!instructions.includes(name)) { if (known && !open) unknown.push({ line, name }); continue; }
+    if (!instructions.includes(name)) {
+      if (known && !open) unknown.push({ line, name });
+      // What follows a mistyped FROM belongs to its stage, whose image is unknown.
+      if (!open && !onbuild && meantBy(name) === 'FROM') newStage(0, '', undefined, /\sas\s+(\S+)$/i.exec(args)?.[1].toLowerCase() ?? '');
+      continue;
+    }
     if (item.open !== undefined && !open) { open = true; note(line, 'Error', `The text block that begins with <<${item.open} is never closed. Write ${item.open} on a line of its own behind it.`); }
     if (name === 'FROM') {
       const [written = '', as, alias, ...more] = args.split(/\s+/), image = expand(written, globals);
@@ -777,9 +783,10 @@ export function lintDockerfile(source) {
       continue;
     }
     // Without a readable FROM the instructions are checked as those of an unknown image, which has no line.
-    if (!stage && name !== 'ARG') { early = { line, name: onbuild ? 'ONBUILD' : name }; newStage(0, '', undefined, ''); }
+    if (!stage && (name !== 'ARG' || onbuild)) { early = { line, name: onbuild ? 'ONBUILD' : name }; newStage(0, '', undefined, ''); }
     const values = stage ? { ...stage.args, ...stage.env } : globals;
     if (name === 'ARG' || name === 'ENV') {
+      if (onbuild) continue;
       for (const [key, value] of pairs(args, values, name === 'ENV')) {
         if (!stage) globals[key] = value;
         else if (name === 'ENV') stage.env[key] = value;
@@ -806,7 +813,7 @@ export function lintDockerfile(source) {
     else if (name === 'HEALTHCHECK') stage.health = true;
   }
   for (const { line, name } of unknown.slice(0, MOST_UNKNOWN)) {
-    const meant = instructions.find(other => oneSlip(name, other));
+    const meant = meantBy(name);
     note(line, 'Error', `${name.length > 40 ? name.slice(0, 40) + '…' : name} is not a Dockerfile instruction.${meant ? ` Did you mean ${meant}?` : ''}`);
   }
   if (unknown.length > MOST_UNKNOWN) note(unknown[MOST_UNKNOWN].line, 'Error', `From here on ${unknown.length - MOST_UNKNOWN} more ${unknown.length === MOST_UNKNOWN + 1 ? 'line begins' : 'lines begin'} with a word that is not a Dockerfile instruction.`);
@@ -823,8 +830,9 @@ export function lintDockerfile(source) {
   if (/^\s*(?:root|0+)\s*(?::|$)/.test(userName)) note(user.line, 'Warning', `USER ${userName.replaceAll('\0', '?')} is the root user. The container runs as root.`);
   issues.sort((a, b) => a.line - b.line);
   const where = ({ line, severity, message }) => [line ? 'Line ' + line : 'File', severity, message];
-  // What the image sets is unknown without FROM.
+  // What the image sets is unknown without a readable FROM.
   if (!stages.some(one => one.line)) return [...issues, ...known ? [{ severity: 'Error', message: 'No FROM instruction.' }] : []].map(where);
+  if (!chain.at(-1).image) return issues.map(where);
   // Images such as distroless:nonroot and nginx-unprivileged already set a user that is not root.
   if (!user && !/nonroot|unprivileged/i.test(chain.at(-1)?.image || '')) issues.push({ severity: 'Warning', message: 'No USER instruction. The container runs as root.' });
   if (!chain.some(one => one.health)) issues.push({ severity: 'Info', message: 'No HEALTHCHECK instruction.' });

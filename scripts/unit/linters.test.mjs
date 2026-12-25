@@ -68,10 +68,12 @@ test('LK-003: an address or port that no rule can hold is named, without advice 
 });
 
 test('LK-003: a host name with ports, an address in a remark and a wrong range behind other words get their own message', () => {
-  for (const line of ['example.com:22', 'example.com:22/tcp', 'example.com:80,443', 'localhost:22', 'Localhost:22', 'my-host:22', 'host1:22-25/udp', 'in on eth0 localhost:22', 'localhost:22 from any', 'localhost:22 proto tcp', 'proto tcp localhost:22', 'from localhost:22', 'to example.com:22', '22 example.com:80'])
+  for (const line of ['example.com:22', 'example.com:22/tcp', 'example.com:80,443', 'localhost:22', 'Localhost:22', 'in on eth0 localhost:22', 'localhost:22 from any', 'localhost:22 proto tcp', 'proto tcp localhost:22', 'from localhost:22', 'to example.com:22', '22 example.com:80',
+    // Behind from and to only an address can stand, so any name there is that of a host.
+    'from MyHost:22', 'from NAS:22 to any', 'from nas:22', 'to Plex:32400', 'from ssh:22'])
     assert.equal(refusal(line), 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".', line);
   // These names are none of a host.
-  for (const line of ['tcp:22', 'ssh:22', 'port:22', 'Plex:32400']) assert.match(refusal(line), /^Write numbers in place of/, line);
+  for (const line of ['tcp:22', 'ssh:22', 'port:22']) assert.match(refusal(line), /^Write numbers in place of/, line);
   assert.match(refusal('22 ticket:42'), /"comment ticket:42"\.$/);
   for (const line of ['port 22:80:443', 'tcp 22:80:443', 'proto tcp 22:80:443', 'in on eth0 port 22:80:443', '22:80:443 tcp']) assert.match(refusal(line), /^"22:80:443" is not a port or range/, line);
   // With the address in a remark the port would be open for everybody.
@@ -80,8 +82,44 @@ test('LK-003: a host name with ports, an address in a remark and a wrong range b
   assert.match(refusal('22 version 1.2.3'), /"comment version 1\.2\.3"\.$/);
   assert.equal(readUfwRule('22 comment 192.168.1.10').comment, '192.168.1.10');
   // What is to be left out is what was typed.
-  for (const [line, typed] of [['example.com proto tcp', 'proto tcp'], ['deny example.com proto udp', 'proto udp'], ['insert 1 allow example.com proto tcp', 'proto tcp'], ['Nginx Full proto tcp', 'proto tcp'], ['OpenSSH/tcp', '/tcp'], ['example.com tcp', 'tcp']]) assert.equal(refusal(line), `An application has its protocol already. Leave out "${typed}".`);
+  for (const [line, typed] of [['example.com proto tcp', 'proto tcp'], ['deny example.com proto udp', 'proto udp'], ['insert 1 allow example.com proto tcp', 'proto tcp'], ['Nginx Full proto tcp', 'proto tcp'], ['OpenSSH/tcp', '/tcp'], ['example.com tcp', 'tcp'], ['Example.com tcp', 'tcp'], ['example.com TCP', 'TCP'], ['deny Nas.Home.Arpa Udp', 'Udp']]) assert.equal(refusal(line), `An application has its protocol already. Leave out "${typed}".`);
   assert.match(refusal('fe80::1%eth0/64'), /Leave out %eth0\.$/);
+});
+
+test('LK-003: a single name in front of a port may be a service or a computer, and the message names both', () => {
+  for (const [line, port, rule] of [['wireguard:51820/udp', '51820/udp', 'from 192.168.1.10 to any port 51820 proto udp'], ['dns:53/udp', '53/udp', 'from 192.168.1.10 to any port 53 proto udp'], ['minecraft:25565', '25565', 'from 192.168.1.10 to any port 25565'], ['my-host:22', '22', 'from 192.168.1.10 to any port 22'], ['Plex:32400', '32400', 'from 192.168.1.10 to any port 32400'],
+    ['web:80,443', '80,443/tcp', 'from 192.168.1.10 to any port 80,443 proto tcp'], ['host1:22-25/udp', '22:25/udp', 'from 192.168.1.10 to any port 22:25 proto udp'], ['in on eth0 web:80', '80', 'from 192.168.1.10 to any port 80']]) {
+    const name = /[\w-]+(?=:)/.exec(line)[0];
+    assert.equal(refusal(line), `ufw takes no name in front of a port. Write the port alone, as in "${port}", or the address if ${name} is a computer, as in "${rule}".`);
+    for (const advised of [port, rule]) assert.equal(refusal(advised), `accepted as allow ${advised}`);
+  }
+  assert.match(refusal('web:99999'), /^"99999" is not a port or range/);
+});
+
+test('LK-003: a remark with a service or number between a port and an address is one port, and words that exclude the address keep it out', () => {
+  for (const [line, rule, remark] of [
+    ['443/tcp https (192.168.1.0/24)', 'from 192.168.1.0/24 to any port 443 proto tcp', 'https'], ['22/tcp ssh (192.168.1.10)', 'from 192.168.1.10 to any port 22 proto tcp', 'ssh'], ['22/tcp ssh 192.168.1.10', 'from 192.168.1.10 to any port 22 proto tcp', 'ssh'],
+    ['443 https for 192.168.1.0/24', 'from 192.168.1.0/24 to any port 443', 'https'], ['22 laptop 2 (192.168.1.10)', 'from 192.168.1.10 to any port 22', 'laptop 2'], ['22/tcp server 10 192.168.1.10', 'from 192.168.1.10 to any port 22 proto tcp', 'server 10'],
+    ['192.168.1.10:22 ssh', 'from 192.168.1.10 to any port 22', 'ssh'], ['192.168.1.10 22 ssh', 'from 192.168.1.10 to any port 22', 'ssh'], ['ssh 22 (192.168.1.10)', 'from 192.168.1.10 to any port 22', 'ssh'],
+    // Words that join are no remark.
+    ...['or', 'and', '&'].map((word) => [`22/tcp ${word} 192.168.1.10`, 'from 192.168.1.10 to any port 22 proto tcp', '']), ['22/tcp bob and alice 192.168.1.10', 'from 192.168.1.10 to any port 22 proto tcp', 'bob and alice'], ['22/tcp do not block 192.168.1.10', 'from 192.168.1.10 to any port 22 proto tcp', ''],
+  ]) {
+    const message = refusal(line);
+    assert.ok(message.includes(`Write "${rule}" for requests from this address`), `${line}: ${message}`);
+    assert.equal(/ as "comment ([^"]*)"\.$/.exec(message)?.[1] ?? '', remark, line);
+    assert.equal(refusal(rule), `accepted as allow ${rule}`);
+  }
+  for (const line of ['22/tcp 80/tcp 192.168.1.10', '22 and 80 192.168.1.10', '22 ssh 80 http 192.168.1.10', 'ssh http 192.168.1.10', '22/tcp, ssh 192.168.1.10', '22 laptop port 80 192.168.1.10', '22/tcp laptop 192.168.1.10:80']) assert.match(refusal(line), /^Write each port on its own line/, line);
+  for (const [line, rule] of [
+    ...['except', 'not', 'not for', 'without', 'block', 'deny', 'blocked for', 'all but', 'everyone except', 'excluding', 'not from', 'except from'].map((words) => [`22/tcp ${words} 192.168.1.10`, 'deny from 192.168.1.10 to any port 22 proto tcp']),
+    ['allow ssh except 10.0.0.0/8', 'deny from 10.0.0.0/8 to any port ssh'], ['allow 22/tcp deny 192.168.1.10', 'deny from 192.168.1.10 to any port 22 proto tcp'], ['in on eth0 80,443 except 192.168.1.10', 'deny in on eth0 from 192.168.1.10 to any port 80,443 proto tcp'],
+    ['allow out 53 except 192.168.1.1', 'deny out to 192.168.1.1 port 53'], ['insert 1 deny 22/tcp except 192.168.1.10', 'insert 1 allow from 192.168.1.10 to any port 22 proto tcp'], ['deny 22/tcp except 192.168.1.10', 'allow from 192.168.1.10 to any port 22 proto tcp'],
+  ]) {
+    assert.equal(refusal(line), `For an exception, write "${rule}" on a line above the rule for the port, because ufw uses the first rule that fits.`, line);
+    assert.equal(refusal(rule), `accepted as ${rule}`);
+  }
+  assert.equal(refusal('192.168.1.10 except ssh'), 'For an exception, write "deny from 192.168.1.10 to any port ssh" on a line above the rule for the address, because ufw uses the first rule that fits.');
+  assert.match(refusal('22/tcp except laptop 192.168.1.10'), /^For an exception.*"comment laptop"\.$/);
 });
 
 test('LK-003: a service, an application, a protocol or an action behind an address stays in the advised rule', () => {
@@ -166,6 +204,32 @@ test('LK-002: one Indian digit in front of a unit, a sign or words is read in UT
   for (const text of ['m\th\0e\0', 'n\t%\x005\0', 'a\n\0b\0']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);
 });
 
+test('LK-002: short texts in UTF-16 without a mark and 8-bit words beside zero bytes are told apart by what is more likely', () => {
+  const wide = (text, swap) => { const bytes = Buffer.from(text, 'utf16le'); return new Uint8Array(swap ? bytes.swap16() : bytes); };
+  // Everyday words with each usual ending
+  for (const word of '中午 映画 周末 星期 为什么 苹果 香蕉 面条 什么 下午 太阳 晚饭 地铁 新聞 家族 爸爸 今天 我们 不客气 電話 名前 学校 水曜 안녕 감사'.split(' ')) for (const end of ['\n', '\r\n', '!', '?', '？', '。', ':', '：', ' ', '\t', '.', '1', '\n\n']) for (const swap of [false, true]) {
+    const { text, encoding } = decodeText(wide(word + end, swap));
+    assert.deepEqual([text, encoding], [word + end, swap ? 'utf-16be' : 'utf-16le']);
+  }
+  // Of a common word of two characters the reading is certain, so no "(likely)" stands behind the encoding.
+  for (const [text, swap] of [['上海\n', false], ['上海\n', true], ['中午\n', false], ['中午\n', true], ['中国\n', false], ['中国\n', true], ['警告:', false], ['警告:', true], ['你好。', true]]) assert.equal(decodeText(wide(text, swap)).certain, true, text);
+  // One Indian digit with anything that usually stands beside it
+  for (const digit of ['५', '৫', '੫', '૫', '൫']) for (const text of ['५th floor\n', 'Room ५\n', 'Rs. ५\n', 'Rs५\n', 'No.५\n', '५:30 start\n', '५/7 done\n', '५/7', '५.5 km\n', '५0 km\n', '५,000 people\n', '५am, start\n', '५am', '५kWh', '५km/h', '५minutes\n', '५€\n', '५kg rice\n', '५ km to Delhi\n', '(५)\n', 'v५.1 released\n']) for (const swap of [false, true]) {
+    assert.equal(decodeText(wide(text.replace('५', digit), swap)).text, text.replace('५', digit));
+  }
+  // 8-bit words with a zero byte in front, behind and between them
+  for (const word of ['New', 'Now', 'Not', 'Net', 'NaN', 'Nur', 'Nil', 'Nov', 'Non', 'Neu', 'Tag', 'backup', 'Größe', 'niño', 'São Paulo', 'LONDON']) for (const [front, end] of [['\n', '\n\0'], ['\n\0\n', ''], ['\n', '\0\n'], ['\t', '\t\0'], ['', '\0'], ['\0', '\n'], ['', '\r\n\0'], ['a\0', '\0']]) for (const encoding of ['latin1', 'utf8']) {
+    const text = front + word + end;
+    assert.equal(decodeText(new Uint8Array(Buffer.from(text, encoding))).text, text);
+  }
+  // Text in old encodings with a zero byte is not UTF-16: Chinese in GBK, Japanese in Shift JIS, Korean in EUC-KR and Russian in Windows-1251.
+  for (const hex of ['bcf2ccf5d6d0cec40a', '93fa967b8cea0a', 'b4ebc7d1b9ceb1b90a', 'cfd0c8c2c5d220ccc8d00a']) for (const text of [hex + '00', '00' + hex, hex + '00' + hex, hex.repeat(500) + '00']) assert.equal(decodeText(new Uint8Array(Buffer.from(text, 'hex'))).encoding, 'windows-1252');
+  // A zero byte far behind the start, in UTF-8 whose characters may be cut by the part that is looked at
+  const long = 'Größe – 中文 текст\n'.repeat(3000);
+  for (const text of [long + '\0', long + '\0' + long]) assert.equal(decodeText(new Uint8Array(Buffer.from(text))).text, text);
+  for (const swap of [false, true]) assert.equal(decodeText(wide(long, swap)).text, long);
+});
+
 test('recheck text: Text Studio counts as many lines as Line Counter and wc -l', async () => {
   const lines = (text) => { for (const steps = createTextCounter()(text); ;) { const { done, value } = steps.next(); if (done) return value.lines; } };
   for (const [text, expected] of [['', 0], ['One line', 1], ['One line\n', 1], ['a\nb', 2], ['a\nb\n', 2], ['a\n\n', 2], ['a\n\nb', 3]]) {
@@ -184,6 +248,12 @@ test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a fil
     [`FROM a:1\nRUNN x${rest}`, 'Line 2 | Error | RUNN is not a Dockerfile instruction. Did you mean RUN?'],
     [`FROM a:1\nRUN x &&\n  apt-get update${rest}`, 'Line 3 | Error | APT-GET is not a Dockerfile instruction.'],
     [`RUN x\nFROM a:1${rest}`, 'Line 1 | Error | RUN stands in front of the first FROM. Only ARG may stand there.'],
+    [`ONBUILD ARG a=1\nFROM a:1${rest}`, 'Line 1 | Error | ONBUILD stands in front of the first FROM. Only ARG may stand there.'],
+    // What follows a mistyped FROM belongs to its stage. The image of that stage and of an empty FROM is unknown.
+    [`FORM golang:1.22 AS build\nRUN go build\nFROM alpine:3.20\nCOPY --from=build /a /a${rest}`, 'Line 1 | Error | FORM is not a Dockerfile instruction. Did you mean FROM?'],
+    ['FORM a:1 AS b\nRUN x\nFROM b\nRUN y', 'Line 1 | Error | FORM is not a Dockerfile instruction. Did you mean FROM?'], [`RUN x\nFORM a:1\nFROM b:1${rest}`, 'Line 1 | Error | RUN stands in front of the first FROM. Only ARG may stand there.', 'Line 2 | Error | FORM is not a Dockerfile instruction. Did you mean FROM?'],
+    ['FROM\nRUN x', 'Line 1 | Error | The image behind FROM is missing.'], ['FROM --platform=linux/amd64\nRUN x', 'Line 1 | Error | The image behind FROM is missing.'], ['FROM a:1\nFROM\nUSER root', 'Line 2 | Error | The image behind FROM is missing.', 'Line 3 | Warning | USER root is the root user. The container runs as root.'],
+    ['FROM a:1\nRUN x', 'File | Warning | No USER instruction. The container runs as root.', 'File | Info | No HEALTHCHECK instruction.'], [`FROM a:1\nONBUILD ENV u=root\nENV v=b\nUSER $u\nHEALTHCHECK NONE`],
     [`FROM${rest}`, 'Line 1 | Error | The image behind FROM is missing.'], [`FROM a:1 # base${rest}`, 'Line 1 | Error | Only AS and one name may stand behind the image of FROM.'],
     [`FROM a:1${rest}\nONBUILD FROM b`, 'Line 4 | Error | FROM cannot stand behind ONBUILD.'], [`FROM a:1${rest}\nONBUILD`, 'Line 4 | Error | The instruction behind ONBUILD is missing.'],
     [`FROM a:1\nRUN cat <<EOF > x\nhello\nthere${rest}`, 'Line 2 | Error | The text block that begins with <<EOF is never closed. Write EOF on a line of its own behind it.'],

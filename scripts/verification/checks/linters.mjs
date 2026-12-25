@@ -34,11 +34,26 @@ export const checks = [{
     assert.match((await run('22/tcp 192.168.1.10-20')).error, /ufw takes no range of addresses/);
   },
 }, {
+  tool: 'ufw-builder', name: 'LK-003: one port with a remark and an address, an address that is to be kept out, and names in front of a port',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), run = (rules) => session.runTool('ufw-builder', { rules });
+    for (const [typed, expected] of [['443/tcp https (192.168.1.0/24)', 'from 192.168.1.0/24 to any port 443 proto tcp'], ['22 laptop 2 (192.168.1.10)', 'from 192.168.1.10 to any port 22'], ['22/tcp except 192.168.1.10', 'deny from 192.168.1.10 to any port 22 proto tcp'], ['wireguard:51820/udp', '51820/udp']]) {
+      const { error } = await run(typed), [, rule] = /Write[^"]*"([^"]*)"/i.exec(error) ?? [];
+      assert.equal(rule, expected, error);
+      assert.ok((await run(rule)).text.includes(`ufw ${expected.startsWith('deny') ? '' : 'allow '}${expected}`));
+    }
+    // The rule that keeps the address out stands in front of the other one.
+    assert.match((await run('deny from 192.168.1.10 to any port 22 proto tcp\n22/tcp')).text, /ufw deny from 192\.168\.1\.10[^\n]*\n(?:[^\n]*\n)*?ufw allow 22\/tcp/);
+    assert.match((await run('from MyHost:22')).error, /ufw takes no host names/);
+    assert.match((await run('Example.com tcp')).error, /Leave out "tcp"/);
+  },
+}, {
   tool: 'encoding-converter', name: 'LK-002: short Chinese and Hindi files in UTF-16 without a mark, and words with a zero byte behind them, are read as they are',
   async run({ open }) {
     const session = await open({ plainHttp: true }), read = async (buffer) => (await session.runTool('encoding-converter', { files: { name: 'a.txt', mimeType: 'text/plain', buffer } })).text;
-    for (const text of ['上升\n', '利弊\n', '५ km\n', '५km\n', 'Room ५\nThe quick brown fox\n', '५th floor\n', 'No ५']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
+    for (const text of ['上升\n', '利弊\n', '५ km\n', '५km\n', 'Room ५\nThe quick brown fox\n', '५th floor\n', 'No ५', '中午\n', '映画\n', '为什么?', '星期?', '५€\n', '५am']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
     assert.match(await read(Buffer.from('baskír\n\0', 'latin1')), /^baskír/);
+    assert.match(await read(Buffer.from('\n\0\nNew', 'latin1')), /New$/);
   },
 }, {
   tool: 'text-suite', name: 'recheck text: a line break at the end begins no further line in the numbers of Text Studio',
@@ -55,6 +70,9 @@ export const checks = [{
     assert.match(content, /Line 1\s*Error\s*FORM is not a Dockerfile instruction\. Did you mean FROM\?/);
     assert.match(content, /File\s*Error\s*No FROM instruction\./);
     assert.doesNotMatch(content, /No USER|No HEALTHCHECK/);
+    assert.match((await run('ONBUILD ARG a=1\nFROM a:1\nUSER a\nHEALTHCHECK NONE')).content, /Line 1\s*Error\s*ONBUILD stands in front of the first FROM/);
+    assert.doesNotMatch((await run('FORM golang:1.22 AS build\nRUN go build\nFROM alpine:3.20\nUSER a\nHEALTHCHECK NONE')).content, /RUN stands in front/);
+    assert.doesNotMatch((await run('FROM\nRUN x')).content, /No USER|No HEALTHCHECK/);
     assert.match((await run('')).error, /Paste a Dockerfile\./);
   },
 }];
