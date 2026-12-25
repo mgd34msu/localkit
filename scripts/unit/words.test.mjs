@@ -474,3 +474,20 @@ test('LK-933 plain text keeps superscripts and reverses the own styles', async (
     }
   }
 });
+
+test('words count the same in Firefox, which calls the last word of a Chinese or Thai text and some Hindi words no word', async () => {
+  const own = Intl.Segmenter;
+  // As Firefox does it: a word directly in front of a space, a sign or the end is none.
+  Intl.Segmenter = class {
+    constructor(...options) { this.by = new own(...options); }
+    segment(text) { const all = [...this.by.segment(text)]; return all.map((part, i) => ({ ...part, isWordLike: part.isWordLike && (/^[\x20-\x7e]/.test(part.segment) || Boolean(all[i + 1]?.isWordLike)) })); }
+  };
+  try {
+    const firefox = await import('../../src/shared/words.js?firefox');
+    for (const text of ['我喜欢学习中文。今天天气很好。', '天气 今天 東京 서울', 'हिन्दी भाषा बहुत सुन्दर है।', 'สวัสดีชาวโลก วันนี้อากาศดี', '時々、人々', "It's rock-'n'-roll at 24-hour ½ U.S.A. cafés", '々 〻 ・ 「」 … -']) {
+      assert.deepEqual(firefox.words(text), W.words(text), text);
+      assert.equal(firefox.countWords(text), W.countWords(text), text);
+    }
+  } finally { Intl.Segmenter = own; }
+  assert.deepEqual([W.countWords('我喜欢学习中文。今天天气很好。'), W.countWords('हिन्दी भाषा बहुत सुन्दर है।'), W.countWords('々 … -')], [7, 5, 0]);
+});

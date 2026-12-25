@@ -121,6 +121,9 @@ test('a note between two lines of --- stays text, and settings with mistakes are
     assert.match(await frontmatterNote(`---\n${block}\n---\nText`), new RegExp(`have a mistake on line ${line}\\. They were left out`), block);
   }
   for (const fine of ['---\ntitle: a\n---\nText', '# Text', '---\n---\nText']) assert.equal(await frontmatterNote(fine), '', fine);
+  // Where a quotation mark or a bracket opens that nothing closes, not where the settings end.
+  for (const [block, line] of [['title: "Unclosed\nauthor: me\ndate: 2024', 2], ['title: a\ntags: [a, b', 3], ['title: a\ntags: [a, b\nauthor: me\nx: 1', 3], ['a: "x\n  b"\nc: \'y\nd: 1', 4], ['x: 1\ntitle: *this*\ny: 2', 3]])
+    for (const end of ['---', '...']) assert.match(await frontmatterNote(`---\n${block}\n${end}\nText`), new RegExp(`^The settings at the start of the text have a mistake on line ${line}\\. `), block);
 });
 
 test('an SVG file is read in the encoding it has, also when it names another one', async () => {

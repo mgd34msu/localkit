@@ -272,8 +272,11 @@ export const checks = [
       front.rules.answer = (path) => (/ffmpeg-core|^\/ocr\//.test(path) ? missing : undefined);
       const { page } = await open();
       await page.goto(front.url + '/#/recipes');
-      for (const [id, file, engine] of [['ocr-studio', 'contrast.png', 'OCR'], ['audio-converter', 'sound.wav', 'FFmpeg']]) {
+      // The last one lacks only the data of the language.
+      for (const [id, file, engine, only] of [['ocr-studio', 'contrast.png', 'OCR'], ['audio-converter', 'sound.wav', 'FFmpeg'], ['ocr-studio', 'contrast.png', 'OCR', '/ocr/eng.traineddata.gz']]) {
+        if (only) front.rules.answer = (path) => (path === only ? missing : undefined);
         await page.selectOption('[data-step-tool] >> nth=0', id);
+        await page.evaluate(() => { for (const node of document.querySelectorAll('#recipe-log, #notice')) node.textContent = ''; });
         await page.setInputFiles('#recipe-files', join(folder, file));
         await page.click('[data-recipe-run-draft]');
         await page.waitForFunction(() => /Failed:/.test(document.querySelector('#recipe-log').textContent));

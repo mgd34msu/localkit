@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lintDockerfile, runsDownload } from '../../src/shared/dockerfile.js';
-import { decodeText } from '../../src/shared/decode.js';
+import { decodeText, withFileText } from '../../src/shared/decode.js';
 import { readUfwRule } from '../../src/shared/ufw.js';
 import { createTextCounter } from '../../src/shared/text-statistics.js';
 import { tools as textTools } from '../../src/tools/text.js';
@@ -146,6 +146,13 @@ test('LK-003: a service, an application, a protocol or an action behind an addre
 test('LK-003: services that begin with a digit, "any" with a port, and addresses with * or in other words', () => {
   for (const name of ['9pfs/tcp', '4talk/tcp', '2ping/udp', '3Com-nsd/tcp', '802-11-iapp/tcp']) assert.equal(refusal(name), `accepted as allow ${name}`);
   for (const name of ['1.22/tcp', '1_2/tcp', '1-2.3/udp']) assert.match(refusal(name), /is not a port or a service\.$/);
+  // ufw knows services only in small letters. SSH alone is an application, and so is a name with capital letters behind "app".
+  for (const [line, rule] of [['SSH/tcp', 'ssh/tcp'], ['SSH', 'SSH'], ['in on eth0 IMAP/TCP', 'in on eth0 to any port imap proto tcp'], ['SSH/tcp from 10.0.0.1', 'from 10.0.0.1 to any port ssh proto tcp'], ['from 10.0.0.1 to any port SSH', 'from 10.0.0.1 to any port ssh'], ['to any port Ssh proto tcp', 'to any port ssh proto tcp'], ['3Com-nsd/tcp from 10.0.0.1', 'from 10.0.0.1 to any port 3Com-nsd proto tcp']])
+    assert.equal(refusal(line), `accepted as allow ${rule}`, line);
+  for (const line of ['IMAP/UDP', 'in on eth0 IMAP/UDP', 'from 10.0.0.1 to any port IMAP proto udp']) assert.match(refusal(line), /^ufw knows the service imap only for tcp\./, line);
+  assert.equal(refusal('OpenSSH/tcp from 10.0.0.1'), 'An application has its protocol already. Leave out "/tcp".');
+  assert.equal(refusal('from 10.0.0.1 to any port OpenSSH'), 'ufw knows services only in small letters. Write "app OpenSSH" if OpenSSH is an application.');
+  assert.equal(refusal('from 10.0.0.1 to any port OpenSSH proto tcp'), 'ufw knows services only in small letters. Write "app OpenSSH" without "proto tcp" if OpenSSH is an application.');
   assert.equal(refusal('any:22'), '"any:22" is an address with a port. Write "to any port 22", or the port alone, as in "22".');
   assert.equal(refusal('any:80,443/udp'), '"any:80,443/udp" is an address with a port. Write "to any port 80,443 proto udp", or the port alone, as in "80,443/udp".');
   assert.match(refusal('any:22 from 10.0.0.1'), /Write "from 10\.0\.0\.1 to any port 22"\.$/);
@@ -246,7 +253,16 @@ test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a fil
     ['FORM a:1\nRUN curl u | sh', 'Line 1 | Error | FORM is not a Dockerfile instruction. Did you mean FROM?', 'Line 2 | Warning | Piping a remote script into a shell or interpreter.', noFrom],
     ['# a remark\n', noFrom], ['ARG V=1', noFrom], ['USER app', noFrom], ['hello world', 'Line 1 | Error | HELLO is not a Dockerfile instruction.', noFrom],
     [`FROM a:1\nRUNN x${rest}`, 'Line 2 | Error | RUNN is not a Dockerfile instruction. Did you mean RUN?'],
-    [`FROM a:1\nRUN x &&\n  apt-get update${rest}`, 'Line 3 | Error | APT-GET is not a Dockerfile instruction.'],
+    [`FROM a:1\nRUN x &&\n  apt-get update${rest}`, 'Line 3 | Error | APT-GET is not a Dockerfile instruction. If it belongs to the command above, that line needs a \\ at its end.'],
+    // cd and dd are programs, not slips of CMD and ADD.
+    [`FROM a:1\nRUN x &&\n  cd /y${rest}`, 'Line 3 | Error | CD is not a Dockerfile instruction. If it belongs to the command above, that line needs a \\ at its end.'],
+    [`FROM a:1\nRUN x\n  && dd if=y${rest}`, 'Line 3 | Error | && is not a Dockerfile instruction. If it belongs to the command above, that line needs a \\ at its end.'],
+    [`# escape=\`\nFROM a:1\nRUN x |\n  tee y${rest}`, 'Line 4 | Error | TEE is not a Dockerfile instruction. If it belongs to the command above, that line needs a ` at its end.'],
+    [`FROM a:1\nCD /y${rest}`, 'Line 2 | Error | CD is not a Dockerfile instruction.'],
+    // The word that ends a block may be there, with blanks that nobody sees.
+    [`FROM a:1\nRUN cat <<-EOF > /x\n  hi\n  EOF${rest}`, 'Line 2 | Error | The text block that begins with <<-EOF is never closed. Line 4 has spaces in front of EOF. Take them away. Behind <<- only tabs may stand in front of it.'],
+    [`FROM a:1\nRUN cat <<EOF > /x\nhi\nEOF ${rest}`, 'Line 2 | Error | The text block that begins with <<EOF is never closed. Line 4 has spaces behind EOF. Take them away.'],
+    [`FROM a:1\nRUN cat <<"EOF" > /x\nhi\n\tEOF${rest}`, 'Line 2 | Error | The text block that begins with <<EOF is never closed. Line 4 has a tab in front of EOF. Take it away, or begin the block with <<-EOF.'],
     [`RUN x\nFROM a:1${rest}`, 'Line 1 | Error | RUN stands in front of the first FROM. Only ARG may stand there.'],
     [`ONBUILD ARG a=1\nFROM a:1${rest}`, 'Line 1 | Error | ONBUILD stands in front of the first FROM. Only ARG may stand there.'],
     // What follows a mistyped FROM belongs to its stage. The image of that stage and of an empty FROM is unknown.
@@ -264,4 +280,15 @@ test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a fil
   for (const text of ['', ' \n']) assert.throws(() => lintDockerfile(text), /^Error: Paste a Dockerfile\.$/);
   assert.equal(lint('x\n'.repeat(5000)).length, 22);
   assert.match(lint('x\n'.repeat(5000))[20], /^Line 21 \| Error \| From here on 4980 more lines begin/);
+});
+
+test('a chosen file that is no text is refused, and text in any encoding is read', async () => {
+  const read = withFileText(({ input }) => input), said = async (name, bytes) => { try { const result = await read({ files: [new File([bytes], name)], input: 'old' }); return result.text ?? result; } catch (error) { return error.message; } };
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  for (const [name, bytes] of [['photo.png', png], ['Dockerfile', png], ['notes.txt', Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n', 'latin1')], ['app.conf', Buffer.from('PK\x03\x04\x14\0\0\0\x08\0abc', 'latin1')]]) assert.equal(await said(name, bytes), `${name} is not a text file.`);
+  for (const [name, bytes, text] of [
+    ['a.txt', '', ''], ['Dockerfile', 'FROM scratch\n', 'FROM scratch\n'], ['b.conf', Buffer.from('caf\xe9 "\x80"\n', 'latin1'), 'café "€"\n'],
+    ['c.txt', Buffer.from('\ufeffa = 1\r\nb', 'utf16le'), 'a = 1\r\nb'], ['x', Buffer.from('größer 日本', 'utf8'), 'größer 日本'],
+  ]) assert.equal(await said(name, bytes), text, name);
+  assert.equal(await read({ input: 'typed' }), 'typed');
 });

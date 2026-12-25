@@ -52,26 +52,24 @@ const reasonOf = error => error?.reason || error?.message || 'This file could no
 // Opens a picture by its content, whatever its name says. What is missing from it is remembered for the note of the tool.
 export async function imageOf(file) {
   await needPictures();
-  const named = `${file.name || 'This image'} could not be opened. `;
+  const failed = reason => Object.assign(new Error(`${file.name || 'This image'} could not be opened. ${reason}`), { reason });
   const content = await contentFormat(file);
   if (content === 'SVG' || !content && (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml')) {
     await needSvg();
     const source = await svgText(file), clean = await readSVG(source, { still: true }), broken = isPartOnly(source);
-    if (broken) rememberNote(file, [removedNote(clean.removed), 'The SVG file is cut off or damaged, so a part of the picture can be missing.'].filter(Boolean).join(' '));
-    else rememberRemoved(file, clean.removed);
     const url = URL.createObjectURL(new Blob([withSize(clean.markup)], { type: 'image/svg+xml' }));
     try {
       const img = new Image();
       img.src = url;
-      await img.decode().catch(() => { throw new Error(`${named}The browser cannot draw this SVG file.`); });
-      if (broken && isClear(img)) throw new Error(`${named}This SVG file could not be read. It may be damaged.`);
+      await img.decode().catch(() => { throw failed('The browser cannot draw this SVG file.'); });
+      if (broken && isClear(img)) throw failed('This SVG file could not be read. It may be damaged.');
+      if (broken) rememberNote(file, [removedNote(clean.removed), 'The SVG file is cut off or damaged, so a part of the picture can be missing.'].filter(Boolean).join(' '));
+      else rememberRemoved(file, clean.removed);
       return img;
     } finally { URL.revokeObjectURL(url); }
   }
   const image = await pictureOf(file).catch(error => {
-    if (isMissingPart(error)) throw error;
-    const reason = reasonOf(error);
-    throw Object.assign(new Error(named + reason), { reason });
+    throw isMissingPart(error) ? error : failed(reasonOf(error));
   });
   const note = pictureNote(image);
   if (note) rememberNote(file, note);
@@ -439,20 +437,32 @@ for (const [id, about] of Object.entries({
 })) imageTool(id, about, filtered, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
 // Breaks a text into lines for a box, and makes the letters smaller until the lines fit into its height. A single word that is
 // too wide makes them smaller too, down to half the size, before it is cut. Leaves the font set. `whole` is false when the text
-// is too long for the box even then, and `lines` holds those that fit. `own` gives the height that the lines need besides
-// the steps from one to the next.
+// does not fit into the box even then. `lines` holds those that fit, or the first one, and `cut` is true when others are left
+// out. `own` gives the height that the lines need besides the steps from one to the next.
 export function fitText(ctx, fontOf, text, wanted, width, height, lineHeight = 1.22, own = size => size * lineHeight) {
   const words = linePieces(text).filter(piece => piece.trim());
-  for (let size = wanted; ;) {
+  const at = size => {
     ctx.font = fontOf(size);
     const measure = part => ctx.measureText(part).width;
     const lines = wrapLines(text, Math.max(1, width), measure), high = own(size, lines), room = Math.floor((height - high) / (size * lineHeight) + 1 + 1e-6);
-    if (lines.length <= room && (size <= wanted / 2 || words.every(word => measure(word) <= width))) return { size, lines, whole: true };
-    if (size <= 4) return { size, lines: lines.slice(0, Math.max(1, room)), whole: false };
+    return { size, lines, high, room, whole: lines.length <= room && (size <= wanted / 2 || words.every(word => measure(word) <= width)) };
+  };
+  let found = at(wanted), tooLarge = wanted;
+  while (!found.whole && found.size > 4) {
+    const { size, lines, high, room } = found;
+    tooLarge = size;
     // Letters of half the size need a quarter of the room, so a long text comes close to its size at once.
     // Where not even one line fits, the height says how large it can be.
-    size = Math.max(4, size * (room > 0 ? Math.min(.95, 1.05 * Math.sqrt(room / lines.length)) : Math.min(.99, height / high)));
+    found = at(Math.max(4, size * (room > 0 ? Math.min(.95, 1.05 * Math.sqrt(room / lines.length)) : Math.min(.99, height / high))));
   }
+  // The last step can be too long, above all for a single word. The largest size that fits lies between the last two.
+  while (found.whole && tooLarge - found.size > Math.max(.5, found.size / 50)) {
+    const next = at((found.size + tooLarge) / 2);
+    if (next.whole) found = next; else tooLarge = next.size;
+  }
+  const { size, lines, room, whole } = found, shown = whole ? lines : lines.slice(0, Math.max(1, room));
+  ctx.font = fontOf(size);
+  return { size, lines: shown, whole, cut: shown.length < lines.length };
 }
 async function caption(image, { caption, position = 'Bottom', ink: color = '#ffffff', fontSize = 42, opacity = 100 }) {
   const canvas = imageCanvas(image);
@@ -473,7 +483,7 @@ async function caption(image, { caption, position = 'Bottom', ink: color = '#fff
   const within = space => fitText(ctx, px => `bold ${px}px system-ui`, caption, fontSize, canvas.width - space * 2, canvas.height - space * 2, step, own);
   let inset = usual, fitted = within(inset);
   if (fitted.size < fontSize) fitted = within(inset = least);
-  const { size, lines: rows, whole } = fitted;
+  const { size, lines: rows, whole, cut } = fitted;
   const height = rows.length * size * step, ink = inkOf(size, rows), edge = Math.min(least, Math.max(2, size / 15));
   // On a low picture only the ink counts, and not the free room above and below the letters.
   const tight = height + usual * 2 > canvas.height, [from, to] = tight ? [ink.from, ink.to] : [0, height];
@@ -488,8 +498,8 @@ async function caption(image, { caption, position = 'Bottom', ink: color = '#fff
     ctx.strokeText(row, canvas.width / 2, top + i * size * step);
     ctx.fillText(row, canvas.width / 2, top + i * size * step);
   });
-  const note = !whole ? 'The text is too long for this picture, so its end is missing.' : size < fontSize ? `The text was made smaller, from ${fontSize} to ${Math.max(1, Math.round(size))} px, so that it fits on the picture.` : undefined;
-  return { canvas, note, smaller: size < fontSize, whole };
+  const note = cut ? 'The text is too long for this picture, so its end is missing.' : !whole ? 'This picture is too low for a text that can be read.' : size < fontSize ? `The text was made smaller, from ${fontSize} to ${Math.max(1, Math.round(size))} px, so that it fits on the picture.` : undefined;
+  return { canvas, note, smaller: size < fontSize, whole, cut };
 }
 // For tools that have nothing to do without a text
 const needText = (text, message) => { if (!text?.trim()) throw new Error(message); };
@@ -1263,17 +1273,17 @@ tools['batch-watermark'] = tool('Print the same watermark text on many images at
   needText(watermark, 'Enter the watermark text.');
   const { packageFiles } = await import('./files.js');
   const items = [];
-  let smaller = 0, short = 0;
+  let smaller = 0, short = 0, low = 0;
   const failed = await eachImage(files, index => progress?.(`Watermarking ${index + 1} of ${files.length}…`), async file => {
     const image = await imageOf(file);
     try {
       const marked = await caption(image, { caption: watermark, position, fontSize: size, opacity });
-      if (!marked.whole) short++; else if (marked.smaller) smaller++;
+      if (marked.cut) short++; else if (!marked.whole) low++; else if (marked.smaller) smaller++;
       items.push((await imageResult(marked.canvas, basename(file.name) + '-watermarked', format, quality)).files[0]);
     } finally { image.close?.(); }
   }, signal);
   const on = count => count === 1 ? 'one picture' : `${count} pictures`;
-  const note = [smaller && `The text was made smaller on ${on(smaller)} so that it fits.`, short && `The text is too long for ${on(short)}, so its end is missing there.`].filter(Boolean).join(' ');
+  const note = [smaller && `The text was made smaller on ${on(smaller)} so that it fits.`, short && `The text is too long for ${on(short)}, so its end is missing there.`, low && `${low === 1 ? 'One picture is' : `${low} pictures are`} too low for a text that can be read.`].filter(Boolean).join(' ');
   return withFailures({ stats: { Files: items.length }, files: [await packageFiles(items, 'watermarked')], ...note && { note } }, failed);
 });
 tools['alpha-flattener'] = tool('Fill the transparent parts of an image with a background color of your choice.', [imageFiles, color('background', 'Background', '#ffffff'), formatField, qualityField], async ({ files, background, format, quality }) => {
@@ -1908,13 +1918,16 @@ tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one com
 });
 
 // The text of a page that the OCR engine has read. Fewer than 100 words that the engine does not trust itself are specks and
-// shadows on a page without text. A page full of doubtful words keeps them.
-export function pageText({ text, blocks }) {
-  const words = (blocks || []).flatMap(block => block.paragraphs.flatMap(({ lines }) => lines.flatMap(({ words }) => words)));
+// shadows on a page without text. A page full of doubtful words keeps them, and so do several lines of five words, which only
+// blurred or written text has.
+const isWord = word => /[\p{L}\p{N}]/u.test(word.text), isSure = word => word.confidence > 75 && /[\p{L}\p{N}]{2}/u.test(word.text);
+const linesOf = ({ blocks }) => (blocks || []).flatMap(block => block.paragraphs.flatMap(({ lines }) => lines.map(({ words }) => words)));
+export function pageText(page) {
+  const lines = linesOf(page), words = lines.flat();
   // Specks can look exactly like a dash or an equals sign, so only words with letters or digits count.
-  const real = words.filter(word => /[\p{L}\p{N}]/u.test(word.text)), trust = real.reduce((sum, word) => sum + word.confidence, 0) / real.length;
-  const sure = real.filter(word => word.confidence > 75 && /[\p{L}\p{N}]{2}/u.test(word.text)).length;
-  return words.length < 100 && sure * 10 < words.length && !(trust >= 60) ? '' : text.trim();
+  const real = words.filter(isWord), trust = real.reduce((sum, word) => sum + word.confidence, 0) / real.length;
+  const doubtful = words.length < 100 && lines.filter(line => line.filter(isWord).length >= 5).length < 2 && real.filter(isSure).length * 10 < words.length && !(trust >= 60);
+  return doubtful ? '' : page.text.trim();
 }
 const pagesNamed = pages => `page${pages.length === 1 ? '' : 's'} ${pages.join(', ')}`;
 // What to say about the pages, given as { text, confidence }
@@ -1926,7 +1939,7 @@ export function pageNotes(pages) {
 }
 tools['ocr-studio'] = tool('Read the English text out of an image or a scanned PDF (OCR) without uploading it.', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), usedWith({ mode: 'Image' }, imageFiles), usedWith({ mode: 'Scanned PDF' }, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile')), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { signal, progress }) => {
   const [{ default: Tesseract }, { needFiles }] = await Promise.all([import('tesseract.js'), import('../shared/loading.js')]);
-  await needFiles('OCR', ['/ocr/worker.min.js']);
+  await needFiles('OCR', ['/ocr/worker.min.js', '/ocr/eng.traineddata.gz']);
   const starting = Tesseract.createWorker('eng', 1, {
     workerPath: '/ocr/worker.min.js',
     corePath: '/ocr',
@@ -1939,7 +1952,11 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
   const read = work => untilStopped(work, signal);
   try {
     const worker = await read(starting);
+    // Without a resolution the engine expects 70 dots per inch and takes the lines of a table for letters.
+    await read(worker.setParameters({ user_defined_dpi: '300' }));
+    // The pages to read, and `small`, the picture in its own size when it was enlarged.
     const pages = [];
+    let small = null;
     if (mode === 'Scanned PDF') {
       const file = requireFile(pdfFile, 'scanned PDF');
       const { pdfView, renderPage } = await import('./pdf.js');
@@ -1963,6 +1980,7 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
           const scaled = canvasOf(Math.floor(source.width * factor), Math.floor(source.height * factor));
           drawSmooth(scaled.getContext('2d'), source, 0, 0, scaled.width, scaled.height);
           pages.push(scaled);
+          small = source;
         } else pages.push(source);
       } finally { image.close?.(); }
     }
@@ -1971,7 +1989,7 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
     const recognize = async (canvas, mode) => {
       await read(worker.setParameters({ tessedit_pageseg_mode: mode }));
       const { data } = await read(worker.recognize(canvas, { rotateAuto: mode === Tesseract.PSM.SINGLE_COLUMN }, { text: true, blocks: true }));
-      return { text: pageText(data), confidence: data.confidence };
+      return { text: pageText(data), confidence: data.confidence, sure: linesOf(data).flat().filter(isSure).length };
     };
     const found = [];
     for (const [index, canvas] of pages.entries()) {
@@ -1981,6 +1999,11 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
       if (!page.text && !page.confidence) {
         const block = await recognize(canvas, Tesseract.PSM.SINGLE_BLOCK);
         if (block.text && block.confidence >= 60) page = block;
+      }
+      // Thick lines of a table become too thick when a picture is enlarged.
+      if (small && page.sure < 10) {
+        const own = await recognize(small, Tesseract.PSM.SINGLE_COLUMN);
+        if (own.text && own.sure > page.sure) page = own;
       }
       found.push(page);
     }

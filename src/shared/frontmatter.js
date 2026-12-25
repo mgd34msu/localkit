@@ -11,6 +11,17 @@
 // are text, and stay.
 import { loadProblem } from './loading.js';
 
+const key = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*|"[^"\n]*"|'[^'\n]*')[\t ]*:(?:\s|$)/u;
+// The line of the document in which a mistake is. For a quotation mark or bracket that nothing closes, the reader names a line
+// further down, or the end. Then it is the line of the last setting in front of which everything can be read.
+async function lineOf(mistake, block, parseYAML) {
+  const line = mistake.linePos?.[0].line ?? 0, isOpen = /^(?:Missing closing |Flow (?:sequence|map) )/.test(mistake.message);
+  if (line && !isOpen) return line + 1;
+  const rows = block.split('\n'), starts = rows.flatMap((row, i) => key.test(row) && (!line || i < line) ? [i] : []);
+  for (const at of starts.slice(-100).reverse()) try { await parseYAML(rows.slice(0, at).join('\n')); return at + 2; } catch { /* The mistake is further up. */ }
+  return 0;
+}
+
 async function read(source) {
   const start = source.match(/^\uFEFF?---[\t ]*\r?\n(?![\t ]*\r?\n)/)?.[0].length;
   const rule = /^(?:---|\.\.\.)[\t ]*(?:\r?\n|$)/gm;
@@ -24,13 +35,12 @@ async function read(source) {
   let data = null, mistake;
   try { data = await parseYAML(block); } catch (error) { if (loadProblem(error)) throw error; mistake = error; } // For example a value like *this*, which YAML reads as a reference.
   if (mistake) {
-    const key = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*|"[^"\n]*"|'[^'\n]*')[\t ]*:(?:\s|$)/u;
     const rows = block.replace(/^[\t ]*#.*(?:\n|$)/gm, '').replace(/^(?:[\t ]*\r?\n)+/, '').trimEnd();
     const settings = key.test(rows) && rows.split(/\n(?:[\t ]*\r?\n)+/).every(part => key.test(part) || /^[\t ]/.test(part));
     const lines = rows.split(/\r?\n/), keys = lines.filter(line => key.test(line)).length;
     // Lines of a list, of a longer value or with the end of one belong to a key.
     const plain = lines.filter(line => line.trim() && !key.test(line) && !/^(?:[\t \]}]|-(?:\s|$))/.test(line)).length;
-    return settings && plain < keys ? { data: {}, body, line: (mistake.linePos?.[0].line ?? 0) + 1 } : text;
+    return settings && plain < keys ? { data: {}, body, mistaken: true, line: await lineOf(mistake, block, parseYAML) } : text;
   }
   return data && typeof data === 'object' && !Array.isArray(data) ? { data, body } : text;
 }
@@ -39,6 +49,6 @@ export async function splitFrontmatter(source) {
   return [data, body];
 }
 export async function frontmatterNote(source) {
-  const { line } = await read(source);
-  return line ? `The settings at the start, between the two lines of ---, have a mistake${line > 1 ? ' on line ' + line : ''}. They were left out and not used. Correct the mistake, or put an empty line below the first --- to keep them as text.` : '';
+  const { mistaken, line } = await read(source);
+  return mistaken ? `The settings at the start of the text have a mistake${line ? ' on line ' + line : ''}. They were left out and not used. Correct the mistake, or put an empty line below the first --- to keep them as text.` : '';
 }

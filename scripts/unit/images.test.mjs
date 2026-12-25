@@ -23,6 +23,9 @@ test('rest-48 006 signs read into a page without text are left out, and text sta
   assert.equal(pageText(answer([...times(40, 'ee:20', '.:60', '-:85'), 'Re:77'])), '');
   assert.equal(pageText({ text: '\n', blocks: null }), '');
   for (const words of [['Page:95', '2:96'], ['7:96'], ['$5:95'], ['KX7:86', '9QF:77', '42:96'], ['Helo:62', 'wrld:64'], ['STOP:91', '=:20', '|:10']]) assert.equal(pageText(answer(words)), answer(words).text.trim());
+  // Blurred or written text stands in lines of several words. The engine does not trust them, but a person may read them.
+  const blurred = { text: 'The comendtme cet an\n', blocks: [{ paragraphs: [{ lines: [10, 9, 9, 12].map((count) => ({ words: times(count, 'The:31', 'comendtme:20', 'cet:44').map((word) => ({ text: word.split(':')[0], confidence: +word.split(':')[1] })) })) }] }] };
+  assert.equal(pageText(blurred), blurred.text.trim());
   // A full page of a very poor copy
   const poor = answer([...times(250, 'teh:30', 'Phe:25'), 'send:83']);
   assert.equal(pageText(poor), poor.text.trim());

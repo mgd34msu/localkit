@@ -58,6 +58,10 @@ const DOTTABLE = `(?![${UNSPACED}])[\\p{L}\\p{M}]`;
 const beforeDot = once(() => new RegExp(`${DOTTABLE}$`, 'u')), afterDot = once(() => new RegExp(`^${DOTTABLE}`, 'u'));
 const hyphenJoint = once(() => new RegExp(`^(?:(?:\\.|${APOSTROPHE})?${HYPHEN})?${APOSTROPHE}?$`)), beforeHyphen = once(() => new RegExp(`${HYPHENATED}$`, 'u')), afterHyphen = once(() => new RegExp(`^${HYPHENATED}`, 'u'));
 const loneApostrophe = once(() => new RegExp(`^${APOSTROPHE}$`));
+// Whether a part that Intl.Segmenter found is a word. Firefox says no for the last word of a text in Chinese, Japanese, Thai or
+// Burmese and for some Hindi words. The four signs left out repeat or change the character before them.
+const lettered = /(?![々〻ﾞﾟ])[\p{L}\p{Nd}]/u;
+export const isWordPart = part => part.isWordLike || lettered.test(part.segment);
 function eachWord(text, add) {
   text = text.normalize('NFC').replace(/(?<=\p{L}):(?=\p{L})/gu, ' ');
   const found = segments(text, 'word');
@@ -65,11 +69,12 @@ function eachWord(text, add) {
   // `joint` is the full stop or the hyphen behind the word so far, or a hyphen with a full stop or apostrophes beside it, as in
   // U.S.-based and rock-'n'-roll, and `last` the end of that word.
   let current = '', last = '', joint = '';
-  for (const { segment, isWordLike, index } of found) {
+  for (const part of found) {
+    const { segment, index } = part;
     if (segment === '.' && current && !joint && beforeDot().test(last)) { joint = '.'; continue; }
     if (current && hyphenJoint().test(joint + segment) && (joint || beforeHyphen().test(last))) { joint += segment; continue; }
     // Signs such as ½ or ② are not words for Intl.Segmenter. They count when they stand alone.
-    const isWord = isWordLike || /^[\p{No}\p{Nl}]/u.test(segment) && !/\S/.test((text[index - 1] ?? '') + (text[index + segment.length] ?? ''));
+    const isWord = isWordPart(part) || /^[\p{No}\p{Nl}]/u.test(segment) && !/\S/.test((text[index - 1] ?? '') + (text[index + segment.length] ?? ''));
     if (isWord && joint && !loneApostrophe().test(joint) && (joint === '.' ? afterDot : afterHyphen)().test(segment)) current += joint + segment;
     else {
       if (current) add(current);

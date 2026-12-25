@@ -2,8 +2,8 @@
 
 /**
  * The instructions of a Dockerfile as { line, name, args, flags, heredocs }. Continued lines are
- * joined, comment lines are left out, and the text of a <<EOF block belongs to its instruction. `open` is the name of a
- * block that is never closed.
+ * joined, comment lines are left out, and the text of a <<EOF block belongs to its instruction. `open` is what is wrong
+ * with a block that is never closed, and `escape` the character that continues a line.
  */
 export function readDockerfile(source) {
   const all = source.replace(/\r\n?/g, '\n').split('\n'), out = [];
@@ -50,16 +50,25 @@ export function readDockerfile(source) {
         if (close === all.length) {
           unclosed.add(written);
           // 1<<2 and $((1 <<n)) are numbers.
-          if (!/^\d+$/.test(end) && !args.includes('((')) open ??= end;
+          if (!/^\d+$/.test(end) && !args.includes('((')) open ??= neverClosed(all, i, dash, end);
           continue;
         }
         heredocs.push(all.slice(i + 1, close).join('\n'));
         i = close;
       }
     }
-    out.push({ line, name, args, flags, heredocs, onbuild, open });
+    out.push({ line, name, args, flags, heredocs, onbuild, open, escape });
   }
   return out;
+}
+// What to say about a block behind line `at` that no line closes. The closing word may be there with blanks around it.
+function neverClosed(all, at, dash, end) {
+  const start = `The text block that begins with <<${dash}${end} is never closed.`, near = all.findIndex((text, i) => i > at && text.trim() === end);
+  if (near < 0) return `${start} Write ${end} on a line of its own behind it.`;
+  const [front, behind] = all[near].split(end);
+  if (!dash && !behind && /^\t+$/.test(front)) return `${start} Line ${near + 1} has a tab in front of ${end}. Take it away, or begin the block with <<-${end}.`;
+  const wrong = dash ? front.replace(/^\t+/, '') : front, kind = /^ +$/.test(wrong + behind) ? 'spaces' : /^\t+$/.test(wrong + behind) ? 'tabs' : 'spaces and tabs';
+  return `${start} Line ${near + 1} has ${kind} ${wrong && behind ? 'around' : behind ? 'behind' : 'in front of'} ${end}. Take them away.${dash && wrong ? ' Behind <<- only tabs may stand in front of it.' : ''}`;
 }
 
 // The words of the exec form ["a","b"], or null.
@@ -143,8 +152,10 @@ const starters = { sudo: 'CDghpRrTtUu', doas: 'Cu', env: 'uC', exec: 'a', comman
 const longWithValue = /^--(?:user|group|unset|chdir|signal|kill-after|adjustment|class|classdata|input|output|error|arg-file|delimiter|max-(?:args|chars|lines|procs))$/;
 // Other programs that run a script from a file or from their input: `code` are their options with the program itself or
 // that only check a file, and `value` those with a separate value.
+const shells = /^(?:ba|da|z|a|k|mk|c|tc|fi)?sh$/;
 const python = { code: /^-[^-WX]*[cm]/, value: /^-[^-]*[WX]$/ }, node = { code: /^(?:-[^-rC]*[epc]|--(?:eval|print|check)(?:=|$))/, value: /^(?:-[rC]|--(?:require|import|loader|conditions))$/ };
-const interpreters = { python, pypy: python, node, nodejs: node, perl: { code: /^-[^-iIMmFx]*[eE]/, value: /^-I$/ }, ruby: { code: /^-[^-iIrFCEKWx]*e/, value: /^-[IrCE]$/ }, php: { code: /^-[rRBESl]/, value: /^-[dczt]$/ }, lua: { code: /^-e/, value: /^-l$/ } };
+const powershell = { code: /^-(?:c|command|ec?|encodedcommand)$/i, value: /^-(?:ex|ep|executionpolicy|wd|workingdirectory|config|configurationname|settingsfile|version|inputformat|outputformat|windowstyle)$/i };
+const interpreters = { python, pypy: python, node, nodejs: node, pwsh: powershell, powershell, Rscript: { code: /^-e$/, value: /^$/ }, R: { code: /^(?:-e|CMD)$/, value: /^-g$/ }, perl: { code: /^-[^-iIMmFx]*[eE]/, value: /^-I$/ }, ruby: { code: /^-[^-iIrFCEKWx]*e/, value: /^-[IrCE]$/ }, php: { code: /^-[rRBESl]/, value: /^-[dczt]$/ }, lua: { code: /^-e/, value: /^-l$/ } };
 const interpreterOf = name => { const plain = name.replace(/[\d.]+$/, ''); return Object.hasOwn(interpreters, plain) ? interpreters[plain] : undefined; };
 const isRedirect = word => /^(?:\d*|&)[<>]/.test(word);
 // A path without . and .. as seen from a folder. ${NAME} and $NAME are the same, and so are $HOME and ~.
@@ -198,7 +209,7 @@ function programCall(command) {
     }
     if (name === 'timeout') at++;
   }
-  const program = words[at] ?? '', args = words.slice(at + 1), shell = /^(?:ba|da|z|a)?sh$/.test(name), interpreter = interpreterOf(name), reads = shell || interpreter || name === '.' || name === 'source';
+  const program = words[at] ?? '', args = words.slice(at + 1), shell = shells.test(name), interpreter = interpreterOf(name), reads = shell || interpreter || name === '.' || name === 'source';
   if (!reads) return { name, program, args, shell, input };
   const call = { name, args, shell, input };
   let file, stdin = shell || Boolean(interpreter);
@@ -208,7 +219,8 @@ function programCall(command) {
       const [, sign, target] = /^((?:\d*|&)[<>]+&?)([^]*)$/.exec(word);
       if (/^0?<$/.test(sign)) { file = target || args[i + 1]; stdin = false; }
       if (!target) i++;
-    } else if (interpreter?.code.test(word)) return { ...call, stdin: false, inline: true };
+    // PowerShell reads its commands from the input with -Command -.
+    } else if (interpreter?.code.test(word)) return { ...call, stdin: args[i + 1] === '-', inline: true };
     else if (interpreter?.value.test(word)) i++;
     else if (shell && /^[-+][a-zA-Z]+$/.test(word)) {
       if (/^-[a-zA-Z]*s/.test(word)) return { ...call, stdin: true };
@@ -328,7 +340,7 @@ function innerScripts(command) {
       if (code > 0 && /^(?:\$\(|`)/.test(text)) scripts.push(text);
       continue;
     }
-    const shell = /^(?:ba|da|z|a)?sh$/.test(program);
+    const shell = shells.test(program);
     if (!shell && program !== 'su' && program !== 'runuser') continue;
     for (let i = at + 1; i < words.length; i++) {
       const word = words[i].text;
@@ -495,20 +507,28 @@ function cut(script, inText, level, known, fed) {
     leave(before);
     return lists;
   };
+  // The downloads that find finds, and those that a command names whose output is piped on.
+  const search = one => {
+    const found = foundFiles(one);
+    if (!found) return [];
+    const tops = known.folders.flatMap(folder => found.from.flatMap(valuesOf).map(from => pathFrom(folder, from)));
+    return [...known.files].filter(file => tops.some(top => !top && !/^[/~$]/.test(file) || file === top || file.startsWith(top.replace(/\/$/, '') + '/')) && (!found.names.length || found.names.some(([name, anyCase]) => { const base = file.replace(/^.*\//, ''); return anyCase ? fits(name.toLowerCase(), base.toLowerCase()) : fits(name, base); }))).slice(0, 20);
+  };
+  const namedBy = feeds => {
+    const from = programCall(feeds);
+    if (from.name === 'find') return search(from);
+    if (from.name !== 'ls') return /^(?:echo|printf)$/.test(from.name) ? from.args.flatMap(heldBy).slice(0, 20) : [];
+    // ls writes the names in a folder without the folder.
+    const places = from.args.filter(word => !/^-/.test(word) && !isRedirect(word));
+    return (places.length ? places : ['.']).flatMap(place => { const files = heldBy(place); return files.length ? files : heldBy(place.replace(/\/*$/, '/*')).map(file => file.replace(/^.*\//, '')); }).slice(0, 20);
+  };
   // The commands that find -exec runs with a download, and those that xargs runs with the name of one.
   const withFiles = (call, feeds) => {
-    const search = one => {
-      const found = foundFiles(one);
-      if (!found) return [];
-      const tops = known.folders.flatMap(folder => found.from.flatMap(valuesOf).map(from => pathFrom(folder, from)));
-      return [...known.files].filter(file => tops.some(top => !top && !/^[/~$]/.test(file) || file === top || file.startsWith(top.replace(/\/$/, '') + '/')) && (!found.names.length || found.names.some(([name, anyCase]) => { const base = file.replace(/^.*\//, ''); return anyCase ? fits(name.toLowerCase(), base.toLowerCase()) : fits(name, base); }))).slice(0, 20);
-    };
     const path = file => /^[/~$]/.test(file) ? file : './' + file;
     const put = (words, mark, file) => words.some(word => word.includes(mark)) ? words.map(word => quoteWord(word.replaceAll(mark, () => path(file)))).join(' ') : `${words.map(quoteWord).join(' ')} ${quoteWord(path(file))}`;
     if (call.name === 'find') return foundFiles(call).runs.filter(words => words.some(word => word.includes('{}'))).flatMap(words => search(call).map(file => put(words, '{}', file)));
     if (call.input === undefined || !feeds) return [];
-    const from = programCall(feeds), files = from.name === 'find' ? search(from) : /^(?:echo|printf|ls)$/.test(from.name) ? from.args.flatMap(heldBy).slice(0, 20) : [];
-    return files.map(file => put([call.program ?? call.name, ...call.args], call.input || '{}', file));
+    return namedBy(feeds).map(file => put([call.program ?? call.name, ...call.args], call.input || '{}', file));
   };
   const finish = command => {
     keywords();
@@ -529,6 +549,12 @@ function cut(script, inText, level, known, fed) {
     if (takesInput(call) && reads) pipeline.piped = true;
     if (runsHeld(run, call)) pipeline.run = true;
     if (name === 'for' && args[1] === 'in') known.values.set(args[0], args.slice(2, 52));
+    // ls *.sh | while read name
+    if (name === 'read' && feeds && known.files.size) {
+      const names = [];
+      for (let i = 0; i < args.length && !isRedirect(args[i]); i++) if (!args[i].startsWith('-')) names.push(args[i]); else if (/^-[ers]*[adinNptu]$/.test(args[i])) i++;
+      for (const one of names.length ? names : ['REPLY']) known.values.set(one, namedBy(feeds));
+    }
     if (known.files.size && level < 8) for (const script of withFiles(call, feeds)) if (howRun(inFolder('', script))) pipeline.run = true;
     if (first && (name === 'cd' || name === 'pushd')) {
       const target = args.find(word => !/^-./.test(word) && !isRedirect(word)), before = known.folders;
@@ -740,7 +766,8 @@ function oneSlip(a, b) {
   const [x, y] = [a, b].map(word => word.slice(start, word.length - end));
   return Math.max(x.length, y.length) < 2 || x.length === 2 && x === y[1] + y[0];
 }
-const meantBy = name => instructions.find(other => oneSlip(name, other));
+// cd and dd are programs, not slips of CMD and ADD.
+const meantBy = name => /^[CD]D$/.test(name) ? undefined : instructions.find(other => oneSlip(name, other));
 // "# syntax=" at the top may name another reader than Docker's own, which can have instructions of its own.
 const otherSyntax = source => {
   const image = /^(?:[^\S\n]*#[^\S\n]*\w+[^\S\n]*=[^\n]*\n)*?[^\S\n]*#[^\S\n]*syntax[^\S\n]*=[^\S\n]*(\S+)/i.exec(source)?.[1];
@@ -752,6 +779,7 @@ const MOST_UNKNOWN = 20;
 export function lintDockerfile(source) {
   if (!source.trim()) throw new Error('Paste a Dockerfile.');
   const issues = [], note = (line, severity, message) => issues.push({ line, severity, message });
+  let before = '';
   const globals = {}, stages = [], unknown = [], known = !otherSyntax(source);
   let stage = null, early = null, open = false;
   const newStage = (line, image, parent, name) => {
@@ -759,16 +787,19 @@ export function lintDockerfile(source) {
     stages.push(stage);
   };
   for (const item of readDockerfile(source)) {
-    const { line, name, args, flags, heredocs, onbuild } = item;
+    const { line, name, args, flags, heredocs, onbuild, escape } = item;
+    // Commands of RUN go on in the next line only behind a \.
+    const goesOn = /(?:&&|\|\|?|;)$/.test(before) || /^(?:&&|\|)/.test(name) && Boolean(before);
+    before = /^(?:RUN|CMD|ENTRYPOINT|HEALTHCHECK)$/.test(name) || goesOn ? (args || name).trimEnd() : '';
     if (onbuild && /^(?:FROM|ONBUILD|MAINTAINER)?$/.test(name)) { note(line, 'Error', name ? `${name} cannot stand behind ONBUILD.` : 'The instruction behind ONBUILD is missing.'); continue; }
     // The lines of a block that is never closed are no instructions.
     if (!instructions.includes(name)) {
-      if (known && !open) unknown.push({ line, name });
+      if (known && !open) unknown.push({ line, name, escape: goesOn ? escape : '' });
       // What follows a mistyped FROM belongs to its stage, whose image is unknown.
       if (!open && !onbuild && meantBy(name) === 'FROM') newStage(0, '', undefined, /\sas\s+(\S+)$/i.exec(args)?.[1].toLowerCase() ?? '');
       continue;
     }
-    if (item.open !== undefined && !open) { open = true; note(line, 'Error', `The text block that begins with <<${item.open} is never closed. Write ${item.open} on a line of its own behind it.`); }
+    if (item.open !== undefined && !open) { open = true; note(line, 'Error', item.open); }
     if (name === 'FROM') {
       const [written = '', as, alias, ...more] = args.split(/\s+/), image = expand(written, globals);
       if (!written) note(line, 'Error', 'The image behind FROM is missing.');
@@ -797,7 +828,7 @@ export function lintDockerfile(source) {
       // With RUN <<EOF the block is the script. In other commands it is the input of a program.
       // The shell may stand on either side of it: RUN bash <<EOF and RUN <<EOF bash.
       const command = words || !heredocs.length ? args : args.replace(/(?<!\S)\d*<<-?(?:"[^"]*"|'[^']*'|[^\s<"'])+/g, ' ').trim();
-      const reads = () => /(?:^|\s|\/)(?:ba|da|a)?sh(?:\s+-\w+)*\s+<</.test(args) || pipelines(command, 0, startOf(new Set(), '')).some(list => { const { shell, stdin } = programCall(list[0]); return shell && stdin; });
+      const reads = () => /(?:^|\s|\/)(?:ba|da|z|a|k|mk|c|tc|fi)?sh(?:\s+-\w+)*\s+<</.test(args) || pipelines(command, 0, startOf(new Set(), '')).some(list => { const { shell, stdin } = programCall(list[0]); return shell && stdin; });
       const script = words ? words.join(' ') : !command ? heredocs.join('\n') : heredocs.length && reads() ? [command, ...heredocs].join('\n') : args;
       const lists = pipelines(script, 0, startOf(stage?.files ?? new Set(), stage?.folder ?? '/')), how = howRun(lists);
       if (how) note(line, 'Warning', how === 'piped' ? 'Piping a remote script into a shell or interpreter.' : 'Running a downloaded script or program without checking it.');
@@ -812,9 +843,9 @@ export function lintDockerfile(source) {
     else if (name === 'USER') stage.user = { line, text: expand(args, values) };
     else if (name === 'HEALTHCHECK') stage.health = true;
   }
-  for (const { line, name } of unknown.slice(0, MOST_UNKNOWN)) {
+  for (const { line, name, escape } of unknown.slice(0, MOST_UNKNOWN)) {
     const meant = meantBy(name);
-    note(line, 'Error', `${name.length > 40 ? name.slice(0, 40) + '…' : name} is not a Dockerfile instruction.${meant ? ` Did you mean ${meant}?` : ''}`);
+    note(line, 'Error', `${name.length > 40 ? name.slice(0, 40) + '…' : name} is not a Dockerfile instruction.${escape ? ` If it belongs to the command above, that line needs a ${escape} at its end.` : meant ? ` Did you mean ${meant}?` : ''}`);
   }
   if (unknown.length > MOST_UNKNOWN) note(unknown[MOST_UNKNOWN].line, 'Error', `From here on ${unknown.length - MOST_UNKNOWN} more ${unknown.length === MOST_UNKNOWN + 1 ? 'line begins' : 'lines begin'} with a word that is not a Dockerfile instruction.`);
   // The image is the last stage together with the stages it is built from. Other stages are thrown away.

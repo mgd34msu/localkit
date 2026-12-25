@@ -187,7 +187,7 @@ test('links are read from the text below the settings that Markdown Preview leav
   const broken = '---\nurl: https://no.com\ntitle: a: b\n---\n';
   const some = await run('markdown-link-extractor', broken + '[a](b)'), none = await run('markdown-link-extractor', broken + 'nothing');
   assert.equal(some.text, 'a\tb');
-  assert.match(some.note, /^The settings at the start, .* have a mistake on line 3\./);
+  assert.match(some.note, /^The settings at the start of the text have a mistake on line 3\./);
   assert.deepEqual([none.text, none.stats], ['', { 'Links found': 0 }]);
   assert.match(none.note, /have a mistake on line 3\..* No links were found\.$/);
 });

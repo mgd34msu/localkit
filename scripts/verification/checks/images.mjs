@@ -312,6 +312,44 @@ export const checks = [
     },
   },
   {
+    tool: 'image-watermark', name: 'a word that is a little too wide becomes only a little smaller, and a very low picture is named',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const wide = magick('wide.png', '-size', '600x200', 'xc:#336699'), low = magick('low.png', '-size', '8000x5', 'xc:#336699');
+      const sizeOf = async (fontSize) => {
+        const result = good(await session.runTool('image-watermark', { files: wide, caption: 'MÜLLER', fontSize })), { left, right } = letters(saved(result), '#336699', 600, 200);
+        return { free: left + right, small: +(/from \d+ to (\d+) px/.exec(result.note ?? '')?.[1] ?? fontSize), note: result.note };
+      };
+      const largest = await sizeOf(400);
+      for (const fontSize of [150, 200, 300]) {
+        const { small, free } = await sizeOf(fontSize);
+        assert.ok(Math.abs(small - largest.small) <= 4 || small === fontSize, `${fontSize}: ${small}, not ${largest.small}`);
+        if (small < fontSize) assert.ok(free < 60, `${fontSize}: ${free} free pixels beside the word`);
+      }
+      // The size that fits stays without a note.
+      assert.equal((await sizeOf(largest.small - 4)).note, undefined);
+      const flat = 'This picture is too low for a text that can be read.';
+      assert.equal(good(await session.runTool('image-watermark', { files: low, caption: 'Hallo' })).note, flat);
+      assert.match(good(await session.runTool('batch-watermark', { files: [wide, low], caption: 'Hallo' })).note, /One picture is too low for a text that can be read\./);
+      assert.match(good(await session.runTool('image-watermark', { files: low, caption: 'Hallo\nzweite Zeile' })).note, /its end is missing/);
+    },
+  },
+  {
+    tool: 'batch-convert', name: 'a damaged drawing is named once, and nothing is said about parts of a picture that is left out',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), damaged = 'This SVG file could not be read. It may be damaged.';
+      const cut = file('cut.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="60"><rect width="50'), whole = magick('whole.png', '-size', '90x60', 'xc:#336699');
+      for (const id of ['image-combine', 'contact-sheet']) assert.equal((await session.runTool(id, { files: [cut, whole] })).error, `cut.svg: ${damaged}`, id);
+      assert.equal((await session.runTool('batch-convert', { files: [cut] })).error, `cut.svg: ${damaged}`);
+      const some = good(await session.runTool('batch-convert', { files: [cut, whole] }));
+      assert.deepEqual(some.table, [['cut.svg', damaged]]);
+      assert.doesNotMatch(some.note, /can be missing/);
+      // A drawing that still shows something is used, and its note stays.
+      const part = file('part.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="60"><rect width="50" height="50" fill="red"/><rect wid');
+      assert.match(good(await session.runTool('batch-convert', { files: [part, whole] })).note, /The SVG file is cut off or damaged, so a part of the picture can be missing\./);
+    },
+  },
+  {
     tool: 'social-safe-zone-checker', name: 'the buttons at the right edge are marked for every app that has them',
     async run({ open }) {
       const session = await open({ plainHttp: true }), white = magick('white.png', '-size', '900x1600', 'xc:white');
@@ -558,6 +596,22 @@ export const checks = [
       assert.equal(good(await session.runTool('ocr-studio', { mode: 'Image', files: tilted }, { timeout: 90000 })).text.replace(/\n+/g, ' '), 'Costs for heating rose by twelve percent while rent stayed the same this year ');
       const digit = magick('digit.png', '-size', '60x60', 'xc:white', '-pointsize', '34', '-annotate', '+20+42', '7');
       assert.equal(good(await session.runTool('ocr-studio', { mode: 'Image', files: digit }, { timeout: 90000 })).text, '7\n');
+    },
+  },
+  {
+    tool: 'ocr-studio', name: 'tables with lines are read whole, and a blurred page keeps its text with a note',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), cells = [['Name', 'City', 'Amount'], ['Anna', 'Berlin', '1250'], ['Peter', 'London', '3480'], ['Oliver', 'Vienna', '9024']];
+      const table = (name, [width, height], points, line, [across, down]) => magick(name, '-size', `${width}x${height}`, 'xc:white', '-pointsize', String(points),
+        ...cells.flatMap((row, j) => row.flatMap((word, i) => ['-stroke', 'black', '-strokewidth', String(line), '-fill', 'none', '-draw', `rectangle ${40 + i * across},${40 + j * down} ${40 + (i + 1) * across},${40 + (j + 1) * down}`, '-stroke', 'none', '-fill', 'black', '-annotate', `+${60 + i * across}+${40 + j * down + Math.round((down + points * .7) / 2)}`, word])));
+      const read = async (files) => good(await session.runTool('ocr-studio', { mode: 'Image', files }, { timeout: 90000 }));
+      for (const [name, size, points, line, cell] of [['thin.png', [1000, 560], 28, 1, [300, 110]], ['usual.png', [1000, 560], 28, 2, [300, 110]], ['thick.png', [1000, 560], 24, 4, [300, 110]], ['large.png', [1920, 500], 24, 3, [400, 90]], ['screen.png', [620, 220], 16, 2, [180, 34]], ['heavy.png', [1000, 480], 20, 6, [300, 90]]])
+        assert.deepEqual((await read(table(name, size, points, line, cell))).text.split(/\s+/).filter(Boolean), cells.flat(), name);
+      const lines = ['The committee met on Tuesday to discuss the new budget', 'for the city library and several members asked for more', 'money for books and longer opening hours in the summer', 'and the final vote will take place on the last day of May'];
+      const blurred = magick('blurred.png', '-size', '1100x300', 'xc:white', '-pointsize', '24', ...lines.flatMap((text, i) => ['-annotate', `+40+${60 + i * 60}`, text]), '-blur', '0x2.9', '-seed', '3', '-attenuate', '0.1', '+noise', 'Gaussian', '-colorspace', 'Gray');
+      const { text, note, files } = await read(blurred);
+      assert.ok(text.split(/\s+/).length > 20 && files.length === 1, JSON.stringify(text));
+      assert.match(note, /^The text on this page is hard to read, so many of its words are probably wrong\./);
     },
   },
   {

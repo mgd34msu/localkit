@@ -221,6 +221,10 @@ test('Set frontmatter keeps every setting without a field, and names those that 
   assert.equal(await text('{ title: A, draft: true, date: 2020-01-02 }'), '---\n{ title: B, draft: true, date: 2020-01-02 }\n---\nbody');
   assert.equal(await text('title: >\n  folded\n  text\nx: 1'), '---\ntitle: B\nx: 1\ndate: TODAY\n---\nbody');
   assert.equal(await text('title: &t A\nslug: *t'), '---\ntitle: B\nslug: A\ndate: TODAY\n---\nbody');
+  // The block may end with three dots instead of dashes, and a setting may stand in the long form with a question mark.
+  const other = async (input) => (await run('markdown-frontmatter', { input, mode: 'Set frontmatter', title: 'B' })).text.replace(/date: \d{4}-\d\d-\d\d/, 'date: TODAY');
+  assert.equal(await other('---\ntitle: A\ndraft: true\n...\nbody'), '---\ntitle: B\ndraft: true\ndate: TODAY\n---\nbody');
+  assert.equal(await text('? title\n: A\ndraft: true'), '---\ntitle: B\ndraft: true\ndate: TODAY\n---\nbody');
   const broken = await set('title: My post: part 2\ndraft: true\nother: a: b\nlayout: x');
   assert.equal(broken.text, '---\ntitle: B\ndraft: true\nlayout: x\ndate: TODAY\n---\nbody');
   assert.equal(broken.note, 'These settings are not valid YAML and were left out: other.');

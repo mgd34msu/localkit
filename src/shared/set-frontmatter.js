@@ -8,7 +8,7 @@ import { listNames, writeYAML } from './config-text.js';
 export async function setFrontmatter(source, changes, missing = {}) {
   const [data, body] = await splitFrontmatter(source);
   const head = data ? source.slice(0, source.length - body.length) : '';
-  const block = head.replace(/^[^\n]*\n/, '').replace(/^---[\t ]*(?:\r?\n|$)(?![\s\S])/m, '');
+  const block = head.replace(/^[^\n]*\n/, '').replace(/^(?:---|\.\.\.)[\t ]*(?:\r?\n|$)(?![\s\S])/m, '');
   const eol = /\r\n/.test(head) ? '\r\n' : '\n';
   const written = async values => Object.keys(values).length ? (await writeYAML(values)).replaceAll('\n', eol) : '';
   const wrap = async (settings, names) => {
@@ -20,7 +20,8 @@ export async function setFrontmatter(source, changes, missing = {}) {
   if (!block.trim()) return { text: await wrap('', new Set()), left: '' };
   const { parseDocument, isMap } = await import('yaml');
   const { parseYAML } = await import('./numbers.js');
-  const reads = async text => { try { const value = await parseYAML(text); return !value || typeof value === 'object' && !Array.isArray(value); } catch { return false; } };
+  // Whether a text is a block of settings, and one that has all of `names`.
+  const reads = async (text, names = []) => { try { const value = await parseYAML(text) ?? {}; return typeof value === 'object' && !Array.isArray(value) && names.every(name => Object.hasOwn(value, name)); } catch { return false; } };
   if (await reads(block)) {
     const document = parseDocument(block), map = document.contents;
     if (!isMap(map)) return { text: await wrap(block, new Set()), left: '' };
@@ -35,7 +36,9 @@ export async function setFrontmatter(source, changes, missing = {}) {
     for (const pair of [...map.items].reverse()) {
       const name = String(pair.key?.value ?? pair.key);
       if (!Object.hasOwn(changes, name)) continue;
-      const start = pair.key.range[0], end = pair.value?.range?.[1] ?? pair.key.range[1] + /^[\t ]*:?/.exec(block.slice(pair.key.range[1]))[0].length;
+      // "? title" and ": A" below it are the long form of "title: A".
+      const long = /\?[\t ]+$/.exec(block.slice(0, pair.key.range[0]))?.[0].length ?? 0;
+      const start = pair.key.range[0] - long, end = pair.value?.range?.[1] ?? pair.key.range[1] + /^[\t ]*:?/.exec(block.slice(pair.key.range[1]))[0].length;
       const old = block.slice(start, end), text = (await written({ [name]: changes[name] })).trimEnd();
       // A list or a value of several lines cannot stand in front of a comment on the same line.
       const behind = old.endsWith('\n') ? '' : /^[\t ]*#[^\r\n]*/.exec(settings.slice(end))?.[0];
@@ -43,7 +46,7 @@ export async function setFrontmatter(source, changes, missing = {}) {
     }
     const result = await wrap(settings, names);
     // An anchor in an old value may be used further down. Then the block is written anew from its values.
-    if (await reads(settings)) return { text: result, left: '' };
+    if (await reads(settings, Object.keys(changes).filter(name => names.has(name)))) return { text: result, left: '' };
     const values = document.toJS({ maxAliasCount: 1000 });
     return { text: await wrap(await written({ ...values, ...changes }), new Set([...names, ...Object.keys(changes)])), left: '' };
   }

@@ -1,6 +1,6 @@
 // How social networks and text messages count text, where hashtags are, and splitting a long post into a thread.
 // No page access.
-import { characters, countCharacters, UNSPACED } from './words.js';
+import { characters, countCharacters, isWordPart, UNSPACED } from './words.js';
 import { findLinks } from './extract.js';
 
 // ---- Links as X reads them ----
@@ -189,13 +189,11 @@ function pieces(text, fits) {
     const quotes = new Set();
     const add = piece => { result.push(opening + piece); opening = ''; start = false; };
     const divide = (from, to) => {
-      for (const { segment, index, isWordLike: said } of segmenter.segment(token.slice(from, to))) {
-        // Firefox calls the last word of a run no word. 々 alone repeats the sign before it.
-        const isWordLike = said || /(?![々〻ﾞﾟ])[\p{L}\p{Nd}]/u.test(segment);
+      for (const part of segmenter.segment(token.slice(from, to))) {
         // Punctuation stays with its word, so that no post begins with "。" or ends with "「".
-        const at = from + index, end = at + segment.length;
-        if (!isWordLike && opens(segment, token[at - 1] ?? '', token.slice(end, end + 2), quotes)) { opening += segment; continue; }
-        if (!isWordLike && !opening && !start) result[result.length - 1] += segment;
+        const { segment } = part, isWord = isWordPart(part), at = from + part.index, end = at + segment.length;
+        if (!isWord && opens(segment, token[at - 1] ?? '', token.slice(end, end + 2), quotes)) { opening += segment; continue; }
+        if (!isWord && !opening && !start) result[result.length - 1] += segment;
         else add(segment);
       }
     };

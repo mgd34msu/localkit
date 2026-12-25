@@ -1,5 +1,7 @@
 // Bytes to text: finds the encoding of a file, decodes it and counts characters that were lost.
 // Also reads mail headers: folded lines, encoded words (RFC 2047) and parameters (RFC 2231).
+// file-routing.js reads texts with this module. The two call each other only when a file is opened.
+import { readTypes } from './file-routing.js';
 
 // Windows-1252 characters for the bytes 80 to 9f. The other bytes equal their character code.
 const HIGH_1252 = '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
@@ -335,10 +337,12 @@ export function encodingNote({ encoding, label, certain, lost }) {
   return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
 }
 // For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever
-// its encoding is, and the result says when characters were lost or the encoding was only assumed.
+// its encoding is, and the result says when characters were lost or the encoding was only assumed. A picture, a PDF or
+// an archive is no text, also when its name says so.
 export const withFileText = run => async (values, ...rest) => {
   const file = values.files?.[0];
   if (!file) return run(values, ...rest);
+  if (file.size && !(await readTypes(file)).includes('txt')) throw new Error(`${file.name} is not a text file.`);
   const found = decodeNamed(new Uint8Array(await file.arrayBuffer())), note = encodingNote(found);
   const result = await run({ ...values, input: found.text }, ...rest);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), notes: [note, result.notes ?? []].flat() } : result;

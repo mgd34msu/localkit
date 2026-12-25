@@ -86,6 +86,7 @@ function bodyStart(rule) {
 // Any App In Use stay, because nothing fitting follows them.
 function lowerWords(rule) {
   const words = [...rule], small = at => { words[at] = words[at].toLowerCase(); }, is = (at, pattern) => pattern.test(words[at] ?? '');
+  const isService = at => service.test((words[at] ?? '').toLowerCase().replace(/\/(?:tcp|udp)$/, ''));
   let at = 0;
   if (is(0, /^route$/i) && is(1, /^(?:allow|deny|reject|limit|insert|prepend|delete)$/i)) small(at++);
   if (is(at, /^delete$/i) && (is(at + 1, action) || is(at + 1, /^\d+$/))) small(at++);
@@ -103,10 +104,10 @@ function lowerWords(rule) {
     else if (is(at, /^(?:from|to)$/i) && is(at + 1, address)) { small(at); small(++at); }
     else if (is(at, /^(?:FROM|TO)$/) && at < words.length - 1) small(at);
     else if (is(at, /^proto$/i) && is(at + 1, protocol)) { small(at); small(++at); }
-    else if (is(at, /^port$/i) && (is(at + 1, /^\d/) || is(at - 2, /^(?:from|to)$/))) small(at);
+    else if (is(at, /^port$/i) && (is(at + 1, /^\d/) || is(at - 2, /^(?:from|to)$/))) { small(at); if (isService(at + 1)) small(at + 1); }
     else if (is(at, /^app$/i) && is(at - 2, /^(?:from|to)$/)) small(at);
-    // ssh/TCP
-    else if (is(at, /^[\w-]+\/(?:tcp|udp)$/i)) words[at] = words[at].replace(/\/.*/, end => end.toLowerCase());
+    // ssh/TCP and SSH/tcp. SSH alone is an application.
+    else if (is(at, /^[\w-]+\/(?:tcp|udp)$/i)) words[at] = isService(at) ? words[at].toLowerCase() : words[at].replace(/\/.*/, end => end.toLowerCase());
   }
   return words;
 }
@@ -140,6 +141,8 @@ function longForm(head, what, proto, rest) {
   if (to >= 0) rest.splice(to + 2, 0, kind, value); else rest.push('to', 'any', kind, value);
   return [...head, ...rest, ...proto ? ['proto', proto] : []];
 }
+// Services have small letters, apart from a few such as 3Com-nsd.
+const hasCapitals = /^[a-z][^]*[A-Z .+]|^[A-Z]/;
 // A service or application in front of from or to, or behind an interface.
 function writeName(rule) {
   const from = bodyStart(rule), [name, ...rest] = rule.slice(from), [, ending] = /^[a-z\d-]+(?:\.[a-z\d-]+)+ (tcp|udp)$/i.exec(name ?? '') ?? [];
@@ -147,6 +150,7 @@ function writeName(rule) {
   if (!from || !name || keyword.test(name) || /^\d[\d,:]*(?:\/|$)/.test(name) || !rest.length && !rule.slice(0, from).includes('on')) return rule;
   const [, plain, proto] = /^([^]*?)(?:\/(tcp|udp))?$/.exec(name);
   if (looksLikePlace(name)) readPlace(name);
+  if (proto && hasCapitals.test(plain)) throw new Error(ownProtocol('/' + proto));
   if (!proto && !service.test(name) && /^[a-z\d][a-z\d-]*$/.test(name)) throw new Error(`Write "to any port ${name}${rest.length === 2 && rest[0] === 'proto' ? ' ' + rest.join(' ') : ''}" at the end if ${name} is a service, or "to any app ${name}" if it is an application.`);
   if (!proto && !service.test(name) && rest.includes('proto') && !nameFault(name)) throw new Error(ownProtocol(`proto ${rest[rest.indexOf('proto') + 1] ?? ''}`.trim()));
   return longForm(rule.slice(0, from), [proto || service.test(name) ? 'port' : 'app', plain], proto, rest);
@@ -356,7 +360,7 @@ export function ufwFault(rule) {
   if (words.length === 1 && !faces.length) {
     if (/^(?:in|out|log|log-all)$/i.test(words[0])) return `A port, a service or an application is missing behind "${words[0]}".`;
     const [, name, proto] = /^([^/]*)(?:\/([^]*))?$/.exec(words[0]);
-    if (proto !== undefined && /^[a-z][^]*[A-Z .+]|^[A-Z]/.test(name)) return ownProtocol('/' + proto);
+    if (proto !== undefined && hasCapitals.test(name)) return ownProtocol('/' + proto);
     if (proto !== undefined && !/^(?:tcp|udp|any)$/.test(proto)) return `${shown(proto)} is not a protocol. Write /tcp or /udp behind the port.`;
     if (/^[\d,:-]+$/.test(name)) return portFault(name, proto);
     if (serviceFault(name, proto)) return serviceFault(name, proto);
@@ -391,7 +395,8 @@ export function ufwFault(rule) {
     const ports = has[side];
     if (ports === undefined || apps.has(side)) continue;
     if (!/^(?:tcp|udp|any)$/.test(has.proto ?? 'any')) return `The protocol ${has.proto} has no ports.`;
-    const fault = /^[\d,:-]+$/.test(ports) ? portFault(ports, has.proto).replace(/Write \S+\/tcp or \S+\/udp/, 'Write "proto tcp" or "proto udp" behind them') : ports === 'any' ? '' : /^[\w-]+$/.test(ports) ? nameFault(ports) : `${shown(ports)} is not a port or a service.`;
+    const fault = /^[\d,:-]+$/.test(ports) ? portFault(ports, has.proto).replace(/Write \S+\/tcp or \S+\/udp/, 'Write "proto tcp" or "proto udp" behind them') : ports === 'any' ? '' : !/^[\w-]+$/.test(ports) ? `${shown(ports)} is not a port or a service.`
+      : hasCapitals.test(ports) ? `ufw knows services only in small letters. Write "app ${ports}"${has.proto === undefined ? '' : ` without "proto ${has.proto}"`} if ${ports} is an application.` : nameFault(ports);
     if (fault || serviceFault(ports, has.proto)) return fault || serviceFault(ports, has.proto);
   }
   // A service with one protocol sets it for the whole rule.
