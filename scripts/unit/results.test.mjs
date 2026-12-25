@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fittingText, writeNames } from '../../src/shared/chart-names.js';
 import { compareNow } from '../../src/shared/diff.js';
-import { dateText, handover, resultText, standsInColumns } from '../../src/shared/results.js';
+import { readDates } from '../../src/shared/extract-values.js';
+import { anyDate, dateText, handover, resultText, standsInColumns } from '../../src/shared/results.js';
 import { sortedIndexes, tableMarkup, tableText } from '../../src/shared/tables.js';
 import { tools as dataTools } from '../../src/tools/data.js';
 import { processorTime } from './processor-time.mjs';
@@ -209,4 +210,28 @@ test('texts whose lines stand in columns are told from others', () => {
     '', 'one line with a | in it', 'A sentence.  Another one.', '{\n  "a": 1,\n  "b": {\n    "c": "a long text"\n  }\n}', 'Dear Ada,\n\nthe parcel arrived.  Thank you.\nMany greetings', 'a\tb\n1\t2',
     'deadbeefdeadbeefdeadbeefdeadbeef', 'const total = a + b;\nconst other = some(a) + c;\nreturn total;', '|', '   ',
   ]) assert.ok(!standsInColumns(text), text);
+});
+
+test('the quick test for the calendar button lets every form of a date through that is read', () => {
+  const forms = ['2026-12-24', '2026-12-24T10:30:00Z', '12/24/2026', '1/2/26', '24-12-2026', '24-12-26', 'December 24, 2026', 'Dec. 24th 2026', 'Sept 5 2026', '24 December 2026', '24th of December, 2026', '1er mars 2026', '1º de enero de 2027', '3:e juni 2026',
+    '24.12.2026', '24. 12. 2026', '24.\u00a012.\u202f2026', '3. Januar 2027', '3.Januar 2027', '3 de enero de 2027', '3 de enero del 2027', '2026/12/24', '2026.12.24', '5 stycznia 2024r.', '3. fe\u0301vr. 2027'];
+  for (const text of forms) {
+    assert.equal(readDates(text).dates.length, 1, text);
+    assert.ok(anyDate.test(`Due ${text}, please`), text);
+  }
+  // The names of the months as the browser writes them in the languages that are read.
+  let read = 0;
+  for (const language of ['en', 'de', 'de-AT', 'da', 'nb', 'sv', 'nl', 'fr', 'it', 'es', 'pt', 'pl']) for (const month of ['long', 'short', 'numeric', '2-digit']) for (let i = 0; i < 12; i++) {
+    const written = new Intl.DateTimeFormat(language, { day: 'numeric', month, year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, i, 24)));
+    for (const text of [written, written.normalize('NFD'), written.toUpperCase()]) if (readDates(text).dates.length) { read++; assert.ok(anyDate.test(text), `${language}: ${text}`); }
+  }
+  assert.ok(read > 1200, String(read));
+  for (const text of ['no date', '3 of 2024 rows', 'version 10.0.19041', '192.168.100.200', '12 boxes 2024', '1.2.3', '']) assert.ok(!anyDate.test(text), text);
+});
+test('the quick test for a date takes time in proportion to the length of the text', () => {
+  const time = (text) => { const start = processorTime(); assert.ok(!anyDate.test(text)); return processorTime() - start; };
+  for (const make of [(n) => '5' + ' '.repeat(n) + 'x', (n) => '3 m' + 'a'.repeat(n), (n) => '12. '.repeat(n), (n) => '3 maart '.repeat(n), (n) => 'May 5 '.repeat(n)]) {
+    const [short, long] = [200000, 1600000].map((n) => time(make(n)));
+    assert.ok(long < Math.max(short, 20) * 24, `${short} and ${long} ms`);
+  }
 });

@@ -58,8 +58,15 @@ export function standsInColumns(text) {
   return lines.length > 1 && Math.max(0, ...starts.values()) >= lines.length * .7;
 }
 
-// Something like a date. holdsDates() in ics.js reads the text and says whether it is one.
-export const anyDate = /\d{4}-\d\d-\d\d|\d{1,2}([/-])\d{1,2}\1\d{2}|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}/i;
+// Something like a date: it lets through every form that readDates() in extract-values.js reads. holdsDates() in ics.js loads that
+// and says whether it is one. Of the names of months in ten languages only the beginnings stand here.
+const DAY_MARK = '(?:\\.|er|\\.?[ºª°]|o|:?e|:a)?', MONTH_START = '(?:j|f|m|a[pbvgou]|s[tei]|o[ckut]|n|d|gen|giu|gru|ene|lu[tg]|li[ps]|kw|cz|wr|pa)';
+export const anyDate = new RegExp([
+  String.raw`\d{4}-\d\d-\d\d`, String.raw`\d{1,2}([/\-])\d{1,2}\1\d{2}`,
+  String.raw`[12]\d{3}([/.])\d{1,2}\2\d{1,2}(?!\d|\.\d)`, String.raw`(?<![a-z\d.])\d{1,2}\.[ \u00a0\u202f]?(?:0?[1-9]|1[0-2])\.[ \u00a0\u202f]?[12]\d{3}(?!\d|\.\d)`,
+  String.raw`\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}`,
+  String.raw`\d(?:(?:st|nd|rd|th)?\s+(?:of\s+)?|${DAY_MARK}\s*(?:d[eo]\s+)?)${MONTH_START}[\p{L}\p{M}]*\.?,?\s+(?:del?\s+)?\d{4}`,
+].join('|'), 'iu');
 
 // Decrypted and unpacked files often come without a type. Tools and Studios choose what they accept by it.
 const TYPES = {

@@ -536,7 +536,7 @@ export const checks = [
           const heading = document.querySelector('.tool-heading h1'), range = document.createRange(), own = heading.textContent;
           const found = texts.filter((text) => {
             heading.textContent = text;
-            return [...text.matchAll(/[^\s-]+/g)].some(({ index, 0: word }) => {
+            return [...text.matchAll(/[^\s/-]+/g)].some(({ index, 0: word }) => {
               range.setStart(heading.firstChild, index);
               range.setEnd(heading.firstChild, index + word.length);
               return new Set([...range.getClientRects()].map((part) => Math.round(part.top))).size > 1;
@@ -693,6 +693,19 @@ export const checks = [
       // Messages without such a mark stay as they are.
       await session.runTool('json-formatter', { input: '{"a":1,\n"b" 2}' });
       assert.equal(await page.locator('#result .error .quoted-lines').count(), 0);
+    },
+  },
+  {
+    tool: 'sort-lines',
+    name: 'a result with a date in German, Spanish or Japanese form offers the calendar button',
+    async run({ open }) {
+      const session = await open(), { page } = session, button = page.locator('.result-tools [data-action="ics-export"]').first();
+      for (const date of ['24.12.2026', '3. Januar 2027', '3 de enero de 2027', '2026/12/24']) {
+        await session.runTool('sort-lines', { input: `Abgabe\n${date}` });
+        await button.waitFor();
+        await session.runTool('sort-lines', { input: 'Abgabe\n12 boxes 2024' });
+        assert.equal(await button.isVisible(), false);
+      }
     },
   },
 ];
