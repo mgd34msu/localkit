@@ -330,8 +330,11 @@ test('LK-560 UTF-16 without a mark in both byte orders', () => {
     'さくら　さく', 'これは　とても　おいしいです', 'これは\nそれは', 'さくらさく\n', 'さくら さく', 'さくら1', 'きのう一つたべた']) {
     assert.deepEqual(both(text).map((found) => [found.text, found.encoding, found.certain]), [[text, 'utf-16le', true], [text, 'utf-16be', true]]);
   }
+  // The zero byte of a colon stands in one order only.
+  assert.deepEqual(both('警告:').map((found) => [found.text, found.certain]), [['警告:', true], ['警告:', true]]);
   // Both readings are possible.
-  const unclear = both('警告:')[0];
+  const unclear = both('亚美尼亚。')[0];
+  assert.equal(unclear.text, '亚美尼亚。');
   assert.equal(unclear.certain, false);
   assert.match(encodingNote(unclear), /does not say in which order its bytes are stored, so it was read as UTF-16 LE/);
   // Other text with bytes that also occur in UTF-16

@@ -63,7 +63,7 @@ export function byteOrderMark(b) {
 function textScore(text) {
   const scripts = new Map(), highs = new Map(), lows = new Map();
   const count = (map, key) => map.set(key, (map.get(key) || 0) + 1), most = map => Math.max(0, ...map.values());
-  let blanks = 0, round = 0, kana = 0, hindi = 0, breaks = 0, words = 0, last = 0, basic = 0;
+  let blanks = 0, round = 0, kana = 0, hindi = 0, indic = 0, breaks = 0, words = 0, last = 0, basic = 0;
   for (const char of text) {
     const code = char.codePointAt(0), high = code >> 8, low = code & 255, joined = high === last >> 8;
     last = code;
@@ -74,13 +74,14 @@ function textScore(text) {
     if (!low && char !== '\u4e00') round++;
     // Letters of Gurmukhi, Gujarati, Malayalam and Sinhala, or a line break and the byte beside it. Only
     // letters stand next to each other or have a second byte that no cell of a table holds.
+    if (high === 9 || high === 10 || high === 13) indic++;
     if (high === 10 || high === 13) { if (joined || (low < 32 && ![9, 10, 13].includes(low)) || low > 126) words++; else breaks++; }
     if (code > 0x3040 && code < 0x3100) kana++;
     else if (code >= 0x900 && code < 0x980) hindi++;
   }
   let letters = 0;
   for (const number of scripts.values()) letters += number;
-  return { basic, score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, marks: Math.max(...[9, 44, 59, 124].map(byte => lows.get(byte) || 0)) > letters / 2, round: round > letters / 5, mostlyRound: round > letters / 2, breaks: breaks > 1 && words < breaks / 4, kana: kana > letters / 5, mostlyKana: kana > 2 && kana > letters / 2, hindi: hindi > letters / 3 };
+  return { basic, score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, marks: Math.max(...[9, 44, 59, 124].map(byte => lows.get(byte) || 0)) > letters / 2, round: round > letters / 5, mostlyRound: round > letters / 2, breaks: breaks > 1 && words < breaks / 4, kana: kana > letters / 5, mostlyKana: kana > 2 && kana > letters / 2, hindi: hindi > letters / 3, indic: indic > letters / 2 };
 }
 // Counts what tells UTF-16 from other text: shares of basic characters and of control bytes that no
 // text uses, and whether every second byte is 30 (`kana`) or 09 (`hindi`). Those are the high bytes of
@@ -118,6 +119,87 @@ const mostlyIntact = text => {
   const lost = (text.match(/\ufffd/g) || []).length;
   return (text.match(/[^\0-\x7f]/gu) || []).length - lost > lost;
 };
+// The Chinese characters in everyday use, from the first levels of the standards of China, Japan and Taiwan.
+let everyday;
+function isEveryday(char) {
+  everyday ??= new Set([['gbk', 0xb0, 0xd7], ['shift_jis', 0x88, 0x98], ['big5', 0xa4, 0xc6]].flatMap(([name, from, to]) => {
+    const pairs = [];
+    for (let first = from; first <= to; first++) for (let second = 0x40; second < 0xff; second++) if (second !== 0x7f && (name !== 'gbk' || second > 0xa0)) pairs.push(first, second);
+    return [...decodeAs(Uint8Array.from(pairs), name)];
+  }));
+  return everyday.has(char);
+}
+// A character with a byte that no basic text holds, as in \u0b95 or \u4e00, but not in \u4e2d, which is "-N".
+const unlikePair = code => [code >> 8, code & 255].some(byte => byte > 126 || byte < 32 && ![9, 10, 13].includes(byte));
+// A byte that no text in an old encoding or UTF-8 has: a control byte other than those of line breaks, terminals and old
+// programs.
+const isControl = byte => byte > 0 && byte < 32 && !(byte >= 7 && byte <= 13) && byte !== 27;
+// UTF-8 whose special characters are all letters of one alphabet. Korean in UTF-16 is such UTF-8 only by chance.
+function isPlainUtf8(sample) {
+  const letters = strict(sample, 'utf-8')?.match(/[^\0-\x7f]/gu) ?? [];
+  return letters.length > 0 && ['Latin', 'Cyrillic', 'Greek', 'Hebrew', 'Armenian'].includes(scriptOf(letters[0])) && letters.every(char => /\p{L}/u.test(char) && scriptOf(char) === scriptOf(letters[0]));
+}
+// UTF-16 whose zero bytes all belong to blanks and other basic characters, between at least two letters of one kind: of an
+// alphabet, where every second byte is the same, of kana and everyday Chinese characters, or of Korean. So short texts need
+// no more than a line break, or than a digit or sign when the letters have bytes that basic text does not have.
+function shortWide(sample) {
+  if (sample.length % 2) return undefined;
+  const basic = () => bytesToBinary(sample).replace(/[\0\s]/g, '');
+  // Whether the bytes are words of small or of capital letters, as in 8-bit text, without signs that Windows-1252 lacks
+  // or that hardly stand in a text.
+  const inWords = between => bytesToBinary(sample).split(between).every(word => /^[^A-Za-zÀ-ÿ]*(?:(?:[A-ZÀ-Þ]?[a-zß-ÿ]+|[A-ZÀ-Þ]+)[^A-Za-zÀ-ÿ]*)?$/.test(word) && !/[\x81\x83\x86-\x89\x8b\x8d\x8f\x90\x98\x9b\x9d]/.test(word));
+  return ['utf-16le', 'utf-16be'].find(encoding => {
+    let high = 0, letters = 0, blanks = 0, signs = 0, unlike = 0, pairs = 0, everydays = 0, controls = 0, odd = 0, low = -1, varied = false, inWord = false;
+    for (const char of decodeAs(sample, encoding)) {
+      const code = char.codePointAt(0);
+      if (/[\t\n\r ]/.test(char)) { blanks++; inWord = false; continue; }
+      if (/[\p{Cc}\p{Cn}\p{Co}\p{Cs}\ufffd\u3020-\u303f]/u.test(char)) return false;
+      if (code < 256 || /[\u200b-\u201f\u2022\u2026\u3000-\u301f\uff01-\uff0f]/.test(char)) { if (code < 128) signs++; inWord = false; continue; }
+      // No word begins with a small kana, but the text A0B0 is two of them.
+      if (code > 0xffff || !inWord && /[ぁぃぅぇぉっゃゅょァィゥェォッャュョ]/.test(char)) return false;
+      // Ethiopic has two high bytes, 12 and 13.
+      const chinese = code > 0x30ff && isEveryday(char), kind = chinese || code >> 8 === 0x30 ? 0x30 : code >= 0xac00 && code < 0xd7a4 ? 0xac : code >> 7 === 0x26 ? 0x12 : code >> 8;
+      if (letters++ && kind !== high) return false;
+      high = kind;
+      if (low >= 0 && (code & 255) !== low) varied = true;
+      low = code & 255;
+      if (chinese) everydays++;
+      if (unlikePair(code)) unlike++; else if (chinese) pairs++;
+      if (unlikePair(code) && code & 255) odd++;
+      if (isControl(code >> 8) || isControl(code & 255)) controls++;
+      inWord = true;
+    }
+    if (letters < 2 || !blanks && !(signs && odd) && !(controls && varied)) return false;
+    // The second byte of Gurmukhi and Malayalam is a line break, as in a list of digits.
+    if (high === 10 || high === 13) return unlike > 0;
+    if (high === 0xac) return !isPlainUtf8(sample);
+    if (high !== 0x30) return high > 2 && high < 0x18 && (blanks || signs || letters > 2);
+    // Kana can look like a hexadecimal number and Chinese like a word of six letters.
+    if (!everydays) return unlike > 0 || !/^[\dA-F]+$/.test(basic());
+    const words = inWords(controls ? /[\0-\x20-]+/ : /[\0-\x20]+/);
+    if ((blanks || !words) && (controls && everydays === letters || unlike && unlike >= pairs / 2)) return true;
+    return everydays === letters && letters > (odd && !blanks ? 1 : 2) && !words;
+  });
+}
+// Whether the characters outside of the basic ones are mostly such that 8-bit text with a few zero bytes makes: rare Chinese
+// ones or signs, as "aa" is \u6161, those with a zero byte, and next to other scripts a single letter of a script whose
+// second byte is a tab or line break.
+function madeOfPairs(text) {
+  const kinds = new Set(), highOf = char => char ? char.charCodeAt(0) >> 8 : -1;
+  let letters = 0, rare = 0, lone = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i), high = code >> 8;
+    if (code < 256 || /\s/.test(text[i])) continue;
+    letters++;
+    kinds.add(code > 0x2fff && code < 0xa000 ? 0x30 : high >= 0xac && high < 0xd8 ? 0xac : high);
+    if (code > 0x20ff && code < 0x3000 || code > 0x301f && code < 0x3040) { if (!unlikePair(code) && !/[≠-≧]/.test(text[i])) rare++; }
+    else if (code > 0x30ff && code < 0xa000) { if (!isEveryday(text[i]) && (high < 0x4e || !unlikePair(code) || !(code & 255))) rare++; }
+    else if (code > 0xd7ff && !(code & 255)) rare++;
+    if ([9, 10, 13].includes(high) && highOf(text[i - 1]) !== high && highOf(text[i + 1]) !== high) lone++;
+  }
+  if (kinds.size > 1) rare += lone;
+  return rare > 0 && rare >= letters / 2;
+}
 // UTF-16 without a mark shows by its zero bytes. A line without spaces has none, but in most
 // languages it has other bytes that no text uses, and all its characters are of one script.
 // Text made up mostly of ordinary characters is only UTF-16 if every second byte is the one of kana,
@@ -129,13 +211,16 @@ const mostlyIntact = text => {
 // breaks when the text is read as UTF-16, or it then consists mostly of kana.
 function unmarkedWide(bytes) {
   const sample = bytes.subarray(0, 65536), zeros = sample.includes(0), { plain, controls, kana, hindi, indic, cells } = byteSigns(sample);
+  const short = (zeros || sample.some(isControl)) && shortWide(sample);
+  if (short) return { encoding: short, certain: true };
   const signs = zeros || controls >= 0.02, byLetters = !signs || (plain > 0.75 && !indic), lines = sample.includes(10) || sample.includes(13);
   if (byLetters && !kana && !(hindi && signs)) return undefined;
   if (byLetters && lines && plain > 0.9) return undefined;
   if (!signs && strict(bytes, 'utf-8') !== null) return undefined;
   if (mostlyIntact(decodeAs(sample, 'utf-8'))) return undefined;
   const found = wideEncoding(bytes, zeros ? ['utf-32le', 'utf-32be', 'utf-16le', 'utf-16be'] : ['utf-16le', 'utf-16be']);
-  if (found && zeros && plain >= 0.75 && !(kana && found.mostlyKana) && found.basic < (hindi || indic ? 1 : 2)) return undefined;
+  if (found && zeros && plain >= 0.75 && !(kana && found.mostlyKana) && found.basic < ((hindi || indic) && found.indic ? 1 : 2)) return undefined;
+  if (found && zeros && madeOfPairs(decodeAs(sample.subarray(0, 8192), found.encoding))) return undefined;
   // Short words of an old encoding with zero bytes between them. A line break and the digit or letter
   // behind it then look like single characters of Gurmukhi or Malayalam.
   if (found && zeros && ((cells && found.round) || found.mostlyRound || found.breaks)) return undefined;

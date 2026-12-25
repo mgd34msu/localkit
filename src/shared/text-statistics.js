@@ -6,9 +6,10 @@ import { countCharacters, sentenceRanges, unwrap, words } from './words.js';
 // Sentences go on across the end of a part, except at a blank line. So the text between two blank lines is looked at as a
 // whole, and each part counts the sentences that end in it, with NEAR characters on both sides to judge its first and last one.
 // Without any of these in reach, as in a long run of letters and digits, a part goes on to the next one, up to FAR characters.
+// A longer run is cut, and the pieces of the word on both sides of the cut are counted as one.
 const LEAST = 4000, MOST = 12000, NEAR = 600, FAR = 200000;
 const endings = [/\n[^\S\n]*\n(?:[^\S\n]*\n)*/, /[.!?…。！？]["'”’»)\]」』]*[^\S\n]*\n/, /\n/, /[.!?…]["'”’»)\]]*[^\S\n]+(?=[^\p{Ll}])|[。！？][」』”’）]*/u, /\s/];
-// Returns the end of the part, and whether no sentence can go on behind it.
+// Returns the end of the part, whether no sentence can go on behind it, and whether it cuts a word.
 function partEnd(text, from) {
   if (text.length - from <= MOST) return [text.length, true];
   const window = text.slice(from + LEAST, from + MOST);
@@ -17,11 +18,40 @@ function partEnd(text, from) {
     if (found) return [from + LEAST + found.index + found[0].length, ending === endings[0]];
   }
   const next = text.slice(from + MOST, from + FAR).search(/[\s。！？]/), to = next < 0 ? Math.min(from + FAR, text.length) : from + MOST + next + 1;
-  return [to - (/[\ud800-\udbff]/.test(text[to - 1]) ? 1 : 0), to === text.length];
+  return [to - (/[\ud800-\udbff]/.test(text[to - 1]) ? 1 : 0), to === text.length, next < 0 && to < text.length];
+}
+// How many fewer there are of something when the text on both sides of a cut is looked at as a whole.
+const joined = (text, at, size) => size(text.slice(Math.max(0, at - 100), at)) + size(text.slice(at, at + 100)) - size(text.slice(Math.max(0, at - 100), at + 100));
+// Sentences are judged by the text near their end, but not by the length of a run of blanks, full stops, dashes or letters.
+// The middle of a run that NEAR may not reach across is left out. Returns the text and a function that gives the new place
+// of a place in the old one.
+const inToken = /[^\s.!?…。！？।॥؟۔"]/;
+function condense(text) {
+  const cuts = [];
+  const cut = (from, to, step) => { const length = Math.floor((to - from - 200) / step) * step; if (to - from > NEAR / 2) cuts.push({ from: from + 100, to: from + 100 + length }); return to; };
+  for (let at = 0; at < text.length; at += NEAR / 4) {
+    let from = at, to = at;
+    if (inToken.test(text[at])) {
+      while (from > 0 && inToken.test(text[from - 1])) from--;
+      while (to < text.length && inToken.test(text[to])) to++;
+      at = Math.max(at, cut(from, to, 1));
+      continue;
+    }
+    // The same few signs again and again, such as ". . . ". Quotes are left out in pairs.
+    const step = [1, 2, 3, 4, 5, 6].find(step => { for (let i = at; i < at + 40; i++) if (text[i] === undefined || text[i] !== text[i + step]) return false; return true; });
+    if (!step || /[\p{L}\p{N}]/u.test(text.slice(at, at + step))) continue;
+    while (from > 0 && text[from - 1] === text[from - 1 + step]) from--;
+    while (text[to + step] !== undefined && text[to] === text[to + step]) to++;
+    at = Math.max(at, cut(from, to + step, step * 2));
+  }
+  if (!cuts.length) return [text, at => at];
+  let short = '', done = 0;
+  for (const { from, to } of cuts) { short += text.slice(done, from); done = to; }
+  return [short + text.slice(done), at => { let gone = 0; for (const { from, to } of cuts) if (at > from) gone += Math.min(at, to) - from; return at - gone; }];
 }
 function countPart(text) {
-  const list = words(text);
-  return { characters: countCharacters(text), words: list.length, letters: countCharacters(list.join('')), unique: [...new Set(list.map(word => word.toLowerCase()))] };
+  const list = words(text), small = list.map(word => word.toLowerCase());
+  return { characters: countCharacters(text), words: list.length, letters: countCharacters(list.join('')), first: small[0], last: small.at(-1), unique: [...new Set(small.slice(1, -1))] };
 }
 // Returns count(text), a generator that pauses after each part and returns the numbers of the whole text.
 export function createTextCounter() {
@@ -36,10 +66,10 @@ export function createTextCounter() {
     }
     // `ends` are the ends of the parts between two blank lines.
     function* sentencesIn(start, ends) {
-      const flat = unwrap(text.slice(start, ends.at(-1)));
+      const [flat, place] = condense(unwrap(text.slice(start, ends.at(-1))));
       let from = 0, sentences = 0;
       for (const end of ends) {
-        const to = end - start, first = Math.max(0, from - NEAR), near = flat.slice(first, to + NEAR), least = from - first, most = to - first;
+        const to = place(end - start), first = Math.max(0, from - NEAR), near = flat.slice(first, to + NEAR), least = from - first, most = to - first;
         sentences += yield* once(`${least} ${most} ${near}`, () => sentenceRanges(near, near).filter(({ end }) => end > least && end <= most).length);
         from = to;
       }
@@ -47,17 +77,29 @@ export function createTextCounter() {
     }
     const parts = new Map(), unique = new Set();
     const sum = { characters: 0, words: 0, letters: 0, sentences: 0, paragraphs: 0, lines: 0, unique: 0, longest: 0 };
-    let done = false;
+    // `open` is the last word so far, which a part behind a cut may go on with.
+    let done = false, open;
     try {
-      for (let from = 0, start = 0, ends = [], to, closed; from < text.length; from = to) {
-        [to, closed] = partEnd(text, from);
+      for (let from = 0, start = 0, ends = [], to, closed, cuts = false, cutBefore; from < text.length; from = to) {
+        cutBefore = cuts;
+        [to, closed, cuts] = partEnd(text, from);
         // The copy keeps the words in the result from holding on to the whole text.
         const part = ' ' + text.slice(from, to), result = yield* once(part, () => countPart(part.slice(1)));
         for (const name of ['characters', 'words', 'letters']) sum[name] += result[name];
-        for (const word of result.unique) unique.add(word);
+        const goesOn = cutBefore ? joined(text, from, part => words(part).length) : 0;
+        sum.words -= goesOn;
+        if (cutBefore) { sum.characters -= joined(text, from, countCharacters); sum.letters -= joined(text, from, part => countCharacters(words(part).join(''))); }
+        if (result.words) {
+          const first = goesOn ? open + result.first : result.first;
+          if (open !== undefined && !goesOn) unique.add(open);
+          if (result.words > 1) unique.add(first);
+          for (const word of result.unique) unique.add(word);
+          open = result.words > 1 ? result.last : first;
+        }
         ends.push(to);
         if (closed) { sum.sentences += yield* sentencesIn(start, ends); start = to; ends = []; }
       }
+      if (open !== undefined) unique.add(open);
       sum.unique = unique.size;
       yield;
       const body = text.trim();

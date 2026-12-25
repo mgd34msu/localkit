@@ -65,14 +65,12 @@ function execForm(args) {
 const opensText = /<<(-?)[ \t]*((?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\;&|<>()`])+)/y;
 
 // Words that open or close a group of commands, or stand before a command of one. Read only where a command starts.
-const keyword = /\s*(\{|\}|!|time|then|do|done|else|elif|fi|for|select|while|until|if|case|esac|function\s+[\w.:-]+)(?=[\s;&|<>()]|$)/y;
+const keyword = /\s*(\{|\}|!|time|then|do|done|else|elif|fi|for|select|while|until|if|case|esac|coproc(?:\s+\w+(?=\s+[{(]))?|function\s+[\w.:-]+)(?=[\s;&|<>()]|$)/y;
 const opens = { '{': '{', for: 'do', select: 'do', while: 'do', until: 'do', if: 'if', case: 'case' };
 const closes = { '}': '{', done: 'do', fi: 'if', esac: 'case' };
 const functionName = header => (/(?:^|[\s(])([\w.:-]+)\s*\(\s*\)$/.exec(header) || /^function\s+([\w.:-]+)$/.exec(header))?.[1];
 // The program a command runs, without keywords, brackets and variables set before it.
-// Also without the pattern of a branch of case, such as x86_64) or *).
-const casePattern = String.raw`(?:"[^"]*"|'[^']*'|[^\s()<>"'])+\)\s*(?=[^\s<>|&;)])`, caseStart = new RegExp(String.raw`^(?:case\s[^;]*?\sin\s+\(?(?=${casePattern}))?(?:${casePattern})?`);
-const withoutKeywords = command => command.trimStart().replace(caseStart, '').replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
+const withoutKeywords = command => command.trimStart().replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
 const programOf = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\(|\w+=\S*\s+)*/, '').split(/[\s;)<>]/, 1)[0];
 const downloadWord = /(?:^|[\s($/`])(?:curl|wget)(?:\.exe)?\s/;
 
@@ -93,14 +91,18 @@ function substitutionEnd(text, from, level = 0) {
   return -1;
 }
 
-// The words of a command without their quotes, and what $( ) and backticks run inside its double quotes.
+// NAME= in front of the ( of a list.
+const isList = /(?:^|[\s(])\w+(?:\[[^\]]*\])?\+?=$/;
+// The words of a command without their quotes, and what $( ) and backticks run inside its double quotes. `within` is the
+// innermost bracket around the last part of a word: 'run' for $( ), <( ) and backticks, 'list' for NAME=( ), or 'group'.
+// `inside` is true for a word that begins in a bracket.
 function quotedWords(command) {
-  const words = [], substituted = [];
+  const words = [], substituted = [], brackets = [];
   let word = null;
   for (let i = 0; i < command.length; i++) {
     let char = command[i];
     if (/\s/.test(char)) { word = null; continue; }
-    if (!word) words.push(word = { text: '', quoted: false });
+    if (!word) words.push(word = { text: '', quoted: false, inside: brackets.length > 0, within: brackets.at(-1) });
     if (char === "'") {
       const end = command.indexOf("'", i + 1), stop = end < 0 ? command.length : end;
       word.text += command.slice(i + 1, stop);
@@ -118,30 +120,55 @@ function quotedWords(command) {
           i = end;
         } else word.text += char;
       }
-    } else word.text += char === '\\' ? command[++i] ?? '' : char;
+    } else {
+      if (char === '(') brackets.push(/[$<>]/.test(command[i - 1]) ? 'run' : command[i - 1] === '=' && isList.test(word.text.slice(-200)) ? 'list' : 'group');
+      else if (char === ')') brackets.pop();
+      else if (char === '`') { if (brackets.at(-1) === 'ticks') brackets.pop(); else brackets.push('ticks'); }
+      if (char === '(' || char === '`') word.within = brackets.at(-1) === 'ticks' ? 'run' : brackets.at(-1);
+      word.text += char === '\\' ? command[++i] ?? '' : char;
+    }
   }
   return { words, substituted };
 }
 
 // Programs that start the command after them. The letters are their options with a value of their own.
-const starters = { sudo: 'CDghpRrTtUu', doas: 'Cu', env: 'uC', exec: 'a', command: '', nohup: '', timeout: 'ks', nice: 'n', ionice: 'cnpPu', stdbuf: 'ioe', setsid: '', time: 'fo', busybox: '' };
+const starters = { sudo: 'CDghpRrTtUu', doas: 'Cu', env: 'uC', exec: 'a', command: '', nohup: '', timeout: 'ks', nice: 'n', ionice: 'cnpPu', stdbuf: 'ioe', setsid: '', time: 'fo', busybox: '', coproc: '' };
 const longWithValue = /^--(?:user|group|unset|chdir|signal|kill-after|adjustment|class|classdata|input|output|error)$/;
 const isRedirect = word => /^(?:\d*|&)[<>]/.test(word);
-// ${NAME} and $NAME, ./name and name are the same.
-const sameName = word => word.replace(/\$\{(\w+)\}/g, '$$$1').replace(/^(?:\.\/)+/, '');
+// A path without . and .. as seen from a folder. ${NAME} and $NAME are the same, and so are $HOME and ~.
+function pathFrom(folder, word) {
+  const path = word.replace(/\$\{(\w+)\}/g, '$$$1').replace(/^\$HOME(?=\/|$)/, '~').replace(/^(?:\$PWD|\$\(pwd\)|`pwd`)(?=\/|$)/, '.'), parts = [];
+  const whole = /^[/~$]/.test(path) || !folder ? path : folder + '/' + path, fixed = whole.startsWith('/');
+  for (const part of whole.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part !== '..') parts.push(part);
+    else if (parts.length && !/^(?:\.\.$|[$~])/.test(parts.at(-1))) parts.pop();
+    else if (!fixed) parts.push(part);
+  }
+  return (fixed ? '/' : '') + parts.join('/');
+}
+// The folders in which a shell looks for a program that is started by its name.
+const programFolders = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin', '~/.local/bin', '~/bin'];
+// What the commands of a script know: `files` and `variables` that hold a download, the `folders` in which the script may be,
+// more folders for programs from PATH=, and a `journal` of changed variables, because ( ) and $( ) take their changes back.
+const startOf = (files, folder) => ({ variables: new Set(), files, folders: [folder], paths: [], visited: [], journal: [] });
 /**
  * The program that a command runs in the end, also behind sudo, env, exec, nohup, timeout and the like, as
- * { name, args, shell, file, stdin }: whether it is a shell, the file that it runs, and whether it reads its commands
- * from the standard input.
+ * { name, program, args, shell, file, stdin }: its name without and with the folder, whether it is a shell, the file that
+ * it runs, and whether it reads its commands from the standard input.
  */
 function programCall(command) {
-  const words = quotedWords(withoutKeywords(command)).words.map(word => word.text), last = words.length - 1;
+  const parts = quotedWords(withoutKeywords(command)).words, words = parts.map(word => word.text), last = words.length - 1;
   // The bracket of a group that ends here.
   if (last >= 0) words[last] = words[last].replace(/^([^(`]*?)[)`]+$/, '$1');
   let at = 0, name = '';
   const skipRedirect = () => { at += /[<>]&?$/.test(words[at]) ? 2 : 1; };
   for (; at < words.length; at++) {
-    while (at < words.length && (isRedirect(words[at]) || /^\w+=/.test(words[at]))) if (isRedirect(words[at])) skipRedirect(); else at++;
+    while (at < words.length && (isRedirect(words[at]) || /^\w+=/.test(words[at]))) {
+      if (isRedirect(words[at])) { skipRedirect(); continue; }
+      // NAME=$(a b) is one value.
+      do at++; while (parts[at]?.inside);
+    }
     name = (words[at] ?? '').replace(/^.*\//, '').replace(/\.exe$/, '');
     const withValue = Object.hasOwn(starters, name) ? starters[name] : null;
     if (withValue === null) break;
@@ -155,8 +182,8 @@ function programCall(command) {
     }
     if (name === 'timeout') at++;
   }
-  const args = words.slice(at + 1), shell = /^(?:ba|da|z|a)?sh$/.test(name), reads = shell || name === '.' || name === 'source';
-  if (!reads) return { name, args, shell };
+  const program = words[at] ?? '', args = words.slice(at + 1), shell = /^(?:ba|da|z|a)?sh$/.test(name), reads = shell || name === '.' || name === 'source';
+  if (!reads) return { name, program, args, shell };
   let file, stdin = shell;
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
@@ -179,17 +206,46 @@ function programCall(command) {
 function savedFiles({ name, args }) {
   if (name !== 'curl' && name !== 'wget') return [];
   const letter = name === 'curl' ? 'o' : 'O', long = name === 'curl' ? '--output' : '--output-document', saved = [];
-  let named = name === 'wget';
+  let named = name === 'wget', folder = '';
   for (let i = 0; i < args.length; i++) {
-    const word = args[i];
-    if (word === long) saved.push(args[++i]);
+    const word = args[i], [, option, value] = /^(--output-dir|--directory-prefix|-P)=?([^]*)$/.exec(word) ?? [];
+    if (option && (option === '--output-dir') === (name === 'curl')) folder = value || args[++i] || '';
+    else if (word === long) saved.push(args[++i]);
     else if (word.startsWith(long + '=')) saved.push(word.slice(long.length + 1));
     else if (name === 'curl' && (/^-[a-zA-Z#]*O/.test(word) || word === '--remote-name')) named = true;
     else if (/^-[a-zA-Z#]/.test(word) && word.includes(letter)) saved.push(word.slice(word.indexOf(letter) + 1) || args[++i]);
   }
   // Without a name of its own the file gets the last part of the address.
   if (named && !saved.length) for (const word of args) if (/^[^-<>].*\//.test(word)) saved.push(word.replace(/[?#].*$/, '').replace(/^.*\//, ''));
-  return saved.filter(file => file && file !== '-');
+  // wget saves to the name behind -O as it stands.
+  const inFolder = folder && !(name === 'wget' && !named) ? folder + '/' : '';
+  return saved.filter(file => file && file !== '-').map(file => inFolder + file);
+}
+// What cp, mv, install and ln copy: { from, into, folder }. `folder` is true when `into` is one for certain, and false when
+// it is the new name for certain.
+const copyValues = { cp: 'tS', mv: 'tS', ln: 'tS', install: 'tSmog' };
+function copiedFiles({ name, args }) {
+  if (!Object.hasOwn(copyValues, name)) return null;
+  const from = [];
+  let into, folder;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (isRedirect(word)) { if (/[<>]&?$/.test(word)) i++; continue; }
+    const [, target] = /^--target-directory(?:=([^]*))?$/.exec(word) ?? [];
+    if (word.startsWith('--target-directory')) { into = target ?? args[++i]; folder = true; }
+    else if (word === '--no-target-directory') folder = false;
+    else if (/^--(?:mode|owner|group|suffix)$/.test(word)) i++;
+    else if (/^-[^-]/.test(word)) {
+      const at = [...word].findIndex((char, i) => i && copyValues[name].includes(char)), value = at > 0 ? word.slice(at + 1) || args[++i] : '';
+      if (word[at] === 't') { into = value; folder = true; }
+      if (/^-[a-zA-Z]*T/.test(word)) folder = false;
+      if (name === 'install' && /^-[a-zA-Z]*d/.test(word)) return null;
+    } else if (!word.startsWith('--')) from.push(word);
+  }
+  into ??= from.pop();
+  if (!into || !from.length) return null;
+  if (from.length > 1 || /(?:^|\/)\.{0,2}$/.test(into)) folder = true;
+  return { from, into, folder };
 }
 // Commands that compare a file with its checksum or signature.
 const verifies = /\b(?:sha\d*|md5|b2)sum\b|\bshasum\b|\bopenssl\s+dgst\b|\b(?:gpgv|cosign|minisign)\b/;
@@ -200,11 +256,10 @@ const assignment = /^(?:(?:export|local|readonly|declare|typeset)(?:\s+-\w+)*\s+
 function innerScripts(command) {
   if (!/["']|<<<|\beval\b/.test(command)) return [];
   const { words, substituted } = quotedWords(command);
-  // echo and printf only write their words.
-  if (/^(?:echo|printf)$/.test(programOf(command))) return substituted;
-  const scripts = [...substituted];
+  // echo and printf only write their words, and the words of a list are only stored. What $( ) among them runs is run.
+  const scripts = [...substituted], writes = /^(?:echo|printf)$/.test(programOf(command));
   for (let at = 0; at < words.length; at++) {
-    if (words[at].quoted) continue;
+    if (words[at].quoted || words[at].within === 'list' || writes && words[at].within !== 'run') continue;
     const program = words[at].text.replace(/^.*[/(`]/, '').replace(/\.exe$/, '');
     if (program === 'eval') { scripts.push(words.slice(at + 1).map(word => word.text).join(' ')); break; }
     // ssh runs the words after the host in a shell on the other computer.
@@ -224,10 +279,12 @@ function innerScripts(command) {
   return scripts.filter(Boolean);
 }
 
+// Programs whose result decides about the command behind &&.
+const tests = /^(?:\[\[?|test|command|which|type|hash|grep|false)$/;
 // One script cut at ; && || and line breaks into pipelines, and those at | into commands. `inText` is set for the text of a here-document.
 // A pipeline has `from`, the first command whose output holds a download, and `inner`, the pipelines of its quoted scripts.
 // It has `fed` when it stands in a group that a download is piped into, `piped` when a shell reads the download, and
-// `run` when a shell gets it in another way. `known` has the variables and files that hold a download.
+// `run` when a shell gets it in another way.
 function cut(script, inText, level, known) {
   const out = [[]], text = script.replace(/\\\n/g, ' ');
   let part = '', quote = '';
@@ -235,12 +292,24 @@ function cut(script, inText, level, known) {
   const opened = [], texts = [], unclosed = new Set();
   // The groups { } ( ) loops and conditions that are open. A pipe after one takes the output of all its commands.
   const groups = [], functions = new Set();
+  // Groups ( ) that closed in the current part, whose changes end behind its last command, and whether the current command
+  // may be left out, as behind || or "[ ... ] &&".
+  const leaving = [];
+  let perhaps = false;
   // How far keywords of the part are read, whether a group that closed in it downloads, and the command before it.
   // Reading `part` again and again would take long in a long command, so `text` is read between `begin` and `i` instead.
-  let begin = 0, i = 0, read = 0, held = false, last = '', commands = 0;
+  let begin = 0, i = 0, read = 0, held = false, last = '', ran = '', commands = 0;
   const near = length => text.slice(i - Math.min(length, part.length, i), i);
+  // Where the innermost command begins: behind keywords, the pattern of a branch of case and ( or $(. `former` is the
+  // command before it, `closed` the ) behind that one, `remark` a comment, and `idle` the command that no keyword can go on.
+  let start = 0, former = 0, closed = -1, remark = -1, idle = -1;
+  // The text of that command, or its last characters.
+  const own = (length = Infinity) => { const to = remark >= begin ? remark : i; return text.slice(Math.max(start, begin, to - length), to); };
+  const begins = at => { if (/[^\s)}]/.test(text.slice(Math.max(start, begin), at))) former = Math.max(start, begin); start = at; };
   const close = at => {
     for (const group of groups.splice(at)) {
+      // The changes of $(cd x) alone are none, because its only command is no command of this script.
+      if (group.type === '(' && !group.stays && (group.ends || group.command !== commands) && text.slice(group.start, i).trim()) leaving.push(group);
       if (group.type === '(') group.downloads ||= downloadWord.test(' ' + text.slice(group.command === commands ? group.start : begin, i));
       if (group.variable) assign(group.variable, group.downloads);
       if (group.runs && group.downloads) out.at(-1).run = true;
@@ -252,15 +321,41 @@ function cut(script, inText, level, known) {
     if (groups.length >= 100) return;
     // The commands of a group after a pipe read what comes out of it, and their output counts as a part of it.
     const pipeline = out.at(-1), downloads = pipeline.from !== undefined;
-    groups.push({ ...group, start: i + 1, command: commands, downloads, fed: downloads || !pipeline.length && pipeline.fed });
+    groups.push({ ...group, start: i + 1, command: commands, downloads, fed: downloads || !pipeline.length && pipeline.fed, mark: known.journal.length, folders: known.folders });
   };
   // Only outside of groups is it certain that a variable gets its new value.
-  const assign = (name, downloads) => { if (downloads) known.variables.add(name); else if (!groups.length) known.variables.delete(name); };
+  const assign = (name, downloads) => {
+    const had = known.variables.has(name);
+    if (had === Boolean(downloads) || had && groups.length) return;
+    known.journal.push({ name, had });
+    if (had) known.variables.delete(name); else known.variables.add(name);
+  };
+  // Takes back what a subshell changed since `mark`. `variable` is the one that its output went to.
+  const leave = ({ mark, folders, variable }) => {
+    const kept = [];
+    for (const change of known.journal.splice(mark).reverse()) {
+      if (change.name === variable) kept.push(change);
+      else if (change.had) known.variables.add(change.name); else known.variables.delete(change.name);
+    }
+    known.journal.push(...kept);
+    known.folders = folders;
+  };
+  const holds = word => known.files.size > 0 && known.folders.some(folder => known.files.has(pathFrom(folder, word)));
+  const inPath = name => known.files.size > 0 && Boolean(name) && !name.includes('/') && [...programFolders, ...known.paths].some(folder => known.files.has(folder + '/' + name));
+  // Whether a command runs a file that holds a download, or $NAME in a script that a shell was given in quotes.
+  const runsHeld = (run, call) => call.file ? holds(call.file) || inPath(call.file) : (/^\$|\//.test(call.program) ? holds(call.program) : inPath(call.program)) || level > 0 && known.variables.has(/^\$\{?(\w+)\}?(?=\s|$)/.exec(run)?.[1]);
+  // Whether the current command is certain to be run, and in this shell.
+  const isCertain = () => !perhaps && groups.every(group => group.type === '(' || group.type === '{' && !group.name);
+  // A path that grows with each command would take long, so a very deep one is no longer followed.
+  const enter = next => { known.folders = [...new Set(isCertain() ? next : [...known.folders, ...next])].slice(-8).map(folder => folder.length > 300 ? '$PWD' : folder); };
   const keywords = () => {
+    if (idle === commands) return;
     read = Math.max(read, begin);
     for (let found; keyword.lastIndex = read, (found = keyword.exec(text)) && keyword.lastIndex <= i;) {
       const word = found[1], header = () => text.slice(Math.max(begin, found.index - 300), found.index).trim();
       read = keyword.lastIndex;
+      // The words after for, select and case are no command.
+      if (!/^(?:for|select|case)$/.test(word)) begins(read);
       if (opens[word]) open({ type: opens[word], name: word === '{' && groups.length < 100 ? functionName(header() || last) : undefined });
       else if (closes[word]) { const at = groups.findLastIndex(group => group.type === closes[word]); if (at >= 0) close(at); }
     }
@@ -268,63 +363,117 @@ function cut(script, inText, level, known) {
   // Whether the first <( ) of a command is the script that a shell runs.
   let looked = -1;
   const takesFile = () => {
-    if (looked === commands) return false;
-    looked = commands;
-    const call = programCall(part.slice(0, -1));
+    if (looked === Math.max(start, begin) || groups.at(-1)?.list) return false;
+    looked = Math.max(start, begin);
+    const call = programCall(own().slice(0, -1));
     return 'stdin' in call && !call.file;
   };
   const bracket = char => {
     keywords();
     if (char === '(') {
-      const before = near(300), substitutes = before.endsWith('$');
+      const before = near(300), mine = own(300), substitutes = before.endsWith('$'), list = isList.test(before), inCase = groups.at(-1)?.type === 'case';
       open({
-        type: '(', variable: substitutes ? /(?:^|\s)(\w+)=\$$/.exec(before)?.[1] : undefined,
+        // The words of a list are no commands, and neither they nor the (a) of a case branch end what a command changes.
+        type: '(', list, stays: list || inCase && /(?:;[;&]&?|\sin)\s*$/.test(text.slice(Math.max(0, i - 200), i)), captures: substitutes || /[<>]$/.test(before),
+        variable: substitutes ? /(?:^|[\s(])(\w+)=\$$/.exec(before)?.[1] : undefined,
         // sh -c "$(curl ...)", eval $(curl ...) and sh <(curl ...)
-        runs: substitutes ? level > 0 && part.length < 300 && !withoutKeywords(part).slice(0, -1).trim() || /(?:^|\s)eval\s+\$$/.test(before) : before.endsWith('<') && takesFile(),
+        runs: substitutes ? level > 0 && i - begin < 300 && !withoutKeywords(mine).slice(0, -1).trim() || /(?:^|\s)eval\s+\$$/.test(before) : before.endsWith('<') && takesFile(),
+        // A command, or a word such as then, can follow the ) of ( ... ), of name() and of a pattern (a), but not that of $( ).
+        ends: /^\s*(?:(?:function\s+)?[^\s()<>$"'`=]+\s*)?$/.test(mine) || inCase && /\sin\s*$/.test(mine), outer: Math.max(start, begin),
       });
+      if (list) idle = commands; else { begins(i + 1); idle = -1; }
     } else {
       // The ) after a pattern of case closes nothing.
-      const at = groups.findLastIndex(group => group.type === '(' || group.type === 'case');
-      if (groups[at]?.type === '(') close(at);
+      const at = groups.findLastIndex(group => group.type === '(' || group.type === 'case'), group = groups[at];
+      if (group?.captures && group.command === commands && !group.list) {
+        // The only command of $( ) or <( ), which finish() sees as a part of the command around it.
+        const run = text.slice(Math.max(start, begin, group.start), i), call = programCall(run);
+        if (runsHeld(run.trim(), call)) out.at(-1).run = true;
+        if (call.name === 'cat' && call.args.some(holds)) group.downloads = true;
+      }
+      if (group?.type === '(') close(at);
+      const ends = group?.type !== '(' || group.ends;
+      idle = ends ? -1 : commands;
+      // Behind $( ) the command around it goes on, unless its first words are in an earlier part.
+      if (group?.list) { start = former = i + 1; closed = -1; }
+      else if (!ends && group.outer >= begin) start = group.outer;
+      else { begins(i + 1); closed = i; }
     }
     part += char;
     read = i + 1;
   };
   const finish = command => {
     keywords();
+    let run = own();
+    // Behind the ) or } of a group there is no command, or only where its output goes.
+    if (/^\s*(?:(?:\d*|&)[<>][^]*)?$/.test(run) && former >= begin) run = closed > former ? text.slice(former, closed) + ' ' + text.slice(closed + 1, i) : text.slice(former, i);
+    run = run.trim();
     const pipeline = out.at(-1);
     pipeline.push(command);
     // What echo or printf pipes into a shell, here or over ssh, is run as well.
-    const call = programCall(command), feeds = pipeline.at(-2), typedIn = feeds && /^(?:echo|printf)$/.test(programOf(feeds)) && (call.shell || /^(?:.*\/)?ssh$/.test(programOf(command)));
+    const call = programCall(run), feeds = pipeline.length > 1 && ran, typedIn = feeds && /^(?:echo|printf)$/.test(programOf(feeds)) && (call.shell || /^(?:.*\/)?ssh$/.test(programOf(run)));
     const scripts = [...innerScripts(command), ...typedIn ? quotedWords(feeds).words.filter(word => word.quoted).map(word => word.text) : []];
-    const inner = level < 8 ? scripts.flatMap(script => pipelines(script, level + 1, known)) : [];
+    const inShell = programOf(run) !== 'eval', inner = level < 8 ? scripts.flatMap(script => {
+      const before = { mark: known.journal.length, folders: known.folders }, lists = pipelines(script, level + 1, known);
+      if (inShell) leave(before);
+      return lists;
+    }) : [];
     if (inner.length) (pipeline.inner ??= []).push(...inner);
-    const first = pipeline.length === 1, { name, args } = call, holds = word => known.files.has(sameName(word));
+    const first = pipeline.length === 1, { name, args } = call;
     if (call.shell && !call.file && (pipeline.from < pipeline.length - 1 || first && pipeline.fed && call.stdin)) pipeline.piped = true;
-    // $NAME as a command of its own, in a script that a shell was given in quotes.
-    if (call.file && holds(call.file) || level && known.variables.has(/^\$\{?(\w+)\}?(?=\s|$)/.exec(command)?.[1])) pipeline.run = true;
-    const [, variable, , substitution, other] = assignment.exec(withoutKeywords(command)) || [];
+    if (runsHeld(run, call)) pipeline.run = true;
+    if (first && (name === 'cd' || name === 'pushd')) {
+      const target = args.find(word => !/^-./.test(word) && !isRedirect(word)), before = known.folders;
+      enter(target === '-' ? known.visited.at(-1) ?? before : before.map(folder => pathFrom(folder, target ?? '~')));
+      known.visited = [...known.visited.slice(-20), before];
+    } else if (first && name === 'popd') enter((isCertain() ? known.visited.pop() : known.visited.at(-1)) ?? known.folders);
+    const [, path] = /^(?:export\s+)?PATH=(\S+)/.exec(run) ?? [];
+    if (path) known.paths = [...known.paths, ...path.replace(/["']/g, '').split(':').slice(0, 50).filter(folder => folder && folder !== '$PATH').map(folder => pathFrom(known.folders.at(-1), folder))].slice(-50);
+    const [, variable, , substitution, other] = assignment.exec(withoutKeywords(run)) || [];
     // The $( ) of NAME=$(...) is a group, and close() has looked at it.
-    if (variable && !(substitution === '$(' && !/=["']/.test(command))) assign(variable, substitution ? downloadWord.test(command) : known.variables.has(other));
+    if (variable && !(substitution === '$(' && !/=["']/.test(run))) assign(variable, substitution ? downloadWord.test(command) : known.variables.has(other));
     const repeats = name === 'echo' || name === 'printf' ? known.variables.size && args.some(word => [...word.matchAll(/\$\{?(\w+)/g)].some(([, name]) => known.variables.has(name)))
       : name === 'cat' ? args.some(holds) || first && pipeline.fed : name === 'tee' && first && pipeline.fed;
-    if (held || downloadWord.test(command) || repeats || functions.size && functions.has(programOf(command)) || inner.some(list => list.from !== undefined)) {
+    if (held || downloadWord.test(command) || repeats || functions.size && functions.has(programOf(run)) || inner.some(list => list.from !== undefined)) {
       pipeline.from ??= pipeline.length - 1;
       if (groups.length) groups.at(-1).downloads = true;
     // These write their own words and pass nothing on.
     } else if (name === 'echo' || name === 'printf') pipeline.from = undefined;
+    const copies = known.files.size ? copiedFiles(call) : null;
+    if (copies) {
+      const certain = isCertain();
+      for (const folder of known.folders) for (const one of copies.from) {
+        const from = pathFrom(folder, one), into = pathFrom(folder, copies.into), inside = into.replace(/\/$/, '') + '/' + from.replace(/^.*\//, '');
+        const targets = copies.folder === true ? [inside] : copies.folder === false ? [into] : [into, inside];
+        // The files of a folder go along with it.
+        const held = known.files.has(from) ? [''] : known.files.size < 200 ? [...known.files].filter(file => file.startsWith(from + '/')).map(file => file.slice(from.length)) : [];
+        for (const rest of held) {
+          for (const target of targets) known.files.add(target + rest);
+          if (name === 'mv' && certain && !targets.includes(from)) known.files.delete(from + rest);
+        }
+        // Another file replaces the download.
+        if (!held.length && certain) for (const target of targets) known.files.delete(target);
+      }
+    }
+    // gunzip f.gz writes f.
+    if (/^(?:gunzip|bunzip2|unxz|unzstd)$/.test(name) || /^(?:gzip|bzip2|xz|zstd)$/.test(name) && args.some(word => /^(?:-[a-zA-Z]*d|--(?:decompress|uncompress)$)/.test(word))) for (const word of args) if (/\.(?:gz|bz2|xz|zst)$/.test(word) && holds(word)) for (const folder of known.folders) known.files.add(pathFrom(folder, word.replace(/\.\w+$/, '')));
+    const written = [];
+    args.forEach((word, i) => { const [, target] = /^1?>>?([^>&]*)$/.exec(word) || []; if (target !== undefined) written.push([target || args[i + 1] || '', word.includes('>>')]); });
     if (verifies.test(command) || name.startsWith('gpg') && command.includes('--verify')) known.files.clear();
     else if (pipeline.from !== undefined) {
       const saved = savedFiles(call);
       if (name === 'tee') saved.push(...args.filter(word => !/^[-<>]/.test(word)));
-      args.forEach((word, i) => { const [, target] = /^1?>>?([^>&]*)$/.exec(word) || []; if (target !== undefined) saved.push(target || args[i + 1] || ''); });
-      for (const file of saved) known.files.add(sameName(file));
-    }
+      saved.push(...written.map(([file]) => file));
+      for (const file of saved) for (const folder of known.folders) known.files.add(pathFrom(folder, file));
+    // "echo x > f" replaces a download.
+    } else if (known.files.size && isCertain()) for (const [file, added] of written) if (!added) for (const folder of known.folders) known.files.delete(pathFrom(folder, file));
     last = command;
+    ran = run;
   };
   const end = list => {
     const command = part.trim();
     if (command) finish(command);
+    for (const group of leaving.splice(0)) leave(group);
     part = '';
     commands++;
     held = false;
@@ -392,12 +541,14 @@ function cut(script, inText, level, known) {
       if (char === quote) quote = '';
     }
     else if ((char === '"' || char === "'") && opensQuote(char, i)) { quote = char; part += char; }
-    else if (char === '#' && /^\s?$/.test(near(1))) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
+    else if (char === '#' && /^\s?$/.test(near(1))) { if (remark < begin || !part) remark = i; while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
     // A line break directly after | does not end the pipeline.
     else if (char === '\n' && !part.trim() && out.at(-1).length) part = '';
-    else if (char === '\n' || char === ';') end(true);
-    else if (char === '&' && text[i + 1] === '&') { end(true); i++; }
-    else if (char === '|' && text[i + 1] === '|') { end(true); i++; }
+    // A list goes on over line breaks.
+    else if (char === '\n' && groups.at(-1)?.list) part += ' ';
+    else if (char === '\n' || char === ';') { end(true); perhaps = false; }
+    else if (char === '&' && text[i + 1] === '&') { end(true); i++; perhaps ||= tests.test(programOf(ran)); }
+    else if (char === '|' && text[i + 1] === '|') { end(true); i++; perhaps = true; }
     // |& pipes the error output along.
     else if (char === '|') { end(false); if (text[i + 1] === '&') i++; }
     else if (char === '&' && !/[<>]/.test(near(1)) && text[i + 1] !== '>') end(true);
@@ -418,9 +569,9 @@ const howRun = lists => lists.some(list => list.piped) ? 'piped' : lists.some(li
 /**
  * How a shell script runs what curl or wget downloads: 'piped' as in curl | sh, 'run' in another way, such as
  * sh -c "$(curl ...)" or a saved file that no command compares with a checksum, or '' when it does not. `files` is a
- * set for the names of saved files, for scripts that follow each other in one folder.
+ * set for the paths of saved files, for scripts that follow each other, and `folder` the one in which the script starts.
  */
-export const runsDownload = (script, files = new Set()) => howRun(pipelines(script, 0, { variables: new Set(), files }));
+export const runsDownload = (script, files = new Set(), folder = '') => howRun(pipelines(script, 0, startOf(files, pathFrom('', folder))));
 /** Whether a shell script pipes what curl or wget downloads into a shell. */
 export const pipesDownloadToShell = script => runsDownload(script) === 'piped';
 const aptInstall = /(?:^|[\s(/])apt(?:-get)?(?:\s+(?:-[oct]\s+\S+|-(?![oct]\s)\S+))*\s+install(?=\s|$|\))/;
@@ -471,7 +622,7 @@ export function lintDockerfile(source) {
     if (name === 'FROM') {
       const [written = '', as, alias] = args.split(/\s+/), image = expand(written, globals);
       const parent = stages.findLast(other => other.name && other.name === image.toLowerCase());
-      stage = { line, image, parent, name: /^as$/i.test(as) ? alias?.toLowerCase() : '', runs: [], env: { ...parent?.env }, args: { ...parent?.args }, files: new Set(parent?.files), user: null, health: false, copies: false };
+      stage = { line, image, parent, name: /^as$/i.test(as) ? alias?.toLowerCase() : '', runs: [], env: { ...parent?.env }, args: { ...parent?.args }, files: new Set(parent?.files), folder: parent?.folder ?? '/', user: null, health: false, copies: false };
       stages.push(stage);
       if (!parent && image !== 'scratch' && !image.includes('@')) {
         const last = image.split('/').at(-1), colon = last.indexOf(':');
@@ -491,9 +642,9 @@ export function lintDockerfile(source) {
       // With RUN <<EOF the block is the script. In other commands it is the input of a program.
       // The shell may stand on either side of it: RUN bash <<EOF and RUN <<EOF bash.
       const command = words || !heredocs.length ? args : args.replace(/(?<!\S)\d*<<-?(?:"[^"]*"|'[^']*'|[^\s<"'])+/g, ' ').trim();
-      const reads = () => /(?:^|\s|\/)(?:ba|da|a)?sh(?:\s+-\w+)*\s+<</.test(args) || pipelines(command, 0, { variables: new Set(), files: new Set() }).some(list => programCall(list[0]).stdin);
+      const reads = () => /(?:^|\s|\/)(?:ba|da|a)?sh(?:\s+-\w+)*\s+<</.test(args) || pipelines(command, 0, startOf(new Set(), '')).some(list => programCall(list[0]).stdin);
       const script = words ? words.join(' ') : !command ? heredocs.join('\n') : heredocs.length && reads() ? [command, ...heredocs].join('\n') : args;
-      const lists = pipelines(script, 0, { variables: new Set(), files: stage?.files ?? new Set() }), how = howRun(lists);
+      const lists = pipelines(script, 0, startOf(stage?.files ?? new Set(), stage?.folder ?? '/')), how = howRun(lists);
       if (how) note(line, 'Warning', how === 'piped' ? 'Piping a remote script into a shell.' : 'Running a downloaded script without checking it.');
       if (stage && !onbuild) stage.runs.push({ line, commands: lists.flat(), flags, env: { ...stage.env } });
     } else if (name === 'ADD') {
@@ -502,6 +653,7 @@ export function lintDockerfile(source) {
       if (!flags.some(flag => flag.startsWith('--checksum=')) && sources.some(from => /^https?:\/\//i.test(from) && !/\.git(?:#|$)/i.test(from))) note(line, 'Warning', 'ADD over HTTP cannot be verified. Download and checksum instead.');
     } else if (!stage || onbuild) continue;
     else if (name === 'COPY') stage.copies = true;
+    else if (name === 'WORKDIR') stage.folder = pathFrom(stage.folder, expand(args, values).replace(/["']/g, ''));
     else if (name === 'USER') stage.user = { line, text: expand(args, values) };
     else if (name === 'HEALTHCHECK') stage.health = true;
   }

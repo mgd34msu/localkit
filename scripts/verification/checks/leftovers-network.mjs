@@ -25,6 +25,12 @@ export const checks = [
     const { text } = await run({ domain: 'example.com', dmarcMail: '', dkimKey: 'mail._domainkey IN TXT ( "v=DKIM1; h=sha256; k=rsa; " "p=MIIBIjANBgkqhkiG9w0B" ) ; ----- DKIM key' });
     assert.match(text, /mail\._domainkey\.example\.com\. IN TXT "v=DKIM1; h=sha256; k=rsa; p=MIIBIjANBgkqhkiG9w0B"\n_dmarc\.example\.com\. IN TXT "v=DMARC1; p=none"$/);
     assert.equal((await run({ domain: '' })).error, 'Enter the domain, such as example.com.');
+    const several = await run({ domain: 'example.com', spfIncludes: '"v=spf1 include:_spf.google.com ~all"\n"MS=ms1"' });
+    assert.match(several.text, /^example\.com\. IN TXT "v=spf1 include:_spf\.google\.com ~all"\n/);
+    assert.match(several.content, /Left out, because it does not belong to an SPF record: "MS=ms1"/);
+    const redirected = await run({ domain: 'example.com', spfIncludes: '"v=spf1 redirect=_spf.a.example"\n"v=spf1 mx -all"' });
+    assert.match(redirected.text, /^example\.com\. IN TXT "v=spf1 mx include:_spf\.a\.example -all"\n/);
+    assert.match(redirected.content, /redirect=_spf\.a\.example is written as include:_spf\.a\.example, because mail servers ignore redirect= next to -all\./);
   }),
   check('known-hosts-hasher', 'names the form that ssh stores and compares every line', async (run) => {
     const first = await run({ host: 'nas.local:2222' });
@@ -38,11 +44,25 @@ export const checks = [
     const { text, content } = await run({ domain: 'https://app.example.local/path bücher.example' });
     assert.match(text, /server_name app\.example\.local xn--bcher-kva\.example;/);
     assert.match(content, /\/path was left out/);
+    assert.match((await run({ domain: '[FD00:0:0::5]' })).text, /listen 443 ssl;\n {2}listen \[::\]:443 ssl;\n {2}server_name \[fd00::5\];/);
+    assert.match((await run({ domain: '[abc]' })).error, /"\[abc\]" is not an IPv6 address/);
+    assert.match((await run({ domain: '[fd00::5' })).error, /"\[fd00::5" is not a host name/);
     assert.match((await run({ input: 'services:\n  a:\n    image: x:1\n    deploy:\n      restart_policy:\n        condition: any' }, 'compose-analyzer')).content, /deploy: any/);
     assert.match((await run({ input: 'a: 1\n---\nb: 2' }, 'compose-analyzer')).error, /several documents.*line 2/);
     assert.match((await run({ input: 'on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: docker://alpine:3.20' }, 'github-actions-linter')).content, /Image is not pinned to a digest/);
     assert.match((await run({ peerSubnet: '10.8.0.2/24' }, 'wireguard-generator')).text, /AllowedIPs = 10\.8\.0\.2\/32/);
     assert.match((await run({ rules: 'Nginx Full' }, 'ufw-builder')).text, /ufw allow 'Nginx Full'/);
+    const rules = await run({ rules: "3CX Phone System comment don't close" }, 'ufw-builder');
+    assert.match(rules.text, /ufw allow '3CX Phone System' comment 'don’t close'/);
+    assert.match(rules.content, /Line 1: ufw takes no ' in a comment/);
+    const typed = await run({ rules: 'Allow 22\n22 tcp\n80, 443/tcp\nNginx Full from 10.0.0.1' }, 'ufw-builder');
+    assert.deepEqual(typed.text.split('\n').slice(2, 6), ['ufw allow 22', 'ufw allow 22/tcp', 'ufw allow 80,443/tcp', "ufw allow from 10.0.0.1 to any app 'Nginx Full'"]);
+    assert.match((await run({ rules: '22\n80,443' }, 'ufw-builder')).error, /Line 2: ufw needs a protocol for several ports/);
+    const cookies = (await run({ input: 'Set-Cookie: a=b\nContent-Type: text/html\n\n<p class="x">hi</p>\nc=d' }, 'cookie-inspector')).stats;
+    assert.equal(cookies.Cookies, '2');
+    assert.match((await run({ input: 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<p class="x">hi</p>' }, 'cookie-inspector')).error, /No cookies were found/);
+    assert.match((await run({ input: 'FROM alpine:3.20\nRUN curl u -o f && chmod +x f && ./f' }, 'dockerfile-linter')).content, /Running a downloaded script without checking it/);
+    assert.match((await run({ input: 'FROM alpine:3.20\nWORKDIR /tmp\nRUN curl u -o f\nRUN install -m 755 f /usr/local/bin/f\nRUN f --help' }, 'dockerfile-linter')).content, /Line 5\s*Warning\s*Running a downloaded script without checking it/);
   }),
   check('html-playground', 'a handler runs as it was typed, also with text such as "one = " in it', async (run, { page }) => {
     const frame = () => page.locator('#result iframe').contentFrame(), empty = { css: '', script: '' };

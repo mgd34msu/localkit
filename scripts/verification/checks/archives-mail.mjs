@@ -328,8 +328,13 @@ export const checks = [
     const swapped = Buffer.from('Аргументом опции', 'utf16le').swap16();
     const russian = await run({ files: upload('be.txt', swapped) });
     assert.deepEqual([russian.stats.Detected, russian.files[0].bytes.toString()], ['UTF-16BE without BOM', 'Аргументом опции']);
-    const unclear = await run({ files: upload('unclear.txt', Buffer.from('警告:', 'utf16le')) });
-    assert.deepEqual([unclear.stats.Detected, unclear.files[0].bytes.toString()], ['UTF-16LE without BOM (likely)', '警告:']);
+    // Short texts: the zero byte of the colon shows the order, and without one both readings can be words.
+    for (const [text, bytes, order] of [['警告:', Buffer.from('警告:', 'utf16le'), 'LE'], ['警告:', Buffer.from('警告:', 'utf16le').swap16(), 'BE']]) {
+      const short = await run({ files: upload('short.txt', bytes) });
+      assert.deepEqual([short.stats.Detected, short.files[0].bytes.toString()], [`UTF-16${order} without BOM`, text]);
+    }
+    const unclear = await run({ files: upload('unclear.txt', Buffer.from('亚美尼亚。', 'utf16le')) });
+    assert.deepEqual([unclear.stats.Detected, unclear.files[0].bytes.toString()], ['UTF-16LE without BOM (likely)', '亚美尼亚。']);
     assert.match(unclear.content, /does not say in which order its bytes are stored/);
     assert.match((await run({ files: sampleFile('cp1252.csv') })).content, /does not name its encoding, so it was read as Windows-1252/);
     const answers = upload('survey.tsv', Buffer.from(survey, 'latin1')), table = await run({ files: answers });

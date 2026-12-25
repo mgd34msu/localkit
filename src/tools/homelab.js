@@ -9,6 +9,7 @@ import { asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCid
 import { checkAddresses } from '../shared/requests.js';
 import { withFileText } from '../shared/decode.js';
 import { hmac } from '../shared/crypto.js';
+import { readUfwRule } from '../shared/ufw.js';
 
 export const tools = {};
 const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n      - "0.0.0.0:8443:443"\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: secret\n`;
@@ -297,20 +298,31 @@ const envRun = forced => ({ input, action: requested }) => {
 tools['env-studio'] = tool('Parse, sort, validate and redact .env files, and convert to and from JSON.', [asSecret(text('input', '.env content', 'APP_URL=https://example.local\n# database\nDATABASE_URL=postgres://localhost/app\nEMPTY=\nBROKEN LINE\n')), choice('action', 'Action', ['Validate', 'Sort by key', 'Redact values', 'To JSON', 'From JSON'])], envRun(), { secret: true });
 tools['env-example-generator'] = tool('Generate a safe .env.example with every value removed.', [asSecret(text('input', '.env content', 'API_KEY=secret\nDATABASE_URL=postgres://localhost/app\n'))], envRun('Redact values'));
 
+// Brackets in a name or address stand only around an IPv6 address. A pattern of nginx and a placeholder may hold others.
+function checkBrackets(name) {
+  const host = name.split(/[/?#]/, 1)[0];
+  if (/^["~]|[{$]/.test(name) || !/[[\]]/.test(host)) return;
+  const [, inner] = /^\[([^[\]]*)\](?::[^[\]]*)?$/.exec(host) || [];
+  if (inner === undefined) throw new Error(`"${host}" is not a host name. Write an IPv6 address in brackets, such as [fd00::5].`);
+  if (!inner.includes(':')) throw new Error(`"[${inner}]" is not an IPv6 address. Leave the brackets out for a name or an IPv4 address.`);
+  readIPv6(inner);
+}
 for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-generator', 'Nginx'], ['caddyfile-generator', 'Caddy']]) {
   tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
     // A pasted address such as https://app.example.local/ gives the name. Several names are separated by spaces or commas.
     // Placeholders such as {$DOMAIN} keep their capitals.
     const hosts = domain.trim().replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).split(/[\s,]+/).map(name => name.replace(/^https?:\/\//, '').replace(/\/+$/, '')).filter(Boolean);
     if (!hosts.length) throw new Error('Enter a public name.');
+    hosts.forEach(checkBrackets);
     // nginx reads { } and ; as its own signs, except in ${NAME} and in quotes.
     const unreadable = which !== 'Caddy' && hosts.find(name => !/^"[^"]*"$/.test(name) && /[{};]/.test(name.replace(/\$\{\w+\}/g, '')));
     if (unreadable) throw new Error(/\{(?:\$|env\.)/.test(unreadable) ? `"${unreadable}" is a Caddy placeholder, which nginx does not read. Enter a name or address.` : `"${unreadable}" is not a host name.`);
     // nginx compares only the name with the request, in the form in which browsers send it.
     const notes = [], names = which === 'Caddy' ? hosts : [...new Set(hosts.map(typedName => {
       if (/^["~]/.test(typedName)) return typedName;
-      // An IPv6 address may be typed without the brackets that browsers send around it.
-      const [, host, rest] = /^(\[[^\]]*\]|[\da-f.]*:[\da-f.]*:[\da-f:.]*|[^/?#:]*)([^]*)$/.exec(typedName), name = /^[^[]*:/.test(host) ? `[${readIPv6(host).text}]` : asciiHost(host);
+      // An IPv6 address may be typed without the brackets that browsers send around it, and in a longer form.
+      const [, typedHost, after] = /^(\[[^\]]*\]|[\da-f.]*:[\da-f.]*:[\da-f:.]*|[^/?#:]*)([^]*)$/.exec(typedName), zone = /^\[[^%]*(%[^]*)\]$/.exec(typedHost)?.[1] ?? '';
+      const host = typedHost.replace(zone, ''), rest = zone + after, name = host.includes(':') ? `[${readIPv6(host.replace(/^\[|\]$/g, '')).text}]` : asciiHost(host);
       if (!host) throw new Error(`"${typedName}" has no host name.`);
       if (rest) notes.push(`${rest} was left out, because server_name takes only the name.${rest[0] === ':' ? ' The port that nginx answers on stands after listen.' : ''}`);
       if (name !== host) notes.push(`${host} is written as ${name}, which is what browsers send.`);
@@ -334,7 +346,9 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
       // Caddy serves a bare name over HTTPS. http:// keeps it on plain HTTP.
       out = `${hosts.map(host => tls ? host : 'http://' + host).join(', ')} {\n  reverse_proxy ${scheme.toLowerCase() === 'http' ? '' : scheme.toLowerCase() + '://'}${upstream}\n}\n`;
     } else {
-      out = `server {\n  listen ${tls ? '443 ssl' : '80'};\n  server_name ${names.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + names[0] + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + names[0] + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
+      // A listen line without an address takes only requests over IPv4.
+      const port = tls ? '443 ssl' : '80', listens = names.some(name => name[0] === '[') ? [port, '[::]:' + port] : [port];
+      out = `server {\n${listens.map(listen => `  listen ${listen};\n`).join('')}  server_name ${names.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + names[0] + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + names[0] + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
     }
     return { text: out, files: [download(which === 'Caddy' ? 'Caddyfile.snippet' : 'nginx.conf.snippet', out, 'text/plain')], notes };
   });
@@ -464,9 +478,12 @@ tools['dig-parser'] = tool('Parse dig text output into a record table.', [text('
   if (!rows.length) throw new Error('No answer records were found. Paste the ANSWER SECTION of dig output.');
   return { stats: { Records: rows.length }, table: { headers: ['Name', 'Type', 'TTL', 'Data'], rows } };
 });
+// Text programs turn the quotes of a record into curly ones.
+const straight = text => text.replace(/[“”„‟″]/g, '"');
 // The tags of a DKIM record from its key: Base64 text, a PEM block, or a whole record as a mail server prints it, also as a
 // line of a zone file with its text in quotes.
-function dkimTags(input) {
+function dkimTags(typed) {
+  const input = straight(typed);
   if (/PRIVATE KEY/.test(input)) throw new Error('This is the private key, which belongs only on the mail server. Paste the public key.');
   const quotedParts = [...input.matchAll(/"((?:[^"\\]|\\[^])*)"/g)].map(([, part]) => part);
   const source = (quotedParts.length ? quotedParts.join('') : input).replaceAll('\\;', ';'), start = source.search(/\bv\s*=\s*DKIM1\b|(?<![\w+/])[hknpst]\s*=\s*[^\s=]/i);
@@ -481,26 +498,104 @@ function dkimTags(input) {
   if (!others.some(([name]) => name === 'k')) others.unshift(['k', bytes.length === 32 ? 'ed25519' : 'rsa']);
   return [['v', 'DKIM1'], ...others, ['p', key]].map(([name, value]) => `${name}=${value}`).join('; ');
 }
+const spfTerm = /^(?:[-+~?]?(?:all|(?:a|mx|ptr)(?:[:/]\S*)?|(?:include|exists):\S+)|(?:redirect|exp)=\S+)$/i;
+// 4 or 6 for an address or range, else 0.
+function spfAddress(text) {
+  try { return /^[\da-f:./]+$/i.test(text) ? (text.includes('/') ? readCidr(text) : readAddress(text)).version : 0; } catch { return 0; }
+}
+const isSpf = entry => { const range = /^[-+~?]?ip[46]:([^]*)$/i.exec(entry)?.[1]; return range === undefined ? spfTerm.test(entry) : spfAddress(range) > 0; };
+// A typed word as an SPF record has it. An address is meant as ip4 or ip6, a name alone as an include.
+function spfEntry(word) {
+  const [, sign, range] = /^([-+~?]?)(?:ip[46]:)?([^]*)$/i.exec(word), version = spfAddress(range);
+  if (version) return `${sign}ip${version}:${range}`;
+  if (/^[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+\.?$/u.test(word)) return 'include:' + asciiHost(word.replace(/\.$/, ''));
+  // DNS has names in other scripts only in their xn-- form.
+  return word.replace(/^([-+~?]?(?:include|exists|a|mx|ptr|redirect|exp)[:=])([^/]*[^\0-\x7f][^/]*)/i, (_, start, host) => start + asciiHost(host));
+}
+// One SPF record from typed entries or from records as a DNS program or a zone file shows them. Each line is a record of its
+// own, except in brackets, and the quoted pieces on it belong together. Returns { record, notes }.
+function spfRecord(input) {
+  const kept = [], left = [], notes = [];
+  // A comma or semicolon ends an entry, except in a macro such as %{ir,}.
+  const partsOf = text => text.match(/(?:%\{[^}\s]{0,50}\}|[^,;])+/g) ?? [];
+  const wordsOf = text => text.replaceAll('"', ' ').replace(/(^|\s)((?:include|exists|a|mx|ptr|ip4|ip6):|(?:redirect|exp)=)\s+(?=\S)/gi, '$1$2').split(/\s+/).filter(word => word && !/^(?:v=spf1|[()])$/i.test(word));
+  const source = straight(input).replace(/(^|\s)['‘](v=spf1\b[^'’\n]*)['’]/gim, '$1"$2"').replace(/"[^\S\n]+(?="v=spf1\b)/gi, '"\n')
+    .replace(/\(((?:"[^"]*"|[^"()])*)\)/g, (_, inner) => inner.replace(/"[^"]*"|;.*/g, part => part[0] === '"' ? part : '').replace(/\s*\n\s*/g, ' '));
+  // Behind the first quoted text a semicolon begins a comment. `text` starts inside that text.
+  const withoutComment = text => {
+    let inside = true;
+    for (let i = 0; i < text.length; i++) if (text[i] === '"') inside = !inside; else if (text[i] === ';' && !inside) return text.slice(0, i);
+    return text;
+  };
+  let records = 0;
+  // A part with other words is a sentence or a record for something else, in which "a" and names are no entries.
+  const add = (text, line, read = spfEntry) => {
+    for (const part of partsOf(text)) {
+      const words = wordsOf(part), entries = words.map(read), whole = entries.every(isSpf), fits = entries.map((entry, i) => whole || (/[:=]|^[-+~?]/.test(words[i]) || !i && spfAddress(words[i])) && isSpf(entry));
+      entries.forEach((entry, i) => { if (fits[i]) kept.push({ entry, line }); });
+      if (!whole) left.push(fits.includes(true) ? words.filter((_, i) => !fits[i]).join(' ') : (part.split('"').length % 2 ? part : part.replaceAll('"', '')).trim());
+    }
+  };
+  lines(source).forEach((typedLine, line) => {
+    if (/^\s*;/.test(typedLine)) return;
+    // Name, time and type in front of the text are not part of it, nor is a comment behind it.
+    const text = typedLine.replace(/"[^"]*"|(?:^|\s)#.*/g, part => part[0] === '"' ? part : '').replace(/^(?:[^"]*\s)?(?:TXT|SPF|text)(?:\s*=)?(?=[\s"]|$)/i, '').replace(/^([^"]*")([^]*)$/, (_, start, rest) => start + withoutComment(rest));
+    const [, before, quoted, plain, after] = /^([^]*?)(?:("v=spf1\b[^"]*"(?:\s*"[^"]*")*)|((?<![^\s"])v=spf1(?=[\s",;]|$)[^"]*))([^]*)$/i.exec(text) || [];
+    if (before === undefined) return add(text, line);
+    records++;
+    add(before, line, word => word);
+    const [own, ...more] = quoted ? [quoted.slice(1, -1).replace(/"\s*"/g, '')] : plain.replace(/^v=spf1[\s,;]*/i, '').split(';');
+    for (const word of partsOf(own).flatMap(wordsOf)) {
+      const entry = spfEntry(word);
+      // Mail servers skip settings that they do not know, such as ra=postmaster.
+      if (isSpf(entry) || /^[a-z][\w.-]*=\S*$/i.test(entry)) kept.push({ entry, line }); else left.push(word);
+    }
+    for (const part of [...more, after]) add(part, line);
+  });
+  if (left.length) notes.push(`Left out, because it does not belong to an SPF record: ${left.join(', ')}`);
+  if (records > 1) notes.push(`A name can have only one SPF record, so ${records} records were joined into one.`);
+  const isAll = entry => /^[-~+?]?all$/i.test(entry), seen = new Set(), terms = [], redirects = [], unused = new Map(), ends = new Map(kept.filter(({ entry }) => isAll(entry)).reverse().map(({ entry, line }) => [line, entry]));
+  for (const { entry, line } of kept) {
+    // Next to "all" in the same record a redirect= has no effect.
+    if (/^redirect=/i.test(entry) && ends.has(line)) { unused.set(entry, ends.get(line)); continue; }
+    if (seen.has(entry.toLowerCase())) continue;
+    seen.add(entry.toLowerCase());
+    (/^redirect=/i.test(entry) ? redirects : terms).push(entry);
+  }
+  for (const [entry, end] of unused) if (!seen.has(entry.toLowerCase())) notes.push(`${entry} was left out, because mail servers ignore it next to ${end}.`);
+  // Mail servers read nothing behind "all".
+  const [all, ...others] = terms.filter(isAll), [exp, ...exps] = terms.filter(entry => /^exp=/i.test(entry));
+  if (others.length) notes.push(`Only the first of ${[all, ...others].join(', ')} was kept, because the record ends there.`);
+  if (exps.length) notes.push(`Only the first of ${[exp, ...exps].join(', ')} was kept, because a record can have only one exp=.`);
+  // The same goes for the "all" of another record, and two redirect= are an error (RFC 7208, section 6). include: allows the
+  // same senders.
+  const last = all ? [] : redirects.splice(0, 1);
+  for (const entry of redirects) {
+    const include = 'include:' + entry.slice(9);
+    if (!seen.has(include.toLowerCase())) terms.push(include);
+    notes.push(`${entry} is written as ${include}, because ${all ? `mail servers ignore redirect= next to ${all}` : 'a record can have only one redirect='}.`);
+  }
+  return { record: ['v=spf1', ...terms.filter(entry => !isAll(entry) && (entry === exp || !/^exp=/i.test(entry))), ...all ? [all] : last.length ? last : ['~all']].join(' '), notes };
+}
 tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a domain.', [field('domain', 'Domain', 'example.local'), text('spfIncludes', 'SPF includes, one per line', 'include:_spf.google.com'), field('dkimSelector', 'DKIM selector', 'mail'), text('dkimKey', 'DKIM public key (optional)', ''), choice('dmarcPolicy', 'DMARC policy', ['none', 'quarantine', 'reject']), field('dmarcMail', 'DMARC reports to', 'dmarc@example.local')], ({ domain, spfIncludes, dkimSelector, dkimKey, dmarcPolicy, dmarcMail }) => {
   if (!domain.trim()) throw new Error('Enter the domain, such as example.com.');
   // An SPF record may stand at *.example.com. The other two records belong to the domain itself.
-  const [, star = '', base] = /^(\*\.)?([^]*)$/.exec(domain.trim().toLowerCase()), name = star + asciiHost(readHostName(base));
-  // A name alone is meant as an include, an address as ip4. A whole record brings its own start and maybe its end. In the
-  // output of dig it is in quotes, and a long one is in several pieces.
-  const quoted = /"v=spf1\b[^"]*"(?:\s*"[^"]*")*/i.exec(spfIncludes)?.[0];
-  const parts = (quoted ? quoted.slice(1, -1).replace(/"\s*"/g, '') : spfIncludes.replaceAll('"', ' ')).split(/\s+/).filter(part => part && !/^v=spf1$/i.test(part)).map(part => /^\d+(?:\.\d+){3}(?:\/\d+)?$/.test(part) ? 'ip4:' + part : /^[\w-]+(?:\.[\w-]+)+$/.test(part) ? 'include:' + part : part);
-  const spf = ['v=spf1', ...parts, ...parts.some(part => /^[-~?+]?all$|^redirect=/i.test(part)) ? [] : ['~all']].join(' ');
+  const [, star = '', base] = /^(\*\.)?([^]*)$/.exec(domain.trim().toLowerCase()), main = asciiHost(readHostName(base)).replace(/\.$/, ''), name = star + main;
+  const { record: spf, notes } = spfRecord(spfIncludes);
   const rows = [[name, 'TXT', spf]];
   if (dkimKey.trim() && !star) {
     if (!dkimSelector.trim()) throw new Error('Enter the DKIM selector, which your mail server names together with the key.');
     rows.push([`${dkimSelector.trim()}._domainkey.${name}`, 'TXT', dkimTags(dkimKey)]);
   }
-  const reports = dmarcMail.split(/[\s,]+/).filter(Boolean).map(address => address.replace(/^mailto:/i, ''));
-  const wrong = reports.find(address => !/^[^@]+@[^@]+$/.test(address));
-  if (wrong) throw new Error(`"${wrong}" is not an email address for DMARC reports.`);
-  if (!star) rows.push([`_dmarc.${name}`, 'TXT', [`v=DMARC1; p=${dmarcPolicy}`, ...reports.length ? ['rua=' + reports.map(address => 'mailto:' + address.replaceAll(';', '%3B')).join(',')] : []].join('; ')]);
+  if (!star) {
+    const reports = dmarcMail.split(/[\s,]+/).filter(Boolean).map(address => address.replace(/^mailto:/i, ''));
+    const wrong = reports.find(address => !/^[^@]+@[^@]+$/.test(address));
+    if (wrong) throw new Error(`"${wrong}" is not an email address for DMARC reports.`);
+    rows.push([`_dmarc.${name}`, 'TXT', [`v=DMARC1; p=${dmarcPolicy}`, ...reports.length ? ['rua=' + reports.map(address => 'mailto:' + address.replaceAll(';', '%3B')).join(',')] : []].join('; ')]);
+  // Mail servers look for a DMARC record at the name itself and then at the registered domain, not in between.
+  } else notes.unshift(`Only the SPF record can stand at ${name}. For DKIM and DMARC enter ${main.split('.').length > 2 ? 'the domain that you registered, without the names in front of it. Its DMARC record also applies' : `${main}, whose DMARC record also applies`} to the names below it that have none of their own.`);
   const zone = rows.map(([owner, type, data]) => `${owner.replace(/\.?$/, '.')} IN TXT ${zoneText(data)}`).join('\n');
-  return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')], note: star ? `Only the SPF record can stand at ${name}. For DKIM and DMARC enter ${name.slice(2)}, whose DMARC record also applies to the names below it.` : undefined };
+  return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')], note: notes.join('\n') || undefined };
 });
 tools['hosts-file-editor'] = tool('Clean a hosts file: sort entries and report conflicting names.', [text('input', 'Hosts file', '192.168.1.20 nas.local\n192.168.1.21 nas.local # duplicate name\n127.0.0.1 localhost\n'), toggle('sort', 'Sort by address', true), toggle('stripComments', 'Strip comments', false)], ({ input, sort, stripComments }) => {
   const entries = [], conflicts = [], notes = [];
@@ -770,7 +865,8 @@ tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinn
     for (const step of [job, ...[].concat(job?.steps ?? [])]) {
       const uses = step?.uses;
       if (typeof uses === 'string' && !pinned(uses)) issues.push([uses, uses.startsWith('docker://') ? 'Image is not pinned to a digest. Write @sha256: and the digest at its end.' : 'Action is not pinned to a full commit SHA.']);
-      const how = typeof step?.run === 'string' && runsDownload(step.run, files);
+      const folder = step?.['working-directory'] ?? job?.defaults?.run?.['working-directory'] ?? doc.defaults?.run?.['working-directory'];
+      const how = typeof step?.run === 'string' && runsDownload(step.run, files, typeof folder === 'string' ? folder : '');
       if (how) issues.push(['Run step', how === 'piped' ? 'A remote script is piped into a shell.' : 'A downloaded script is run without a check.']);
     }
   }
@@ -871,22 +967,6 @@ tools['common-ports-reference'] = tool('Look up common service ports on a LAN.',
   const rows = commonPorts.filter(([port, protocol, service]) => !needle || port.includes(needle) || protocol.includes(needle) || service.toLowerCase().includes(needle));
   return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: 'No matches. Try a port number or a service name.' }) };
 });
-// The words of a ufw rule. The name of an application may be typed without quotes, as in Nginx Full. It stands behind the
-// action, in, out or log, or behind the word app. A comment takes the rest of the line.
-const ufwWord = /^(?:from|to|in|out|on|proto|port|app|log|log-all|any|comment)$/;
-function ufwName(rule) {
-  let first = rule.findIndex(word => /^(?:allow|deny|reject|limit)$/.test(word)) + 1;
-  if (!first) return rule;
-  while (/^(?:in|out|log|log-all)$/.test(rule[first] ?? '')) first++;
-  const words = rule.slice(0, first);
-  for (let i = first, end; i < rule.length; i = end) {
-    end = i + 1;
-    if (rule[i - 1] === 'comment') end = rule.length;
-    else if (rule[i - 1] === 'app' || i === first && /^[a-z]/i.test(rule[i]) && !ufwWord.test(rule[i])) while (end < rule.length && !ufwWord.test(rule[end])) end++;
-    words.push(rule.slice(i, end).join(' '));
-  }
-  return words;
-}
 // Addresses separated by commas or line breaks, each with an optional prefix length, as one WireGuard list.
 function addressList(value, what) {
   const entries = value.replace(/[^\S\n]*\/[^\S\n]*/g, '/').split(/[\s,]+/).filter(Boolean);
@@ -926,12 +1006,16 @@ tools['fail2ban-builder'] = tool('Build a fail2ban jail.local for common service
 });
 tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and default policies.', [text('rules', 'Allow rules, one per line (port or port/proto)', '22/tcp\n80/tcp\n443/tcp'), choice('incoming', 'Default incoming', ['deny', 'allow', 'reject']), choice('outgoing', 'Default outgoing', ['allow', 'deny']), toggle('logging', 'Enable logging', true)], ({ rules, incoming, outgoing, logging }) => {
   // A rule may also be typed as the complete command, with or without sudo.
-  const list = lines(rules).map(line => shellSplit(line)).filter(words => words.length).map(words => {
-    const at = words[0] === 'sudo' ? 1 : 0, whole = words[at] === 'ufw', rule = whole ? words.slice(at + 1) : words;
-    return ufwName([...(whole || /^(?:allow|deny|reject|limit|route|insert|prepend|delete)$/.test(rule[0]) && rule.length > 1 ? [] : ['allow']), ...rule]).map(shellQuote).join(' ');
+  const notes = [], list = lines(rules).map((line, index) => {
+    let read;
+    try { read = readUfwRule(line); } catch (error) { throw new Error(`Line ${index + 1}: ${error.message}`); }
+    if (!read) return '';
+    const { words, comment } = read;
+    if (comment?.includes("'")) notes.push(`Line ${index + 1}: ufw takes no ' in a comment, so it is written as ’.`);
+    return [...words, ...comment === undefined ? [] : ['comment', comment.replaceAll("'", '’')]].map(shellQuote).join(' ');
   }).filter(Boolean);
   const out = [`ufw default ${incoming} incoming`, `ufw default ${outgoing} outgoing`, ...list.map(rule => `ufw ${rule}`), ...(logging ? ['ufw logging on'] : []), 'ufw --force enable', 'ufw status verbose'];
-  return { stats: { Rules: list.length }, text: out.join('\n') };
+  return { stats: { Rules: list.length }, text: out.join('\n'), notes };
 });
 tools['rsync-builder'] = tool('Build an rsync command from source, destination, and sync options.', [field('source', 'Source path', '/home/ada/documents/'), field('dest', 'Destination user@host:/path', 'ada@nas.local:/volume1/backup/documents/'), toggle('archive', 'Archive mode (-a)', true), toggle('compress', 'Compress (-z)', true), toggle('delete', 'Delete extraneous files (--delete)', false), toggle('progress', 'Progress (--progress)', true), toggle('dryRun', 'Dry run (-n)', false), number('bwlimit', 'Bandwidth limit (KB/s, 0 = none)', 0, { min: 0, max: 1024000 })], ({ source, dest, archive, compress, delete: del, progress, dryRun, bwlimit }) => {
   if (!source.trim() || !dest.trim()) throw new Error('Enter a source path and a destination.');

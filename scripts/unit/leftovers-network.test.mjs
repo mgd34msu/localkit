@@ -43,8 +43,30 @@ test('the installation command of a LinuxServer.io image gives a Compose file wi
 test('a downloaded script that a shell runs after then, do or { is found', async () => {
   const { runsDownload } = await import('../../src/shared/dockerfile.js');
   for (const script of ['if true; then bash <(curl u); fi', 'for i in 1; do bash <(curl u); done', 'test -x a || { bash <(curl u); }', 'if a; then\n  sudo bash <(curl u)\nfi', 'cd /x && bash <(curl u)',
-    'case x in a) bash <(curl u);; esac', 'case "$(uname -m)" in x86_64) echo a;; *) sh <(curl u);; esac', 'case $a in (a) bash <(curl u);; esac', 'case $a in "x y"|b)\n bash <(curl u);; esac', '(cd /x; curl u -o f; sh f)']) assert.equal(runsDownload(script), 'run', script);
-  for (const script of ['if true; then diff <(curl u) f; fi', 'for i in 1; do cat <(curl u); done', '{ bash f <(curl u); }', 'case x in a) cat <(curl u);; esac', 'case bash in sh) curl u -o f;; esac']) assert.equal(runsDownload(script), '', script);
+    'case x in a) bash <(curl u);; esac', 'case "$(uname -m)" in x86_64) echo a;; *) sh <(curl u);; esac', 'case $a in (a) bash <(curl u);; esac', 'case $a in "x y"|b)\n bash <(curl u);; esac', '(cd /x; curl u -o f; sh f)',
+    'case x in a ) sh <(curl u);; esac', 'case x in b | a ) sh <(curl u);; esac', 'case x in a) case y in b) sh <(curl u);; esac;; esac', 'case x in @(a|b)) sh <(curl u);; esac', 'case x in +([0-9])) sh <(curl u);; esac', 'case x in a\\ b) sh <(curl u);; esac', 'case $(uname) in\n (a) echo;;\n (b) sh <(curl u);;\nesac',
+    'f() { bash <(curl u); }; f', 'f() (bash <(curl u)); f', 'function f { bash <(curl u); }; f', 'if (true) then bash <(curl u); fi', 'echo $(bash <(curl u))', '(bash <(curl u)) >log # now',
+    'curl u -o f && chmod +x f && ./f', 'curl u -o /tmp/f; chmod +x /tmp/f; sudo /tmp/f --yes', 'curl u -o ./f\nchmod +x f\n(cd /; true) && ./f', 'curl u > "$F" && chmod +x "$F" && "$F"']) assert.equal(runsDownload(script), 'run', script);
+  for (const script of ['if true; then diff <(curl u) f; fi', 'for i in 1; do cat <(curl u); done', '{ bash f <(curl u); }', 'case x in a) cat <(curl u);; esac', 'case bash in sh) curl u -o f;; esac',
+    'case x in a ) cat <(curl u);; esac', 'f() { bash g <(curl u); }; f', 'if (true) then diff <(curl u) f; fi', 'echo $(date) if bash', 'curl u -o f && chmod +x f && ./g', 'curl u -o f && echo x | sha256sum -c && chmod +x f && ./f', 'curl u -o f && tar xf ./f']) assert.equal(runsDownload(script), '', script);
+});
+test('a downloaded script is followed through copies, folders, ( ) and program names, and the words of a list are no command', async () => {
+  const { lintDockerfile, runsDownload } = await import('../../src/shared/dockerfile.js');
+  for (const script of ['curl u -o f; mv f g; chmod +x g; ./g', 'curl u -o f; install -m 755 f /usr/bin/f; /usr/bin/f', 'curl u -o f; cp f g; sh g', 'curl u -o /tmp/f; chmod +x /tmp/f; (cd /tmp; ./f)', 'curl u -o /usr/local/bin/f && chmod +x /usr/local/bin/f && f',
+    'curl u -o f; cp f /opt/x/ && /opt/x/f', 'curl u -o f; install -t /usr/bin f; f', 'curl u -o f; ln -s "$PWD/f" /usr/bin/g; g', 'curl u -o d/f; cp -r d e; sh e/f', 'curl u -o f.gz; gunzip f.gz; ./f', 'curl u -o ~/f; $HOME/f', 'cd /tmp && curl u -o f; cd / && sh tmp/f', 'cd "$D"; curl u -o f; "${D}/f"', '[ -d /x ] && cd /x; curl u -o f; ./f',
+    'curl --output-dir /tmp -O https://x/f; sh /tmp/f', 'wget -P /tmp https://x/f; sh /tmp/f', 'curl u -o /opt/b/f; export PATH="/opt/b:$PATH"; f', '(S=$(curl u); eval "$S")', '(S=$(curl u); sh -c "$S")', 'echo $(bash -c "$(curl u)")', 'curl u -o f; x=$(sh f)', 'curl u -o f; sh -c "$(cat f)"', 'coproc bash <(curl u)', 'coproc N { bash <(curl u); }', 'a=($(bash <(curl u)))']) assert.equal(runsDownload(script), 'run', script);
+  for (const script of ['a=(bash <(curl u))', 'a=(x bash -c "$(curl u)")', 'local a+=(bash <(curl u))', 'curl u -o f; a=(\n sh f\n ./f\n)', 'curl u -o f; S=$(cat ./f)', '(S=$(curl u)); eval "$S"', 'curl u -o f; mv f g; sh f', 'curl u -o f; cp g f; sh f', 'curl u -o f; echo : > f; sh f', 'curl u -o f; (cd /tmp); /tmp/f', 'cd /tmp && curl u -o f; cd /; sh f', 'echo bash -c "$(curl u)"',
+    'curl u -o f; echo x | sha256sum -c && cp f g && ./g']) assert.equal(runsDownload(script), '', script);
+  // Steps and instructions that follow each other share their files, and WORKDIR says where they are.
+  const lint = (text) => lintDockerfile('FROM a:1\n' + text + '\nUSER a\nHEALTHCHECK CMD x').map(([where]) => where);
+  assert.deepEqual(lint('WORKDIR /app\nRUN curl u -o f\nWORKDIR /\nRUN sh /app/f'), ['Line 5']);
+  assert.deepEqual(lint('RUN curl u -o /usr/bin/f\nRUN f --help'), ['Line 3']);
+  assert.deepEqual(lint('WORKDIR /app\nRUN cd /tmp && curl u -o f\nRUN sh f'), []);
+  const workflow = (folder) => net('github-actions-linter', { input: `on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: curl u -o f\n        working-directory: ${folder}\n      - run: sh tools/f\n` });
+  assert.equal((await workflow('tools')).table?.rows[0][1], 'A downloaded script is run without a check.');
+  assert.equal((await workflow('other')).table, undefined);
+  const time = await cpu(() => { for (const script of ['a=('.repeat(5000), 'false && cd x; '.repeat(2000), 'curl u -o a/f; ' + 'cp -r a b; '.repeat(3000), 'curl u -o f; ./' + '../'.repeat(20000)]) runsDownload(script); });
+  assert.ok(time < 6, `${time} s`);
 });
 test('Dockerfile Linter takes no longer per character for a long run of spaces', async () => {
   const { lintDockerfile, readDockerfile } = await import('../../src/shared/dockerfile.js');
@@ -84,12 +106,51 @@ test('an SPF record is read from the output of dig, and a name with a star gets 
   const spf = async (spfIncludes) => (await records({ spfIncludes })).spf;
   for (const typed of ['"v=spf1 include:x.example -all"', 'example.com. 300 IN TXT "v=spf1 include:x.exa" "mple -all"', '"v=spf1 include:x.example"\n"-all"'.replace('"\n"', ' ')]) assert.equal(await spf(typed), 'v=spf1 include:x.example -all', typed);
   assert.equal(await spf('"include:a.example"\n"include:b.example"'), 'v=spf1 include:a.example include:b.example ~all');
+  const read = async (spfIncludes) => { const { table, note } = await net('mail-auth-records', { spfIncludes }); return [table.rows[0][2], note]; };
+  // Each line of dig is a record of its own.
+  let [record, said] = await read('"v=spf1 include:_spf.google.com ~all"\n"google-site-verification=x"\n"MS=ms1"');
+  assert.equal(record, 'v=spf1 include:_spf.google.com ~all');
+  assert.match(said, /^Left out.*"google-site-verification=x", "MS=ms1"$/);
+  [record, said] = await read('"v=spf1 a -all"\n"v=spf1 mx ~all"');
+  assert.equal(record, 'v=spf1 a mx -all');
+  assert.match(said, /only one SPF record, so 2 records were joined into one\.\nOnly the first of -all, ~all was kept/);
+  for (const [typed, expected] of [['"v=spf1 include:a.example -all" include:b.example', 'v=spf1 include:a.example include:b.example -all'], ['-all\n2001:db8::1', 'v=spf1 ip6:2001:db8::1 -all'], ['v=spf1 redirect=a.example\nmx', 'v=spf1 mx redirect=a.example'],
+    ['example.com. IN TXT ( "v=spf1 include:a.exa"  ; one\n  "mple -all" ) ; two', 'v=spf1 include:a.example -all'],
+    ...['example.com. 300 IN TXT v=spf1 mx -all', '“v=spf1 mx -all”', "'v=spf1 mx -all'", 'example.com descriptive text "v=spf1 mx -all"', 'example.com\ttext =\n\n\t"v=spf1 mx -all"', '; <<>> DiG <<>> TXT\n;; ANSWER SECTION:\nexample.com.\t300\tIN\tTXT\t"v=spf1 mx -all"\n;; Query time: 1 msec', 'v=spf1 mx -all ']
+      .map((typed) => [typed, 'v=spf1 mx -all'])]) assert.deepEqual(await read(typed), [expected, undefined], typed);
+  assert.equal((await records({ dkimKey: `“v=DKIM1; k=rsa; p=${rsaKey}”` })).dkim, `v=DKIM1; k=rsa; p=${rsaKey}`);
   const { table, text, note } = await net('mail-auth-records', { domain: '*.Example.com', dkimKey: rsaKey });
   assert.deepEqual(table.rows, [['*.example.com', 'TXT', 'v=spf1 include:_spf.google.com ~all']]);
   assert.match(text, /^\*\.example\.com\. IN TXT "v=spf1 [^\n]*"$/);
   assert.match(note, /Only the SPF record can stand at \*\.example\.com\. For DKIM and DMARC enter example\.com,/);
   assert.equal((await net('mail-auth-records', {})).note, undefined);
+  // Mail servers look for the DMARC record at the registered domain, not at each name in between. The other fields are not used.
+  const below = await net('mail-auth-records', { domain: '*.mail.example.com.', dmarcMail: 'nope', dkimKey: '!' });
+  assert.deepEqual(below.table.rows, [['*.mail.example.com', 'TXT', 'v=spf1 include:_spf.google.com ~all']]);
+  assert.match(below.note, /can stand at \*\.mail\.example\.com\. For DKIM and DMARC enter the domain that you registered/);
   for (const domain of ['*', 'a.*.example', '*.*.example']) await assert.rejects(records({ domain }), /not a valid part of a host name/);
+});
+test('joined SPF records keep one redirect=, and what is no SPF entry is named and left out', async () => {
+  const read = async (spfIncludes) => { const { table, note } = await net('mail-auth-records', { spfIncludes }); return [table.rows[0][2], note]; };
+  const joined = 'A name can have only one SPF record, so 2 records were joined into one.';
+  for (const [typed, expected, note] of [
+    // Two redirect= are an error, and next to "all" it has no effect (RFC 7208, section 6).
+    ['"v=spf1 redirect=a.example"\n"v=spf1 redirect=b.example"', 'v=spf1 include:b.example redirect=a.example', `${joined}\nredirect=b.example is written as include:b.example, because a record can have only one redirect=.`],
+    ['"v=spf1 redirect=_spf.a.example"\n"v=spf1 mx -all"', 'v=spf1 mx include:_spf.a.example -all', `${joined}\nredirect=_spf.a.example is written as include:_spf.a.example, because mail servers ignore redirect= next to -all.`],
+    ['v=spf1 redirect=_spf.a.example\ninclude:b.example -all', 'v=spf1 include:b.example include:_spf.a.example -all', 'redirect=_spf.a.example is written as include:_spf.a.example, because mail servers ignore redirect= next to -all.'],
+    ['v=spf1 redirect=a.example -all', 'v=spf1 -all', 'redirect=a.example was left out, because mail servers ignore it next to -all.'],
+    ['v=spf1 exp=a.example -all\nv=spf1 exp=b.example', 'v=spf1 exp=a.example -all', `${joined}\nOnly the first of exp=a.example, exp=b.example was kept, because a record can have only one exp=.`],
+    ['"v=spf1 a -all" "v=spf1 mx"', 'v=spf1 a mx -all', joined],
+    // Commas and semicolons separate entries, and text behind # is a comment.
+    ['include:a.example, include:b.example', 'v=spf1 include:a.example include:b.example ~all'], ['_spf.google.com, spf.protection.outlook.com', 'v=spf1 include:_spf.google.com include:spf.protection.outlook.com ~all'],
+    ['192.0.2.1, 192.0.2.2;2001:db8::1', 'v=spf1 ip4:192.0.2.1 ip4:192.0.2.2 ip6:2001:db8::1 ~all'], ['v=spf1, mx, -all', 'v=spf1 mx -all'], ['exists:%{ir,}.x.example', 'v=spf1 exists:%{ir,}.x.example ~all'],
+    ['include:_spf.google.com # Google', 'v=spf1 include:_spf.google.com ~all'], ['# mail\nmx', 'v=spf1 mx ~all'], ['v=spf1 mx -all # mine', 'v=spf1 mx -all'], ['v=spf1 mx ra=postmaster -all', 'v=spf1 mx ra=postmaster -all'],
+    ['include: bücher.example', 'v=spf1 include:xn--bcher-kva.example ~all'], ['ip4:2001:db8::1', 'v=spf1 ip6:2001:db8::1 ~all'],
+    ...[['_spf.google.com ; Google', 'include:_spf.google.com', 'Google'], ['include:a.example\nMS=ms1', 'include:a.example', 'MS=ms1'], ['include:a.example MS=ms1', 'include:a.example', 'MS=ms1'], ['mx\nip4:300.1.1.1', 'mx', 'ip4:300.1.1.1'],
+      ['mx\nexample.com. IN MX 10 mail.b.example', 'mx', 'example.com. IN MX 10 mail.b.example'], ['192.0.2.1 office', 'ip4:192.0.2.1', 'office']].map(([typed, entries, left]) => [typed, `v=spf1 ${entries} ~all`, `Left out, because it does not belong to an SPF record: ${left}`]),
+  ]) assert.deepEqual(await read(typed), [expected, note], typed);
+  const time = await cpu(async () => { for (const typed of ['"a" '.repeat(20000), ','.repeat(30000), ',%{'.repeat(20000)]) await read(typed); });
+  assert.ok(time < 3, `${time} s`);
 });
 
 // --- SSH ---
@@ -127,7 +188,8 @@ test('the nginx file has names without port and path, in the form that browsers 
   for (const id of ['nginx-generator', 'reverse-proxy-generator']) {
     for (const [domain, name, note] of [
       ['https://app.example.local/path', 'app.example.local', /^\/path was left out/], ['app.example.local:8443', 'app.example.local', /^:8443 was left out.*after listen\.$/],
-      ['Bücher.example', 'xn--bcher-kva.example', /written as xn--/], ['*.bücher.example', '*.xn--bcher-kva.example', /written as/], ['[fd00::5]:8443', '[fd00::5]', /^:8443/], ['FD00:0:0::5', '[fd00::5]', /written as \[fd00::5\]/], ['https://fd00::5/path', '[fd00::5]', /^\/path was left out.*\n?.*written as/], ['app.example.local app.example.local:8443', 'app.example.local', /8443/],
+      ['Bücher.example', 'xn--bcher-kva.example', /written as xn--/], ['*.bücher.example', '*.xn--bcher-kva.example', /written as/], ['[fd00::5]:8443', '[fd00::5]', /^:8443/], ['FD00:0:0::5', '[fd00::5]', /written as \[fd00::5\]/], ['https://fd00::5/path', '[fd00::5]', /^\/path was left out.*\n?.*written as/],
+      ['[FD00:0:0::5]', '[fd00::5]', /written as \[fd00::5\]/], ['[fd00:0000::0005]:443', '[fd00::5]', /^:443.*\n.*written as \[fd00::5\]/], ['[fe80::1%eth0]', '[fe80::1]', /^%eth0 was left out/], ['app.example.local app.example.local:8443', 'app.example.local', /8443/],
     ]) {
       const { text, notes } = await net(id, { domain });
       assert.match(text, new RegExp(`server_name ${name.replace(/[.*[\]]/g, '\\$&')};`), domain);
@@ -139,9 +201,22 @@ test('the nginx file has names without port and path, in the form that browsers 
       assert.ok(text.includes(`server_name ${domain.toLowerCase().replace('${name}', '${NAME}')};`), text);
       assert.deepEqual(notes, []);
     }
+    // Requests to an IPv6 address come only to a server that listens on one.
+    const listens = async (values) => (await net(id, values)).text.match(/listen [^;]*/g);
+    assert.deepEqual(await listens({ domain: 'a.example fd00::5' }), ['listen 443 ssl', 'listen [::]:443 ssl']);
+    assert.deepEqual(await listens({ domain: '[fd00::5]', tls: false }), ['listen 80', 'listen [::]:80']);
+    assert.deepEqual(await listens({ domain: '192.0.2.4 a.example' }), ['listen 443 ssl']);
     await assert.rejects(net(id, { domain: ':8443' }), /no host name/);
     await assert.rejects(net(id, { domain: 'a:b:c' }), /not an IPv6 address/);
   }
+  // Brackets stand only around an IPv6 address.
+  for (const id of ['nginx-generator', 'reverse-proxy-generator', 'caddyfile-generator']) {
+    for (const domain of ['[abc]', '[]', '[192.0.2.1]', '[1:2]', 'a.example [abc]:443']) await assert.rejects(net(id, { domain }), /is not an IPv6 address/, domain);
+    for (const domain of ['[fd00::5', 'https://[fd00::5/x', 'fd00::5]', '[[::1]]', '[fd00::5]x']) await assert.rejects(net(id, { domain }), /is not a host name\. Write an IPv6 address in brackets/, domain);
+    for (const domain of ['[fd00::5]', '[fd00::5]:8443', '[fe80::1%eth0]']) assert.match((await net(id, { domain })).text, /\[f[^\]]*\]/);
+  }
+  assert.match((await net('nginx-generator', { domain: '"~^www[0-9]+$"' })).text, /server_name "~\^www\[0-9\]\+\$";/);
+  assert.match((await net('caddyfile-generator', { domain: '[{$IP}]' })).text, /^\[\{\$IP\}\] \{/);
   assert.match((await net('caddyfile-generator', { domain: 'app.example.local:8443' })).text, /^app\.example\.local:8443 \{/);
 });
 test('Compose Analyzer reads the restart rule under deploy', async () => {
@@ -178,7 +253,36 @@ test('ufw gets the name of an application as one word', async () => {
   assert.deepEqual(rules, ["ufw allow 'Nginx Full'", "ufw allow 'Nginx Full' comment web", "ufw limit 'Apache Secure'", "ufw allow 'Nginx HTTP'", 'ufw allow OpenSSH', 'ufw allow 22/tcp', "ufw allow ssh comment 'my ssh'", 'ufw allow from 10.0.0.0/8 to any port 22', 'ufw allow in on eth0', 'ufw deny out 25']);
   const more = [['allow in Nginx Full', "allow in 'Nginx Full'"], ['allow log Nginx Full', "allow log 'Nginx Full'"], ['allow from 10.0.0.0/8 to any app Nginx Full', "allow from 10.0.0.0/8 to any app 'Nginx Full'"], ['allow from 10.0.0.0/8 app Open SSH to any app Nginx Full comment my web server', "allow from 10.0.0.0/8 app 'Open SSH' to any app 'Nginx Full' comment 'my web server'"],
     ['delete allow Nginx Full', "delete allow 'Nginx Full'"], ['route allow in on eth0 out on eth1', 'route allow in on eth0 out on eth1'], ['insert 1 allow in from 192.0.2.4', 'insert 1 allow in from 192.0.2.4'], ['allow proto tcp from any to any port 80,443', 'allow proto tcp from any to any port 80,443']];
-  assert.deepEqual((await net('ufw-builder', { rules: more.map(([typed]) => typed).join('\n') })).text.split('\n').slice(2, 2 + more.length), more.map(([, written]) => 'ufw ' + written));
+  more.push(['allow 3CX Phone System', "allow '3CX Phone System'"], ['3CX Phone System comment calls', "allow '3CX Phone System' comment calls"], ['7 Days to Die', "allow '7 Days to Die'"], ['allow from any to any app 7 Days to Die', "allow from any to any app '7 Days to Die'"], ['22 tcp', 'allow 22/tcp'],
+    ['allow ssh comment don\'t close', "allow ssh comment 'don’t close'"], ["ssh comment Bob's and Al's box", "allow ssh comment 'Bob’s and Al’s box'"], ['ssh comment "it\'s"', "allow ssh comment 'it’s'"], ['ssh comment my "web" box', "allow ssh comment 'my web box'"], ['ssh comment Ticket #12', "allow ssh comment 'Ticket #12'"], ["22/tcp # don't comment that", 'allow 22/tcp'],
+    ['ufw app info Nginx Full', "app info 'Nginx Full'"], ['app update --add-new Nginx Full', "app update --add-new 'Nginx Full'"], ['ufw app list', 'app list']);
+  const { text, notes } = await net('ufw-builder', { rules: more.map(([typed]) => typed).join('\n') });
+  assert.deepEqual(text.split('\n').slice(2, 2 + more.length), more.map(([, written]) => 'ufw ' + written));
+  assert.equal(notes.length, 3);
+  assert.match(notes[0], /^Line 14: ufw takes no ' in a comment/);
+  await assert.rejects(net('ufw-builder', { rules: "22/tcp\nallow 'Nginx" }), /^Error: Line 2: The command has an opening ' without/);
+});
+// Asks ufw's own parser, where this computer has it. It does not touch a firewall.
+const askUfw = `import builtins, json, sys
+builtins._ = str
+from ufw import frontend
+for words in json.load(sys.stdin):
+    try:
+        rule = frontend.parse_command(['ufw'] + words).data.get('rule')
+        print('several ports' if rule and rule.multi and rule.protocol == 'any' else 'ok')
+    except (Exception, SystemExit) as error: print(repr(error))`;
+const hasUfw = spawnSync('python3', ['-W', 'ignore', '-c', 'import ufw.frontend']).status === 0;
+test('ufw takes the rules that are written, and a rule that it would refuse is named with its line', async () => {
+  const { shellSplit } = await import('../../src/shared/quote.js');
+  const typed = [['Allow 22', 'allow 22'], ['22/TCP', 'allow 22/tcp'], ['22 tcp', 'allow 22/tcp'], ['tcp 22', 'allow 22/tcp'], ['80, 443/tcp', 'allow 80,443/tcp'], ['Deny 80 443 UDP', 'deny 80,443/udp'], ['6000-6007/udp', 'allow 6000:6007/udp'], ['ssh/TCP', 'allow ssh/tcp'],
+    ['Insert 1 Deny from 10.0.0.9', 'insert 1 deny from 10.0.0.9'], ['ALLOW FROM 10.0.0.0/8 TO ANY PORT 22 PROTO TCP', 'allow from 10.0.0.0/8 to any port 22 proto tcp'], ['Sudo ufw Allow Out 53/UDP', 'allow out 53/udp'], ['allow 22 log', 'allow log 22'],
+    ['allow from 10.0.0.1 to any port 80, 443/tcp', 'allow from 10.0.0.1 to any port 80,443 proto tcp'], ['22/tcp from 10.0.0.1', 'allow from 10.0.0.1 to any port 22 proto tcp'], ['Nginx Full from 10.0.0.1', "allow from 10.0.0.1 to any app 'Nginx Full'"], ['allow in on eth0 22', 'allow in on eth0 to any port 22'], ['in on eth0 ssh', 'allow in on eth0 to any port ssh'],
+    ['Allow Nginx Full', "allow 'Nginx Full'"], ['Any App In Use', "allow 'Any App In Use'"], ['Log Server', "allow 'Log Server'"], ['default deny incoming', 'default deny incoming'], ['22 Comment my ssh', "allow 22 comment 'my ssh'"], ['route allow in on eth0 out on eth1', 'route allow in on eth0 out on eth1']];
+  const rules = (await net('ufw-builder', { rules: typed.map(([line]) => line).join('\n') })).text.split('\n').slice(2, 2 + typed.length);
+  assert.deepEqual(rules, typed.map(([, written]) => 'ufw ' + written));
+  if (hasUfw) assert.deepEqual(execFileSync('python3', ['-W', 'ignore', '-c', askUfw], { input: JSON.stringify(rules.map((rule) => shellSplit(rule).slice(1))), encoding: 'utf8' }).trim().split('\n'), rules.map(() => 'ok'));
+  for (const [line, message] of [['80,443', /needs a protocol for several ports\. Write 80,443\/tcp or 80,443\/udp/], ['70000', /is not a port or range/], ['22-21/tcp', /is not a port or range/], ['22/foo', /"foo" is not a protocol/], ['22 tcp ssh', /Write a remark as "comment ssh"/], ['ssh,http', /Write numbers in place of/], ['10.0.0.1', /Write "from 10\.0\.0\.1"/],
+    ['allow from nas.local', /not an IPv4 address/], ['allow from 10.0.0.1 to fd00::1', /an IPv4 and an IPv6 address/], ['OpenSSH/tcp', /has its protocol already/], ['app Nginx Full', /Write "to any" in front of/], ['allow', /is missing/], ['insert 0 allow 22', /A number from 1 is missing/]]) await assert.rejects(net('ufw-builder', { rules: '22/tcp\n' + line }), (error) => error.message.startsWith('Line 2: ') && message.test(error.message), line);
 });
 
 // --- Requests ---
@@ -257,6 +361,12 @@ test('Cookie Inspector reads lines with their header name, also inside a whole r
   assert.deepEqual(await names('HTTP/2 200\nset-cookie: a=b\n\n<html>\nx=1</html>'), ['a']);
   assert.deepEqual(await names('> GET / HTTP/1.1\n> \n< HTTP/1.1 302 Found\n< Set-Cookie: a=b\n< \n{ [5 bytes data]\n< HTTP/1.1 200 OK\n< Set-Cookie: c=d\n< \n<p>x=1'), ['a', 'c']);
   assert.deepEqual(await names('a=b\n\nc=d'), ['a', 'c']);
+  assert.deepEqual(await names('Set-Cookie: a=b\n\nc=d'), ['a', 'c']);
+  // Headers without the first line of the response: a line of the page is read only when it looks like a cookie.
+  for (const page of ['<p class="x">hi</p>', '{"a":"x=1"}', '<!doctype html>\n<p a=1>\n</html>', '  "x=1"\n[1]\nHello world', '{\n  "a": "b=c"\n}']) for (const head of ['Set-Cookie: a=b\nContent-Type: text/html', 'Date: x\nSet-Cookie: a=b; Path=/', '< Set-Cookie: a=b\n< Date: x']) assert.deepEqual(await names(`${head}\n\n${page}`), ['a'], page);
+  assert.deepEqual(await names('Content-Type: text/html\nSet-Cookie: a=b\n\nc=d; Path=/\n<p x=1>'), ['a', 'c']);
+  assert.deepEqual(await names('HTTP/1.1 200 Connection established\n\nHTTP/1.1 200 OK\nset-cookie: a=b\n\nx=1'), ['a']);
+  await assert.rejects(names('HTTP/1.1 200 OK\nContent-Type: text/html\n\n<p class="x">hi</p>'), /No cookies were found/);
   await assert.rejects(names('Content-Type: text/html'), /No cookies were found/);
 });
 test('Base64 in a data: address may write its last characters as %3D', async () => {

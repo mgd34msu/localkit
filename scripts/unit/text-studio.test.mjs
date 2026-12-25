@@ -146,8 +146,10 @@ test('LK-414 whole words are found in every script', () => {
 const count = text => { const parts = createTextCounter()(text); for (;;) { const { done, value } = parts.next(); if (done) return value; } };
 test('a long run of characters without a space is one word', () => {
   for (const [text, words] of [['x'.repeat(30000), 1], ['One ' + 'x'.repeat(150000) + ' two.\nThree', 4], ['这是一个很长的字幕'.repeat(4000), countWords('这是一个很长的字幕'.repeat(4000))]]) assert.equal(count(text).words, words);
-  // An endless one is still cut into parts, so that the page can respond.
+  // An endless one is still cut into parts, so that the page can respond, and counted as one word.
   assert.deepEqual([count('x'.repeat(500000)).characters, count('😀'.repeat(200000)).characters], [500000, 200000]);
+  const { words, unique, letters, sentences } = count(`Go. ${'deadbeef'.repeat(60000)} End. ${'deadbeef'.repeat(60000)} go`);
+  assert.deepEqual([words, unique, letters, sentences], [5, 3, 960007, 3]);
 });
 test('LK-808 statistics count characters, words and sentences in any script', () => {
   const numbers = text => { const { characters, words, sentences, paragraphs, lines } = count(text); return [characters, words, sentences, paragraphs, lines]; };

@@ -425,7 +425,7 @@ export const checks = [
       const pages = pdf('pages', ['The first page', 'Part II', { content: '' }, { content: 'BT .8 g /F 12 Tf 72 700 Td (One pale sentence) Tj ET' }, '7', { content: '1 1 1 rg 0 0 100 100 re f' }, { content: '0 0 1 rg 100 100 100 100 re f' }]);
       const { bytes, stats, content } = await make(session, 'pdf-delete-blank', { files: pages });
       assert.equal(said(bytes), 'The first page Part II One pale sentence 7');
-      assert.deepEqual([stats.Pages, stats['Removed pages']], ['5', '3, 6']);
+      assert.deepEqual([stats.Pages, stats['Removed pages']], ['5', '2']);
       assert.match(content, /Removed as blank: pages 3, 6\./);
       assert.match((await session.runTool('pdf-delete-blank', { files: pdf('none', [{ content: '' }]) })).error, /Every page/);
     },

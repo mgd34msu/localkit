@@ -168,13 +168,19 @@ test('long work gives the page a turn, ends when it is stopped, and returns its 
 });
 test('a short text with a zero byte is not UTF-16', () => {
   const bytes = (text) => Uint8Array.from(Buffer.from(text, 'latin1'));
-  for (const text of ['a\0b\n', 'ab\0\n', '\0abc', 'abc\0', 'a,\0b', '1\nx\na\0', 'a\0b\0c\n', '10:\x0020:30']) {
+  for (const text of ['a\0b\n', 'ab\0\n', '\0abc', 'abc\0', 'a,\0b', '1\nx\na\0', 'a\0b\0c\n', '10:\x0020:30', 'b\n\0\n', 'a\0b\0aa', 'b\x0010:\0', 'id\n0\n\0', 'A0B0\n\0', 'F0F0\n\0', 'backup\n\0', 'IMPORT\0\n', '1\n2\n\n\0', 'agus\0Svezia\0', 'do\x01const', '\x02opt-in\0']) {
     const found = decodeText(bytes(text));
     assert.deepEqual([found.text, found.encoding, found.certain], [text, 'utf-8', true], JSON.stringify(text));
     assert.equal(Buffer.from(rewriteLines(bytes(text), { ending: '\r\n' }).bytes).toString(), text.replaceAll('\n', '\r\n'));
   }
+  // Words in Windows-1252, and UTF-8 behind a zero byte
+  for (const text of ['\0suédois', 'La Réunion\n\0', 'a\0=\0Afganistán', 'an Rúis\0']) assert.deepEqual([decodeText(bytes(text)).text, decodeText(bytes(text)).encoding], [text, 'windows-1252']);
+  for (const text of ['\0\nКипр', '\0\nסין', '\0a\0=Ελλάδα']) assert.equal(decodeText(new Uint8Array(Buffer.from(text))).text, text);
   // Short UTF-16 files without a mark, as Windows programs write them
-  for (const text of ['a', 'hi', '1\r\n', 'a\r\nb', '中\r\n', '你好\r\n', '最後\r\n', '一二三', 'key=値\r\n', 'été\r\n', 'да\r\n', 'नमस्ते\r\n', 'aनमस्ते', 'ਨਾਮ ਸਿੰਘ']) {
+  for (const text of ['a', 'hi', '1\r\n', 'a\r\nb', '中\r\n', '你好\r\n', '最後\r\n', '一二三', 'key=値\r\n', 'été\r\n', 'да\r\n', 'नमस्ते\r\n', 'aनमस्ते', 'ਨਾਮ ਸਿੰਘ',
+    'はい\n', 'ねこ\r\n', 'はい いいえ', 'さくら\n', 'मलयालम\nवियतनामी\n', 'फ्रान्स\nयुक्रेनियन\n', 'चीनी\n', '힌디어\n', 'ਚੀਨ\n', '乌克兰\n', '南韓\n', 'ab物', 'OK中',
+    // Their bytes hold 1A, which no text has, or such that are not valid UTF-8, or valid only by chance.
+    '多米尼克\n', 'a=오스트리아', '塔吉克斯坦\n', '乌兹别克斯坦\r\n', '坦桑尼亚 未知地区', '多米尼克 伊拉克', '7黑山', '不明な地域;', '가나;', 'a=ጂቡቲ', '布韦岛', 'चीन']) {
     const little = Buffer.from(text, 'utf16le');
     for (const [stored, encoding] of [[little, 'utf-16le'], [Buffer.from(little).swap16(), 'utf-16be']]) assert.deepEqual([decodeText(new Uint8Array(stored)).text, decodeText(new Uint8Array(stored)).encoding], [text, encoding]);
   }

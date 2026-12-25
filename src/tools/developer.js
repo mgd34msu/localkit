@@ -752,14 +752,16 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
 }));
 tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [asSecret(text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT'))], ({ input }) => {
   const rows = [], issues = [];
-  let headers = false, body = false;
+  // `headers`: a whole response with its first line, or only its header lines. `body`: behind the empty line that ends them.
+  let headers = '', body = false;
   for (const line of lines(input)) {
-    // The lines of a whole response, as curl -i and curl -v show it. Only those with a cookie are read. The body follows
-    // after the empty line that ends the headers.
-    const plain = line.trim().replace(/^<(?:\s+|$)/, ''), trimmed = plain.replace(/^set-cookie:\s*/i, ''), named = trimmed !== plain;
-    if (named) headers = true;
+    // The lines of a response, as curl -i and curl -v show it. Only those with a cookie are read. The page follows after
+    // an empty line. Without the first line of the response, a line there is read when it looks like a cookie, such as c=d.
+    const plain = line.trim().replace(/^<(?:\s+|$)/, ''), trimmed = plain.replace(/^set-cookie:\s*/i, ''), named = trimmed !== plain, other = /^[\w-]+:(?:\s|$)/.test(plain);
+    if (/^HTTP\/[\d.]+\s+\d{3}(?:\s|$)/i.test(plain)) { headers = 'all'; body = false; }
     else if (!plain && headers) body = true;
-    if (!trimmed || !named && (body || /^(?:HTTP\/[\d.]+\s|[\w-]+:(?:\s|$)|[>*{}](?:\s|$))/i.test(plain))) continue;
+    else if (!headers && other) headers = 'some';
+    if (!trimmed || !named && (other || /^(?:HTTP\/[\d.]+\s|[>*{}](?:\s|$))/i.test(plain) || body && (headers === 'all' || !/^[^\s"(),/:;<=>?@[\]{}\\]+=/.test(plain)))) continue;
     const [pair, ...attributes] = trimmed.split(';').map(part => part.trim());
     const [name, ...rest] = pair.split('=');
     const attrs = Object.fromEntries(attributes.map(attr => { const [key, ...val] = attr.split('='); return [key.toLowerCase(), val.join('=') || true]; }));

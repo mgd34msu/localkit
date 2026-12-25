@@ -87,6 +87,11 @@ test('the sentences of a long text are the same whether it is counted in parts o
     const all = counted(counter, text), name = text.slice(0, 30);
     assert.deepEqual([all.sentences, all.words, all.characters], [sentences(text).length, words(text).length, countCharacters(text)], name);
   }
+  // Runs that are longer than a part.
+  for (const [run, before, after] of [[' ', 'x', 'x End here.'], ['. ', 'One two', 'x End here.'], ['。', 'One two. ', 'End here.'], ['=', 'a '.repeat(3000) + 'End. ', ' he said. Then'], ['» ', 'One two. ', 'x End here.'], ['"', 'He left. ', ' "Go," she said. End']]) {
+    const text = before + run.repeat(14000 / run.length) + after;
+    assert.equal(counted(counter, text).sentences, sentences(text).length, run);
+  }
   // An edit has only the parts around it counted again.
   const long = miller.repeat(1200);
   counted(counter, long);
