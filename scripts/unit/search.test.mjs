@@ -612,6 +612,59 @@ test('"x to y" puts tools first that turn x into y, and never one that turns y i
   assert.deepEqual(ids('how to compress jpg'), ids('compress jpg'), 'the "to" of "how to" asks for no file type');
 });
 
+test('an arrow between two file types is read like "to"', () => {
+  for (const [from, to] of [['jpg', 'png'], ['png', 'jpg'], ['jpg', 'webp'], ['json', 'csv'], ['csv', 'json']]) {
+    assert.equal(ids(`${from} to ${to}`)[0], `${from}-to-${to}`);
+    for (const arrow of ['->', ' -> ', '=>', ' => ', '-->', '>', ' > ', '→', ' → ', ' ➡️ ', ' ⇒ ']) assert.deepEqual(ids(from + arrow + to), ids(`${from} to ${to}`), from + arrow + to);
+  }
+  assert.equal(ids('jpg -> png -webp')[0], 'jpg-to-png');
+  assert.ok(ids('jpg -> png -webp').every((id) => !id.includes('webp')), 'a word that is left out stays left out');
+  assert.deepEqual(ids('"merge > pdf"'), [], 'text in quotes stays as it is');
+  assert.deepEqual(ids('jpg png'), ids('jpg, png'));
+});
+
+test('a search of signs alone finds nothing', () => {
+  for (const query of ['?', '***', '...', '😀', '🙂 🙂', '!', '#', '=', '$..', '[', '->', '---']) assert.deepEqual(find(query), [], query);
+  for (const query of ['', ' ', '.', '*', '*.']) assert.equal(find(query), null, `${query}: may become .mov`);
+  assert.deepEqual(ids('pdf 🙂'), ids('pdf'));
+  assert.deepEqual(ids('? group:pdf').toSorted(), ids('group:pdf').toSorted(), 'a filter still lists its tools');
+});
+
+test('a noun finds what its verb finds, and British spellings what the American ones find', () => {
+  for (const [noun, verb] of Object.entries({ comparison: 'compare', reduction: 'reduce', minification: 'minify', conversion: 'convert', recognition: 'recognize', analysis: 'analyze', replacement: 'replace', verification: 'verify', beautification: 'beautify', normalisation: 'normalize', visualization: 'visualize' })) {
+    assert.ok(ids(verb).length, verb);
+    assert.deepEqual(ids(noun), ids(verb), noun);
+  }
+  for (const [british, american] of [['analyse csv', 'analyze csv'], ['analyse log', 'analyze log'], ['analysing text', 'analyzing text'], ['summarise text', 'summarize text'], ['visualise data', 'visualize data'], ['minimise css', 'minimize css'],
+    ['optimised image', 'optimized image'], ['organiser', 'organizer'], ['colourise photo', 'colorize photo'], ['capitalise text', 'capitalize text']]) assert.deepEqual(ids(british), ids(american), british);
+  assert.deepEqual(wrongFirst([['file comparison', ['file-compare']], ['pdf comparison', ['pdf-compare']], ['text comparison', ['text-diff', 'diff-checker']], ['json comparison', ['json-diff']], ['image comparison', ['image-compare']],
+    ['checksum verification', ['sums-verifier', 'file-hash']], ['file verification', ['sums-verifier', 'file-hash']], ['size reduction', ['pdf-compress', 'image-compress']], ['minification', ['json-minifier', 'css-minifier', 'html-minifier']],
+    ['analyse csv', ['csv-analyzer']], ['analyse text', ['text-analyzer']], ['summarise text', ['text-summarizer']], ['visualise json', ['json-graph-viewer']], ['visualise data', ['csv-chart']], ['minimise css', ['css-minifier']], ['certification', ['cert-inspector']]]), []);
+});
+
+test('"pdf converter" lists the tools that turn PDF into something else or something else into PDF', () => {
+  for (const query of ['pdf converter', 'pdf file converter', 'convert pdf', 'pdf conversion', 'free online pdf converter']) {
+    const found = ids(query);
+    for (const id of ['images-to-pdf', 'pdf-to-images', 'pdf-to-text', 'html-to-pdf', 'docx-to-pdf', 'markdown-to-pdf', 'text-to-pdf']) assert.ok(found.includes(id), `${query}: ${id}`);
+    assert.ok(definitions[found[0]] && /-to-pdf$|^pdf-to-/.test(found[0]), `${query}: ${found[0]}`);
+    assert.ok(!found.slice(0, 10).includes('base64-file-converter'), query);
+  }
+  assert.deepEqual(wrongFirst([['word file converter', ['docx-to-pdf']], ['word converter', ['docx-to-pdf']], ['excel file converter', ['data-suite']], ['json converter', ['json-to-csv', 'csv-to-json', 'xml-to-json', 'json-to-xml']],
+    ['jpg converter', ['image-convert']], ['photo converter', ['image-convert']], ['mp4 converter', ['video-converter']], ['audio file converter', ['audio-converter']], ['base64 converter', ['base64-file-converter']],
+    ['file converter', ['base64-file-converter']], ['convert certificate', ['pem-der-converter']]]), []);
+});
+
+test('ordinary words that version 1.1.0 answered well still find the same tool first', () => {
+  assert.deepEqual(wrongFirst(Object.entries({ qr: 'qr-generator', notes: 'secure-notes', weekdays: 'working-days', weekday: 'working-days', 'count weekdays': 'working-days', 'weekday count': 'working-days', 'number of weekdays': 'working-days',
+    'weekdays between dates': 'working-days', 'diff files': 'file-compare', 'file diff': 'file-compare', 'diff two files': 'file-compare', regex: 'regex-tester', instagram: 'instagram-post-image', youtube: 'youtube-thumbnail-image', linkedin: 'linkedin-post-image',
+    weight: 'weight-converter', weighted: 'weighted-average', list: 'list-converter', subtitle: 'subtitle-studio', random: 'random-number', ascii: 'ascii-table', hash: 'hash-generator', speech: 'read-aloud', sketch: 'photo-to-sketch', grain: 'film-grain',
+    frame: 'image-border', 'photo frame': 'image-border', status: 'http-status', subnet: 'subnet-calculator', player: 'm3u-player', texture: 'noise-texture-generator', overlay: 'pdf-stamp-overlay', bulk: 'bulk-replace-csv', prettier: 'prettier-config-builder',
+    'semantic version check': 'semver-calculator' }).map(([query, id]) => [query, [id]])), []);
+  // Words of single entries that say more than the word alone.
+  assert.deepEqual(wrongFirst([['what hash is this', ['hash-identifier']], ['rdp port', ['common-ports-reference']], ['mqtt port', ['common-ports-reference']], ['smtp port', ['common-ports-reference']], ['ftp port', ['common-ports-reference']], ['3389', ['common-ports-reference']],
+    ['1883', ['common-ports-reference']], ['well-known ports', ['common-ports-reference']]]), []);
+});
+
 test('the same search in other words finds the same tool', () => {
   for (const [known, others] of Object.entries({
     'open rar': ['open rar file', 'rar opener'], 'open 7z': ['open 7z file', '7z viewer'], collage: ['collage maker', 'make collage'], 'blur face': ['blur faces', 'face blur'],
@@ -722,7 +775,7 @@ test('a key press and the index are answered at once', () => {
 
 test('a long pasted text is answered at once', () => {
   const letters = Array.from({ length: 4000 }, (_, at) => (at * 7919 % 456976 + 456976).toString(26).replace(/\d/g, (digit) => 'qrstuvwxyz'[digit]).repeat(2)).join(' ');
-  for (const text of ['make file open sha 256 '.repeat(4000), 'free online video converter '.repeat(4000), 'how to do '.repeat(9000), 'to '.repeat(30000), 'text from image '.repeat(6000), 'abcdefgh'.repeat(20000), letters]) {
+  for (const text of ['make file open sha 256 '.repeat(4000), 'free online video converter '.repeat(4000), 'how to do '.repeat(9000), 'to '.repeat(30000), 'text from image '.repeat(6000), 'abcdefgh'.repeat(20000), 'a' + ' '.repeat(200000) + 'b', 'a' + '-'.repeat(200000), 'a -> b '.repeat(20000), 'a' + '<'.repeat(100000), letters]) {
     const start = processorTime();
     ids(text);
     const used = processorTime() - start;

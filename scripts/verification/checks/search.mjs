@@ -61,6 +61,44 @@ export const checks = [
     },
   },
   {
+    tool: 'jpg-to-png',
+    name: 'arrows, signs, nouns, British spellings and "pdf converter" find what is meant, in the dialog and in the list of all tools',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), missed = [];
+      const page = await visit(session, '#/browse', '#main .tool-card');
+      const wanted = Object.entries({
+        'jpg->png': 'jpg-to-png', 'jpg > png': 'jpg-to-png', 'jpg → webp': 'jpg-to-webp', 'json -> csv': 'json-to-csv', qr: 'qr-generator', notes: 'secure-notes', weekdays: 'working-days', 'diff files': 'file-compare',
+        'file comparison': 'file-compare', 'checksum verification': 'sums-verifier', 'size reduction': 'pdf-compress', minification: 'json-minifier', 'analyse csv': 'csv-analyzer', 'summarise text': 'text-summarizer', 'minimise css': 'css-minifier',
+        'pdf converter': 'images-to-pdf', 'word file converter': 'docx-to-pdf', 'mqtt port': 'common-ports-reference',
+      });
+      await openDialog(page);
+      for (const [query, id] of wanted) {
+        await page.fill('#search-input', query);
+        const [first] = await inDialog(page);
+        if (first !== id) missed.push(`${query}: ${first}`);
+      }
+      for (const query of ['?', '😀', '***']) {
+        await page.fill('#search-input', query);
+        const found = await inDialog(page);
+        if (found.length) missed.push(`${query}: ${found.length} tools`);
+      }
+      await page.fill('#search-input', 'jpg->png');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => location.hash.startsWith('#/tool/'));
+      if (!page.url().includes('#/tool/jpg-to-png')) missed.push(`Enter opens ${page.url()}`);
+      await visit(session, '#/browse', '#main .tool-card');
+      await page.fill('#catalog-filter', 'photoshop');
+      await page.waitForFunction(() => document.querySelector('#catalog-items a[href^="#/tool/image-editor"]'));
+      // From here on the words are there, and the list is drawn with the key press.
+      for (const [query, id] of [...wanted, ['?', undefined], ['😀', undefined], ['...', undefined]]) {
+        await page.fill('#catalog-filter', query);
+        const found = await inList(page);
+        if (found[0] !== id) missed.push(`list, ${query}: ${found[0]}`);
+      }
+      assert.deepEqual(missed, []);
+    },
+  },
+  {
     tool: 'pdf-compress',
     name: 'the start page opens the same search, and Enter opens the first tool',
     async run({ open }) {

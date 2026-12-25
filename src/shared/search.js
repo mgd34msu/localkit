@@ -9,6 +9,7 @@
 //    beginning and, when nothing else fits, a typing mistake count a little less.
 // 4. A tool whose name, or one of whose expressions, is just what was typed comes first.
 // 5. In "x to y" tools come first that take x and make y, then those that make y, and last those that turn y into x.
+//    "pdf converter" asks for the tools named after turning PDF into something else or something else into PDF.
 // 6. A word that does not fit costs points and rules no tool out. The list ends where the tools fit much worse than
 //    the best one. Filters ("phrases", -word, group:, ext:) are strict.
 
@@ -27,6 +28,8 @@ const MOST_WITH_UNKNOWN = 20;
 // In "x to y": what a tool gets that makes y from x, what a tool covers whose file types fit, how many are shown that
 // fit only by their file types, and how well a PNG tool answers "jpg".
 const TURN = 0.9, BY_TYPES = 0.7, MOST_BY_TYPES = 10, SAME_KIND = 0.4;
+// In "pdf converter": what a tool covers that is named after turning PDF into something or something into PDF.
+const BY_CONVERTING = 0.9;
 // Of a pasted text only this many words are read, and typing mistakes are looked for in shorter searches only.
 const MOST_WORDS = 60, MOST_WITH_MISTAKES = 12;
 
@@ -34,7 +37,7 @@ const MOST_WORDS = 60, MOST_WITH_MISTAKES = 12;
 const ALIKE_WORDS = `photo picture image pic
 movie film video clip
 sound audio music song
-shrink compress reduce smaller minify downsize optimize optimise
+shrink compress reduce smaller minify minimize downsize optimize
 merge join combine together concatenate concat stitch
 split cut separate divide
 trim cut shorten clip
@@ -94,13 +97,18 @@ javascript js
 typescript ts
 regex regexp`;
 // Forms that the rule in rootOf() does not see, by their root.
-const FORMS = { conversion: 'convert', removal: 'remov', bigger: 'big', larger: 'larg', smaller: 'small', jpeg: 'jpg', tiff: 'tif', yml: 'yaml' };
+const FORMS = {
+  conversion: 'convert', inversion: 'invert', removal: 'remov', reversal: 'revers', comparison: 'compar', comparator: 'compar', reduction: 'reduc', expansion: 'expand',
+  recognition: 'recogniz', transcription: 'transcrib', analysis: 'analyz', pixelation: 'pixelat',
+  transformation: 'transform', configuration: 'configur', installation: 'install', restoration: 'restor', adjustment: 'adjust', alignment: 'align', replacement: 'replac', enhancement: 'enhanc', measurement: 'measur',
+  bigger: 'big', larger: 'larg', smaller: 'small', jpeg: 'jpg', tiff: 'tif', yml: 'yaml',
+};
 // Words that only look as if they had an ending.
 const NO_ENDING = new Set(('number letter paper header layer user corner border order folder filter buffer server water timer poster color error mirror vector '
   + 'either other over under after never ever power super factor motor monitor author minor major browser cover character master '
   + 'offer river silver docker router printer newsletter chapter computer meter liter centimeter kilometer center tier barrier twitter discover '
   + 'string ring king thing during morning evening ping spring red bed need feed seed speed embed led hundred exceed '
-  + 'banner butter matter station million guide footer customer').split(' '));
+  + 'banner butter matter station million guide footer customer weighted').split(' '));
 // Words that say nothing about the tool.
 const FILLER = new Set(('a an the my your our this that these those it its i me we you is are am be was do does did can could should will would '
   + 'how what which who whose when where why to into from of in on at by for with and or as if than then so two some any there '
@@ -108,6 +116,7 @@ const FILLER = new Set(('a an the my your our this that these those it its i me 
   + 'way free online offline tool tools app apps application program software site best simple easy quick quickly fast').split(' '));
 // These say nothing more next to the "to" of "convert mp4 file to mp3".
 const TURNING = new Set(['convert', 'converter', 'converting', 'conversion', 'file', 'files', 'change', 'turn', 'save', 'export', 'transform']);
+const CONVERT = 'convert';
 // These ask for a tool that takes many files at once.
 const BATCH = new Set(['bulk', 'many', 'multiple', 'mass', 'several', 'all', 'folder', 'photos', 'images', 'pictures']);
 // What browsers open from a field that takes image/*, audio/* or video/*.
@@ -141,6 +150,10 @@ function findRoot(word) {
   const one = !word.endsWith('s') ? word : /(?:ss|sh|ch|x|z)es$/.test(word) ? word.slice(0, -2) : /[^aeiou]ies$/.test(word) ? `${word.slice(0, -3)}y` : /[^siu]s$/.test(word) ? word.slice(0, -1) : word;
   if (NO_ENDING.has(one)) return one;
   if (Object.hasOwn(FORMS, one)) return FORMS[one];
+  // "minification" is "minify", and "analyse", "summarised" and "normalisation" are "analyze", "summarized" and "normalization".
+  if (/[^aeiou]ification$/.test(one) && one !== 'certification') return `${one.slice(0, -7)}y`;
+  const verb = one.match(/^([a-z]{2,}ly|[a-z]{2,}[^aeiou]i)[sz](?:e|ed|er|ing|ation)$/);
+  if (verb) return `${verb[1]}z`;
   const ending = 'gdrn'.includes(one.at(-1)) ? ENDINGS.find(letters => one.endsWith(letters)) || '' : '';
   const bare = one.slice(0, one.length - ending.length).replace(/i$/, 'y');
   if (ending && bare.length > 2 && /[aeiouy]/.test(bare) && !bare.endsWith('e')) {
@@ -207,14 +220,17 @@ function beginningWith(list, word) {
   return list.slice(from, end);
 }
 
-// Reads a query: words, "exact phrases", -left-out words, group:pdf and ext:pdf.
+// "jpg->png", "jpg => png", "jpg > png" and "jpg → png" are read like "jpg to png". Text in quotes, tags, ">=" and ">>" stay.
+const arrows = text => !/[\p{L}\p{N}]/u.test(text) ? text : text.replace(/"[^"]+"|<[^<>]*>|[-=]{1,9}>+|(?<!>)>(?![>=])|[→⇒➔➜➞➡⟶⟹]\ufe0f?/g, found => /^["<]/.test(found) ? found : ' to ');
+
+// Reads a folded query: words, "exact phrases", -left-out words, group:pdf and ext:pdf.
 function parse(query) {
   const found = { phrases: [], excluded: [], groups: [], extensions: [], words: [] };
-  for (const token of fold(query).match(/"[^"]+"|\S+/g) || []) {
+  for (const token of query.match(/"[^"]+"|\S+/g) || []) {
     const [, filter, value] = token.match(/^(group|cat|ext):(.*)$/) || [];
     if (/^"[^"]+"$/.test(token)) found.phrases.push(token.slice(1, -1));
     else if (filter) { if (value.replace(/^\./, '')) found[filter === 'ext' ? 'extensions' : 'groups'].push(filter === 'ext' ? value.replace(/^\./, '') : value); }
-    else if (token.startsWith('-')) { if (token.length > 1) found.excluded.push(token.slice(1)); }
+    else if (token.startsWith('-')) { if (token.length > 1) /[\p{L}\p{N}]/u.test(token) ? found.excluded.push(token.slice(1)) : found.words.push(token); }
     else if (/[^"&+,/|·→]/.test(token)) found.words.push(token.replaceAll('"', ''));
   }
   return found;
@@ -307,7 +323,7 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
         item, name, category, from, to, place: sizes[item.group],
         about: `${name} ${item.id} ${about} ${category}`.replaceAll(' & ', ' and '),
         adds, categories: new Set(categories.map(rootOf)),
-        named,
+        named, called: new Set(inName.map(rootOf)),
         kinds: new Set([...inName, ...inId].map(kindOf).filter(Boolean)),
         batch: inName.includes('batch'),
         whole: [inName.join(''), inId.join('')],
@@ -406,12 +422,12 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
   }
 
   return function find(query, { usage = {}, favorites = [] } = {}) {
-    const { phrases, excluded, groups, extensions: wanted, words } = parse(query);
+    const asked = arrows(fold(query)).trim().replace(/\s+/g, ' ');
+    const { phrases, excluded, groups, extensions: wanted, words } = parse(asked);
     const filtered = phrases.length + excluded.length + groups.length + wanted.length > 0;
     if (!filtered && !words.length) return null;
     if (index?.words !== searchWords) index = build(searchWords);
     const { known, tools, expressions } = index;
-    const asked = fold(query).trim().replace(/\s+/g, ' ');
     const sentence = asked.replaceAll(' & ', ' and '), typed = [];
     const read = wordsOf(words.slice(0, MOST_WORDS).join(' ')).slice(0, MOST_WORDS);
     for (const word of read) {
@@ -420,9 +436,14 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       if (before && known.has(joined) && (/^[a-z]+\d+$/.test(joined) || joined === 'todo' && typed.at(-2) !== 'how')) typed.splice(-1, 1, joined);
       else typed.push(...read.length <= MOST_WITH_MISTAKES && apart(word) || [word]);
     }
+    // A question mark or an emoji is no word that a tool could have, but "." may become ".mov".
+    if (!filtered && !typed.length) return /^\*?\.?$/.test(asked) ? null : [];
     const together = filtered || read.length === MOST_WORDS ? '' : typed.join('');
     const turn = sidesOf(typed);
-    const idle = word => FILLER.has(word) || Boolean(turn) && TURNING.has(word);
+    // The "pdf" of "pdf converter", "convert pdf files" and "pdf conversion".
+    const what = turn || !typed.some(word => rootOf(word) === CONVERT) ? [] : [...new Set(typed)].filter(word => !FILLER.has(word) && !TURNING.has(word));
+    const subject = what.length === 1 ? what : [];
+    const idle = word => FILLER.has(word) || Boolean(turn) && TURNING.has(word) || subject.length > 0 && /^files?$/.test(word);
     const own = [...new Set(typed)], main = own.filter(word => !idle(word));
     const kinds = new Set(main.map(kindOf).filter(Boolean));
 
@@ -455,13 +476,16 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       for (const [tool, count] of inTools) { covered[tool] += tells * count; has[tool] += tells; }
       for (const [expression, [count, share]] of inExpressions) { fits[expression] += tells * count; filled[expression] += share * count; touched.add(expression); }
     }
+    const sentences = typed.some(idle);
     for (const at of touched) {
       const one = expressions[at], share = Math.min(1, filled[at] / one.tells);
       // A name with one more word such as "Generator" is still what was typed.
-      said[one.at] = Math.max(said[one.at], one.count * fits[at] / (total || 1) * (one.isName ? Math.sqrt(share) : share));
+      // "what hash is this" is told from "hash" only by words that say nothing.
+      const same = sentences && one.list.length === typed.length && one.list.every((word, i) => word === typed[i]);
+      said[one.at] = Math.max(said[one.at], one.count * fits[at] / (total || 1) * (one.isName ? Math.sqrt(share) : share) + (same ? 0.15 : 0));
     }
     // How well the words of one side of a "to" fit what a tool makes or takes. The files that it opens count too.
-    const [from, to] = [turn?.from || [], turn?.to || []].map(side => side.map(word => {
+    const [from, to, either] = [turn?.from || [], turn?.to || [], subject].map(side => side.map(word => {
       const counts = new Map();
       for (const [other, count] of readAs.get(word)) counts.set(rootOf(other), Math.max(count, counts.get(rootOf(other)) || 0));
       // A tool that makes PNG files is a good answer to "photos", and only a fair one to "jpg".
@@ -500,6 +524,9 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       return { way: way + (!turns ? -0.3 : from.length ? 0.1 : 0), wrongWay: false, turns: turns && from.length > 0 };
     };
 
+    // For "pdf converter": how well one side of names such as "PDF to Text" fits.
+    const converting = tools.map(({ named, adds }) => subject.length && named && !adds ? Math.max(...named.map(side => sideFits(either, side))) : 0);
+    const converted = converting.some(count => count > SAME_KIND);
     const results = [];
     let most = 0;
     for (const [at, tool] of tools.entries()) {
@@ -514,14 +541,21 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       const listed = main.length === 1 && (tool.categories.has(rootOf(main[0])) || takes.get(main[0])?.has(item.id));
       const makes = turn ? sideFits(to, tool.to) : 0, opens = turn ? sideFits(from, tool.from, item.id) : 0;
       const byTypes = makes && opens ? BY_TYPES * (makes + opens) / 2 : 0, byWords = total ? covered[at] / total : 1;
-      const cover = Math.max(byWords, byTypes);
+      const converts = converting[at];
+      const cover = Math.max(byWords, byTypes, converts > SAME_KIND ? BY_CONVERTING * converts : 0);
       if (!exact && !listed && cover < COVERED / 2) continue;
       let rank = cover + 0.7 * said[at], wrongWay = false, turns = false;
       if (turn) {
         let way;
         ({ way, wrongWay, turns } = direction(tool, makes, opens));
         rank += way;
-      } else if (tool.named) rank -= 0.05;
+      } else if (converts > SAME_KIND) rank += 0.3 * converts;
+      else if (tool.named) rank -= 0.05;
+      // "Image Converter" is an answer to "jpg converter". "Base64 File Converter" also takes PDF files, but is none to "pdf converter".
+      else if (converted) {
+        if (either[0].some(({ root }) => tool.called.has(root) || tool.kinds.has(root))) rank += tool.called.has(CONVERT) ? 0.4 : 0;
+        else if (!takes.get(subject[0])?.has(item.id)) rank -= 0.3;
+      }
       // Something for videos is not for photos.
       if (kinds.size && tool.kinds.size && ![...kinds].some(kind => tool.kinds.has(kind))) rank -= 0.2;
       if (typed.length > 1 && about.includes(sentence)) rank += 0.2;
