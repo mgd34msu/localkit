@@ -210,15 +210,22 @@ test('LK-007 file names record profile and kind, and names of version 1.1.0 are 
 });
 
 // Stand-ins for private file storage and IndexedDB. As in a browser, a file that was read from private file storage
-// loses its content once that file is written again or deleted, and IndexedDB takes a file without content.
+// loses its content once that file is written again or deleted, and IndexedDB takes a file without content. In Firefox and
+// Safari (`isFirm` = false) a file from the database loses its content as well once its entry is deleted.
 const opfs = new Map(), idb = new Map();
-let canWrite = true;
+let canWrite = true, isFirm = true;
 const gone = () => { throw Object.assign(new Error('The file could not be read.'), { name: 'NotReadableError' }); };
 class DirectoryFile extends File {
   constructor(name) { super([opfs.get(name).content], name); this.entry = opfs.get(name); this.key = name; }
   slice(...range) { return this.isThere() ? super.slice(...range) : { arrayBuffer: async () => gone() }; }
   async arrayBuffer() { return this.isThere() ? super.arrayBuffer() : gone(); }
   isThere() { return opfs.get(this.key) === this.entry; }
+}
+class DatabaseFile extends File {
+  constructor(id) { super([idb.get(id)], id, { type: idb.get(id).type }); this.id = id; this.entry = idb.get(id); }
+  slice(...range) { return this.isThere() ? super.slice(...range) : { arrayBuffer: async () => gone() }; }
+  async arrayBuffer() { return this.isThere() ? super.arrayBuffer() : gone(); }
+  isThere() { return isFirm || idb.get(this.id) === this.entry; }
 }
 globalThis.FileSystemFileHandle = class {
   constructor(name) { this.name = name; this.kind = 'file'; }
@@ -241,7 +248,7 @@ const directory = {
   async *entries() { for (const name of opfs.keys()) yield [name, new FileSystemFileHandle(name)]; },
 };
 Object.defineProperty(globalThis, 'navigator', { value: { storage: { getDirectory: async () => directory } }, configurable: true });
-const actions = { put: (file, id) => { idb.set(id, file); }, get: id => idb.get(id), delete: id => { idb.delete(id); }, getAll: () => [...idb.values()], getAllKeys: () => [...idb.keys()] };
+const actions = { put: (file, id) => { idb.set(id, file); }, get: id => !isFirm && idb.get(id) instanceof Blob ? new DatabaseFile(id) : idb.get(id), delete: id => { idb.delete(id); }, getAll: () => [...idb.values()], getAllKeys: () => [...idb.keys()] };
 globalThis.indexedDB = {
   open() {
     const request = {};
@@ -280,6 +287,15 @@ test('LK-336 fileCopy() stays readable when the stored file is written again or 
   await storage.cachedFile('delete', 'main:recent:a');
   assert.equal(await second.text(), 'second');
   assert.equal(await storage.fileCopy('main:recent:a'), undefined);
+  // Over plain HTTP the files are in the database, here as in Firefox and Safari.
+  [canWrite, isFirm] = [false, false];
+  try {
+    await storage.cachedFile('put', 'main:recent:b', new Blob(['in the database'], { type: 'text/csv' }));
+    const stored = await storage.cachedFile('get', 'main:recent:b'), kept = await storage.fileCopy('main:recent:b');
+    await storage.cachedFile('delete', 'main:recent:b');
+    await assert.rejects(stored.arrayBuffer(), { name: 'NotReadableError' });
+    assert.deepEqual([await kept.text(), kept.type], ['in the database', 'text/csv']);
+  } finally { isFirm = true; emptyFiles(); }
 });
 
 test('LK-764 a file counts as gone only when both storages could be read and do not have it', async () => {
@@ -381,10 +397,14 @@ test('an imported value is marked by the white space at its end, and a backup le
   const backup = { 'localkit:snippets': '[{"name":"a","body":"b"}]', 'localkit:autosave-text': '{"savedAt":1,"projectTitle":"Note","text":"x"}' };
   stored['localkit:snippets'] = backup['localkit:snippets'];
   // The text is a new one each time, also when nothing in it has changed. A Studio compares the text of its project.
-  for (const end of ['\n', ' ', '\n']) {
+  const texts = new Set();
+  for (let i = 0; i < 3; i++) {
     await restoreBackup(backup);
-    assert.deepEqual({ ...stored }, { ...backup, 'localkit:snippets': backup['localkit:snippets'] + end });
+    assert.match(stored['localkit:snippets'], /\]\s+$/);
+    texts.add(stored['localkit:snippets']);
+    assert.deepEqual({ ...stored, 'localkit:snippets': stored['localkit:snippets'].trimEnd() }, backup);
   }
+  assert.equal(texts.size, 3);
   assert.deepEqual((await createBackup()).profile, backup);
   assert.deepEqual(storage.load('snippets', []), [{ name: 'a', body: 'b' }]);
   emptyStorage();

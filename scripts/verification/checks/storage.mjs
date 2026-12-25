@@ -561,7 +561,8 @@ export const checks = [
         await new Promise((resolve) => {
           const transaction = database.transaction('files', 'readwrite');
           transaction.objectStore('files').put(lost, 'main:autosave:video-clip-1');
-          transaction.oncomplete = resolve;
+          // Firefox and WebKit refuse a file without content.
+          transaction.oncomplete = transaction.onabort = resolve;
         });
         database.close();
       }, 'data:video/mp4;base64,' + clip.toString('base64')).catch((error) => assert.fail(error.message));
@@ -1506,9 +1507,10 @@ export const checks = [
       await store(page, { [key]: [item('old')] });
       await other.goto(session.origin + '/#/tool/subscriptions-tracker');
       await other.waitForSelector('#tool-widget [data-add]');
-      // Adds an entry every few milliseconds until it is told to stop.
+      // Adds an entry every few milliseconds until it is told to stop. No name comes twice, because the texts would be the same.
       const addMany = () => other.evaluate(() => {
-        window.added = 0;
+        window.added ??= 0;
+        window.begin = window.added;
         window.adding = setInterval(() => {
           document.querySelector('#tool-widget [data-name]').value = `new ${++window.added}`;
           document.querySelector('#tool-widget [data-cost]').value = '1';
@@ -1530,7 +1532,7 @@ export const checks = [
       };
       const backup = JSON.stringify({ [`localkit:${key}`]: JSON.stringify([item('imported')]) });
       await addMany();
-      await other.waitForFunction(() => window.added > 20);
+      await other.waitForFunction(() => window.added > window.begin + 20);
       await Promise.all([page.waitForEvent('load'), page.setInputFiles('#profile-import', { name: 'p.json', mimeType: 'application/json', buffer: Buffer.from(backup) })]);
       await toast(page, /^Profile imported/);
       await holds(['imported'], await stop());
@@ -1539,10 +1541,128 @@ export const checks = [
       await page.reload();
       await page.click('[data-action="storage-info"]');
       await addMany();
-      await other.waitForFunction(() => window.added > 20);
+      await other.waitForFunction(() => window.added > window.begin + 20);
       await page.click(`[data-action="delete-storage-key"][data-key="localkit:${key}"]`);
       await toast(page, /^Deleted /);
       await holds([], await stop());
     },
   })),
+  // Without room the import ends before it replaces anything. Firefox finds out only while it writes, as here with `isLate`.
+  ...[false, true].map((isLate) => ({
+    tool: 'settings',
+    name: `an import that does not fit leaves the list and the open Vault that other tabs have just changed${isLate ? ', also when that shows only while it writes' : ''}`,
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), other = await open({ plainHttp: true }), key = 'widget:subscriptions';
+      const theirs = await (await createVault(other, 'another password')).evaluate(() => localStorage.getItem('localkit:vault-suite-blob'));
+      const vault = await createVault(session), list = await session.context.newPage(), settings = await session.context.newPage();
+      await list.goto(session.origin + '/#/tool/subscriptions-tracker');
+      await list.waitForSelector('#tool-widget [data-add]');
+      await settings.goto(session.origin + '/#/settings');
+      await settings.waitForSelector('#profile-import', { state: 'attached' });
+      settings.on('dialog', (dialog) => dialog.accept());
+      if (isLate) await settings.evaluate(() => {
+        const { setItem } = Storage.prototype;
+        Storage.prototype.setItem = function (name, value) {
+          if (name === 'localkit:scratchpad') throw new DOMException('full', 'QuotaExceededError');
+          return setItem.call(this, name, value);
+        };
+      });
+      else await fillStorage(settings, 8000);
+      await list.fill('#tool-widget [data-name]', 'mine');
+      await list.fill('#tool-widget [data-cost]', '5');
+      await list.click('#tool-widget [data-add]');
+      await vault.click('[data-add-entry]');
+      await widgetStatus(vault, /Entry added/);
+      const before = await vault.evaluate(() => localStorage.getItem('localkit:vault-suite-blob'));
+      const row = { name: 'from the backup', cost: 1, periodsPerYear: 12, label: 'monthly' };
+      const backup = { [`localkit:${key}`]: JSON.stringify([row]), 'localkit:vault-suite-blob': theirs, 'localkit:scratchpad': JSON.stringify('x'.repeat(200000)) };
+      await settings.setInputFiles('#profile-import', { name: 'p.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+      await toast(settings, /not have enough space for this backup\. Nothing was imported/);
+      // The tabs settle their changes within the first two seconds.
+      await wait(2500);
+      assert.deepEqual((await stored(settings, key)).map(({ name }) => name), ['mine']);
+      assert.match(await list.locator('#tool-widget').innerText(), /mine/);
+      assert.equal(JSON.parse(await vault.evaluate(() => localStorage.getItem('localkit:vault-suite-blob'))).salt, JSON.parse(before).salt);
+      assert.ok(await vault.isVisible('[data-vault-layout]'), 'the Vault was locked');
+      assert.equal(await stored(settings, 'scratchpad'), null);
+    },
+  })),
+  {
+    tool: 'subscriptions-tracker',
+    name: 'an entry that was added between two erasures does not come back when another tab adds one',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), page = await openPage(session, 'settings'), key = 'widget:subscriptions', tabs = [];
+      for (let i = 0; i < 2; i++) {
+        tabs.push(await session.context.newPage());
+        await tabs[i].goto(session.origin + '/#/tool/subscriptions-tracker');
+        await tabs[i].waitForSelector('#tool-widget [data-add]');
+      }
+      await page.bringToFront();
+      const listed = () => page.evaluate((name) => (JSON.parse(localStorage.getItem(name)) || []).map(({ name }) => name).join(), 'localkit:' + key);
+      // Without the pauses of a user, because the tabs remember their changes for five seconds.
+      const press = (tab, name) => tab.evaluate((text) => {
+        document.querySelector('#tool-widget [data-name]').value = text;
+        document.querySelector('#tool-widget [data-cost]').value = '1';
+        document.querySelector('#tool-widget [data-add]').click();
+      }, name);
+      const add = async (tab, name) => { await press(tab, name); await page.waitForFunction(([key, name]) => localStorage.getItem(key)?.includes(name), ['localkit:' + key, name]); };
+      const erase = async () => {
+        await page.evaluate(() => document.querySelector('[data-action="storage-info"]').click());
+        const button = `[data-action="delete-storage-key"][data-key="localkit:${key}"]`;
+        await page.waitForSelector(button, { state: 'attached' });
+        await page.evaluate((selector) => document.querySelector(selector).click(), button);
+        await page.waitForFunction((name) => localStorage.getItem(name) === null, 'localkit:' + key);
+      };
+      await add(tabs[0], 'first');
+      await erase();
+      await add(tabs[0], 'between');
+      await erase();
+      await add(tabs[1], 'last');
+      await wait(1500);
+      assert.equal(await listed(), 'last');
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'in Safari a brush stroke is handed over right after it, and the files of a deleted layer go although nothing else was stored',
+    async run({ open }) {
+      // Only Safari knows GestureEvent, and it keeps nothing that a closing page hands over.
+      const session = await open({ plainHttp: true, init: () => { window.GestureEvent = class extends UIEvent {}; } }), page = await session.openTool('image-editor');
+      const colored = (color) => page.evaluate((fill) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 300, height: 200 }), context = canvas.getContext('2d');
+        context.fillStyle = fill;
+        context.fillRect(0, 0, 300, 200);
+        return canvas.toDataURL().split(',')[1];
+      }, color).then((data) => ({ name: color.slice(1) + '.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') }));
+      // The project as it was handed over, with the number of its files, or null.
+      const handedOver = () => page.evaluate(async () => {
+        const database = await new Promise((resolve) => { const request = indexedDB.open('localkit-files', 1); request.onsuccess = () => resolve(request.result); });
+        const record = await new Promise((resolve) => { const request = database.transaction('files').objectStore('files').get('main:autosave:image-leaving'); request.onsuccess = () => resolve(request.result); });
+        database.close();
+        return record && { savedAt: record.savedAt, files: record.files.length };
+      });
+      const files = async () => (await names(page)).filter((name) => /image-layer/.test(name)).length;
+      const until = async (test, text) => { for (let i = 0; i < 300; i++, await wait(100)) if (await test()) return; assert.fail(text); };
+      await page.locator('[data-open]').setInputFiles(await colored('#00a000'));
+      await widgetStatus(page, /^Loaded/);
+      await page.locator('#tool-widget [data-add-image-file]').setInputFiles(await colored('#0000c0'));
+      await page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 2);
+      await until(async () => (await files()) === 2, 'both layers should be stored');
+      // The normal way to store takes no files as long as this holds.
+      await page.evaluate(() => { const { toBlob } = HTMLCanvasElement.prototype; HTMLCanvasElement.prototype.toBlob = function (done, ...values) { window.held = () => toBlob.call(this, done, ...values); }; });
+      const last = (await handedOver())?.savedAt || 0;
+      await page.click('[data-tool="brush"]');
+      const box = await page.locator('canvas[data-stage]').boundingBox();
+      await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 4 });
+      await page.mouse.up();
+      await until(async () => { const record = await handedOver(); return record?.savedAt > last && record.files === 1; }, 'the stroke should be handed over');
+      await page.waitForFunction(() => window.held);
+      await page.evaluate(() => window.held());
+      await until(async () => (await files()) === 2, 'the file of the layer before the stroke should go');
+      await page.locator('[data-layer-foot="del"]').click();
+      await until(async () => (await files()) === 1, 'the file of the deleted layer should go');
+    },
+  },
 ];

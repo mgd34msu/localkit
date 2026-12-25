@@ -4,7 +4,7 @@
 import { toBase64, fromBase64 } from './tools/schema.js';
 import { faultIn, usablePart } from './shared/stored.js';
 import { isOwnName, studioFiles, wholeText } from './shared/studio-files.js';
-import { cachedFile, copyName, currentProfile, deleteFiles, fileInfo, fileName, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles, storeImported } from './storage.js';
+import { cachedFile, checkRoom, copyName, currentProfile, deleteFiles, fileInfo, fileName, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storeAgain, storedFiles, storeImported } from './storage.js';
 
 // More would need over a gigabyte of memory while an encrypted backup is read.
 export const BACKUP_FILES_LIMIT = 50 * 1024 ** 2;
@@ -255,24 +255,24 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
   if (!answer) return null;
   if (!answer.tools) for (const { key } of tools) values.delete(key);
 
-  const oldFiles = new Map(), oldValues = new Map([...values.keys()].map(key => [key, localStorage.getItem(key)]));
+  const oldFiles = new Map(), oldValues = new Map();
   // Writes over the old values, because an open tab takes a key that is gone for erased. What gets shorter comes first, so
   // that this never needs more room than the old values or the new ones.
   const writeValues = (map, store) => {
     const growth = ([key, value]) => (value?.length || 0) - (localStorage.getItem(key)?.length || 0);
-    for (const [[key, value]] of [...map].map(entry => [entry, growth(entry)]).sort((a, b) => a[1] - b[1])) {
-      if (value == null) localStorage.removeItem(key); else store(key, value);
-    }
+    for (const [[key, value]] of [...map].map(entry => [entry, growth(entry)]).sort((a, b) => a[1] - b[1])) store(key, value);
   };
   try {
+    checkRoom(values);
     for (const [name, blob] of blobs) {
       const old = here.has(name) && await cachedFile('get', name);
       oldFiles.set(name, old && new Blob([await old.arrayBuffer()], { type: old.type }));
       await cachedFile('put', name, blob);
     }
-    writeValues(values, storeImported);
+    // Only what this import has replaced is put back, as it was at that moment.
+    writeValues(values, (key, value) => { const old = localStorage.getItem(key); storeImported(key, value); oldValues.set(key, old); });
   } catch (error) {
-    writeValues(oldValues, (key, value) => localStorage.setItem(key, value));
+    writeValues(oldValues, storeAgain);
     for (const [name, old] of oldFiles) await (old ? cachedFile('put', name, old) : cachedFile('delete', name)).catch(() => {});
     throw new Error(isStorageFull(error) ? 'Browser storage does not have enough space for this backup. Nothing was imported.' : 'This browser could not store the backup. Nothing was imported.');
   }

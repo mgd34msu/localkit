@@ -24,9 +24,9 @@ export function loadProblem(error, leftOut, again) {
   const message = String(error?.message ?? error ?? ''), said = message.match(SAID);
   // The words of cannotLoad() are there already: src/main.js puts them into every import that fails in the page.
   if (said) return said[0].trim();
-  // The last two are how Firefox and Safari report a missing script in a worker. Their whole words are asked for, because a
-  // script of the user can have an error of its own with the name NetworkError.
-  if (!/dynamically imported module|Importing a module script failed|execute 'importScripts'|Unable to preload CSS|Failed to load worker script|^(Uncaught )?NetworkError: A network error occurred\.$/i.test(message)) return '';
+  // The last three are how Firefox and Safari report a missing script in a worker. Their whole words are asked for, because a
+  // script of the user can have an error of its own with the name NetworkError. It is reported with its line.
+  if (!/dynamically imported module|Importing a module script failed|execute 'importScripts'|Unable to preload CSS|Failed to load worker script|^(Uncaught )?NetworkError: (A network error occurred\.|Load failed)$/i.test(message)) return '';
   const path = message.match(/https?:\/\/[^/\s]+(\/[^\s'"]*)/)?.[1] || '';
   return cannotLoad(engineOf(path), leftOut, again);
 }
@@ -64,6 +64,12 @@ export async function needFiles(name, paths) {
     if (!response?.ok) throw new Error(cannotLoad(name, pageBuild().leftOut));
   }));
 }
+// For the import or the start of an engine. Safari does not say which file is missing, so `name` tells the user which engine
+// it was. Any other error is passed on as it is.
+export const ofEngine = (name, loading) => loading.catch(error => {
+  const problem = loadProblem(error);
+  throw problem ? new Error(cannotLoad(name, pageBuild().leftOut, problem.endsWith('reload the page.'))) : error;
+});
 // Fills the place of a Studio or widget while its code is on the way, unless something is there already.
 export function showLoading(host) {
   if (!host.firstElementChild) host.innerHTML = '<div class="widget-panel" data-studio-wait><p role="status">Loading…</p></div>';

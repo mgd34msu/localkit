@@ -11,6 +11,9 @@
 // A small project that was just begun is stored nowhere, and a busy computer may end a tab before it can do anything. So
 // it is stored like this right away, and as usual a moment later.
 //
+// Safari, and every browser on an iPhone, drops what is handed over while a page closes, and keeps only localStorage. There
+// a change is handed over like this a moment after it was made, so only what is younger than that can be lost.
+//
 // Browsers write localStorage to disk some seconds later, so after a crash an older description is back, but deleted files
 // stay deleted. That is why '<slot>-leaving' also gets a copy of the new description before files are deleted. The next
 // visit takes what is newer.
@@ -36,6 +39,9 @@ const LEAVING_MOST = 3 * LEAVING_BYTES;
 const LEAVING_FILES = 256 * 1024 ** 2;
 // Bytes of a project just begun that are handed over at once, and not only when the page closes.
 const BEGUN_BYTES = 16 * 1024 ** 2;
+// The browser that needs a change early (see above), and the pause after a change. More than BEGUN_BYTES take about 0.1 seconds,
+// so they wait until the user has rested for longer, and the next brush stroke is not held up.
+const NEEDS_EARLY = 'GestureEvent' in globalThis, EARLY_DELAY = 100, EARLY_REST = 500;
 // Projects that stay stored besides those that are open.
 const EARLIER = 5;
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -376,7 +382,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   let restoring = false, unfinished = null; // the state whose restore has not ended
   let touched = false; // whether the user did something meanwhile
   let blank = null; // the state of an empty Studio
-  let timer = null, firstDirtyAt = 0;
+  let timer = null, earlyTimer = null, firstDirtyAt = 0;
   let jobs = [], current = null; // states to store that cannot be captured again, and the one that is being stored
   let running = Promise.resolve();
 
@@ -500,6 +506,8 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       await store(job);
       current = null;
     }
+    // What leave() has stored needs no files of before.
+    else if (project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
     // Once the Studio is left, nobody can undo any more, so the files kept for Undo go too.
     if (!isOpen && project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
   };
@@ -520,6 +528,9 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     const isBegun = project.body === null ? project.known === null : project.body === EMPTY;
     timer = setTimeout(flush, now - firstDirtyAt > LONGEST_DELAY ? 0 : isBegun ? FIRST_DELAY : DELAY);
     if (isBegun) connect().then(handOver);
+    if (!NEEDS_EARLY) return;
+    clearTimeout(earlyTimer);
+    earlyTimer = setTimeout(leaveEarly, EARLY_DELAY, false);
   };
   // Once, and again when there are more files, because it reads every picture.
   const handOver = () => {
@@ -556,6 +567,13 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
         Object.assign(of, { leftAt: job.savedAt, leftBody: job.body });
       } catch { /* the older project stays */ }
     }
+  };
+
+  const leaveEarly = async rested => {
+    await connect();
+    if (timer === null) return; // it was stored meanwhile, or is being stored
+    if (!rested && unsaved().some(job => missingBytes(job) > BEGUN_BYTES)) { clearTimeout(earlyTimer); earlyTimer = setTimeout(leaveEarly, EARLY_REST, true); }
+    else leave(LEAVING_BYTES);
   };
 
   // ---- Restoring, and more than one project

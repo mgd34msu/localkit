@@ -124,13 +124,33 @@ export function announceChange() {
   try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ }
 }
 // Stores a text from a backup under its full key. The white space at its end tells the other tabs that this text counts, and
-// not what they have just changed in the old one. It also makes the text differ from every earlier one. A Studio compares the
-// texts of its projects, so those stay as they are.
+// not what they have just changed in the old one. It is another one each time, so that a second import of the same backup is
+// no repetition of the first. A Studio compares the texts of its projects, so those stay as they are.
 const isImported = text => /\s/.test(text?.at(-1) || '');
+const newMark = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => ' \n\t\r'[byte % 4]).join('');
 export function storeImported(name, text) {
-  const { profile, name: key } = splitKey(name), changed = key.startsWith('autosave-') ? text : text.trimEnd() + (localStorage.getItem(name)?.endsWith('\n') ? ' ' : '\n');
+  const { profile, name: key } = splitKey(name), changed = key.startsWith('autosave-') ? text : text.trimEnd() + newMark();
   localStorage.setItem(name, changed);
   if (profile === profileName) resetHere(key, changed);
+}
+// Puts a value back after an import that has failed. For the other tabs it counts like an imported one, because they would
+// take the bare old text for a change that has overwritten the import. The mark may have no room.
+export function storeAgain(name, text) {
+  if (text === null) { localStorage.removeItem(name); return; }
+  try { storeImported(name, text); } catch { localStorage.setItem(name, text); }
+}
+// Throws when the values, [[full key, text]], do not fit. Nothing is replaced, so the other tabs notice nothing. Browsers
+// count one or two bytes for a character, and the smaller sum is tried, so that nothing is refused that fits.
+export function checkRoom(values) {
+  const bytes = text => text.length * (/[^\0-\xff]/.test(text) ? 2 : 1), name = 'localkit-room';
+  let characters = 0, size = 0;
+  for (const [key, text] of values) {
+    const old = localStorage.getItem(key), now = key + text, before = old === null ? '' : key + old;
+    characters += now.length - before.length;
+    size += bytes(now) - bytes(before);
+  }
+  const more = Math.min(characters, size) - name.length;
+  if (more > 0) try { localStorage.setItem(name, 'x'.repeat(more)); } finally { localStorage.removeItem(name); }
 }
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
@@ -197,14 +217,15 @@ function resetHere(key, text) {
 function resetElsewhere(key, text, old) {
   const reset = { text, mark: fingerprint(text), old: fingerprint(old) };
   // The other tab only puts the value back in giveWay().
-  if (resets.get(key)?.mark === reset.mark) return;
+  if (text === null ? old === ERASED_AGAIN : resets.get(key)?.mark === reset.mark) return;
   noteReset(key, reset);
   const own = ownChanges.get(key), steps = knownSteps.get(key) || [], here = wayTo(steps, fingerprint(textOf(key))), before = wayTo(steps, reset.old);
   if (!own) return;
   const isAfter = text === null ? !shared(here, before, true) : here.marks.has(reset.mark), isMine = steps.some(({ page, to }) => page === pageId && here.end === to);
   const last = new Set(here.steps.slice(here.steps.findLastIndex(({ page }) => page !== pageId) + 1).map(({ id }) => id));
   const kept = text === null ? new Set() : new Set(steps.filter(({ to }) => wayTo(steps, to).marks.has(reset.mark)).map(({ id }) => id));
-  for (const entry of own) entry.isPast = !(kept.has(entry.id) || (isAfter && here.ids.has(entry.id)) || (isMine && last.has(entry.id) && !before.ids.has(entry.id) && !entry.isRepeated));
+  // What an earlier erasure or import has ended stays so, also when the user has made the same texts again since then.
+  for (const entry of own) entry.isPast ||= !(kept.has(entry.id) || (isAfter && here.ids.has(entry.id)) || (isMine && last.has(entry.id) && !before.ids.has(entry.id) && !entry.isRepeated));
   reset.isOpen = isMine;
   giveWay(key);
   // repairChanges() tries again while the steps to the text are not known yet.
@@ -212,14 +233,19 @@ function resetElsewhere(key, text, old) {
 }
 // Whether both ways have a text in common. Every list begins with an empty storage, so that says nothing about an erased value.
 const shared = (one, other, isErased) => [...one.marks].some(mark => !(isErased && !mark) && other.marks.has(mark));
-// Puts an erased or imported value back when this tab has overwritten it with a change of the old one.
+// Puts an erased or imported value back when this tab has overwritten it with a change of the old one. An erased one gets a
+// short text first. It tells the other tabs that the user has not erased the value a second time.
+const ERASED_AGAIN = '0 ';
 function giveWay(key) {
   const reset = resets.get(key), steps = knownSteps.get(key) || [], here = wayTo(steps, fingerprint(textOf(key)));
   if (!reset || reset.isDone || (reset.text === null && !reset.isOpen) || !steps.some(({ page, to }) => page === pageId && here.end === to)) return false;
   const before = wayTo(steps, reset.old);
   if ((reset.mark && here.marks.has(reset.mark)) || !shared(here, before, !reset.mark)) return false;
   reset.isDone = true;
-  try { if (reset.text === null) localStorage.removeItem(prefix + key); else localStorage.setItem(prefix + key, reset.text); } catch { return false; }
+  try {
+    localStorage.setItem(prefix + key, reset.text ?? ERASED_AGAIN);
+    if (reset.text === null) localStorage.removeItem(prefix + key);
+  } catch { return false; }
   const own = ownChanges.get(key) || [];
   for (const entry of own) if (before.ids.has(entry.id)) entry.isPast = true;
   tellWatchers(key);
@@ -324,6 +350,7 @@ globalThis.addEventListener?.('storage', ({ key: name, newValue, oldValue }) => 
   if (name === null) { [...ownChanges.keys()].forEach(key => resetHere(key, null)); [...watchers.keys()].forEach(tellWatchers); return; }
   if (!name.startsWith('localkit:') || splitKey(name).profile !== profileName) return;
   const key = splitKey(name).name;
+  if (newValue === ERASED_AGAIN) return;
   if (newValue === null || isImported(newValue)) resetElsewhere(key, newValue, oldValue);
   else if (ownChanges.has(key)) addRecent(otherTexts, key, { text: newValue });
   checkChanges(key);
@@ -461,7 +488,7 @@ async function getFile(id, copy = file => file) {
   // Version 1.1.0 left an empty file here and the content in IndexedDB when the browser could not write.
   if (file?.size) return copy(file);
   const stored = asFile(await cachedFileIdb('get', id).catch(error => { if (!file) throw error; }));
-  return stored ? checkReadable(stored) : file && copy(file);
+  return stored ? copy(await checkReadable(stored)) : file && copy(file);
 }
 // Whether a stored file is gone for good: both storages could be read, and neither has it. A page that cannot open private
 // file storage, such as one over plain HTTP, cannot know that.
@@ -485,8 +512,8 @@ async function copyOf(file) {
   return new Blob(parts, { type: file.type });
 }
 // The stored file for a tool that keeps it. A File from private file storage cannot be read any more once that file is
-// written again or deleted, so this returns a copy, or the file itself when there is no room for one. What comes from
-// IndexedDB stays readable.
+// written again or deleted, and neither can one from the database in Firefox and Safari. So this returns a copy, or the
+// file itself when there is no room for one.
 export const fileCopy = id => getFile(id, stored => copyOf(stored).catch(() => stored));
 // 'get' is for reading a file at once, fileCopy() for keeping it. Both return undefined when there is none.
 // 'put' throws when the file cannot be stored. It tells the user why, unless `quiet` is set. For the copy of a recent file,

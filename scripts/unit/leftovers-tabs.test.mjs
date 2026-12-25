@@ -172,6 +172,53 @@ for (const count of [2, 3]) {
   }, ROUNDS * 4));
 }
 
+const erase = ({ announceChange }) => { localStorage.removeItem(KEY); announceChange(); };
+test('what was added between two erasures or two imports of the same backup does not come back', () => rounds(async (round) => {
+  const all = await browser(3), [one, two, three] = all.tabs, isErased = round % 2 === 0, first = isErased ? [] : ['imported'];
+  const reset = isErased ? erase : ({ storeImported }) => storeImported(KEY, '["imported"]');
+  burst([two], 2, 10);
+  await all.wait(300);
+  one.at(0, reset);
+  await all.wait(random(100, 900));
+  burst([two, three], 1, 10);
+  await all.wait(random(300, 900));
+  one.at(0, reset);
+  await all.wait(300);
+  const last = burst([[one, three], [two], [three]][round % 3], 1, 10);
+  await all.wait(9000);
+  complete(all, [...first, ...last], round);
+}, ROUNDS * 4));
+
+test('an import that failed and was taken back leaves what other tabs have changed right before it, and what they add afterwards', () => rounds(async (round) => {
+  const all = await browser(2 + round % 2), [one, ...others] = all.tabs, wanted = burst(others, 2, 10);
+  await all.wait(random(700, 3000));
+  one.at(0, ({ storeAgain, storeImported }) => { const old = localStorage.getItem(KEY); storeImported(KEY, '["imported"]'); storeAgain(KEY, old); });
+  if (round % 4 === 1) {
+    // In the same moment only what was there before the import is sure to stay.
+    burst(others.slice(0, 1), 2, 10);
+    await all.wait(9000);
+    assert.deepEqual([wanted.filter((name) => !all.read().includes(name)), all.read().includes('imported')], [[], false], `round ${round}`);
+    return;
+  }
+  await all.wait(random(100, 1500));
+  if (round % 4) wanted.push(...burst(others.slice(0, 1), 2, 10));
+  await all.wait(9000);
+  complete(all, wanted, round);
+}, ROUNDS * 4));
+
+test('an entry that is added again after erasing is there once after an import in the same moment', () => rounds(async (round) => {
+  const all = await browser(2), [one, two] = all.tabs, again = (storage) => storage.changeStored('list', [], add('same'));
+  two.at(0, again);
+  await all.wait(300);
+  one.at(0, erase);
+  await all.wait(300);
+  two.at(random(0, 30), again);
+  one.at(random(0, 30), ({ storeImported }) => storeImported(KEY, '["imported"]'));
+  await all.wait(9000);
+  assert.deepEqual(all.read().slice(0, 1), ['imported'], `round ${round}`);
+  assert.ok(all.read().length <= 2, `round ${round}: ${all.read()}`);
+}, ROUNDS * 4));
+
 test('changes that follow each other without a pause do not keep a lost one from coming back', () => rounds(async (round) => {
   const all = await browser(2), [, two] = all.tabs, wanted = burst(all.tabs, 1, 0);
   for (let i = 0; i < 80; i++) { const name = `more ${i}`; wanted.push(name); two.at(20 + i * 100, (storage) => storage.changeStored('list', [], add(name))); }

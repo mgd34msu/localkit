@@ -10,13 +10,13 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // localStorage with room for so many characters. `gone` collects the keys that were removed, `most` is the most that was used.
-const stored = {}, state = { room: Infinity, gone: [], most: 0 };
+const stored = {}, state = { room: Infinity, gone: [], most: 0, refused: null };
 const used = () => Object.entries(stored).reduce((sum, [key, text]) => sum + key.length + text.length, 0);
 globalThis.localStorage = Object.defineProperties(stored, {
   getItem: { value: (key) => (Object.hasOwn(stored, key) ? stored[key] : null) },
   setItem: { value: (key, value) => {
     const now = used() - (Object.hasOwn(stored, key) ? key.length + stored[key].length : 0) + key.length + String(value).length;
-    if (now > state.room) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
+    if (now > state.room || key === state.refused) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
     stored[key] = String(value);
     state.most = Math.max(state.most, now);
   } },
@@ -64,10 +64,10 @@ const { cachedFile, onSaveProblem, openFiles, storedFiles, takesBlobs } = await 
 const { requireFile } = await import('../../src/tools/schema.js');
 const { workerJob } = await import('../../src/shared/worker-job.js');
 const { droppedFolders } = await import('../../src/shared/folders.js');
-const { loadProblem } = await import('../../src/shared/loading.js');
+const { cannotLoad, loadProblem, ofEngine } = await import('../../src/shared/loading.js');
 const { guessPassword } = await import('../../src/shared/password-guesses.js');
 const { rateTyped } = await import('../../src/shared/passwords.js');
-const fill = (values) => { for (const key of Object.keys(stored)) delete stored[key]; Object.assign(state, { room: Infinity, gone: [], most: 0 }); for (const [key, value] of Object.entries(values)) stored['localkit:' + key] = value; };
+const fill = (values) => { for (const key of Object.keys(stored)) delete stored[key]; Object.assign(state, { room: Infinity, gone: [], most: 0, refused: null }); for (const [key, value] of Object.entries(values)) stored['localkit:' + key] = value; };
 
 test('a backup names every damaged value that it leaves out, with its profile', async () => {
   fill({ vault: '{"broken', 'vault-suite-blob': '{"v":1}', snippets: '42', scratchpad: '"fine"', 'p:work:kanban': '[]', 'p:work:autosave-image2': '7', 'draft:json-formatter': '"x"', profiles: '{', favorites: 'null' });
@@ -97,12 +97,18 @@ test('an import writes over the old values and never needs more room than before
   state.room = used() + 20;
   await restoreBackup(next);
   assert.deepEqual([stored['localkit:snippets'].trimEnd(), stored['localkit:scratchpad'].trimEnd(), state.gone], [next['localkit:snippets'], '"short"', []]);
-  // What does not fit leaves everything as it was, and no key is gone in between except those that were not there.
+  // What does not fit leaves everything as it was, and nothing is replaced in between.
   fill(before);
   state.room = used() + 100;
   const held = { ...stored };
   await assert.rejects(restoreBackup({ ...next, 'localkit:budget': '[]', 'localkit:scratchpad': JSON.stringify('c'.repeat(2000)) }), /not have enough space.*Nothing was imported/);
-  assert.deepEqual([{ ...stored }, state.gone], [held, ['localkit:budget']]);
+  assert.deepEqual([{ ...stored }, state.gone], [held, []]);
+  // When there is no room although it seemed so, what was replaced comes back, marked like an imported text for the other tabs.
+  Object.assign(state, { room: Infinity, refused: 'localkit:scratchpad' });
+  await assert.rejects(restoreBackup({ ...next, 'localkit:budget': '[]', 'localkit:snippets': '[{"name":"n","body":"b"}]', 'localkit:scratchpad': JSON.stringify('c'.repeat(4000)) }), /not have enough space.*Nothing was imported/);
+  assert.deepEqual([Object.fromEntries(Object.entries(stored).map(([key, text]) => [key, text.trimEnd()])), state.gone], [held, ['localkit-room', 'localkit:budget']]);
+  assert.match(stored['localkit:snippets'], /^\[\]\s+$/);
+  assert.equal(stored['localkit:scratchpad'], held['localkit:scratchpad'], 'it was not replaced');
 });
 
 test('a browser that takes no Blob stores the bytes, and both forms can be read', async () => {
@@ -168,10 +174,26 @@ test('a loose file that cannot be read is listed as unread, and the other droppe
 
 test('a missing worker script is recognised in any browser\'s words', () => {
   assert.match(loadProblem(new Error('NetworkError: Failed to load worker script at http://box.lan/ocr/worker.min.js (nsresult = 0x804b000d)')), /^OCR could not be loaded/);
-  for (const message of ['NetworkError: A network error occurred.', 'Uncaught NetworkError: A network error occurred.']) assert.match(loadProblem(message), /^This part of LocalKit could not be loaded/);
-  // An error of a script that the user has written
-  for (const message of ['Uncaught NetworkError: timeout after 3 tries (line 3)', 'NetworkError: Load failed']) assert.equal(loadProblem(message), '');
+  for (const message of ['NetworkError: A network error occurred.', 'Uncaught NetworkError: A network error occurred.', 'NetworkError: Load failed']) assert.match(loadProblem(message), /^This part of LocalKit could not be loaded/);
+  // An error of a script that the user has written comes with its line.
+  for (const message of ['Uncaught NetworkError: timeout after 3 tries (line 3)', 'Uncaught NetworkError: Load failed (line 3)', 'Load failed']) assert.equal(loadProblem(message), '');
   assert.equal(loadProblem(new TypeError('NetworkError when attempting to fetch resource.')), '');
+});
+
+test('an engine is named in the full and in the slim build, also where the browser does not say which file is missing', async () => {
+  const reasonOf = (error) => ofEngine('SQLite', Promise.reject(error)).catch(({ message }) => message);
+  let leftOut;
+  globalThis.document = { querySelector: () => ({ content: '1', dataset: { leftOut } }) };
+  try {
+    // The words of Safari, and what src/main.js has made of them.
+    for (const message of ['Importing a module script failed.', 'NetworkError: Load failed', cannotLoad()]) assert.equal(await reasonOf(new TypeError(message)), cannotLoad('SQLite'));
+    assert.equal(await reasonOf(new Error(cannotLoad(undefined, [], true))), cannotLoad('SQLite', [], true));
+    leftOut = 'FFmpeg,SQLite';
+    assert.equal(await reasonOf(new TypeError('Importing a module script failed.')), 'SQLite is not included in this slim build of LocalKit, so this does not work here. A full build has it.');
+    const other = new Error('Stopped.');
+    await assert.rejects(ofEngine('SQLite', Promise.reject(other)), (error) => error === other);
+    assert.equal(await ofEngine('SQLite', Promise.resolve(7)), 7);
+  } finally { delete globalThis.document; }
 });
 
 test('phrases of version 1.1.0 that were changed by hand are rated by their 24 words', async () => {
