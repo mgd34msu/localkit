@@ -70,12 +70,19 @@ export function isIPv6(value) {
   if (count === 8 && groups.length === 8 && groups.every(group => group.length === 2)) return false;
   return parts.length === 2 ? count < 8 : count === 8;
 }
-// DB::add, B::C and Ace::Bad are names in program code. An address without a digit has more groups, a zone, a prefix length or brackets, as in
-// abcd::beef/32 and [abcd::beef]:80. A number below 8 behind a slash counts the arguments of a function, and %s is a placeholder.
+// DB::add, B::C and Ace::Bad are names in program code, also behind the number of a line or a short word, as in 12:DB::add and Bad:DB::add. An address
+// without a digit has more groups, a zone, a prefix length or brackets, as in abcd::beef/32 and [abcd::beef]:80. A number below 8 behind a slash counts
+// the arguments of a function, and %s is a placeholder.
 function isName(text, start, address, zone) {
-  if (/\d/.test(address) || address.split(':').length > 3 || zone.length > 2) return false;
-  const end = start + address.length;
-  return !/^\/(?:[89]|[1-9]\d|1[01]\d|12[0-8])(?![\w/])/.test(text.slice(end, end + 6)) && !(text[end] === ']' && /(?:^|[^\w[#])\[$/.test(text.slice(Math.max(0, start - 2), start)));
+  const groups = address.split(':'), end = start + address.length, [numbers] = /^(?:\d+:(?!:))*/.exec(address), name = address.slice(numbers.length);
+  // A group such as db8 or fe80 belongs to an address.
+  if (zone.length > 2 || address.includes('.') || !address.includes('::') || groups.some((group) => /\d/.test(group) && /[a-f]/i.test(group)) || !/[a-f]/i.test(address)) return false;
+  if (/^\/(?:[89]|[1-9]\d|1[01]\d|12[0-8])(?![\w/])/.test(text.slice(end, end + 6))) return false;
+  // Nobody writes an address with small and capital letters.
+  if (/[a-f]/.test(address) && /[A-F]/.test(address)) return true;
+  if (/\d/.test(name) || name.split(':').length > (/^[a-f]{1,3}:[a-f]/i.test(name) ? 4 : 3) || text[end] === ']' && /(?:^|[^\w[#])\[$/.test(text.slice(Math.max(0, start - 2), start))) return false;
+  // 2001:db::add can be an address, unless the name of a file stands in front of it or a call follows.
+  return !/^[23]\d{3}:/.test(numbers) || text[end] === '(' || /\.\w{1,5}:$/.test(text.slice(Math.max(0, start - 8), start));
 }
 export function findIPs(text) {
   const found = [];
@@ -149,6 +156,7 @@ const LOCAL_NAMES = [
 // Marks may be left out or be characters of their own: février, fevrier, fe\u0301vrier.
 const withMarks = name => name.replace(/[^a-z]/g, char => { const [letter, mark] = char.normalize('NFD'); return `(?:${char}|${letter}${mark}?)`; });
 const LOCAL_MONTH = `(?:${LOCAL_NAMES.flat().sort((a, b) => b.length - a.length).map(withMarks).join('|')})\\.?`;
+const LOCAL_YEAR = '(?:1\\d{3}|2[01]\\d\\d)', USUAL_YEAR = '(?:1[5-9]|2[01])\\d\\d';
 const LOCAL_DAY = `${DAY}(?:\\.[^\\S\\r\\n]*|(?:er|\\.?[ºª°]|o|:?e|:a)?\\s+)(?:d[eo]\\s+)?`;
 // Only offsets that exist, so that +1415 555 1234 stays a phone number.
 const OFFSET = '(?:0\\d:?(?:00|15|30|45)|10:?[03]0|1[1-4]:?00|12:?45|13:45)(?!\\d)';
@@ -180,19 +188,60 @@ const date = new RegExp([
   `\\b${MONTH}\\s+${DAY}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`,
   `(?<!\\d)${DAY}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH},?\\s+\\d{4}\\b`,
   // "2024r." is short for the year in Polish.
-  `(?<!\\d|\\d\\.)${LOCAL_DAY}${LOCAL_MONTH},?\\s+(?:del?\\s+)?\\d{4}(?:\\b|(?=r\\b))`,
+  `(?<![\\da-zà-ÿ]|\\d\\.)${LOCAL_DAY}${LOCAL_MONTH},?\\s+(?:del?\\s+)?${LOCAL_YEAR}(?:\\b|(?=r\\b))`,
   // 24.12.2026 and 24. 12. 2026. With a year of two digits, 20.10.14 is more often the version of a program.
-  `(?<![a-z\\d.])${DAY}\\.[ \\u00a0\\u202f]?(?:0?[1-9]|1[0-2])\\.[ \\u00a0\\u202f]?[12]\\d{3}(?!\\d|\\.\\d)`,
+  `(?<![a-z\\d.])${DAY}\\.[ \\u00a0\\u202f]?(?:0?[1-9]|1[0-2])\\.[ \\u00a0\\u202f]?${USUAL_YEAR}(?!\\d|\\.\\d)`,
   // 2026/12/24 as in Japan and in log files, and 2026.12.24
   `(?<!\\d|\\d/)[12]\\d{3}/(?:0?[1-9]|1[0-2])/${DAY}(?!\\d|/\\d\\d?(?!\\d))`,
-  `(?<![a-z\\d.])[12]\\d{3}\\.(?:0[1-9]|1[0-2])\\.(?:0[1-9]|[12]\\d|3[01])(?!\\d|\\.\\d)`,
+  `(?<![a-z\\d.])${USUAL_YEAR}\\.(?:0[1-9]|1[0-2])\\.(?:0[1-9]|[12]\\d|3[01])(?!\\d|\\.\\d)`,
 ].join('|'), 'gi');
-export const findDates = text => Array.from(text.matchAll(date), match => ({ index: match.index, text: match[0] }));
+// These short names are words of other languages too: "GTA 6 out 2026", "pick 3 set 2025 goals", "Ryzen 5 Gen 2024", "les 3 des 2024 candidats". Each stands
+// with the signs of its own languages: words in front of a date, and words or letters anywhere in the text.
+const WORD = '(?<![\\p{L}\\p{M}\\d])', NO_WORD = '(?![\\p{L}\\p{M}])';
+const languageSigns = (before, words, letters) => ({ before: new RegExp(`${WORD}(?:${before})\\.?,?\\s+$`, 'iu'), anywhere: new RegExp(`${WORD}(?:${words})${NO_WORD}|[${letters}]`, 'u') });
+const ROMANCE = languageSigns('il|al|dal|del|nel|entro|em|dia|até|desde|lun(?:edì)?|mar(?:tedì)?|mer(?:coledì)?|gio(?:vedì)?|ven(?:erdì)?|sab(?:ato)?|dom(?:enica|ingo)?|seg(?:unda)?|ter(?:ça)?|qua(?:rta)?|qui(?:nta)?|sex(?:ta)?|sáb(?:ado)?|(?:segunda|terça|quarta|quinta|sexta)-feira',
+  '[Gg]ennaio|[Ff]ebbraio|[Mm]arzo|[Aa]prile|[Mm]aggio|[Gg]iugno|[Ll]uglio|[Aa]gosto|[Ss]ettembre|[Oo]ttobre|[Dd]icembre|[Jj]aneiro|[Ff]evereiro|[Mm]arço|[Aa]bril|[Mm]aio|[Jj]unho|[Jj]ulho|[Ss]etembro|[Oo]utubro|[Nn]ovembro|[Dd]ezembro|'
+  + '\\d{1,2}[º°]?\\s+(?:de\\s+)?(?:giu|ott|dic|fev|abr|ago|dez)\\.?,?\\s+(?:de\\s+)?\\d{4}|della|delle|dello|degli|dalla|nella|giorno|scadenza|sono|gli|una|uma|você|às|é|è|pelo|pela', 'ãõìòÃÕ');
+const POLISH = languageSigns('dnia|od|do|z|w', 'dnia|roku|godz|\\d{1,2}\\s+(?:sty|lut|kwi|maj|cze|wrz|paź|gru)\\.?\\s+\\d{4}', 'ąęłńśźżŁŚŹŻ');
+const NORDIC = languageSigns('den|til|fra|fre|man|tir|ons|tor|lør|søn', '[Dd]esember|ikke|og', 'øåØÅ');
+const WORD_MONTHS = { set: ROMANCE, out: ROMANCE, gen: ROMANCE, mag: ROMANCE, lug: ROMANCE, lip: POLISH, sie: POLISH, des: NORDIC };
+// The short name between a day and a year. A full stop behind it, "de" and "º" are no English. "10. Gen 2024" is German for a tenth generation.
+const wordMonth = /^\d{1,2}(?:(?:\.|er|o|:?e|:a)?\s*(gen)\.?|\s*(set|out|mag|lug|lip|sie|des)),?\s+(\d{4})$/i;
+// Nothing else stands with the date in its line, cell or brackets, except a time or a second date.
+const aloneBefore = /(?:^|[\n\r\t,;|:("'«“[>/–-]|\d{4}\s+(?:a|al|e|do))\s*$/, aloneBehind = /^\s*(?:$|[\n\r\t,;|)"'»”\]</–-]|\.\s|\.$|(?:(?:alle|às|ore|o|kl\.?)\s+)*\d{1,2}[:.h]\d\d|(?:a|al|e|do)\s+\d)/;
+// The word in front of a number says that it is one of a version, as in "Windows [Version 5.1.2600]" and <version>1.2.2024</version>. "v. 1.2.2024" is short for
+// "vom" in German, and "Release: 24.12.2026" names a day.
+const versionBefore = /(?:(?<![\p{L}\p{N}])(?:ver|release|build|v(?!\.\s))|(?<!con|di|in|per|re)(?:versi(?:on(?:s|e|en)?|ón|e)|versão|wersja))(?:\.|[ _-](?:number|no\.?|nr\.?|is)|[^<>\n]{0,80}(?<!-)>)?[^\S\n]*[:=]?[^\S\n]*["'_/-]?$/iu;
+const releaseDay = /(?<![\p{L}\p{N}])release[^\S\n]*:[^\S\n]*$/iu;
+function isDate(text, index, found, signs) {
+  if (/^[\d.\s]+$/.test(found)) {
+    const before = text.slice(Math.max(0, index - 120), index);
+    return !versionBefore.test(before) || releaseDay.test(before) && /^(?:\d\d\.\s?\d\d\.|\d{4}\.)/.test(found);
+  }
+  const [, gen, other, year] = wordMonth.exec(found) ?? [], name = gen ?? other;
+  if (!name) return true;
+  if (year < 1800) return false;
+  const language = WORD_MONTHS[name.toLowerCase()], before = text.slice(Math.max(0, index - 30), index);
+  if (!/^\p{Lu}\p{Ll}/u.test(name) && aloneBefore.test(before) && aloneBehind.test(text.slice(index + found.length, index + found.length + 30)) || language.before.test(before)) return true;
+  if (!signs.has(language)) signs.set(language, language.anywhere.test(text));
+  return signs.get(language);
+}
+export function findDates(text) {
+  const found = [], signs = new Map();
+  date.lastIndex = 0;
+  for (let match; (match = date.exec(text));) {
+    if (isDate(text, match.index, match[0], signs)) found.push({ index: match.index, text: match[0] });
+    // In "GTA 6 out 2026-01-05" the year begins a date.
+    else date.lastIndex = match.index + 1;
+  }
+  return found;
+}
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const plainName = name => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const monthNumbers = new Map(LOCAL_NAMES.flatMap((names, i) => names.map(name => [plainName(name), i + 1])));
 const monthOf = date => plainName(date).match(/[a-z]{3,}/g).map(name => monthNumbers.get(name) ?? MONTHS.indexOf(name.slice(0, 3)) + 1).find(Boolean);
+const englishMonth = /(?<!\p{L})(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?!\p{L})/iu;
 const lastDay = (year, month) => new Date(Date.UTC(year % 400 + 2000, month, 0)).getUTCDate();
 // What may follow a date on the same line: a time as in "1/5/2026, 2:30 PM" or "January 5, 2026 at 14:30", then AM or PM,
 // then a zone. Or a time range such as "2:00 – 3:30 PM EST". Browsers write a narrow space in front of PM.
@@ -201,6 +250,36 @@ const HALF = `${SPACE}?[ap](?:m\\b|\\.${SPACE}?m\\b\\.?)`;
 const MINUTES = ':[0-5]\\d(?::[0-5]\\d)?';
 const RANGE = `${SPACE}?(?:[-\\u2010-\\u2015\\u2212]|(?:to|until|till|bis)\\b)${SPACE}?`;
 const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from|um|ab|von|kl\\.?|om|à|às|a las|alle|o)${SPACE})?((?:23:59:60|24:00(?::00)?|(?:[01]?\\d|2[0-3])${MINUTES})(?:\\.\\d{1,9})?(?![\\d:]|\\.\\d)|(?:0?\\d|1[0-2])(?=(?:${RANGE}\\d\\d?(?:${MINUTES})?)?${HALF}))`, 'i');
+// The time as it is written in other languages: 14.30 Uhr, 14 Uhr 30, 14h30, 14 heures, kl. 14.30, 14.30 uur, alle ore 14:30, also with a second one behind it, as in
+// "von 14 bis 16 Uhr". A number alone is a time only behind a word for the clock, and one with a full stop also behind "um" and the like.
+const CLOCK_WORD = '(?:(?:um|gegen|à|a|às|alle|dalle|o|od|do)\\s)?(?:klokken|klockan|klo|kl\\.?|ore|godz\\.?|godzin[aey])', AT_WORD = 'at|um|om|à|a las|às|alle|o';
+const timeWord = new RegExp(`^,?${SPACE}(?:(${CLOCK_WORD})${SPACE}?|(${AT_WORD})${SPACE}|(ab|gegen|ca\\.?|von|vom|van|vanaf|fra|från|de las|desde las|a partir de las|das|de|dès|dalle|od|as|kell)${SPACE})?`, 'iu');
+const localTime = new RegExp(`^(?:([01]?\\d|2[0-4])(?:${SPACE}?(h(?:eures?|oras?)?)${SPACE}?([0-5]\\d)(?:${SPACE}?min)?|(u)([0-5]\\d)|([.:])([0-5]\\d)(?:[.:]([0-5]\\d))?)?)(?:${SPACE}?(?:(uhr|uur)(?:${SPACE}([0-5]\\d)(?!${SPACE}?[\\p{L}%€$]))?|(h(?:eures?|oras?)?|u)))?(?![\\p{L}\\p{N}]|[.:,]\\d)`, 'iu');
+const timeJoin = new RegExp(`^(?:${SPACE}?[-\\u2010-\\u2015\\u2212]${SPACE}?|${SPACE}(?:bis|tot|til|till|to|until|à|a|as|às|até|até as|até às|a las|hasta las|al|alle|do)${SPACE})(?:(?:um|${CLOCK_WORD})${SPACE})?`, 'iu');
+const noTimeBehind = new RegExp(`^${SPACE}?(?:[€$£%]|(?:eur|euros?|usd|chf|kr|zł|mio|[ap]\\.?m)(?!\\p{L}))`, 'iu');
+// Gives { length, start: '14:30', last: '16:00' or undefined }, or null where no such time stands. A number of hours is a time of the day in "5 janvier 2026 8h",
+// and more often a length of work in "2026-01-05 8 h" and "2026-01-05 7.50 h", so there it has to be behind a word or in the afternoon.
+function readLocalTime(rest, inLanguage) {
+  const [front, clockWord, atWord, fromWord] = timeWord.exec(rest) ?? [];
+  if (front === undefined) return null;
+  const read = from => {
+    const match = localTime.exec(rest.slice(from));
+    if (!match || match[1] === '24' && /[1-9]/.test(match[0].slice(2))) return null;
+    const [whole, hour, h, afterH, u, afterU, sign, minute = afterH ?? afterU, second, name, afterName, hours] = match;
+    return { end: from + whole.length, hour, time: `${hour}:${minute ?? afterName ?? '00'}${second ? ':' + second : ''}`, named: Boolean(name), hours: Boolean(h || u || hours), dotted: sign === '.', bare: whole === hour, hasMinutes: Boolean(minute) };
+  };
+  const first = read(front.length);
+  if (!first) return null;
+  const [join] = timeJoin.exec(rest.slice(first.end)) ?? [];
+  let second = join === undefined ? null : read(first.end + join.length);
+  const isNamed = time => time.named || time.hours, pair = /^dalle$/i.test(fromWord ?? '') && /alle/i.test(join ?? '');
+  if (second && !isNamed(second) && !(second.hasMinutes && !noTimeBehind.test(rest.slice(second.end)) || (clockWord || pair) && !/^\s?[\p{L}%€$£]/u.test(rest.slice(second.end)))) second = null;
+  const end = second?.end ?? first.end, known = isNamed(first) || second && isNamed(second);
+  if (!known && !clockWord && !(atWord && first.dotted) && !(pair && second)) return null;
+  if (!known && noTimeBehind.test(rest.slice(end))) return null;
+  if ((first.hours || !isNamed(first) && second?.hours) && !first.named && !second?.named && !clockWord && !atWord && !fromWord && (/^\s(?:de\s|d['’])/.test(rest.slice(end)) || !inLanguage && first.hour < 13 && !/^0\d/.test(first.hour))) return null;
+  return { length: end, start: first.time, last: second?.time };
+}
 const halfBehind = new RegExp('^' + HALF.replace('[ap]', '([ap])'), 'i');
 const rangeBehind = new RegExp(`^${RANGE}((?:[01]?\\d|2[0-4])${MINUTES}(?![\\d:]|\\.\\d)|\\d\\d?(?=${HALF}))`, 'i');
 const zoneBehind = new RegExp(`^(?:${SPACE}?(?:Z|UTC|GMT)\\b|${SPACE}?[+\\u2212-]${OFFSET}(?!:\\d))`, 'i');
@@ -239,10 +318,12 @@ function offsetMinutes(zone) {
 // time ends, the length of a time range, "Z", "UTC" or an offset such as "-05:00", whether a zone was found that has no known offset, and whether the offset
 // could also be the end of a time range. endless says that a range has no length, because its ends stand in different zones
 // and not both offsets are known.
-function readTime(all, end, written) {
+function readTime(all, end, written, inLanguage) {
   const behind = pattern => pattern.exec(all.slice(end, end + 40));
   const next = pattern => { const match = behind(pattern); end += match?.[0].length ?? 0; return match; };
-  const time = (written || next(timeBehind))?.[1];
+  const local = written ? null : readLocalTime(all.slice(end, end + 80), inLanguage);
+  end += local?.length ?? 0;
+  const time = local?.start ?? (written || next(timeBehind))?.[1];
   if (!time) return { end, clock: null, zone: '' };
   let [hour, minute = 0, second = 0] = time.split(':').map(part => Math.floor(part)), zone = written?.[2] || '', foreign = false, twofold = false, minutes = null, half;
   // "10:30:00-11:30 AM", "10:30:00-11:30:00" and "10:30:00-11:30" are time ranges. No zone is 11:30 behind.
@@ -273,7 +354,10 @@ function readTime(all, end, written) {
     foreign = hours === undefined;
     return foreign ? '' : (hours < 0 ? '-0' : '+0') + Math.abs(hours);
   };
-  if (!zone) {
+  if (local) {
+    if (local.last) minutes = rangeLength(hour * 60 + minute, local.last);
+    zone = readZone(null, true);
+  } else if (!zone) {
     half = readHalf();
     hour = inHalf(hour, half);
     zone = readZone(half);
@@ -293,7 +377,7 @@ function readTime(all, end, written) {
   zone = withOffset(zone);
   let endless = false;
   // "10:30 UTC - 11:30 UTC" and "10:30 UTC - 11:30 PST": a zone stands behind both times.
-  const last = minutes === null && !twofold && (zone || foreign) && behind(rangeBehind);
+  const last = minutes === null && !local && !twofold && (zone || foreign) && behind(rangeBehind);
   if (last) {
     const known = [zone, foreign], back = end;
     end += last[0].length;
@@ -335,7 +419,7 @@ export function readDates(all) {
     }
     // findDates() takes the time and the zone along only where they are written the ISO way.
     const written = /^\d{4}-/.test(date) ? /^[T ](\d\d:\d\d(?::\d\d)?)(?:[.,]\d+)?\s*(.*)$/.exec(date.slice(10)) : null;
-    const { end, clock, minutes = null, zone, foreign, twofold, endless: isEndless } = readTime(all, index + date.length, written);
+    const { end, clock, minutes = null, zone, foreign, twofold, endless: isEndless } = readTime(all, index + date.length, written, /\p{L}/u.test(date) && !englishMonth.test(date));
     const text = all.slice(index, end).trimEnd(), [hour, minute, second] = clock || [0, 0, 0], offset = zone ? offsetMinutes(zone) : 0;
     const dayExists = year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= lastDay(year, month);
     // ISO 8601 writes the end of a day as 24:00, and a leap second as 23:59:60 of UTC. A calendar has the moment that follows.

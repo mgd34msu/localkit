@@ -79,9 +79,15 @@ function quoteReader(text) {
   };
 }
 // Whether the string that begins here is one of a program or of JSON, by what stands in front of it: a call, a list, a value or a letter such as f.
-// In user="CORP\nina@corp.com", as log files write it, the name in front says that it is an account.
-const accountKey = /\b(?:user(?:[-_ ]?name)?s?|login|account|owner|upn)[ \t]*[:=]$/i;
+// In src_user="CORP\nina@corp.com" or SamAccountName=..., as log files write it, the name in front says that it is an account.
+const accountKey = /(?:(?:user|log[io]n|account|owner|principal|(?<!re)member)(?:[-_ ]?(?:name|id))?s?|(?<![a-z])(?:upn|uid|actor|caller|admin(?:istrator)?|assignee|assigned[-_ ]?to|approver|delegate|employee|identity|initiator|manager|operator|reporter|request[eo]r|run[-_ ]?as)s?|[-_ ]by)[ \t]*[:=]$/i;
 const beforeDouble = /(?:[([{=+?|&]|=>|<<|["'\]]\s*:|(?:^|[\n{,])[ \t-]*[\w.-]+:|[([{][^()[\]{}]*,|\$\w+\s*\.|#[ \t]*define[ \t]+\w+|\b(?:echo|printf?|puts|return|throw|yield))$/;
+// In a sentence, as in locked ("CORP\nina@corp.com"), a word and a space stand in front of the bracket. Some programs are written like that too: there the word
+// is one of the language, a function that writes text or a name such as my_log, or the line goes on as code.
+const spacedBracket = /([^\s([{]*[\p{L}\p{N}"'”)\].,;:])[ \t]+\((?:[^()[\]{}]*,)?$/u;
+const codeWord = /^(?:[fsv]?n?printf?|echo|puts|write|writeln|log|die|exit|raise|throw|return|yield|await|if|elif|else|while|for|foreach|switch|case|when|match|until|unless|in|is|and|or|not|typeof|new|assert|defined?)$|[\p{L}\p{N}]_|_[\p{L}\p{N}]|\p{Ll}\p{Lu}/u;
+const codeBehind = /^"(?:[^"\\\n]|\\.){0,2000}"[ \t]*(?:[+%]|(?:,[^\n]{0,500})?\)[ \t]*(?:;[ \t]*(?:\r?\n|$)|[{+]|\.\w))/;
+const inSentence = (before, text, at) => { const [, word] = spacedBracket.exec(before) ?? []; return word !== undefined && !codeWord.test(word) && !codeBehind.test(text.slice(at, at + 2600)); };
 const beforeSingle = /(?:[\w$]\((?:[^()\n]*,)?|[{,]\s*[\w$]+:|\b(?:print|return|yield))$/;
 // @"..." is a string with escapes in Objective-C. In C# it is one without them, so that a backslash stands for itself in it.
 const objectiveC = /\b(?:NS|UI)[A-Z]|@[[{]|\[[\w.]+ \w+[^"\n]*:$/;
@@ -107,7 +113,7 @@ function isCodeString(text, from, known) {
     before = before.slice(0, before.length - signs.length);
     if (signs.includes('@') && (signs.length > 1 || !objectiveC.test(before))) break;
     before = before.trimEnd();
-    if ((text[at] === "'" ? beforeSingle : beforeDouble).test(before)) { result = !accountKey.test(before); break; }
+    if ((text[at] === "'" ? beforeSingle : beforeDouble).test(before)) { result = !accountKey.test(before) && !(text[at] === '"' && inSentence(before, text, at)); break; }
     // "a" "b", also over several lines, or joined with a full stop: the string goes on from the one in front of it.
     before = before.replace(/(?<=["'])\s*\.{1,2}$/, '');
     if (!/["']$/.test(before)) break;
@@ -348,46 +354,68 @@ export function findLinks(source) {
 }
 
 // The text and address of every link that Markdown Preview shows, read by the same package: [text](address), [text][name], <address>, addresses in the
-// text and <a href>. Nothing from code. Images are left out, and one inside a link stands for its description. In order, as [{ label, url }].
-export function markdownLinks(source) {
+// text and <a href>. Nothing from code. The text is what a reader sees, without its marks. Images are left out, and one inside a link stands for its
+// description. In order, as [{ label, url }]. withoutBlock says that the caller has taken the settings at the start away with splitFrontmatter().
+export function markdownLinks(source, withoutBlock = false) {
   const links = [];
   let anchor = null;
-  const add = (label, url) => { const target = withSigns(url).trim(); if (target) links.push({ label: withSigns(label).replace(/\s+/g, ' ').trim(), url: target }); };
+  const add = (label, url) => { const target = withSigns(url).trim(); if (target) links.push({ label: label.replace(/\s+/g, ' ').trim(), url: target }); };
   const readHtml = html => {
     for (const { 0: part, 1: ending, 2: name, 3: attributes } of html.matchAll(htmlPart)) {
-      const tag = name?.toLowerCase();
-      if (tag === 'a') {
+      if (name?.toLowerCase() === 'a') {
         if (anchor?.url) add(anchor.label, anchor.url);
         anchor = ending ? null : { label: '', url: attribute(attributes, 'href') };
-      } else if (anchor) anchor.label += tag === 'img' ? attribute(attributes, 'alt') : /^<[a-z/!]/i.test(part) ? ' ' : part;
+      } else if (anchor) anchor.label += shownPart(part, name, attributes);
     }
   };
   const visit = tokens => {
     for (const token of tokens) {
-      if (token.type === 'link') {
-        let label = token.text;
-        for (const image of imagesIn(token.tokens ?? [])) label = label.replace(image.raw, () => image.text);
-        add(label, token.href);
-      } else if (token.type === 'html') readHtml(token.raw);
-      else if (anchor && !token.tokens && token.type !== 'table') anchor.label += token.type === 'image' || token.type === 'escape' ? token.text : token.raw;
+      if (token.type === 'link') add(shownText(token.tokens ?? []), token.href);
+      else if (token.type === 'html') readHtml(token.raw);
+      else if (anchor && !token.tokens && token.type !== 'table' && token.type !== 'list') anchor.label += shownText([token]);
       else for (const list of [token.tokens, token.items, ...token.type === 'table' ? [token.header, ...token.rows].map(row => row.flatMap(cell => cell.tokens)) : []]) if (list) visit(list);
     }
   };
-  visit(new Marked().lexer(withoutSettings(source).replace(deepNesting, '$1')));
+  visit(new Marked().lexer((withoutBlock ? source.replace(/^\uFEFF/, '') : withoutSettings(source)).replace(deepNesting, '$1')));
   if (anchor?.url) add(anchor.label, anchor.url);
   return links;
 }
-const imagesIn = tokens => tokens.flatMap(token => token.type === 'image' ? [token] : imagesIn(token.tokens ?? []));
-// Settings between two lines of --- at the start are no part of the page.
-const withoutSettings = source => source.replace(/^\uFEFF/, '').replace(/^---[ \t]*\r?\n(?=[\w"'#][^\n]*(?::|#))[^]*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '');
+// What a page shows of the parts of a line. Code and signs behind a backslash stand as they are, so &copy; is none of the signs there.
+const shownText = tokens => tokens.map(token => {
+  if (token.type === 'image') return token.tokens?.length ? shownText(token.tokens) : withSigns(token.text);
+  if (token.type === 'html') return Array.from(token.raw.matchAll(htmlPart), ({ 0: part, 2: name, 3: attributes }) => shownPart(part, name, attributes)).join('');
+  if (token.type === 'codespan' || token.type === 'code' || token.type === 'escape') return token.text;
+  if (token.type === 'br' || token.type === 'space' || token.type === 'hr' || token.type === 'def') return ' ';
+  return token.tokens ? shownText(token.tokens) : withSigns(token.text ?? token.raw);
+}).join('');
+// The same for a tag or a text in HTML. Tags such as <b> leave no space between two words.
+const ownLine = /^(?:address|article|aside|blockquote|br|dd|details|div|dl|dt|figcaption|figure|footer|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|td|th|tr|ul)$/i;
+const shownPart = (part, name, attributes) => !name ? /^<[a-z!]/i.test(part) ? '' : withSigns(part) : /^img$/i.test(name) ? withSigns(attribute(attributes, 'alt')) : ownLine.test(name) ? ' ' : '';
+// Settings between two lines of --- at the start are no part of the page: the first line that is no comment is a key. splitFrontmatter() in frontmatter.js
+// reads them as Markdown Preview does, but not at once, so a caller that can wait uses that.
+const withoutSettings = source => source.replace(/^\uFEFF/, '').replace(/^---[ \t]*\r?\n(?:[ \t]*#[^\n]*\n)*(?:[\p{L}\p{N}_][\p{L}\p{N}_./-]*|"[^"\n]*"|'[^'\n]*')[ \t]*:(?=\s)[^]*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u, '');
 // The package calls itself for every list or quote inside another, so more than 100 on one line are left out. What they hold stays.
 const deepNesting = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))){100})(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))+/gm;
 // Comments, scripts and styles as a whole, then tags, then text
 const htmlPart = /<!--[^]*?(?:-->|$)|<(?:script|style|textarea|title)\b[^]*?(?:<\/(?:script|style|textarea|title)\s*>|$)|<(\/?)([a-z][a-z\d-]*)((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|[^<]+|</gi;
-const attribute = (attributes, name) => { const [, ...values] = new RegExp(`(?:^|[\\s"'/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(attributes) ?? []; return values.find(value => value !== undefined) ?? ''; };
-const NAMED_SIGNS = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-const withSigns = text => text.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi, (whole, decimal, hex, name) => {
-  if (name) return NAMED_SIGNS[name.toLowerCase()];
-  const code = decimal ? Number(decimal) : parseInt(hex, 16);
-  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+// Reads one attribute behind the other, so that title="see href=x" is none called href.
+function attribute(attributes, name) {
+  for (const [, key, double, single, plain] of attributes.matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (key.toLowerCase() === name) return double ?? single ?? plain ?? '';
+  return '';
+}
+// Signs written as &copy; or &#169;. The browser knows all names, without a page there are the usual ones.
+const NAMED_SIGNS = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', middot: '·', bull: '•', times: '×', deg: '°', euro: '€', larr: '←', rarr: '→',
+  auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', eacute: 'é', egrave: 'è', agrave: 'à', ccedil: 'ç', ntilde: 'ñ' };
+const knownSigns = new Map();
+const withSigns = text => text.replace(/&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]*);/gi, whole => {
+  if (!knownSigns.has(whole)) knownSigns.set(whole, readSign(whole));
+  return knownSigns.get(whole);
 });
+function readSign(whole) {
+  // The browser drops spaces at the start of a page.
+  if (typeof DOMParser !== 'undefined') return new DOMParser().parseFromString('.' + whole, 'text/html').body.textContent.slice(1);
+  const [, hex, digits] = /^&#(x?)([\da-f]+);$/i.exec(whole) ?? [];
+  if (!digits) return Object.hasOwn(NAMED_SIGNS, whole.slice(1, -1)) ? NAMED_SIGNS[whole.slice(1, -1)] : whole;
+  const code = parseInt(digits, hex ? 16 : 10);
+  return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
+}

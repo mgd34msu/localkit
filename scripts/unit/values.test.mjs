@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findDates, findEmails, findIPs, findLinks, findNumbers, markdownLinks, readDates, redact } from '../../src/shared/extract.js';
 import { marked } from 'marked';
+import { splitFrontmatter } from '../../src/shared/frontmatter.js';
 import { datesToEvents } from '../../src/shared/ics.js';
 import { findPersonalData } from '../../src/shared/personal-data.js';
 import { processorTime } from './processor-time.mjs';
@@ -259,10 +260,81 @@ test('24:00 and a leap second are the moment that follows', () => {
   assert.deepEqual([title, start, end], ['Found in result: 2026-01-05 24:00', '2026-01-06T00:00:00', '2026-01-06T01:00:00']);
 });
 
+test('accounts of Windows in brackets and behind the names of log fields keep their first letter', () => {
+  const keys = ['src_user=', 'Account_Name=', 'SamAccountName=', 'TargetUserName=', 'UserPrincipalName=', 'accounts=', 'member=', 'assignee=', 'owners: ', 'Account Name: ', 'user_id=', 'locked_by=', 'suser=', 'caller='];
+  compare(mails, keys.map((key) => [`${key}"CORP\\nina@corp.com", "CORP\\rob@corp.com"`, 'nina@corp.com', 'rob@corp.com']));
+  compare(mails, [
+    ['locked ("CORP\\nina@corp.com")', 'nina@corp.com'], ['locked ("CORP\\nina@corp.com"); try again', 'nina@corp.com'], ['locked (domain "CORP\\nina@corp.com")', 'nina@corp.com'], ['users (admin, "CORP\\nina@corp.com", "CORP\\tim@corp.com") left', 'nina@corp.com', 'tim@corp.com'],
+    // Strings of programs
+    ...['printf ("NAME\\nbob@x.com");', 'print ("NAME\\nbob@x.com")', 'my_log ("NAME\\nbob@x.com")', 'addLine ("NAME\\nbob@x.com")', 'foo ("NAME\\nbob@x.com");', 'foo (a, "NAME\\nbob@x.com");', 'x = ("NAME\\nbob@x.com")', 'if ("NAME\\nbob@x.com" in s)', 'foo("NAME\\nbob@x.com")',
+      'message="NAME\\nbob@x.com"', 'remember: "NAME\\nbob@x.com"', 'refactor: "NAME\\nbob@x.com"', '{"user":"NAME\\nbob@x.com"}'].map((text) => [text, 'bob@x.com']),
+  ]);
+  assert.equal(redact('src_user="CORP\\tim@corp.com" locked ("CORP\\nina@corp.com")'), 'src_user="CORP\\[email]" locked ("CORP\\[email]")');
+});
+
+test('the settings at the start of a Markdown text are recognized by a key', async () => {
+  const texts = ['---\nSee https://x.example and [y](https://y.example)\n---\n[a](b)', '---\n# comment\nurl: https://no.com\n---\n[a](b)', '---\nüberschrift: https://no.com\n---\n[a](b)', '---\nRead #5 at https://x.example\n---\n[a](b)', '---\nhomepage : https://no.com\n---\n[a](b)', '\ufeff---\r\n"a b": https://no.com\r\n...\r\n[a](b)', '---\n\nurl: https://x.example\n---\n[a](b)'];
+  // The text behind the settings as Markdown Preview reads it
+  const wanted = async (text) => markdownLinks((await splitFrontmatter(text))[1], true);
+  for (const text of texts) assert.deepEqual(markdownLinks(text), await wanted(text), text);
+  const urls = async (text) => (await wanted(text)).map(({ url }) => url);
+  assert.deepEqual(await urls('---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](c)'), ['https://a.example/', 'c']);
+  assert.deepEqual(await urls('---\n{"url":"https://no.com"}\n---\n[a](b)'), ['b']);
+});
+
+test('the text and the address of a Markdown link are those of the page', () => {
+  const found = (text) => markdownLinks(text).map(({ label, url }) => [label, url]);
+  compare(found, [
+    ['<a title="see href=x" href="https://y.example">T</a>', ['T', 'https://y.example']], ["<a data-href=n title='href=\"n\"' HREF = z>t</a>", ['t', 'z']], ['<a data-href="n">t</a> <a href>u</a>'],
+    ['[`co`](g) [n\\_m](o) [**B** &copy;](k) [z](x&ouml;)', ['co', 'g'], ['n_m', 'o'], ['B ©', 'k'], ['z', 'xö']], ['[~~s~~ _e_ **`x*y`** a <b>b</b>c<br>d](r)', ['s e x*y a bc d', 'r']], ['[![*i* &copy;](p) &rarr;](q)', ['i © →', 'q']],
+    // Code and a sign behind a backslash stand as they are.
+    ['[`&copy;` \\&copy; &nosuch;](y)', ['&copy; &copy; &nosuch;', 'y']], ['[&#246;&#xF6;&#0;](x&amp;ouml;)', ['öö\ufffd', 'x&ouml;']], ['<a href="x&ouml;">*b* `t<i>` &amp; <img alt="B &copy;"></a>', ['b t<i> & B ©', 'xö']],
+  ]);
+});
+
+test('short names of months that are words elsewhere are dates only with a sign of their language', () => {
+  compare(dates, [
+    ['GTA 6 out 2026\nThe board in Q3 set 2025 targets\nRyzen 5 Gen 2024'], ['timer 2 set 1500'], ['iPad 10. Gen 2024, iPad 5e gen 2024 case'], ['Intel, 13 Gen 2024, 16GB'], ['les 3 des 2024 candidats'], ['the 5 lug 2019 wheels'], ['Q3 mai 2025'], ['5 mai 2600'], ['GTA 6 out 2026-01-05', '2026-01-05'],
+    ['x 9 de set de 2025 y 1º set 2025 z 9 set. 2025 w', '9 de set de 2025', '1º set 2025', '9 set. 2025'], ['9 set 2025', '9 set 2025'], ['a;9 set 2025;13 gen 2024 14:30\nData: 3 out 2025', '9 set 2025', '13 gen 2024', '3 out 2025'], ['9 set 2025 – 3 out 2025', '9 set 2025', '3 out 2025'],
+    ['Visita Il 5 set 2025 ore 9', '5 set 2025'], ['Consegna 9 set 2025 oppure 12 ott 2025', '9 set 2025', '12 ott 2025'], ['reunião geral 6 out 2026 aqui', '6 out 2026'], ['Nytt møte 3 des 2024 klart', '3 des 2024'], ['spotkanie w Łodzi 5 sie 2024 rano', '5 sie 2024'],
+  ]);
+});
+
+test('the number of a version is no date', () => {
+  compare(dates, [
+    ...['Microsoft Windows [Version 5.1.2600]', 'Version 1.2.2024', 'version: 1.2.2024', 'ver. 1.2.2024', 'release 5.1.2024', 'Release: 5.1.2024', 'build 5.1.2024', 'build_1.2.2024.zip', '<version>1.2.2024</version>', 'version number 1.2.2024', 'Versión 1.2.2024', 'Version 2026.12.24', 'v 1.2.2024', 'about 5.1.2600'].map((text) => [text]),
+    ['Release: 24.12.2026', '24.12.2026'], ['Urteil v. 1.2.2024', '1.2.2024'], ['Version vom 1.2.2024', '1.2.2024'], ['Version 2.0 (1.2.2024)', '1.2.2024'], ['Version\n24.12.2026', '24.12.2026'], ['Conversion 24.12.2026', '24.12.2026'],
+  ]);
+});
+
+test('times as they are written in other languages are read behind a date', () => {
+  const read = (time) => readDates(`5 mai 2026${time}`).dates.map((date) => [date.instant?.toISOString() ?? date.time, date.minutes].filter(Boolean).join(' ')).join();
+  for (const [wanted, ...times] of [
+    ['14:30:00', ' um 14.30 Uhr', ' 14.30 Uhr', ', 14:30 Uhr', ' um 14 Uhr 30', ' à 14h30', ' 14h30', ' à 14 h 30', ' à 14 heures 30', ' kl. 14.30', ' kl 14:30', ' klokken 14.30', ' 14.30 uur', ' om 14.30 uur', ' om 14u30', ' alle ore 14:30', ' alle 14.30', ' ore 14.30', ' a las 14.30 h', ' às 14h30', ' o godz. 14:30', ' godz. 14.30', ' at 14.30', ' um 14.30'],
+    ['14:00:00', ' um 14 Uhr', ' 14 h', ' à 14h', ' à 14\u00a0h', ' à 14 heures', ' a las 14 horas', ' 14 uur', ' kl. 14', ' alle ore 14', ' um 14 Uhr 30 Gäste', ' um 14 Uhr - 3 Personen'],
+    ['14:00:00 120', ' von 14 bis 16 Uhr', ' 14–16 Uhr', ' von 14 Uhr bis 16 Uhr', ' kl. 14.00–16.00', ' de 14h à 16h', ' das 14h às 16h', ' dalle 14 alle 16', ' dalle ore 14.00 alle ore 16.00', ' van 14.00 tot 16.00 uur', ' de 14 a 16 h'],
+    ['08:00:00', ' 8h', ' à 8 h', ' 08 h'], ['22:00:00 480', ' von 22 Uhr bis 6 Uhr'], ['2026-05-05T12:30:00.000Z', ' um 14.30 Uhr UTC+2', ' à 14h30 +02:00'],
+    // Amounts, lengths of time and other numbers
+    ['', ' um 14 Teilnehmer', ' um 14.30 €', ' um 14.30 Euro teurer', ' alle 14 Tage', ' 14 Personen', ' 14.30', ' um 25 Uhr', ' um 24.30 Uhr', ', 3 h de travail', ' at 2.30 pm', ' à 14h75'],
+  ]) for (const time of times) assert.equal(read(time), wanted, time);
+  // Lengths of work in a list
+  for (const text of ['2026-01-05 8 h', '2026-01-05 7.50 h', '5 Jan 2026 8h']) assert.equal(readDates(text).dates[0].time, null, text);
+  assert.equal(readDates('5. Januar 2026 um 24 Uhr').dates[0].day, '2026-01-06');
+  assert.ok(readDates('5. Januar 2026 um 14:30 Uhr MEZ').unzoned);
+  assert.deepEqual(datesToEvents('2026-12-31 Treffen am 5. Januar 2026 um 14.30 Uhr, 6 janvier 2026 à 14h30, 7. Januar 2026 um 14 Uhr').events.map(({ start }) => start), ['2026-01-05T14:30:00', '2026-01-06T14:30:00', '2026-01-07T14:00:00', '2026-12-31T09:00:00']);
+});
+
+test('names in program code behind the number of a line or a word are no IP addresses', () => {
+  compare(addresses, [
+    ['grep a.rb:12:DB::add(x)'], ['at 5:DB::add'], ['Bad:DB::add'], ['x.c:7:3:add::f(1)'], ['main.c:2001:db::add x'], ['at 2001:db::add(x)'], ['add:db::add'], ['[Bad:DB::add] [12:DB::add]'],
+    ['2001:db::add 2001:DB::ADD', '2001:db::add', '2001:DB::ADD'], ['12:ab::cd/64 ::ab:cd ab::cd:ef abcd:ef::ab', '12:ab::cd', '::ab:cd', 'ab::cd:ef', 'abcd:ef::ab'], ['64:ff9b::1 100::1 ::ffff:1.2.3.4 2001:10::ab', '64:ff9b::1', '100::1', '::ffff:1.2.3.4', '2001:10::ab'],
+  ]);
+});
+
 test('the search for addresses, links and numbers takes time in proportion to the length', () => {
   const units = [
-    [findEmails, ['a@b.1.1.', '关注@bob.smith@x.com', '"\\u0020a@b.co', '%25', '\\', 'a@b.co.csv ', 'a@b.co\\n', '"a(b,"C\\nd@x.co",', '"C\\nina@x.co ', '%20', '%E2%80%9C', '\\ub123', 'CORP\\ub1234@x.co ', '"C\\nd@x.co"\n', 'a@b.com_x.csv ']], [findLinks, ['http://a.b/x*,', 'http://a.b/x*\n', '**a http://a.b/x**\n', '*', '\\', '\\/', 'http://a.b/\\u0026']],
-    [markdownLinks, ['[a](', '[a](<b>', '[a](b ', '(', '[a][b] ', '<a "', '&#1']], [findDates, ['5. ', '24.12.', '2026/12/', '5. de ', '5       ']], [findNumbers, ['1,234,', '1.234.', '0,', '1']], [findIPs, ['10.0.0.1.443 > ', '10.0.0.1.70 1.2.3.4.9999 ', '[ab::cd]', 'a::', '1.2.3.4.5  *.*', '1.2.3.4.5->', '<version>1.2.3.4.5', 'a.a.']],
+    [findEmails, ['a@b.1.1.', '关注@bob.smith@x.com', '"\\u0020a@b.co', '%25', '\\', 'a@b.co.csv ', 'a@b.co\\n', '"a(b,"C\\nd@x.co",', '"C\\nina@x.co ', '%20', '%E2%80%9C', '\\ub123', 'CORP\\ub1234@x.co ', '"C\\nd@x.co"\n', 'a@b.com_x.csv ', 'a (b, "C\\nd@x.co" ', 'a (', 'user_']], [findLinks, ['http://a.b/x*,', 'http://a.b/x*\n', '**a http://a.b/x**\n', '*', '\\', '\\/', 'http://a.b/\\u0026']],
+    [markdownLinks, ['[a](', '[a](<b>', '[a](b ', '(', '[a][b] ', '<a "', '&#1', '<a x=y', '[`a` &copy;](b) ', '---\n#']], [readDates, ['5 mai 2024 14', '5 mai 2024 um 14 Uhr - ', '3 set 2025 x ', 'Version 1.2.2024 ', '3 set 2025 – ']], [findDates, ['5. ', '24.12.', '2026/12/', '5. de ', '5       ']], [findNumbers, ['1,234,', '1.234.', '0,', '1']], [findIPs, ['10.0.0.1.443 > ', '10.0.0.1.70 1.2.3.4.9999 ', '[ab::cd]', 'a::', '1.2.3.4.5  *.*', '1.2.3.4.5->', '<version>1.2.3.4.5', 'a.a.', '12:DB::add ', '1:']],
   ];
   const measure = (find, text) => { const start = processorTime(); find(text); return processorTime() - start; };
   for (const [find, rows] of units) for (const unit of rows) {

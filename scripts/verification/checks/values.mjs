@@ -83,4 +83,30 @@ export const checks = [
       assert.ok((await page.locator('[data-extract-out]').textContent()).split('\n').includes(wanted), kind);
     }
   }),
+  check('text-redactor', 'hides Windows accounts whole in brackets and behind the names of log fields', async (run) => {
+    const input = 'locked ("CORP\\nina@corp.com")\nsrc_user="CORP\\tim@corp.com"\nTargetUserName="CORP\\rob@corp.com"\nprintf ("NAME\\nbob@x.com");\n\\u003cann@x.com\\u003e';
+    assert.equal(await run({ input }), 'locked ("CORP\\[email]")\nsrc_user="CORP\\[email]"\nTargetUserName="CORP\\[email]"\nprintf ("NAME\\n[email]");\n\\u003c[email]\\u003e');
+    assert.equal(await run({ input }, 'extract-emails'), 'nina@corp.com\ntim@corp.com\nrob@corp.com\nbob@x.com\nann@x.com');
+  }),
+  check('markdown-link-extractor', 'shows the texts and addresses of links as Markdown Preview does', async (run, session) => {
+    const body = '[`co`](https://a.example/g) [n\\_m](https://a.example/o) [**B** &copy; &Zeta;](https://a.example/k) [z](https://a.example/x&ouml;) [`&copy;` \\&copy;](https://a.example/c) <a title="see href=x" href="https://y.example/">T &rarr; <b>u</b>v</a>\n';
+    for (const start of ['', '---\n# comment\nurl: https://no.example/\n---\n', '---\nüberschrift: https://no.example/\n---\n', '---\nSee https://x.example/ and [y](https://y.example/)\n---\n']) {
+      const input = start + body, rows = (await run({ input })).split('\n').map((row) => row.split('\t'));
+      await session.runTool('markdown-preview', { input });
+      const shown = await session.page.locator('.shown-document a[href]').evaluateAll((links) => links.map((link) => [link.textContent, link.href]));
+      assert.ok(shown.length >= 6);
+      assert.deepEqual(rows.map(([label, url]) => [label, new URL(url).href]), shown, start);
+    }
+  }),
+  check('extract-dates', 'takes no English words and no numbers of versions for dates', async (run) => {
+    assert.equal(await run({ input: 'GTA 6 out 2026\nThe board in Q3 set 2025 targets\nRyzen 5 Gen 2024\ntimer 2 set 1500\nMicrosoft Windows [Version 5.1.2600]\nVersion 1.2.2024\n24.12.2026\n9 set. 2025' }), '24.12.2026\n9 set. 2025');
+  }),
+  check('text-cleaner', 'the calendar button reads times as they are written in other languages', async (run, { page }) => {
+    await run({ input: '2026-12-31 Treffen am 5. Januar 2026 um 14.30 Uhr, 6 janvier 2026 à 14h30, 7. Januar 2026 von 14 bis 16 Uhr. GTA 6 out 2026' });
+    const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="ics-export"]').click()]);
+    assert.deepEqual((await readFile(await file.path(), 'utf8')).split('\r\n').filter((line) => /^DT(?:START|END)/.test(line)), ['DTSTART:20260105T143000', 'DTEND:20260105T153000', 'DTSTART:20260106T143000', 'DTEND:20260106T153000', 'DTSTART:20260107T140000', 'DTEND:20260107T160000', 'DTSTART:20261231T090000', 'DTEND:20261231T100000']);
+  }),
+  check('extract-ips', 'leaves names in program code behind the number of a line', async (run, session) => {
+    assert.deepEqual((await session.runTool('extract-ips', { input: 'grep a.rb:12:DB::add(x) at 5:DB::add Bad:DB::add\nfrom 2001:db8::1 and 10.0.0.1.443' })).table, [['2001:db8::1', '1'], ['10.0.0.1', '1']]);
+  }),
 ];
