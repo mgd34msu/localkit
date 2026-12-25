@@ -9,7 +9,8 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { drawSmooth, imageBlob } from './shared/canvas.js';
-import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration, tracksOf } from './shared/media.js';
+import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
+import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
@@ -25,6 +26,7 @@ const clock = (seconds, tenths = false) => {
 };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const milliseconds = seconds => Math.round(seconds * 1000) / 1000;
+const isFirefox = 'mozGetMetadata' in HTMLMediaElement.prototype, isSafari = navigator.vendor.startsWith('Apple');
 const tenth = number => Math.round(number * 10) / 10;
 const NEW_CLIP = { trimStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, mute: false, rot: 0, flipH: false, flipV: false, crop: null, text: null };
 const WHOLE = { x: 0, y: 0, w: 1, h: 1 };
@@ -380,18 +382,49 @@ export function mountVideoStudio(host) {
   });
 
   // ---- Reading files
+  // What the lists in a file say about its pictures, see pictureTimes(), or null. The beginning is enough for most questions.
+  const lists = new WeakMap(), beginnings = new WeakMap();
+  const listOf = file => {
+    if (!lists.has(file)) lists.set(file, pictureTimes(file).catch(() => null));
+    return lists.get(file);
+  };
+  const beginningOf = file => {
+    if (!beginnings.has(file)) beginnings.set(file, pictureTimes(file, 4 * 1024 ** 2).catch(() => null).then(list => list || listOf(file)));
+    return beginnings.get(file);
+  };
+  // How much later than in the file the browser shows the pictures. Firefox counts from the beginning of the content, others
+  // keep the times in the file, and Safari does the one or the other. `shown` is the time at which the browser shows the first
+  // picture, if it tells, and `fromStart` whether it counts from the beginning.
+  const shiftOf = ({ times: [first], begin }, shown, fromStart = isFirefox) => !fromStart ? 0 : (isFirefox ? [-begin, -first, 0].find(by => Math.abs(first + by - shown) < 0.005) : undefined) ?? -begin;
+  // `start` is the time at which the browser shows the first picture, and `sure` whether it can be remembered.
   const probeVideo = file => new Promise((resolve, reject) => {
     const v = document.createElement('video');
     v.preload = 'auto';
     v.muted = true;
     const url = URL.createObjectURL(file);
     const done = () => { URL.revokeObjectURL(url); v.removeAttribute('src'); };
-    const first = new Promise(found => { v.requestVideoFrameCallback?.((_, picture) => found(picture.mediaTime)); });
+    // The time that the browser tells for the picture on the screen, or undefined after so many milliseconds.
+    const next = () => new Promise(found => { v.requestVideoFrameCallback?.((_, picture) => found(picture.mediaTime)); }), first = next();
+    const told = (picture, most) => Promise.race([picture, new Promise(late => { v.onerror = () => late(); setTimeout(late, most); })]);
     v.onloadedmetadata = async () => {
       const { videoWidth: w, videoHeight: h } = v;
-      // A picture that cannot be decoded is no reason to refuse the file.
-      const start = w && v.requestVideoFrameCallback ? await Promise.race([first, new Promise(late => { v.onerror = () => late(); setTimeout(late, 3000); })]) : undefined;
-      try { resolve({ duration: await playableDuration(v) || 0, w, h, start }); } catch (error) { reject(error); }
+      try {
+        // Most files begin at 0, and then there is nothing to ask. Browsers report no pictures while the tab is hidden, and
+        // one that cannot be decoded is no reason to refuse the file.
+        let list = w ? await beginningOf(file) : null;
+        const isPlain = list && list.times[0] === 0 && list.begin === 0;
+        if (list && !isPlain) list = await listOf(file);
+        const shown = w && !isPlain && !document.hidden && v.requestVideoFrameCallback ? await told(first, list ? 1500 : 3000) : undefined;
+        let fromStart = isFirefox;
+        if (list?.begin > 0.02 && shown !== undefined && !isFirefox) {
+          // Before the beginning, browsers that keep the times still have the first picture there, or none. The others are
+          // past it already, and those tell the time in the file for the place of the jump.
+          v.currentTime = Math.min(list.begin, list.end - list.begin) / 2 + 0.0123;
+          fromStart = Math.abs(await told(next(), 300) - v.currentTime - list.begin) < 0.005;
+          v.currentTime = 0;
+        }
+        resolve({ duration: await playableDuration(v) || 0, w, h, start: list ? list.times[0] + shiftOf(list, shown, fromStart) : shown, sure: Boolean(isPlain) || shown !== undefined });
+      } catch (error) { reject(error); }
       done();
     };
     v.onerror = () => { reject(new Error('probe')); done(); };
@@ -400,15 +433,22 @@ export function mountVideoStudio(host) {
   // When the browser shows the first picture of a file. Parts that were cut out of a recording can begin at any time.
   const firstPictures = new WeakMap();
   const firstPicture = file => {
-    if (!firstPictures.has(file)) firstPictures.set(file, probeVideo(file).then(({ start }) => start, () => undefined));
+    if (!firstPictures.has(file)) firstPictures.set(file, probeVideo(file).then(({ start, sure }) => { if (!sure) firstPictures.delete(file); return start; }, () => undefined));
     return firstPictures.get(file);
   };
   const av1Files = new WeakSet(); // They play here, but the engine cannot export their picture.
   const readClip = async (file, signal) => {
-    let { duration, w, h, start } = await probeVideo(file), hidden = !w, trimStart = 0;
-    firstPictures.set(file, Promise.resolve(start));
-    if (start > 0.5) {
-      // The clip begins where the content does, and ends with it: some files state only the length of the content.
+    let { duration, w, h, start, sure } = await probeVideo(file), hidden = !w, trimStart = 0;
+    if (sure) firstPictures.set(file, Promise.resolve(start));
+    let list = hidden ? null : await beginningOf(file);
+    const shift = list ? start - list.times[0] : 0;
+    if (start > 0.5 || shift < -0.5) list &&= await listOf(file);
+    // The clip begins where the content does, and ends with it: some files state only the length of the content.
+    if (list && start > 0.5) {
+      if (list.begin + shift > 0.5) trimStart = milliseconds(list.begin + shift);
+      duration = milliseconds(Math.max(duration, list.end + shift));
+    } else if (shift < -0.5) duration = milliseconds(Math.min(duration, list.end + shift)); // Or the length with the time before it.
+    else if (start > 0.5) {
       const [from, to] = await engineTask([file], async job => {
         const begin = -engineLead(await job.probe(), start);
         return [begin, begin + await job.contentEnd()];
@@ -418,9 +458,8 @@ export function mountVideoStudio(host) {
     }
     if (hidden) {
       // This browser plays only the sound. The engine may know the picture all the same.
-      const track = needTrack(await engineTask([file], job => job.probe(), { signal, inPlace: true }), 'video'), size = pictureSize(track), turned = size.width !== track.width;
-      w = Math.round(size.width * (turned ? 1 : pixelAspect(track)));
-      h = Math.round(size.height * (turned ? pixelAspect(track) : 1));
+      const track = needTrack(await engineTask([file], job => job.probe(), { signal, inPlace: true }), 'video'), size = playedSize(track);
+      [w, h] = [Math.round(size.width), Math.round(size.height)];
       if (track.codec_name === 'av1') av1Files.add(file);
     } else if (await namesAv1(file).catch(() => false)) {
       // Without an answer from the engine the list of tracks counts.
@@ -459,12 +498,13 @@ export function mountVideoStudio(host) {
         v.src = url;
         await event('loadedmetadata', 15000);
         if (v.videoWidth) await picture(undefined, most);
-        const before = shown;
-        v.currentTime = Math.min(length * 0.25, Math.max(0, length - 0.2));
+        const before = shown, at = Math.min(length * 0.25, Math.max(0, length - 0.2)), beginning = await beginningOf(file), list = beginning?.times.length > 1 ? beginning : await listOf(file);
+        v.currentTime = at;
         await event('seeked', 8000);
         if (v.videoWidth) {
-          // A video can show one picture all the time.
-          await picture(before, Math.min(most, 2000));
+          // A video can still show its first picture there, and then no other one comes.
+          const place = list && pictureAt(list.times, at - shiftOf(list, before));
+          if (!list || place > 0 || (isSafari && place < 0)) await picture(before, Math.min(most, 2000));
           const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth), ctx = canvas.getContext('2d');
           const draw = () => drawSmooth(ctx, v, 0, 0, canvas.width, canvas.height);
           // Nothing drawn means that there is no picture. When the browser has reported none, black means that too. Without one
@@ -634,6 +674,8 @@ export function mountVideoStudio(host) {
     if (boost) boost.gain.value = rest;
   };
   const isOver = () => video.ended || video.currentTime >= endOf(clip()) - 0.01;
+  // For files in which nothing is missing, but the subtitles are longer.
+  const contentOf = c => c.sound === false ? `picture of "${c.name}" ends` : `picture and sound of "${c.name}" end`;
   const MAYBE_DAMAGED = 'The file may be damaged or incomplete.';
   const start = () => {
     setSound();
@@ -651,7 +693,10 @@ export function mountVideoStudio(host) {
     if (!isOver()) { setSound(); showTime(); reached = video.currentTime; return; }
     // At the end of what is there, browsers jump to the length that the file states.
     const c = clip(), at = reached;
-    if (video.ended && at > startOf(c) && at < endOf(c) - 0.5 - 0.3 * c.speed) say(`"${c.name}" ends at ${clock(at, true)}, although it states ${clock(c.duration)}. ${MAYBE_DAMAGED}`);
+    if (video.ended && at > startOf(c) && at < endOf(c) - 0.5 - 0.3 * c.speed) Promise.all([listOf(c.file), firstPicture(c.file)]).then(([list, first]) => {
+      const { times: [begin], end, isCut } = list || { times: [] };
+      say(!list || isCut || end + first - begin > at + 0.5 + 0.3 * c.speed ? `"${c.name}" ends at ${clock(at, true)}, although it states ${clock(c.duration)}. ${MAYBE_DAMAGED}` : `The ${contentOf(c)} at ${clock(at, true)}.`);
+    });
     goOn();
   };
   let reached = 0; // how far the clip has played
@@ -695,7 +740,8 @@ export function mountVideoStudio(host) {
     start();
     look();
   }
-  const togglePlaying = () => setPlaying(!playing);
+  // Safari stops at another picture than the one for the playhead.
+  const togglePlaying = () => { setPlaying(!playing); if (isSafari && !playing && clip()) goTo(video.currentTime); };
   $('[data-play]').addEventListener('click', togglePlaying);
   $('[data-stop]').addEventListener('click', () => { setPlaying(false); if (clip()) goTo(startOf(clip())); showTime(); });
   // Animation frames stop while the tab is hidden, but these events go on.
@@ -705,15 +751,15 @@ export function mountVideoStudio(host) {
   video.addEventListener('pause', () => { if (playing && video.paused && !video.ended && !video.error) setPlaying(false); });
   // Some files state a shorter length than they have. Browsers go no further than that until they have read more.
   let wish = 0;
-  const goTo = seconds => { wish = seconds; video.currentTime = seconds; };
+  // At the beginning of a picture, and shortly after it, Safari often still shows the one before.
+  const goTo = seconds => { wish = seconds; video.currentTime = isSafari && seconds > 0 ? seconds + 0.001 : seconds; };
+  const playhead = () => isSafari && Math.abs(video.currentTime - wish - 0.001) < 0.0001 ? wish : video.currentTime || 0;
   video.addEventListener('durationchange', () => { if (!playing && wish > video.currentTime + 0.05 && video.duration > video.currentTime + 0.05) video.currentTime = wish; });
   const seekTo = seconds => { setPlaying(false); goTo(clampN(seconds, 0, clip().duration || 0)); showTime(); };
   $('[data-seek]').addEventListener('input', e => { if (clip()) seekTo(Number(e.target.value) / 1000 * clip().duration); });
   const stepBy = seconds => { if (clip()) seekTo((video.currentTime || 0) + seconds); };
   $('[data-step-back]').addEventListener('click', () => stepBy(-1));
   $('[data-step-fwd]').addEventListener('click', () => stepBy(1));
-  // One press is one picture of the clip. Browsers tell the time of the picture on the screen, but not how far away the next
-  // one is, so that is found out with small steps and remembered for the file.
   let pending = false; // after a change of the position, until the picture for it is on the screen
   const watchPictures = () => video.requestVideoFrameCallback?.((_, picture) => { shownAt = picture.mediaTime; pending = false; watchPictures(); });
   watchPictures();
@@ -721,36 +767,76 @@ export function mountVideoStudio(host) {
   // Nothing is reported when the picture stays the same.
   video.addEventListener('seeked', () => setTimeout(() => { if (!video.seeking) pending = false; }, 300));
   const pictureThere = async () => { for (let waited = 0; pending && !video.error && waited < 3000; waited += 20) await new Promise(done => setTimeout(done, 20)); };
+  // After a jump the browser shows the picture for the playhead. While it plays and after that, the two can be a little apart,
+  // and then the time that the browser tells counts, except in Safari, where it is another one.
+  let jumped = true;
+  video.addEventListener('seeking', () => { jumped = true; });
+  video.addEventListener('playing', () => { jumped = false; });
+  // { times, shift, at }: when the pictures of a clip begin in its file, how much later in the browser, and the place of the
+  // one on the screen in that list. null when the file does not say.
+  const pictureNow = async c => {
+    const list = await listOf(c.file);
+    if (!list) return null;
+    const { times } = list, shift = await firstPicture(c.file) - times[0], apart = video.currentTime - shownAt;
+    const isTold = !isSafari && !jumped && !video.seeking && shownAt !== null && apart > -0.1 && apart < 0.5;
+    // Before the first picture begins, browsers show it already.
+    return { times, shift, at: Math.max(0, pictureAt(times, (isTold ? shownAt : video.currentTime) - shift)) };
+  };
+  // One press is one picture of the clip. Where the file does not say when the next one begins, that is found out by looking,
+  // and the smallest distance is remembered for the file. Only Chromium tells the beginning of a picture after a jump.
   const gaps = new WeakMap();
   let stepping = Promise.resolve();
-  const seekPicture = async (at, most) => {
+  const lookAt = async (at, most) => {
     const before = shownAt, event = new Promise(done => { video.addEventListener('seeked', done, { once: true }); setTimeout(done, 2000); });
     goTo(at);
     await event;
     // Nothing is reported when the picture stays the same.
     for (let waited = 0; shownAt === before && waited < most; waited += 10) await new Promise(done => setTimeout(done, 10));
   };
+  // Returns when the next picture begins, or undefined.
+  const findNext = async (c, from, current) => {
+    const known = gaps.get(c.file), gap = known || 1 / 125, most = known ? 300 : 150;
+    // A picture can stand for seconds, so every look goes three times as far as the one before.
+    let old = from, next;
+    for (let far = known ? gap * 1.5 : gap; next === undefined && old < c.duration && current(); far *= 3) {
+      const at = Math.min(from + far, c.duration);
+      await lookAt(at, most);
+      if (shownAt > from) next = shownAt; else old = at;
+    }
+    // Between the last place with the old picture and this one there can be others.
+    for (let middle = false; next - old > Math.min(gap * 1.6, 0.07) && current(); middle = !middle) {
+      const at = middle ? (old + next) / 2 : next - 0.002;
+      await lookAt(at, most);
+      if (shownAt > from) next = Math.min(next, shownAt); else old = at;
+    }
+    if (next !== undefined && current()) gaps.set(c.file, Math.min(known || Infinity, next - from));
+    return next;
+  };
   const stepPicture = async by => {
     const c = clip();
     if (!c) return;
+    const current = () => clip() === c && !playing && !video.error, now = await pictureNow(c);
+    if (clip() !== c) return;
+    // To the beginning of the picture, so that trims at the playhead begin and end with it.
+    const show = seconds => { goTo(Math.min(c.duration, Math.ceil(seconds * 1000 - 0.001) / 1000)); showTime(); };
+    if (now) {
+      const { times, shift, at } = now;
+      setPlaying(false);
+      if (at + by >= times.length) show(c.duration); else if (at + by >= 0) show(times[at + by] + shift);
+      return;
+    }
     // A clip that has just been selected shows its picture in a moment.
     for (let waited = 0; shownAt === null && video.requestVideoFrameCallback && !video.error && waited < 1000; waited += 20) await new Promise(done => setTimeout(done, 20));
-    if (shownAt === null) { stepBy(by / RATE); return; }
+    if (shownAt === null || isFirefox || isSafari) { stepBy(by / RATE); return; }
     setPlaying(false);
-    const from = shownAt, current = () => clip() === c && !playing && !video.error;
-    if (by < 0) {
-      if (video.currentTime < from) return; // still before the first picture
-      await seekPicture(Math.max(0, from - 0.002), 300);
-    } else {
-      const gap = gaps.get(c.file) || 1 / 125;
-      for (let at = from + gap * (gaps.has(c.file) ? 1.5 : 1); current() && shownAt <= from; at += gap) {
-        await seekPicture(Math.min(at, c.duration), gaps.has(c.file) ? 300 : 150);
-        if (at >= c.duration) break;
-      }
-      if (shownAt > from) gaps.set(c.file, Math.min(gaps.get(c.file) || Infinity, shownAt - from));
+    const from = shownAt;
+    if (by > 0) {
+      const next = await findNext(c, from, current);
+      if (next !== undefined && current()) show(next);
+    } else if (video.currentTime >= from) { // Not still before the first picture.
+      await lookAt(Math.max(0, from - 0.002), 300);
+      if (current() && shownAt !== from) show(shownAt);
     }
-    // To the beginning of the picture, so that trims at the playhead begin and end with it.
-    if (current() && shownAt !== from) goTo(Math.ceil(shownAt * 1000) / 1000);
     showTime();
   };
   for (const [name, by] of [['back', -1], ['fwd', 1]]) $(`[data-frame-${name}]`).addEventListener('click', () => {
@@ -922,8 +1008,8 @@ export function mountVideoStudio(host) {
   const onChange = (name, label, change) => $(`[data-${name}]`).addEventListener('change', () => edit(label, change));
   onChange('trim-start', 'Trim start', c => { setStart(c, read('trim-start', c.trimStart)); if (!playing) goTo(c.trimStart); });
   onChange('trim-end', 'Trim end', c => setEnd(c, read('trim-end', endOf(c))));
-  $('[data-trim-set-start]').addEventListener('click', () => edit('Trim start at playhead', c => { setStart(c, video.currentTime || 0); say('Trim start set at ' + clock(c.trimStart) + '.'); }));
-  $('[data-trim-set-end]').addEventListener('click', () => edit('Trim end at playhead', c => { setEnd(c, video.currentTime || 0); say('Trim end set at ' + clock(c.trimEnd) + '.'); }));
+  $('[data-trim-set-start]').addEventListener('click', () => edit('Trim start at playhead', c => { setStart(c, playhead()); say('Trim start set at ' + clock(c.trimStart) + '.'); }));
+  $('[data-trim-set-end]').addEventListener('click', () => edit('Trim end at playhead', c => { setEnd(c, playhead()); say('Trim end set at ' + clock(c.trimEnd) + '.'); }));
   onChange('speed', 'Change speed', c => { c.speed = clampN(read('speed', c.speed), 0.1, 4); });
   onChange('volume', 'Change volume', c => { c.volume = clampN(read('volume', c.volume * 100), 0, 400) / 100; });
   onChange('fade-in', 'Audio fade in', c => { c.fadeIn = Math.max(0, read('fade-in', c.fadeIn)); });
@@ -1113,20 +1199,39 @@ export function mountVideoStudio(host) {
       const parts = [];
       for (const [i, c] of list.entries()) {
         const name = job.names[files.indexOf(c.file)], text = texts[i], info = await job.probe(name);
-        parts.push({ clip: c, name, info, lead: engineLead(info, picture && !c.hidden ? await firstPicture(c.file) : undefined), text: text && { name: job.names[text.at], x: text.x, y: text.y } });
+        parts.push({ clip: c, name, info, lead: engineLead(info, !c.hidden ? await firstPicture(c.file) : undefined), text: text && { name: job.names[text.at], x: text.x, y: text.y } });
       }
       return work(job, parts);
     }, options);
   };
-  // A sentence for every file that ends before its clip does. The export shows the last picture until the clip ends.
-  const cutOff = async (job, parts, rest) => {
-    const notes = new Map(), ends = new Map();
-    for (const { clip: c, name, lead } of parts) {
-      if (!ends.has(name)) ends.set(name, await job.contentEnd(name) - lead);
-      const end = ends.get(name);
-      if (end > 0 && !notes.has(c.file) && end < endOf(c) - 0.5) notes.set(c.file, ` "${c.name}" ends at ${clock(end, true)}, although it states ${clock(c.duration)}, so the rest of the clip is ${rest}. ${MAYBE_DAMAGED}`);
+  // Where picture and sound of a file end, in seconds from its start, or 0. contentEnd() gives the place where the last part of
+  // them is stored, but a picture can stand for seconds after that.
+  const lastEnd = async ({ ffmpeg, probe, contentEnd, signal }, name) => {
+    const info = await probe(name), begin = Number(info.format.start_time) || 0, { video: pictures, audio } = tracksOf(info);
+    let end = await contentEnd(name);
+    if (!end) return 0;
+    await ffmpeg.ffprobe(['-v', 'error', '-read_intervals', `${begin + Math.max(0, end - 1)}%`, '-show_entries', 'packet=stream_index,pts_time,duration_time', '-of', 'json', name, '-o', 'ends.json'], -1, { signal });
+    const { packets = [] } = JSON.parse(await ffmpeg.readFile('ends.json', 'utf8', { signal }));
+    for (const { index } of [...pictures, ...audio]) {
+      const [last, before] = packets.filter(packet => packet.stream_index === index && packet.pts_time > -Infinity).sort((a, b) => b.pts_time - a.pts_time);
+      if (last) end = Math.max(end, last.pts_time - begin + (Number(last.duration_time) || last.pts_time - (before || last).pts_time));
     }
-    return [...notes.values()].join('');
+    return end;
+  };
+  // A sentence for every file whose picture and sound end before its clip does. The export shows the last picture until then.
+  const cutOff = async (job, parts, rest) => {
+    const notes = new Set(), ends = new Map();
+    for (const { clip: c, name, info, lead } of parts) {
+      if (!ends.has(name)) ends.set(name, await job.contentEnd(name));
+      const isShort = () => ends.get(name) > 0 && ends.get(name) - lead < endOf(c) - 0.5;
+      if (!isShort()) continue;
+      ends.set(name, await lastEnd(job, name).catch(error => { if (job.signal?.aborted) throw error; return ends.get(name); }));
+      if (!isShort()) continue;
+      // Subtitles can be longer than picture and sound, and then nothing is missing.
+      const end = ends.get(name), at = clock(end - lead, true), list = await listOf(c.file), isWhole = !list?.isCut && statedLength(info) <= end + 0.5;
+      notes.add(isWhole ? ` The ${contentOf(c)} at ${at}, so the rest of the clip is ${rest}.` : ` "${c.name}" ends at ${at}, although it states ${clock(c.duration)}, so the rest of the clip is ${rest}. ${MAYBE_DAMAGED}`);
+    }
+    return [...notes].join('');
   };
   // Shows the link to a finished file. When something was changed since it was begun, the file is saved at once, because the
   // work of minutes should not be lost. Returns whether nothing was changed.
@@ -1197,12 +1302,13 @@ export function mountVideoStudio(host) {
     const c = clip();
     if (!c) { say('Select a clip first.'); return; }
     await pictureThere();
+    const now = await pictureNow(c);
     if (clip()?.key !== c.key) return;
     const interrupted = exporting ? ' The export was stopped.' : '', since = offer.changes;
     const at = video.currentTime || 0, frame = frameNow(), burn = $('[data-burn-subs]').checked && at >= startOf(c) && at <= endOf(c), subtitles = burn ? subFile : null;
     const passed = timelineLength(clips.slice(0, selected)) + (at - startOf(c)) / c.speed;
     // The picture on the screen, from just after its beginning on, so that its time may be rounded.
-    const from = shownAt === null ? at : shownAt + 0.001, moment = { ...copyOf(c), trimStart: from, trimEnd: from + 0.1, speed: 1 };
+    const from = now ? now.times[now.at] + now.shift + 0.001 : shownAt === null ? at : shownAt + 0.001, moment = { ...copyOf(c), trimStart: from, trimEnd: from + 0.1, speed: 1 };
     report('Grabbing frame…');
     const run = startJob();
     try {

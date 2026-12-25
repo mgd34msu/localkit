@@ -305,10 +305,10 @@ const list = [
     timeout: 280000,
     async run({ open }) {
       const { page } = await enter(open), mp4 = numbered('thirty.mp4', 30, ...H264, '-c:a', 'aac');
-      for (const [path, length, start, end] of later ? [
-        // Cut out of a recording: the pictures begin at the 10th second.
-        [file('later.mkv', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 11, 12],
-        [file('later.mp4', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 11, 12],
+      for (const [path, length, from, to] of later ? [
+        // Cut out of a recording: the pictures begin at the 10th second. Not every browser counts from there.
+        [file('later.mkv', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 1, 2],
+        [file('later.mp4', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 1, 2],
       ] : [
         [numbered('sound.mkv', 25, ...H264, '-bf', '3', '-c:a', 'aac'), '0:04', 2.4, 3.4],
         [numbered('fast.webm', 50, '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus'), '0:04', 1, 2],
@@ -319,6 +319,7 @@ const list = [
         await put(page, 'resolution', 'orig');
         await add(page, path);
         assert.ok((await one(page, '.clip-card small').textContent()).startsWith(length + ' '), name);
+        const begin = Math.round(Number(await one(page, '[data-trim-start]').inputValue())), start = begin + from, end = begin + to;
         const whole = numbersIn((await make(page, '[data-export2]')).path);
         assert.deepEqual([whole.at(0), whole.at(-1)], [0, name === 'sound.mkv' ? 99 : name === 'fast.webm' ? 199 : 119], name);
         await put(page, 'trim-start', start);
@@ -326,7 +327,7 @@ const list = [
         const first = await numberShown(page), made = numbersIn((await make(page, '[data-export2]')).path);
         assert.equal(made[0], first, name + ' export');
         assert.deepEqual(made, made.map((_, i) => first + i), name + ' export');
-        for (const at of [1.333, 0.77]) {
+        for (const at of [1.334, 0.77]) {
           await seek(page, start - 1 + at);
           assert.equal(numbersIn((await make(page, '[data-export-frame]')).path)[0], await numberShown(page), `${name} at ${at}`);
         }

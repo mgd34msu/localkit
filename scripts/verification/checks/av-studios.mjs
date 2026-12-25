@@ -1,7 +1,7 @@
-// Audio and Video Studio: answers and settings that are in view on a phone, the focus after Undo, clips in AV1, and the
-// pictures on the clip cards.
+// Audio and Video Studio: answers and settings that are in view on a phone, the focus after Undo, clips in AV1, the
+// pictures on the clip cards, and clips whose pictures stand for seconds or begin late.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { av1Problem } from '../../../src/shared/media.js';
 import { toolCommand } from '../fixtures.mjs';
@@ -78,6 +78,43 @@ const addClips = async (page, ...files) => {
   await says(page, /^(Added|Could not)/);
   return page.locator('#tool-widget [role=status]').first().textContent();
 };
+
+// ---- Clips whose pictures carry their number, as four black or white bars with the lowest digit at the left
+const BARS = [0, 1, 2, 3].map((i) => `drawbox=x=${i * 40}:y=0:w=40:h=90:color=white:t=fill:enable='mod(floor(n/${2 ** i}),2)'`).join();
+const H264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'];
+const inFolder = (folder, name, ...args) => { const path = join(folder, 'av-' + name); toolCommand('ffmpeg', ['-v', 'error', '-y', ...args, path]); return path; };
+const numbered = (folder, name, rate, count, ...how) => inFolder(folder, name, '-f', 'lavfi', '-i', `color=black:s=160x90:r=${rate}`, '-vf', BARS, '-frames:v', String(count), ...H264, ...how);
+const numbersIn = (path) => {
+  const raw = toolCommand('ffmpeg', ['-v', 'error', '-i', path, '-vf', 'scale=160:90', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+  return Array.from({ length: raw.length / 14400 }, (_, picture) => [0, 1, 2, 3].reduce((sum, i) => sum + (raw[picture * 14400 + 45 * 160 + i * 40 + 20] > 128 ? 2 ** i : 0), 0));
+};
+const numberShown = () => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 160, height: 90 }), context = canvas.getContext('2d');
+  context.drawImage(document.querySelector('[data-preview]'), 0, 0, 160, 90);
+  return [0, 1, 2, 3].reduce((sum, i) => sum + (context.getImageData(i * 40 + 20, 45, 1, 1).data[0] > 128 ? 2 ** i : 0), 0);
+};
+// Presses Next frame or Previous frame and waits for the picture with this number.
+const step = async (page, name, wanted, timeout = 6000) => {
+  await page.evaluate(`window.numberShown = ${numberShown}`);
+  await page.locator(`[data-frame-${name}]`).press('Enter');
+  await page.waitForFunction((number) => !document.querySelector('[data-preview]').seeking && window.numberShown() === number, wanted, { timeout }).catch(() => assert.fail(`${name} should show picture ${wanted}`));
+  // It stays there.
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(numberShown), wanted, `${name} to ${wanted}`);
+};
+// Exports the timeline or its sound. Returns the message and the path of the file.
+const exported = async (page, folder, button = 'export2') => {
+  await page.evaluate(() => { document.querySelector('[data-export-status]').textContent = ''; });
+  await page.locator(`[data-${button}]`).evaluate((node) => node.click());
+  await page.waitForFunction(() => /^Export(?:ed| failed)/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 100000 });
+  const message = await page.locator('[data-export-status]').textContent(), link = page.locator('[data-export-link] a').first();
+  assert.match(message, /^Exported/);
+  const data = await link.evaluate(async (node) => { let text = ''; for (const byte of new Uint8Array(await (await fetch(node.href)).arrayBuffer())) text += String.fromCharCode(byte); return btoa(text); });
+  const path = join(folder, 'av-made-' + (await link.getAttribute('download')));
+  writeFileSync(path, Buffer.from(data, 'base64'));
+  return { message, path };
+};
+const setField = (page, name, value) => page.locator(`[data-${name}]`).evaluate((node, text) => { node.value = text; node.dispatchEvent(new Event('change', { bubbles: true })); }, String(value));
 
 async function drag(page, selector) {
   const { x, y, width, height } = await page.locator(selector).boundingBox();
@@ -256,4 +293,93 @@ export const checks = [
   },
   { tool: 'video-suite', name: 'The card of a clip shows its picture when the browser has that later than it says', run: greenCard(false) },
   { tool: 'video-suite', name: 'The card of a clip shows its picture in a browser that reports no pictures', run: greenCard(true) },
+  {
+    tool: 'video-suite',
+    name: 'The cards of clips that show one picture for a long time have it at once',
+    async run({ open, fixtures }) {
+      const page = await (await open()).openTool('video-suite'), path = inFolder(await fixtures(), 'still.mp4', '-f', 'lavfi', '-i', 'color=yellow:s=320x180:r=1/10', '-frames:v', '1', ...H264);
+      await page.locator('[data-add-clips]').setInputFiles([1, 2, 3, 4, 5].map((i) => ({ name: `${i}.mp4`, mimeType: 'video/mp4', buffer: readFileSync(path) })));
+      await page.waitForSelector('[data-clip="4"]', { state: 'attached' });
+      // About 0.1 seconds. With a wait of 2 seconds for each clip it was more than 8.
+      await page.waitForFunction(() => document.querySelectorAll('[data-clip] img').length === 5, null, { timeout: 4000 });
+    },
+  },
+  ...[false, true].map((unread) => ({
+    tool: 'video-suite',
+    name: `rest-40 021 One press is one picture where pictures stand for seconds${unread ? ', also in a file that does not say when they begin' : ''}`,
+    async run({ open, fixtures }) {
+      // Without its lists a file is like one of a kind that Video Studio does not know. Then only Chromium tells enough.
+      const hide = () => { const { slice } = Blob.prototype; Blob.prototype.slice = function (...range) { return this.type.startsWith('video/') ? new Blob() : slice.apply(this, range); }; };
+      const page = await (await open(unread ? { init: hide } : {})).openTool('video-suite'), folder = await fixtures();
+      // One picture every 5 seconds, and ten in a second with a pause of 6 seconds after the fifth.
+      await addClips(page, numbered(folder, 'slow.mp4', '1/5', 6), numbered(folder, 'pause.mp4', 10, 12, '-bf', '0', '-bsf:v', "setts=pts='if(lt(N,5),PTS,PTS+6/TB)':dts='if(lt(N,5),DTS,DTS+6/TB)'"));
+      for (const [name, wanted] of [['fwd', 1], ['fwd', 2], ['back', 1], ['fwd', 2], ['fwd', 3]]) await step(page, name, wanted);
+      await page.locator('[data-trim-set-start]').evaluate((node) => node.click());
+      assert.equal(await page.locator('[data-trim-start]').inputValue(), '15');
+      await page.locator('[data-clip="1"]').click();
+      await page.waitForFunction(() => document.querySelector('[data-preview]').readyState >= 2);
+      for (const [name, wanted] of [...[1, 2, 3, 4, 5, 6].map((number) => ['fwd', number]), ['back', 5], ['back', 4], ['back', 3]]) await step(page, name, wanted);
+    },
+  })),
+  {
+    tool: 'video-suite',
+    name: 'Whole files are not called damaged when pictures stand for seconds or subtitles are longer, and one sentence is enough for a file that was added twice',
+    async run({ open, fixtures }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
+      const slides = numbered(folder, 'slides.mp4', '1/5', 5), film = numbered(folder, 'film.mp4', 10, 30), srt = join(folder, 'av-long.srt');
+      writeFileSync(srt, '1\n00:00:00,000 --> 00:00:08,000\nlong\n');
+      const titled = inFolder(folder, 'titled.mkv', '-i', film, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:s', 'srt');
+      await addClips(page, slides, inFolder(folder, 'slides.mkv', '-i', slides, '-c', 'copy'), slides);
+      const { message, path } = await exported(page, folder);
+      assert.match(message, /pictures per second\)\.$/);
+      // Every picture for 5 seconds.
+      const shown = numbersIn(path);
+      assert.deepEqual(shown, shown.map((_, i) => Math.floor(i / shown.length * 15) % 5));
+      await page.locator('[data-clear-clips]').evaluate((node) => node.click());
+      await addClips(page, titled);
+      assert.match((await exported(page, folder)).message, /\)\. The picture of "av-titled\.mkv" ends at 0:03\.0, so the rest of the clip is a still picture without sound\.$/);
+      // It is said the same way while the clip plays.
+      await page.locator('[data-play]').evaluate((node) => node.click());
+      await says(page, /^The picture of "av-titled\.mkv" ends at 0:0[23]\.\d\.$/);
+      await page.locator('[data-clear-clips]').evaluate((node) => node.click());
+      const all = readFileSync(inFolder(folder, 'noise.mp4', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=10:d=8', ...H264, '-g', '10', '-movflags', '+faststart')), half = { name: 'half.mp4', mimeType: 'video/mp4', buffer: all.subarray(0, all.length / 2) };
+      await addClips(page, half, half);
+      const { message: cut } = await exported(page, folder);
+      assert.equal(cut.match(/"half\.mp4" ends at 0:0[345]\.\d, although it states 0:08, so the rest of the clip is a still picture without sound\. The file may be damaged or incomplete\./g).length, 1, cut);
+    },
+  },
+  ...[['has no function for the times of pictures', () => { delete HTMLVideoElement.prototype.requestVideoFrameCallback; }], ['tells no times of pictures', () => { HTMLVideoElement.prototype.requestVideoFrameCallback = () => 1; }]].map(([what, init]) => ({
+    tool: 'video-suite',
+    name: 'rest-40 015 A clip whose times begin at 10 seconds is exported whole when the browser ' + what,
+    async run({ open, fixtures }) {
+      const page = await (await open({ init })).openTool('video-suite'), folder = await fixtures(), film = numbered(folder, 'plain.mp4', 5, 15, '-bf', '0');
+      for (const ending of ['mp4', 'mkv']) {
+        await addClips(page, inFolder(folder, `later.${ending}`, '-copyts', '-i', film, '-c', 'copy', '-output_ts_offset', '10'));
+        // Firefox counts from the beginning of the content.
+        const begin = Number(await page.locator('[data-trim-start]').inputValue());
+        assert.ok(begin === 10 || begin === 0, `${ending} begins at ${begin}`);
+        assert.match(await page.locator('[data-clip="0"] small').textContent(), /^0:03 · /, ending);
+        await setField(page, 'fps', '30');
+        const every = (from, to) => Array.from({ length: (to - from) * 6 }, (_, i) => from + Math.floor(i / 6));
+        assert.deepEqual(numbersIn((await exported(page, folder)).path), every(0, 15), ending);
+        await setField(page, 'trim-start', begin + 1);
+        await setField(page, 'trim-end', begin + 2);
+        assert.deepEqual(numbersIn((await exported(page, folder)).path), every(5, 10), ending);
+        await page.locator('[data-clear-clips]').evaluate((node) => node.click());
+      }
+    },
+  })),
+  {
+    tool: 'video-suite',
+    name: 'A clip that this browser cannot show has the shape in which players show it, also when it was turned',
+    async run({ open, fixtures }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
+      // MPEG-4 Visual, which browsers do not play: stored as a square, with wide pixels, and turned by 90 degrees.
+      const wide = inFolder(folder, 'wide.mp4', '-f', 'lavfi', '-i', 'testsrc2=s=240x240:r=10:d=1,setsar=4/3', '-f', 'lavfi', '-i', 'sine=d=1', '-c:v', 'mpeg4', '-c:a', 'aac');
+      await addClips(page, inFolder(folder, 'turned.mp4', '-display_rotation', '90', '-i', wide, '-c', 'copy'));
+      assert.match(await page.locator('[data-clip="0"] small').textContent(), / · 240×320$/);
+      const { path } = await exported(page, folder);
+      assert.equal(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', path]).toString().trim(), '240,320');
+    },
+  },
 ];
