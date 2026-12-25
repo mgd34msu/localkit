@@ -376,6 +376,24 @@ test('sizes such as 850 1230 1675 are no Indonesian numbers', () => {
   scanAll({ 'Budi;812 3456 5101\nAda;813 4567 6202': 'Budi;[phone]\nAda;[phone]', '812 3456 5101': '[phone]', '812 9305 8692 9619 7678': '[phone] [phone]', '812 9361 6232 98357 96884': '[phone] [phone]', '812 7428 1571 689 510 862': '[phone] [phone]' });
 });
 
+test('numbers in front of a postcode, beside a card and behind a counted word are hidden to the last digit', () => {
+  // Six digits behind a mobile number are a postcode in India, and the start of 00-712 is no number of a sorted row.
+  scanAll({
+    'Raj 98765 04321 400001 Mumbai': 'Raj [phone] Mumbai', 'Raj 98765 43210 400001': 'Raj [phone]', '88428 09102 846048': '[phone]', '12345 67890 123456': '12345 67890 123456',
+    'Ana 500 419 331 00-712 Warszawa': 'Ana [phone] 00-712 Warszawa', 'Ana 629 509 506 31-842 Kraków': 'Ana [phone] 31-842 Kraków', 'Ana 918 008 893 28662 Madrid': 'Ana [phone] Madrid', '900 800 700 600': '900 800 700 600',
+    '003 421 35 40 312 555 0147': '[phone]', 'Tel. nr. 2: 98765432': 'Tel. nr. 2: [phone]', 'Tel. 2: 98765432': 'Tel. 2: [phone]',
+  });
+  // The digits of the card and of the number beside it, or of two numbers, have the check digit of a card together.
+  for (const row of ['4538 8649 9550 8282 333 9198697', '138 5441 5438 0438 695 506', '6011 4593 8919 0184 089/280646']) assert.equal(scan(`Fax ${row}`), 'Fax [card]');
+  assert.equal(scan('4222 012 345 670 12/27'), '[card] 12/27');
+  for (const [layout, tail] of [['9XXXX XXXXX', ' 4000XX Mumbai'], ['50X XXX XXX', ' 00-XXX Warszawa'], ['91N XXX XXX', ' 280XX Madrid']]) {
+    let open = 0, state = 3;
+    const random = () => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % 10; };
+    for (let i = 0; i < 300; i++) { const [phone, end] = [layout, tail].map(part => part.replace(/[NX]/g, sign => sign === 'N' ? 2 + random() % 8 : random())); if (/\d/.test(scan(`Ana ${phone}${end}`).slice(0, 9))) open++; }
+    assert.ok(open < 4, `${layout}${tail}: ${open} of 300 stay readable`);
+  }
+});
+
 test('the time for long tables, lists and texts with many names grows with their length and not with its square', () => {
   let state = 7;
   const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };

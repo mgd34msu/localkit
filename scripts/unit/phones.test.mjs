@@ -335,8 +335,10 @@ test('the first half of a phone number in front of a postcode or year is hidden 
   compare({
     'Raj 98765 04321 400001 Mumbai': ['Raj [phone] Mumbai', '98765 04321'], 'Mobile: 90699 68956 400044 Mumbai': ['Mobile: [phone] Mumbai', '90699 68956'], 'Raj 98765 04321 2024': ['Raj [phone]', '98765 04321'], '91 98765 04321 400001': ['[phone] 400001', '91 98765 04321'],
     'Ana 912 034 567 28001 Madrid': ['Ana [phone] Madrid', '912 034 567'], 'Ana 912 034 567 28001': ['Ana [phone]', '912 034 567'], 'Jan 501 023 456 00-950 Warszawa': ['Jan [phone] 00-950 Warszawa', '501 023 456'],
-    // A postcode in Germany and a number whose area code belongs to its region
-    '69115 06221 543210': ['69115 [phone]', '06221 543210'], '88212 07511 234567': ['88212 [phone]', '07511 234567'], '10115 03012 345678': ['10115 [phone]', '03012 345678'],
+    // A postcode in Germany and a number whose area code belongs to its region. From 60000 on it can also be a mobile number and a postcode in India, as
+    // 62026 06084 506446, so all of it is hidden.
+    '69115 06221 543210': ['[phone]', '06221 543210'], '88212 07511 234567': ['[phone]', '07511 234567'], 'Raj 62026 06084 506446': ['Raj [phone]', '06084 506446'],
+    '10115 03012 345678': ['10115 [phone]', '03012 345678'], '69115 06221 54321': ['69115 [phone]', '06221 54321'],
   });
   for (const lead of ['Raj ', 'Mobile: ']) for (const [layout, tail] of [['9XXXX XXXXX', ' 4000XX Mumbai'], ['7XXXX 0XXXX', ' 1100XX Delhi'], ['91N XXX XXX', ' 280XX Madrid'], ['6XX 0XX XXX', ' 280XX'], ['50X XXX XXX', ' 00-XXX Warszawa']]) {
     const { open, listed } = readable(150, () => [lead, layout, tail]);

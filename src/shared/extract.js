@@ -65,10 +65,10 @@ function namePattern(names) {
   return new RegExp(parts.join('|'), 'giu');
 }
 // How many characters in front of a phone number may belong to it as well. 07 06 28 60 64 47 can also be read as 07 06 28 60 64, 93718 06436 2024
-// as 93718 06436 and a year, and 512 762 0171 4621191 as 512 762 0171 and a local number.
+// as 93718 06436 and a year or, with six digits, an Indian postcode, and 512 762 0171 4621191 as 512 762 0171 and a local number.
 export function lengthInFront(...texts) {
   const [value, before] = texts.map(plainDigits);
-  const first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:19|20)\d\d$/.test(value) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
+  const first = /^0[1-9]([ \u00a0])\d\d(?:\1\d\d){3}$/.test(value) ? /(?<![\d.,:/-])0[1-9][ \u00a0]$/ : /^0\d{4}[ \u00a0](?:(?:19|20)\d\d|[1-8]\d{5})$/.test(value) ? /(?<![\d.,:/-])[6-9]\d{4}[ \u00a0]$/ : /^0\d{3}(?!\d)/.test(value) && beforeLocal;
   return first && before.slice(-20).match(first)?.[0].length || 0;
 }
 // ---- Characters behind the rows of a dump ----
@@ -119,18 +119,22 @@ function rowStops(row) {
 // Replaces addresses, bank accounts, cards and phone numbers first and names last, so that a name never splits an address or a marker.
 export function redact(text, { names = [], emails = true, cards = true, phones = true } = {}) {
   let pieces = [{ text }];
+  // A finder reads the whole text, because a label counts for the lines of a list below it. What has been found already is \0 there.
   const mark = (find, marker) => {
+    const found = find(pieces.map(({ text, value }) => value === undefined ? text : '\0'.repeat(value.length)).join(''));
+    let next = 0, start = 0;
     pieces = pieces.flatMap(piece => {
-      if (piece.marker) return [piece];
-      const result = [];
-      let last = 0;
-      for (const { index, text: value } of find(piece.text)) {
-        if (index > last) result.push({ text: piece.text.slice(last, index) });
-        result.push({ text: marker, marker: true, value });
-        last = index + value.length;
+      const { text, value } = piece, end = start + (value ?? text).length, result = [];
+      let last = start;
+      while (value === undefined && found[next]?.index < end) {
+        const { index, text: match } = found[next++];
+        if (index > last) result.push({ text: text.slice(last - start, index - start) });
+        result.push({ text: marker, value: match });
+        last = index + match.length;
       }
-      if (last < piece.text.length) result.push({ text: piece.text.slice(last) });
-      return result;
+      if (value === undefined && last < end) result.push({ text: text.slice(last - start) });
+      start = end;
+      return value === undefined ? result : [piece];
     });
   };
   if (emails) mark(value => {
@@ -142,9 +146,9 @@ export function redact(text, { names = [], emails = true, cards = true, phones =
     mark(findPhones, '[phone]');
     pieces.forEach(({ value }, i) => {
       const next = pieces[i + 1];
-      if (value && next && !next.marker) next.text = next.text.slice(sharedLength(value, pieces[i - 1]?.text ?? '', next.text));
+      if (value && next && next.value === undefined) next.text = next.text.slice(sharedLength(value, pieces[i - 1]?.text ?? '', next.text));
       const before = pieces[i - 1];
-      if (value && before && !before.marker) before.text = before.text.slice(0, before.text.length - lengthInFront(value, before.text));
+      if (value && before && before.value === undefined) before.text = before.text.slice(0, before.text.length - lengthInFront(value, before.text));
     });
   }
   if (names.length) {
