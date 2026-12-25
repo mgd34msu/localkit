@@ -62,7 +62,9 @@ export async function studio(open, input, options) {
     rail: () => page.locator('.page-card small').evaluateAll((nodes) => nodes.map((node) => parseInt(node.textContent.slice(5), 10))),
     // Where a mark is, in shares of the page.
     place: async (selector) => {
-      const [mark, sheet] = await Promise.all([selector, '[data-inner]'].map((name) => page.locator(name).first().boundingBox()));
+      await page.locator(selector).first().waitFor();
+      // Both at once, because a drawing puts new elements in the place of the marks.
+      const [mark, sheet] = await page.evaluate((name) => [name, '[data-inner]'].map((one) => { const { x, y, width, height } = document.querySelector(one).getBoundingClientRect(); return { x, y, width, height }; }), selector);
       return [(mark.x - sheet.x) / sheet.width, (mark.y - sheet.y) / sheet.height, mark.width / sheet.width, mark.height / sheet.height].map((value) => Math.round(value * 1000) / 1000);
     },
     ink: () => page.locator('[data-scribble]').evaluate((canvas) => { const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height); let count = 0; for (let i = 3; i < data.length; i += 4) if (data[i]) count++; return count; }),
@@ -807,4 +809,196 @@ export const checks = [
     const { page } = await studio(open, file('one.pdf', letter(1)));
     assert.equal(await statusOf(page), 'Loaded one.pdf — 1 page.');
   }),
+  check('a file whose end is missing opens with a note, also when it is merged', async ({ open }) => {
+    const whole = Buffer.from(letter(3)), cut = file('cut.pdf', whole.subarray(0, whole.lastIndexOf('\nxref') + 1));
+    const note = /The end of “cut\.pdf” is missing\. .* parts of them can be missing\.$/;
+    const app = await studio(open, cut), { page } = app;
+    assert.match(await statusOf(page), /^Loaded cut\.pdf — 3 pages\./);
+    assert.match(await statusOf(page), note);
+    await app.load(file('whole.pdf', whole));
+    assert.equal(await statusOf(page), 'Loaded whole.pdf — 3 pages.');
+    await page.locator('[data-merge-file]').setInputFiles(cut);
+    await app.until(/^Merged cut\.pdf — now 6 pages\./);
+    assert.match(await statusOf(page), note);
+    // The tools stand above the page on a phone.
+    assert.doesNotMatch(await page.locator('.pdf-studio').evaluate((node) => node.textContent), /tool on the left/);
+  }),
+  check('a press on the page while a page number is being typed turns the page and changes nothing', async ({ open }) => {
+    const app = await studio(open, file('sizes.pdf', manyPages(2, { size: (n) => (n === 1 ? [612, 792] : [300, 300]) }))), { page } = app, jump = page.locator('[data-page-jump]');
+    const type = async (number) => { await jump.focus(); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type(String(number)); };
+    await app.tool('text');
+    await app.tap(0.5, 0.8);
+    await app.tool('select');
+    const before = await app.place('.anno-text');
+    // Without and with a movement, to a page of another size and to a copy of the same page
+    for (const copy of [false, true]) {
+      if (copy) { await app.click('[data-page-op="dup"]'); await app.shows(2); await app.goTo(1); }
+      for (const [x, y] of [[0.505, 0.805], [0.6, 0.7]]) {
+        await app.shows(1);
+        await type(2);
+        await app.drag(0.505, 0.805, x, y);
+        await app.shows(2);
+        await app.settle(100);
+        if (copy) near(await app.place('.anno-text'), before, 0.002, 'text of the copy');
+        await app.goTo(1);
+        near(await app.place('.anno-text'), before, 0.002, 'text');
+      }
+    }
+    // Nothing is drawn on the page that goes away either.
+    await app.tool('draw');
+    await type(3);
+    await app.drag(0.2, 0.2, 0.4, 0.4);
+    await app.shows(3);
+    await app.goTo(1);
+    assert.equal(await app.ink(), 0);
+    // The number of the page that is shown leaves the press as it is.
+    await app.tool('select');
+    await type(1);
+    await app.drag(0.505, 0.805, 0.605, 0.705);
+    near((await app.place('.anno-text')).slice(0, 2), [before[0] + 0.1, before[1] - 0.1], 0.004, 'dragged text');
+    await app.click('[data-menu-action="undo"]');
+    await app.until(/^Undo: Move annotation/);
+    near(await app.place('.anno-text'), before, 0.002, 'text after Undo');
+  }),
+  check('a text that is longer than the page begins on it at every turn, and the arrow keys move it in their direction only', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    // Where the focused mark is on the page as it is seen, in points of the page
+    const place = () => page.evaluate(() => { const [mark, sheet] = [document.activeElement, document.querySelector('[data-rotor]')].map((node) => node.getBoundingClientRect()), scale = document.querySelector('[data-preview]').width / 612; return [mark.x - sheet.x, mark.y - sheet.y, mark.width, mark.height].map((value) => value / scale); });
+    const add = async (tool, kind) => { await page.locator('[data-opt-pdf]:not([hidden]) [data-add-mark]').click(); await app.until(new RegExp(`^${tool}.* added to page 1`)); await page.waitForFunction((name) => document.activeElement.dataset.kind === name, kind); };
+    const step = async (key, [x, y], what) => {
+      const [left, top] = await place();
+      await page.keyboard.press(key);
+      near((await place()).slice(0, 2), [left + x, top + y], 0.6, `${what}, ${key}`);
+    };
+    await page.locator('[data-stamp-file]').setInputFiles(file('tall.png', picture('-size', '20x100', 'gradient:red-blue', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    await app.tool('image');
+    await page.locator('[data-stamp-width]').fill('50');
+    await app.tool('text');
+    await page.locator('[data-anno-text]').fill('BEGIN page was checked and approved by the office on 24 December 2026, see the attached letter for all of the details, and answer the questions in it by the end of January END');
+    for (const [name, value] of [['left', 10], ['top', 40]]) await page.locator(`[data-opt-pdf=text] [data-place-${name}]`).fill(String(value));
+    for (const turn of [0, 90, 180, 270]) {
+      if (turn) await app.click('[data-page-op="rotr"]');
+      await page.waitForFunction((angle) => !angle || document.querySelector('[data-page-info]').textContent.includes(`rotated ${angle}°`), turn);
+      await app.tool('text');
+      await add('Text', 'text');
+      assert.doesNotMatch(await statusOf(page), /-\d/, `text, turned by ${turn}`);
+      const found = words(await app.exported());
+      assert.match(found, /BEGIN/, `text, turned by ${turn}`);
+      const [[key, by], [back, less]] = turn % 180 ? [['ArrowLeft', [-1, 0]], ['ArrowRight', [1, 0]]] : [['ArrowUp', [0, -1]], ['ArrowDown', [0, 1]]];
+      await step(key, by, `text, turned by ${turn}`);
+      await step(back, less, `text, turned by ${turn}`);
+      await app.until(/^Text .* moved: /);
+      assert.doesNotMatch(await statusOf(page), /-\d/, `text, turned by ${turn}`);
+      // A picture that is higher than the page begins at its upper edge and moves sideways only.
+      await app.tool('image');
+      await add('Image stamp', 'image');
+      assert.doesNotMatch(await statusOf(page), /-\d/, `picture, turned by ${turn}`);
+      const picturePlace = await place();
+      const edge = { 0: picturePlace[1], 90: picturePlace[0] + picturePlace[2] - 792, 180: picturePlace[1] + picturePlace[3] - 792, 270: picturePlace[0] }[turn];
+      assert.ok(Math.abs(edge) < 1, `picture, turned by ${turn}: ${picturePlace.map(Math.round)}`);
+      await step(turn % 180 ? 'ArrowUp' : 'ArrowLeft', turn % 180 ? [0, -1] : [-1, 0], `picture, turned by ${turn}`);
+      await app.click('[data-clear-anno]');
+      await app.until(/^Page annotations cleared/);
+      await app.settle(100);
+    }
+  }, 120000),
+  check('a text or picture at the lower edge stays there, and an arrow key or a drag that moves nothing changes nothing', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await page.locator('[data-stamp-file]').setInputFiles(file('green.png', picture('-size', '40x20', 'xc:#00c000', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    for (const [tool, selector, said] of [['image', '.anno-img', /^Image stamp added/], ['text', '.anno-text', /^Text "Note" added/]]) {
+      await app.tool(tool);
+      await page.locator(`[data-opt-pdf=${tool}] [data-place-left]`).fill('40');
+      await page.locator(`[data-opt-pdf=${tool}] [data-place-top]`).fill('100');
+      await page.locator(`[data-opt-pdf=${tool}] [data-add-mark]`).click();
+      await app.until(said);
+      await app.exported();
+      const before = await app.place(selector), link = page.locator('[data-export-result] a');
+      await page.locator(selector).focus();
+      for (const key of ['ArrowDown', 'Shift+ArrowDown']) await page.keyboard.press(key);
+      await app.tool('select');
+      await app.drag(before[0] + 0.01, before[1] + 0.01, before[0] + 0.01, 0.999);
+      await app.settle(600);
+      assert.match(await statusOf(page), /^Exported 1 page\./);
+      assert.deepEqual([await app.place(selector), await link.count()], [before, 1], tool);
+      // It goes up again at once.
+      await page.locator(selector).focus();
+      await page.keyboard.press('Shift+ArrowUp');
+      await app.until(/ moved: /);
+      near((await app.place(selector)).slice(0, 2), [before[0], before[1] - 10 / 792], 0.002, tool);
+      assert.equal(await link.count(), 0);
+      await app.click('[data-menu-action="undo"]');
+      await app.until(/^Undo: Move annotation/);
+      await app.click('[data-menu-action="undo"]');
+      await app.until(new RegExp(`^Undo: Add ${tool}`));
+    }
+  }),
+  ...[false, true].map((touch) => check(`lines, thin shapes and small texts can be grabbed from beside them with a ${touch ? 'finger' : 'mouse'}, and what lies there comes first`, async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1)), touch ? { viewport: { width: 800, height: 1200 }, context: { hasTouch: true } } : {}), { page } = app, beside = touch ? 20 : 11;
+    const box = (selector) => page.locator(selector).first().evaluate((node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; });
+    const put = async (tool, fields) => {
+      await app.tool(tool);
+      const panel = page.locator('[data-opt-pdf]:not([hidden])');
+      for (const [name, value] of Object.entries(fields)) await panel.locator(`[data-${name}]`).fill(String(value));
+      await panel.locator('[data-add-mark]').click();
+      await app.until(/ added to page 1/);
+      await app.settle(150);
+    };
+    const drag = async (x, y, by) => {
+      if (touch) {
+        const client = await page.context().newCDPSession(page), points = (dy) => [{ x, y: y + dy }];
+        await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(0) });
+        for (let i = 1; i <= 5; i++) await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(by * i / 5) });
+        await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x, y + by, { steps: 5 });
+        await page.mouse.up();
+      }
+      await app.settle(200);
+    };
+    const scroll = () => page.evaluate(() => [scrollY, document.querySelector('[data-preview-wrap]').scrollTop]);
+    for (const [tool, fields, selector] of [
+      ['line', { 'place-from-left': 30, 'place-from-top': 30, 'place-to-left': 60, 'place-to-top': 30 }, '.shape-el'],
+      ['highlight', { 'place-left': 30, 'place-top': 30, 'place-width': 30, 'place-height': 0 }, '.shape-el'],
+      ['text', { 'anno-size': 6, 'place-left': 40, 'place-top': 30 }, '.anno-text'],
+    ]) {
+      await put(tool, fields);
+      await app.tool('select');
+      await page.locator(selector).scrollIntoViewIfNeeded();
+      const start = await box(selector), rest = await scroll(), middle = start.x + start.width / 2, center = start.y + start.height / 2;
+      // Too far away: nothing moves.
+      if (!touch) { await drag(middle, center - beside * 2, 40); near([(await box(selector)).y], [start.y], 0.5, `${tool}, from far away`); }
+      for (const side of [-1, 1]) {
+        const from = await box(selector);
+        await drag(middle, from.y + from.height / 2 + side * beside, 60);
+        near([(await box(selector)).x, (await box(selector)).y], [from.x, from.y + 60], 1.5, `${tool}, ${touch ? 'finger' : 'mouse'}, side ${side}`);
+        assert.ok(await page.locator(selector).evaluate((node) => node === document.activeElement), `${tool}: the arrow keys move it now`);
+      }
+      assert.deepEqual(await scroll(), rest, `${tool}: the page stays`);
+      // Elsewhere a finger scrolls the page.
+      if (touch) { await drag(middle, start.y + 200, -150); assert.notDeepEqual(await scroll(), rest, `${tool}: a finger beside no mark`); }
+      await app.click('[data-clear-anno]');
+      await app.until(/^Page annotations cleared/);
+      await app.settle(100);
+    }
+    // A slanted line, from beside its middle
+    await put('line', { 'place-from-left': 20, 'place-from-top': 20, 'place-to-left': 60, 'place-to-top': 50 });
+    await app.tool('select');
+    let line = await box('.shape-el');
+    const across = Math.hypot(line.width, line.height), middle = [line.x + line.width / 2, line.y + line.height / 2];
+    await drag(middle[0] + line.height / across * (beside - 1), middle[1] - line.width / across * (beside - 1), 50);
+    near([(await box('.shape-el')).y], [line.y + 50], 1.5, 'slanted line');
+    // A text right above a line is taken itself, although the line was added later.
+    await put('text', { 'anno-size': 18, 'place-left': 40, 'place-top': 70 });
+    let text = await box('.anno-text');
+    const sheet = await box('[data-inner]'), at = (text.y + text.height + 3 - sheet.y) / sheet.height * 100;
+    await put('line', { 'place-from-left': 30, 'place-from-top': at, 'place-to-left': 70, 'place-to-top': at });
+    await app.tool('select');
+    [text, line] = [await box('.anno-text'), await box('.shape-el >> nth=1')];
+    await drag(text.x + text.width / 2, text.y + text.height - 3, 30);
+    near([(await box('.anno-text')).y, (await box('.shape-el >> nth=1')).y], [text.y + 30, line.y], 1.5, 'text beside a line');
+  }, 120000)),
 ];
