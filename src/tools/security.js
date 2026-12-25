@@ -1175,12 +1175,20 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
     return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
   }
   // The text of an earlier run names its IV. Only for decrypting: the same key and IV must not be used for a second text.
-  const ivLine = payload.match(/IV \(hex\):\s*([0-9a-fA-F]+)/);
-  if (!ivBytes && ivLine) try { ivBytes = fromHex(ivLine[1]); } catch { throw new Error('The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.'); }
+  const ivLine = !ivBytes && payload.match(/IV \(hex\):(.*)/), ivCut = 'The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.';
+  if (ivLine) {
+    try { ivBytes = fromHex(ivLine[1]); } catch { /* Said in the next line. */ }
+    if (!ivBytes?.length || !gcm && ivBytes.length < 16) throw new Error(ivCut);
+  }
   if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
   const body = payload.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
   const cipher = readBase64(body, 'The ciphertext is not valid base64.');
-  const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher), output = decoder.decode(plain);
+  // An IV for GCM can have any length, so a short one is tried before it is called cut. Nearly all have 12 bytes.
+  const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher).catch(error => {
+    if (ivLine && ivBytes.length < 12 && !loadProblem(error)) error.message += ' ' + ivCut.replace('is not', 'may not be');
+    throw error;
+  });
+  const output = decoder.decode(plain);
   // Only GCM notices a wrong key every time. With CBC, one wrong key in 256 gives something that looks complete.
   const unreadable = /[\ufffd\0-\x08\x0e-\x1f]/.test(output);
   return {

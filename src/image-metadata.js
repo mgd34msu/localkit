@@ -312,17 +312,56 @@ function xmpTIFF(xmp) {
   out.set(xmp, 26);
   return out;
 }
+// exifr passes over a block whose beginning is damaged, and stops without a word where the blocks no longer follow each other.
+// Returns 'block' for metadata of a JPEG that cannot be read, 'file' when the blocks cannot be followed to the picture data of a
+// JPEG or to the end of a PNG or WebP file, or ''.
+function damageIn(bytes, webp) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (webp) {
+    const limit = view.getUint32(4, true) + 8;
+    let at = 12;
+    while (at + 8 <= Math.min(limit, bytes.length) && /^[ -~]{4}$/.test(ascii(bytes, at, at + 4))) { const length = view.getUint32(at + 4, true); at += 8 + length + (length & 1); }
+    return at < limit || limit > bytes.length + 1 || at > bytes.length + 1 ? 'file' : '';
+  }
+  if (pngHeader.every((byte, index) => byte === bytes[index])) {
+    for (let at = 8; at + 12 <= bytes.length;) {
+      const type = ascii(bytes, at + 4, at + 8), end = at + 12 + view.getUint32(at);
+      if (!/^[A-Za-z]{4}$/.test(type) || end > bytes.length) break;
+      if (type === 'IEND') return '';
+      at = end;
+    }
+    return 'file';
+  }
+  if (bytes[0] !== 255 || bytes[1] !== 216) return '';
+  for (let at = 2; at < bytes.length;) {
+    const start = at;
+    while (at < bytes.length && bytes[at] !== 255) at++;
+    // Viewers skip bytes between two blocks. Zeros and a few others are filling, more can be a block that lost its beginning.
+    if (at - start >= 10 && bytes.subarray(start, at).some(Boolean)) return 'block';
+    while (bytes[at] === 255) at++;
+    const marker = bytes[at++];
+    if (marker === 0xda || marker === 0xd9) return '';
+    if (marker === 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
+    if (!marker || at + 2 > bytes.length) break;
+    const length = view.getUint16(at), name = ascii(bytes, at + 2, Math.min(at + 8, at + length));
+    if (length < 2 || at + length > bytes.length) return marker === 0xe1 ? 'block' : 'file';
+    // The block begins with the name of its kind: "Exif" and two zeros, the address of XMP, or a word of another program.
+    if (marker === 0xe1 && (!/^[A-Za-z]{3}/.test(name) || /^Exif(?!\0\0)/i.test(name))) return 'block';
+    at += length;
+  }
+  return 'file';
+}
 const pngFacts = new Set(['ImageWidth', 'ImageHeight', 'BitDepth', 'ColorType', 'Compression', 'Filter', 'Interlace', 'ProfileName']);
 
 // Returns { metadata, note }. `metadata` holds the tags by name, or is null. `note` says in plain words when
-// nothing was found, when the format cannot be read, or when a block is damaged.
+// nothing was found, when the format cannot be read, or when a block or the file is damaged.
 export async function readImageMetadata(file, options = { tiff: true, exif: true, gps: true, xmp: true, iptc: true }) {
   const exifr = await import('exifr');
   const parse = exifr.parse || exifr.default.parse;
   const bytes = new Uint8Array(await file.arrayBuffer());
   const webp = ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP';
   const heif = ascii(bytes, 4, 8) === 'ftyp';
-  let failed = false, unknown = false;
+  let failed = false, unknown = false, broken = false;
   const read = async part => {
     if (!part) return null;
     try {
@@ -342,9 +381,13 @@ export async function readImageMetadata(file, options = { tiff: true, exif: true
     unknown = Boolean(unlisted && !EXIF && !XMP);
     metadata = { ...options.xmp && await read(XMP && xmpTIFF(XMP)), ...await read(EXIF) };
   } else metadata = await read(bytes);
+  const damage = damageIn(bytes, webp);
+  if (damage === 'block') failed = true;
+  else broken = Boolean(damage);
   if (!Object.keys(metadata || {}).length) metadata = null;
   const note = unknown ? 'Metadata in this kind of file cannot be read here, so the file may still contain some.'
     : failed ? 'This file has a metadata block that could not be read, so it may contain more than is shown here.'
+    : broken ? 'This file is damaged. What stands behind the damaged place could not be read, so it may contain more than is shown here.'
     : Object.keys(metadata || {}).some(key => !pngFacts.has(key)) ? undefined : 'No EXIF, GPS, XMP or IPTC data was found in this file.';
   return { metadata, note };
 }

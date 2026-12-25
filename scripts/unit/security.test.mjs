@@ -1,9 +1,12 @@
-// Security tools: private keys in Base64 however they are cut into lines, logins of curl, article threads in a PDF.
+// Security tools: private keys in Base64 however they are cut into lines, logins of curl, article threads in a PDF, pictures in
+// documents, the IV in the text of AES Cipher, and photos with damaged metadata.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { readImageMetadata } from '../../src/image-metadata.js';
 import { tools } from '../../src/tools/security.js';
 import { findSecrets } from '../../src/shared/secrets.js';
+import { gpsJpeg, pixel as tinyJpeg, samples, unzip, zip } from '../verification/metadata-samples.mjs';
 import { processorTime } from './processor-time.mjs';
 
 const run = (id, values) => tools[id].run({ files: [], ...values }, { progress() {} });
@@ -92,4 +95,63 @@ test('Metadata Scrubber finds article threads that only the pages refer to, and 
   const [xmp, , without, others] = await scrub((document, page, bead) => link(document.context.register(document.context.obj({ F: bead, Metadata: document.context.register(document.context.stream('<x>Ada Lovelace</x>')) })), page, bead, document));
   assert.equal(xmp, 'Removed: XMP metadata');
   assert.doesNotMatch(without + others, /Lovelace|Metadata/);
+});
+
+test('Metadata Scrubber reads SVG pictures with many open comments, tags and quotes in even time', async () => {
+  const parts = await unzip(await samples['letter.docx']());
+  const time = async (text) => { const file = new File([await zip({ ...parts, 'word/media/a.svg': text })], 'a.docx'), before = processorTime(); await run('metadata-scrubber', { files: [file] }); return processorTime() - before; };
+  for (const unit of ['<!--', '<![CDATA[', '<!--<![CDATA[', '--><!--', '<a ', '<a "', '<a b="c" d', `<a${' '.repeat(50)}`]) {
+    let few = 64 * 1024;
+    while (await time(unit.repeat(few / unit.length)) < 20 && few < 128 * 1024) few *= 2;
+    const short = Math.min(await time(unit.repeat(few / unit.length)), await time(unit.repeat(few / unit.length))), long = await time(unit.repeat(few * 8 / unit.length));
+    assert.ok(long < 24 * Math.max(short, 10), `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
+  }
+});
+
+test('AES Cipher names the IV in the text when its line was cut, whatever is left of it', async () => {
+  const key = '00112233445566778899aabbccddeeff', decrypt = (mode, input, iv = '') => run('aes-cipher', { mode: `Decrypt ${mode}`, key, iv, input });
+  for (const mode of ['GCM', 'CBC', 'CTR']) {
+    const { text } = await run('aes-cipher', { mode: `Encrypt ${mode}`, key, iv: '', input: 'Meet me at the park' }), [line, iv] = text.match(/IV \(hex\): (.*)/);
+    const cut = (left) => text.replace(line, () => `IV (hex):${left}`);
+    assert.equal((await decrypt(mode, text)).text, 'Meet me at the park');
+    assert.equal((await decrypt(mode, cut(` ${iv.match(/../g).join(':')}  \r`))).text, 'Meet me at the park');
+    for (const left of ['', ' ', ' \r', ' 123', ' zz', ` ${iv.slice(0, -1)}`, ` ${iv.slice(0, 8)}…`]) await assert.rejects(decrypt(mode, cut(left)), /^Error: The IV in the text is not complete\. Copy the line/, `${mode} ${left}`);
+    for (const size of [4, 16, 22]) await assert.rejects(decrypt(mode, cut(` ${iv.slice(0, size)}`)), /The IV in the text (?:is not|may not be) complete\. Copy the line/, `${mode} ${size}`);
+    // The field counts more than the text.
+    assert.equal((await decrypt(mode, cut(' 123'), iv)).text, 'Meet me at the park');
+  }
+  // A short IV is allowed for GCM, and a wrong key is no reason to doubt an IV of the usual length. The key has 24 bytes, because
+  // Web Crypto in Node 22 takes no IV under 12 bytes. Browsers do.
+  const long = { key: key + key.slice(16) }, short = await run('aes-cipher', { ...long, mode: 'Encrypt GCM', iv: '0011223344556677', input: 'short' });
+  assert.equal((await run('aes-cipher', { ...long, mode: 'Decrypt GCM', iv: '', input: short.text })).text, 'short');
+  await assert.rejects(run('aes-cipher', { mode: 'Decrypt GCM', key: key.replace('00', '01'), iv: '', input: `IV (hex): ${'00'.repeat(12)}\n\n${'A'.repeat(40)}` }), { message: 'Wrong key or IV, or the data was changed.' });
+});
+
+test('a photo with a damaged beginning, block or end does not pass for one without metadata', async () => {
+  const note = async (bytes) => (await readImageMetadata(new Blob([bytes]))).note || '', set = (bytes, at, values) => { const copy = Buffer.from(bytes); copy.set(values, at); return copy; };
+  const none = /^No EXIF, GPS, XMP or IPTC data was found/, unread = /could not be read, so it may contain more/;
+  const photo = gpsJpeg(59.9139, 10.7522), at = photo.indexOf('Exif'), block = (...bytes) => Buffer.concat([tinyJpeg.subarray(0, 2), Buffer.from([255, 0xe1, 0, bytes.length + 2, ...bytes]), tinyJpeg.subarray(2)]);
+  assert.equal(await note(photo), '');
+  assert.match(await note(tinyJpeg), none);
+  for (const [name, bytes] of Object.entries({
+    'nothing but zeros': Buffer.concat([Buffer.from([255, 0xd8, 255, 0xe1]), Buffer.alloc(40)]),
+    'name of the block gone': set(photo, at, [0, 0, 0, 0]), 'name of the block damaged': set(photo, at + 5, [255]), 'start of the block gone': set(photo, at - 4, [0]),
+    'length 0': set(photo, at - 2, [0, 0]), 'length too long': set(photo, at - 2, [255, 255]), 'cut in the block': photo.subarray(0, at + 30), 'cut in front of the block': photo.subarray(0, at - 1), 'only the start': photo.subarray(0, 2),
+  })) assert.match(await note(bytes), unread, name);
+  // Blocks of other programs, filling between two blocks, and a file that is cut in the picture.
+  for (const [name, bytes] of Object.entries({
+    'block of another program': block(...Buffer.from('FLIR\0\x01\x02\x03')), 'zeros between two blocks': Buffer.concat([tinyJpeg.subarray(0, 2), Buffer.alloc(40), tinyJpeg.subarray(2)]),
+    'filling in front of a block': Buffer.concat([tinyJpeg.subarray(0, 2), Buffer.from([255, 255, 255]), tinyJpeg.subarray(2)]), 'no end': tinyJpeg.subarray(0, -2),
+  })) assert.match(await note(bytes), none, name);
+  assert.equal(await note(Buffer.concat([photo.subarray(0, at - 4), Buffer.from([0, 1, 2]), photo.subarray(at - 4)])), '');
+
+  const chunk = (type, data) => { const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, data, Buffer.alloc(4)]); };
+  const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk('IDAT', Buffer.alloc(30)), chunk('IEND', Buffer.alloc(0))]);
+  assert.match(await note(png), none);
+  assert.match(await note(Buffer.concat([png, Buffer.from('behind the picture')])), none);
+  for (const bytes of [png.subarray(0, 50), png.subarray(0, -12), set(png, 33, [127]), set(png, 37, [0, 0, 0, 0])]) assert.match(await note(bytes), unread);
+  const part = (type, data) => { const head = Buffer.alloc(8); head.write(type, 0, 'latin1'); head.writeUInt32LE(data.length, 4); return Buffer.concat([head, data, Buffer.alloc(data.length & 1)]); };
+  const body = Buffer.concat([Buffer.from('WEBP'), part('VP8 ', Buffer.alloc(31))]), webp = part('RIFF', body);
+  assert.match(await note(webp), none);
+  for (const bytes of [webp.subarray(0, 30), set(webp, 17, [1]), set(webp, 12, [0]), set(webp, 5, [1])]) assert.match(await note(bytes), unread);
 });

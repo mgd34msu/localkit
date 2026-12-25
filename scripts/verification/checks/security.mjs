@@ -1,9 +1,11 @@
-// Security tools through the page: what Secret Scanner and Metadata Scrubber leave in a text or file.
+// Security tools through the page: what Secret Scanner and Metadata Scrubber leave in a text or file, photos with damaged
+// metadata, and the IV in the text of AES Cipher.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { gpsJpeg, pixel } from '../metadata-samples.mjs';
 import { pemBlock } from '../scanner-samples.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'security-'));
@@ -35,6 +37,30 @@ export const checks = [
       const { table, files } = await (await open({ plainHttp: true })).runTool('metadata-scrubber', { files: path });
       assert.match(JSON.stringify(table), /titles and authors of article threads/);
       assert.doesNotMatch(Buffer.from(files[0].bytes).toString('latin1'), /Lovelace|Leading/);
+    },
+  },
+  {
+    tool: 'gps-map-plot',
+    name: 'a JPEG with a damaged EXIF part is named and counted as not readable',
+    async run({ open }) {
+      const photo = gpsJpeg(59.9139, 10.7522), nameless = Buffer.from(photo);
+      nameless.fill(0, photo.indexOf('Exif'), photo.indexOf('Exif') + 4);
+      const paths = Object.entries({ 'oslo.jpg': photo, 'none.jpg': pixel, 'broken.jpg': Buffer.concat([Buffer.from([255, 0xd8, 255, 0xe1]), Buffer.alloc(40)]), 'nameless.jpg': nameless }).map(([name, bytes]) => { writeFileSync(join(folder, name), bytes); return join(folder, name); });
+      const { runTool } = await open({ plainHttp: true }), { stats, content } = await runTool('gps-map-plot', { files: paths });
+      assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['4', '1', '2']);
+      assert.match(content, /The metadata of 2 photos could not be read, so they may still hold a position: broken\.jpg, nameless\.jpg/);
+      assert.match((await runTool('exif-viewer', { files: paths[3] })).content, /metadata block that could not be read/);
+      assert.match((await runTool('exif-viewer', { files: paths[1] })).content, /No EXIF, GPS, XMP or IPTC data was found/);
+    },
+  },
+  {
+    tool: 'aes-cipher',
+    name: 'a cut line with the IV in the text is named',
+    async run({ open }) {
+      const key = '00112233445566778899aabbccddeeff', { runTool } = await open({ plainHttp: true });
+      const { text } = await runTool('aes-cipher', { mode: 'Encrypt GCM', key, iv: '', input: 'Meet me at the park' }), decrypt = (input) => runTool('aes-cipher', { mode: 'Decrypt GCM', key, iv: '', input });
+      assert.equal((await decrypt(text)).text.trim(), 'Meet me at the park');
+      for (const left of ['', ' 123', ' 12345678']) assert.match((await decrypt(text.replace(/(IV \(hex\):).*/, `$1${left}`))).error, /The IV in the text (?:is not|may not be) complete\. Copy the line that begins with/, left);
     },
   },
 ];
