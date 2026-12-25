@@ -578,7 +578,7 @@ const flows = {
       const second = await played();
       const wrong = second === 'Octave' ? 'Minor 2nd' : 'Octave';
       await t.click(`[data-answer="${wrong}"]`);
-      assert.equal(await t.text('[role=status]'), `That was a ${second}. You picked ${wrong}. Score 1 · Streak 0.`);
+      assert.equal(await t.text('[role=status]'), `That was ${second === 'Octave' ? 'an' : 'a'} ${second}. You picked ${wrong}. Score 1 · Streak 0.`);
     },
   },
   'chord-library': {

@@ -77,7 +77,9 @@ const withTrack = (cues, type, codec, video = 'clip.mp4') => once(`track-${cues}
   '-i', file(video), '-i', text(cues + '.srt', cueList(cueSets[cues])), '-map', '0', '-map', '1', '-c', 'copy', '-c:s', codec, '-metadata:s:s:0', 'language=fra', ...(cues === 'silent' ? ['-t', '3'] : []),
 ]);
 // Cues of one subtitle track as [start in whole seconds, text].
-const cuesOf = (from, track) => [...toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-map', '0:s:' + track, '-f', 'srt', '-']).toString().matchAll(/(\d+):(\d+):(\d+),(\d+) -->.*\n(.*)/g)]
+// FFmpeg 7 ends some lines with a return character too, FFmpeg 9 does not.
+const srtOf = (from, track = 0) => toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-map', '0:s:' + track, '-f', 'srt', '-']).toString().replaceAll('\r', '');
+const cuesOf = (from, track) => [...srtOf(from, track).matchAll(/(\d+):(\d+):(\d+),(\d+) -->.*\n(.*)/g)]
   .map(([, h, m, s, ms, line]) => [Math.round(h * 3600 + m * 60 + Number(s) + ms / 1000), line.replace(/<[^>]*>/g, '')]);
 const withCover = () => once('cover.mp4', () => ['-i', file('clip.mp4'), '-i', file('cover.jpg'), '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic']);
 
@@ -768,7 +770,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
         const result = (await run(open, 'subtitle-muxer', { files: first, subs: srt('second.srt', 'Second track'), format })).read();
         assert.equal(result.subtitle.length, 2, format);
         assert.equal(result.subtitle[0].tags.language, 'fre', format);
-        const texts = [0, 1].map((track) => toolCommand('ffmpeg', ['-v', 'error', '-i', result.path, '-map', '0:s:' + track, '-f', 'srt', '-']).toString());
+        const texts = [0, 1].map((track) => srtOf(result.path, track));
         assert.match(texts[0], /Original track/);
         assert.match(texts[1], /Second track/);
       }
@@ -871,7 +873,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       const read = (made) => [cuesOf(made.path, 0), JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 's:0', '-show_entries', 'packet=pts_time,size', '-of', 'json', made.path])).packets.filter(({ size }) => size > 2).map(({ pts_time: at }) => Math.round(at))];
       const muxed = (await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs, format: 'MP4' })).read();
       assert.deepEqual(read(muxed), [expected, [0, 1, 2]]);
-      assert.match(toolCommand('ffmpeg', ['-v', 'error', '-i', muxed.path, '-map', '0:s:0', '-f', 'srt', '-']).toString(), /Anna\nBen/);
+      assert.match(srtOf(muxed.path), /Anna\nBen/);
       // Also from tracks that are in the video already, with and without styles.
       for (const codec of ['srt', 'ass']) {
         const film = once(`overlap-${codec}.mkv`, () => ['-i', file('clip.mp4'), '-i', subs, '-map', '0', '-map', '1', '-c', 'copy', '-c:s', codec]);
@@ -879,7 +881,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       }
       // A cue that is there twice is shown once.
       const twice = (await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: text('twice.srt', cueList([[0, 2, 'Anna'], [0, 2, 'Anna'], [1, 3, 'Ben']])), format: 'MP4' })).read();
-      assert.deepEqual(toolCommand('ffmpeg', ['-v', 'error', '-i', twice.path, '-map', '0:s:0', '-f', 'srt', '-']).toString().split('\n').filter((line) => /[A-Z]/.test(line)), ['Anna', 'Anna', 'Ben', 'Ben']);
+      assert.deepEqual(srtOf(twice.path).split('\n').filter((line) => /[A-Z]/.test(line)), ['Anna', 'Anna', 'Ben', 'Ben']);
     },
   },
   {
@@ -1181,13 +1183,16 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     tool: 'subtitle-extractor', name: 'subtitles come out with their stored times, and a track that is not there is an error', timeout,
     async run({ open }) {
       const film = withSubtitles('extract.mkv');
-      const times = (stored) => [...stored.toString().matchAll(/(\d+):(\d+):(\d+)[.,](\d+) -->/g)].map(([, h, m, s, ms]) => h * 3600 + m * 60 + Number(s) + ms / 1000);
-      // Sound in AAC begins a little before the picture.
-      const { packets } = JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 's:0', '-show_entries', 'packet=pts_time', '-of', 'json', film]));
+      const times = (subtitles) => [...subtitles.toString().matchAll(/(\d+):(\d+):(\d+)[.,](\d+) -->/g)].map(([, h, m, s, ms]) => h * 3600 + m * 60 + Number(s) + ms / 1000);
+      const stored = (from, stream) => JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-select_streams', stream, '-show_entries', 'packet=pts_time', '-of', 'json', from])).packets.map(({ pts_time: at }) => Number(at));
       const late = path('extract-late.mkv');
       toolCommand('ffmpeg', ['-v', 'error', '-y', '-copyts', '-i', film, '-map', '0', '-c', 'copy', '-output_ts_offset', '10', late]);
-      for (const from of [film, late]) for (const target of ['SRT', 'VTT']) assert.deepEqual(times((await run(open, 'subtitle-extractor', { files: from, index: 0, target })).files[0].bytes), packets.map(({ pts_time: at }) => Number(at)), `${from} as ${target}`);
-      assert.match((await run(open, 'subtitle-extractor', { files: film, index: 0, target: 'ASS' })).files[0].bytes.toString(), /Dialogue: 0,0:00:02\.00,0:00:03\.00,/);
+      // The times of a film that begins later count from its first picture. Sound in AAC begins a little before that, and
+      // FFmpeg 7 stores picture and cues of such a film 21 ms later than FFmpeg 9.
+      const [begin] = stored(late, 'v:0'), expected = [[film, stored(film, 's:0')], [late, stored(late, 's:0').map((at) => Math.round((at - begin) * 1000) / 1000)]];
+      for (const [from, wanted] of expected) for (const target of ['SRT', 'VTT']) assert.deepEqual(times((await run(open, 'subtitle-extractor', { files: from, index: 0, target })).files[0].bytes), wanted, `${from} as ${target}`);
+      assert.deepEqual(expected[1][1], [0, 2]);
+      assert.match((await run(open, 'subtitle-extractor', { files: late, index: 0, target: 'ASS' })).files[0].bytes.toString(), /Dialogue: 0,0:00:02\.00,0:00:03\.00,/);
       assert.match((await run(open, 'subtitle-extractor', { files: film, index: 1 })).files[0].bytes.toString(), /Eins/);
       await failsWith(open, 'subtitle-extractor', { files: film, index: 5 }, /There is no subtitle track 5 in this video\. Choose 0 \(fra\) or 1 \(deu\)\./);
     },
