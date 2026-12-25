@@ -1,5 +1,6 @@
 // What a tool's result says in text and what it passes on to the next tool.
-import { byteOrderMark, decodeFile, isUtf8 } from './decode.js';
+import { byteOrderMark, decodeFile, decodeText, isUtf8 } from './decode.js';
+import { controlShare, readTypes } from './file-routing.js';
 import { stringifyJSON } from './numbers.js';
 import { tableText } from './tables.js';
 
@@ -46,25 +47,14 @@ function asFile(file) {
   return new File([blob], file.name, { type: typed ? blob.type : TYPES[file.name.split('.').pop().toLowerCase()] || 'application/octet-stream' });
 }
 export const TEXT_LIMIT = 25 * 1024 ** 2;
-const isBinaryType = type => /^(?:audio|video|font)\/|^image\/(?!svg)|\/(?:pdf|zip|gzip)$/.test(type);
-// Binary formats fail here because of a zero byte or because they are not UTF-8.
-export async function isTextFile(file) {
-  if (isBinaryType(file.type)) return false;
-  const start = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
-  if (start.includes(0)) return false;
-  try { new TextDecoder('utf-8', { fatal: true }).decode(start, { stream: true }); return true; }
-  catch { return false; }
-}
-// The text of a file in any encoding, or null if it does not hold text or is longer than 25 MB.
+// The text of a file in any encoding, or null if it does not hold text or is longer than 25 MB. The content decides, not the
+// type: browsers derive that from the name, and .ts and .mod are endings of films and sounds as well.
 export async function fileText(file) {
-  if (file.size > TEXT_LIMIT || isBinaryType(file.type)) return null;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (!byteOrderMark(bytes)[0]) {
-    const plain = await isTextFile(file);
-    if (!plain && bytes.subarray(0, 4096).some(byte => byte < 9 || (byte > 13 && byte < 32 && byte !== 27))) return null;
-    // Something else can follow a start of plain text. Zero bytes in a damaged log are no reason to refuse it.
-    if (plain && bytes.includes(0) && !isUtf8(bytes)) return null;
-  }
+  if (file.size > TEXT_LIMIT || file.size && !(await readTypes(file)).includes('txt')) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer()), zero = bytes.indexOf(0);
+  // Something else can follow a start of plain text. Zero bytes in a damaged log are no reason to refuse it.
+  if (zero >= 0 && !byteOrderMark(bytes)[0] && !isUtf8(bytes) && !/^utf-(?:16|32)/.test(decodeText(bytes).encoding)
+    && controlShare(bytes.subarray(zero).filter(Boolean)) >= 0.02) return null;
   return decodeFile(bytes);
 }
 

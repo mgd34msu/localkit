@@ -40,15 +40,20 @@ export function drawSmooth(ctx, image, ...area) {
   let from = area.length === 8 ? area.slice(0, 4) : [0, 0, wide, high];
   const [x, y, width = wide, height = high] = area.length === 8 ? area.slice(4) : area;
   const { a, b, c, d } = ctx.getTransform(), across = Math.abs(width) * Math.hypot(a, b), down = Math.abs(height) * Math.hypot(c, d);
+  // One pixel is the end: a line drawn thinner than half a pixel would be halved for ever.
+  const tooLong = (length, drawn) => length > 1 && length >= drawn * 2;
   let source = image;
-  while (across && down && (from[2] >= across * 2 || from[3] >= down * 2) && !averages()) {
-    const half = halved(source, from, from[2] >= across * 2, from[3] >= down * 2);
+  while (across && down && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages()) {
+    const half = halved(source, from, tooLong(from[2], across), tooLong(from[3], down));
     if (source !== image) source.width = source.height = 0;
     source = half;
     from = [0, 0, half.width, half.height];
   }
   if (source === image) ctx.drawImage(image, ...area);
-  else ctx.drawImage(source, ...from, x, y, width, height);
+  else {
+    ctx.drawImage(source, ...from, x, y, width, height);
+    source.width = source.height = 0;
+  }
   ctx.imageSmoothingQuality = before;
 }
 const sizeOf = image => [image.videoWidth || image.naturalWidth || image.width, image.videoHeight || image.naturalHeight || image.height];

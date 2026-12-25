@@ -3,7 +3,8 @@ import './asset-urls.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fromStep, mainTextField, toStep } from '../../src/shared/fields.js';
-import { choiceFor, fileText, fillStep, place, resultFiles, runSteps, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
+import { choiceFor, fillStep, place, resultFiles, runSteps, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
+import { fileText } from '../../src/shared/results.js';
 import { Stopped, untilStopped } from '../../src/shared/stop.js';
 import { tools as security } from '../../src/tools/security.js';
 import { tools as textkit } from '../../src/tools/textkit.js';
@@ -39,7 +40,7 @@ test('LK-043 files are read as the text of a tool without a file field', async (
   assert.equal(await runSteps(steps, { files: [file('a.txt', 'mine')] }, recipe(tools)), 'MINE');
   assert.equal(await runSteps(steps, { files: [file('a.txt', new Uint8Array([0xff, 0xfe, 0x68, 0, 0x69, 0]))] }, recipe(tools)), 'HI');
   await assert.rejects(runSteps(steps, { files: [file('a.bin', new Uint8Array([0, 1, 2, 0]))] }, recipe(tools)), /Step 1 \(Upper\) needs text, but a\.bin is not a text file\./);
-  assert.equal(await fileText(file('a.png', 'abc', 'image/png')), null);
+  assert.equal(await fileText(file('a.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]), 'image/png')), null);
 });
 
 test('LK-044 pasted text becomes a file for a tool that needs one', async () => {

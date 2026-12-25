@@ -20,7 +20,18 @@ const ascii = (bytes, from = 0, to = bytes.length) => String.fromCharCode(...byt
 // Version, layer, bit rate and sampling rate of an MPEG frame. Only Layer III is MP3. The mark at the start of UTF-16
 // text (ff fe) reads as Layer I.
 const isMp3 = ([first, second, third]) => first === 0xff && (second & 0xe6) === 0xe2 && (second & 0x18) !== 0x08 && (third & 0xf0) !== 0xf0 && (third & 0x0c) !== 0x0c;
-const isText = bytes => Boolean(byteOrderMark(bytes)[0]) || bytes.length > 0 && !/[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x84\x86-\x9f]/.test(decodeText(bytes).text);
+const isClean = bytes => Boolean(byteOrderMark(bytes)[0]) || bytes.length > 0 && !/[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x84\x86-\x9f]/.test(decodeText(bytes).text);
+// The share of control characters that ordinary text does not have. About a tenth of the bytes of packed data are such.
+export const controlShare = bytes => bytes.reduce((sum, byte) => sum + (byte < 9 || byte > 13 && byte < 32 && byte !== 27), 0) / (bytes.length || 1);
+// Some texts hold control characters: messages with fields divided by them, lists divided by zero bytes, damaged logs.
+// Any few bytes can look like letters of UTF-16, so a short file counts as that only with basic letters.
+function isText(bytes) {
+  let isWhole = true; // `stream` allows a character that is cut off at the end.
+  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }); } catch { isWhole = false; }
+  return controlShare(bytes) < (isWhole ? 0.1 : 0.02) || isWhole && !bytes.includes(0) || (bytes.length >= 32 || bytes.includes(0) && !controlShare(bytes.filter(Boolean))) && isClean(bytes);
+}
+// The two kinds of MPEG files. The stream of a camcorder has four more bytes in front of each part of 188.
+const isMpegStream = bytes => [[0, 188], [4, 192]].some(([start, step]) => bytes.length > start + step * 2 && [0, 1, 2].every(part => bytes[start + part * step] === 0x47));
 // Whether a text is an SVG drawing: <svg> after any XML line, comments and DOCTYPE. Graphviz writes comments behind the
 // DOCTYPE, and Illustrator writes entities into it. Each part is skipped once, so many comments take no longer.
 export function isSvg(text) {
@@ -53,13 +64,15 @@ export function contentTypes(bytes) {
   if (text.startsWith('fLaC')) found.push('flac');
   if (starts(0x1a, 0x45, 0xdf, 0xa3)) found.push(text.includes('webm') ? 'webm' : 'mkv');
   if (starts(0, 0, 1, 0)) found.push('ico');
+  if (isMpegStream(bytes)) found.push('m2ts');
+  if (starts(0, 0, 1, 0xba)) found.push('mpg');
   if (text.slice(4, 8) === 'ftyp') {
     const brand = text.slice(8, 12);
     found.push(brand.startsWith('avif') ? 'avif' : /^(?:hei|mif1)/.test(brand) ? 'heic' : brand.startsWith('M4A') ? 'm4a' : brand.includes('qt') ? 'mov' : 'mp4');
   }
-  // A short 'BM' or 'ID3' also starts ordinary words, so text is checked before anything else is believed.
-  if (found.length ? !/^(?:bmp|mp3)$/.test(found[0]) || bytes.includes(0) : !bytes.length) return found;
-  if (!isText(bytes)) return found;
+  // A short 'BM' or 'ID3' also starts ordinary words, so text is checked before anything else is believed. A PDF can be
+  // plain text throughout.
+  if (found[0] === 'pdf' || !bytes.length || !(found.length ? !bytes.includes(0) && isClean(bytes) : isText(bytes))) return found;
   const start = decodeText(bytes).text.trimStart();
   return [
     ...(start.startsWith('{\\rtf') ? ['rtf'] : /^[{[]/.test(start) ? ['json'] : []),
@@ -68,9 +81,9 @@ export function contentTypes(bytes) {
     'txt',
   ];
 }
-export async function typesInFile(file) {
-  try { return contentTypes(new Uint8Array(await file.slice(0, START).arrayBuffer())); } catch { return []; }
-}
+export const readTypes = async file => contentTypes(new Uint8Array(await file.slice(0, START).arrayBuffer()));
+// The same, and none for a file that the browser cannot read.
+export const typesInFile = file => readTypes(file).catch(() => []);
 
 const tokensOf = field => String(field.accept || '').toLowerCase().split(',').map(part => part.trim()).filter(Boolean);
 const takesAny = field => { const tokens = tokensOf(field); return !tokens.length || tokens.includes('*/*'); };
@@ -81,7 +94,7 @@ const inKind = (type, kind) => type.startsWith(kind + '/') && (kind !== 'image' 
 // any file, or it is a picture that few tools can read, 0 it does not take the file. `found` holds the types of
 // typesInFile().
 export function fieldFit(field, file, found = []) {
-  const tokens = tokensOf(field), type = (file.type || MIME[nameTypes(file.name).at(-1)] || '').toLowerCase();
+  const tokens = tokensOf(field), type = typeOf(file, found);
   if (takesAny(field)) return 1;
   const names = nameTypes(file.name).map(name => '.' + name);
   if (tokens.some(token => token === type || names.includes(token))) return 3;
@@ -91,8 +104,16 @@ export function fieldFit(field, file, found = []) {
 }
 const MIME = {
   __proto__: null, png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', heic: 'image/heic', ico: 'image/x-icon', svg: 'image/svg+xml',
-  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', m2ts: 'video/mp2t', mpg: 'video/mpeg',
 };
+const isMedia = type => /^(?:audio|video)\//.test(type);
+// The type of a file. Browsers derive it from the name, but some endings stand for a text as well as for a film or a sound:
+// .ts, .mts, .mod. There the content decides.
+export function typeOf(file, found = []) {
+  const given = (file.type || MIME[nameTypes(file.name).at(-1)] || '').toLowerCase(), inside = found.map(name => MIME[name]).find(Boolean) || '';
+  if (found.includes('txt') && given !== 'image/svg+xml' && (isMedia(given) || given.startsWith('font/') || PICTURES.test(given))) return inside;
+  return isMedia(inside) && (!isMedia(given) || ['m2ts', 'mpg'].includes(found[0])) ? inside : given;
+}
 
 const fileFields = fields => (fields || []).filter(field => field.type === 'files');
 const takesSeveral = field => Boolean(field.multiple || field.directory);
@@ -139,6 +160,9 @@ const openers = [['image', 'image-convert'], ['audio', 'audio-inspector'], ['vid
 // A name ending that says nothing about the content.
 const UNCLEAR = new Set(['bin']);
 
+// Endings of texts and keys that films (.ts) and slides (.key) have as well.
+const SHARED = new Set(['ts', 'key']);
+
 // Ranks the tools of the catalog for files. `aliases` maps a type to the tool that opens it.
 export function fileRouter(catalog, aliases) {
   const items = new Map(catalog.map((item, order) => [item.id, { item, order, fields: fileFields(item.fields).filter(field => !isExtra(field)) }]));
@@ -174,7 +198,8 @@ export function fileRouter(catalog, aliases) {
     const many = files.length > 1, scores = new Map(), byContent = new Set();
     const add = (id, points) => { if (items.has(id)) scores.set(id, (scores.get(id) || 0) + points / files.length); };
     for (const file of files) {
-      const found = typesOf(file), named = deciding(file, found), type = (file.type || '').toLowerCase(), exact = new Set([...named, type].flatMap(key => types.get(key) || []));
+      const found = typesOf(file), isOther = found.length > 0 && !found.includes('txt'), type = typeOf(file, found);
+      const named = deciding(file, found).filter(name => !(isOther && SHARED.has(name))), exact = new Set([...named, type].flatMap(key => types.get(key) || []));
       for (const id of exact) add(id, 20);
       if (type.includes('/') && inKind(type, type.split('/')[0])) for (const id of types.get(type.split('/')[0] + '/*') || []) if (!exact.has(id)) add(id, 3);
       const alias = aliasOf(named.find(aliasOf));

@@ -83,8 +83,6 @@ export function place(all, { text = null, files = [] }, { kind = 'auto', values 
 // which stay as they are.
 export const choiceFor = (field, values = {}) => Object.fromEntries(Object.entries(field?.when || {}).filter(([id]) => !Object.hasOwn(values, id)));
 
-export { fileText };
-
 // An error in a step of a recipe. `cause` is the error of the tool, `step` names the step.
 export class StepError extends Error {
   constructor(step, cause) { super(`${step}: ${cause?.message || cause}`, { cause }); this.step = step; }
@@ -138,10 +136,11 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
 //   input    { text, files } of the user. Files count more than text.
 //   find     find(id) returns a tool
 //   accepts  accepts(field, file) as in place()
+//   passOn   passOn(output) returns what the next step receives. Default: handover
 //   check    check(field, number) returns what is wrong with a number of a step, or ''
 //   say      say(message) is called for each step and with what the tools report
 //   left     left(message) is called when a step does not use everything that it is given. Default: say
-export async function runSteps(steps, input, { find, accepts, signal, check = () => '', say = () => {}, left }) {
+export async function runSteps(steps, input, { find, accepts, passOn = handover, signal, check = () => '', say = () => {}, left }) {
   if (!steps.length) throw new Error('This recipe has no steps.');
   let given = input.files?.length ? { files: [...input.files] } : { text: input.text ?? null }, output = null, secret = false;
   for (const [index, step] of steps.entries()) {
@@ -164,7 +163,7 @@ export async function runSteps(steps, input, { find, accepts, signal, check = ()
     const { notes, skipped } = resultNotes(output);
     for (const line of notes) note(line);
     if (skipped.length) note(`${skipped.length} ${skipped.length === 1 ? 'entry' : 'entries'} could not be read.`);
-    if (index < steps.length - 1) given = await untilStopped(handover(output), signal);
+    if (index < steps.length - 1) given = await untilStopped(passOn(output), signal);
   }
   // What comes out in the end may hold what a step before it kept out of Your Files.
   return secret && !output?.secret ? { ...(typeof output === 'object' ? output : { text: String(output) }), secret } : output;

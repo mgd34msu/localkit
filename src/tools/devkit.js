@@ -1,5 +1,5 @@
-import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, dayExists } from './schema.js';
-import { parseJSON, stringifyJSON, isNested, readYAMLStream, shortIntegers, ExactNumber, exactNumber } from '../shared/numbers.js';
+import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64 } from './schema.js';
+import { parseJSON, isNested, shortIntegers, ExactNumber } from '../shared/numbers.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let cronFields, formatIPv6, readCidr, readCronField, readIPv4;

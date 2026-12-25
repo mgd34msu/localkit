@@ -143,10 +143,29 @@ const inProfile = (part, profile) => profile && profile !== 'main' ? `${part} ($
 const PREFERENCES = { recipes: 'recipes', collections: 'collections', services: 'the services wall', dropRules: 'drop rules', watchRules: 'watch rules', defaultTools: 'default tools', pinnedTools: 'pinned tools' };
 const hasContent = value => Array.isArray(value) ? value.length > 0 : isObject(value) ? Object.values(value).some(hasContent) : Boolean(value);
 // Whether everything in `old` is still there in `next`, which may hold more.
-const keeps = (old, next) => Array.isArray(old) ? Array.isArray(next) && old.every(item => next.some(other => keeps(item, other)))
+const keeps = (old, next) => Array.isArray(old) ? Array.isArray(next) && keepsList(old, next)
   : isObject(old) ? isObject(next) && Object.keys(old).every(key => keeps(old[key], next[key])) : old === next;
+// The same text for equal values, whatever the order of their names.
+const textOf = value => JSON.stringify(value, (_, part) => isObject(part) ? Object.fromEntries(Object.keys(part).sort().map(key => [key, part[key]])) : part);
+// Most rows are in both lists as they are. One that has only got more to it, as with another version of LocalKit, is looked
+// for from the place of the last one on, because the order is the same as a rule. A list of thousands of rows in another
+// order would freeze the page, so the search has a limit, and the user is asked.
+function keepsList(old, next) {
+  const same = new Set(next.map(textOf));
+  let at = 0, left = next.length * 20 + 10000;
+  return old.every(item => {
+    if (same.has(textOf(item))) return true;
+    if (item === null || typeof item !== 'object') return false;
+    for (let tried = 0; tried < next.length && left-- > 0; tried++, at++) {
+      if (at >= next.length) at = 0;
+      if (keeps(item, next[at])) return true;
+    }
+    return false;
+  });
+}
 function replacedParts(values) {
   const parts = [...values].flatMap(([key, text]) => {
+    if (localStorage.getItem(key) === text) return [];
     const { name, profile } = splitKey(key), old = parse(localStorage.getItem(key)), next = parse(text), lost = (was, is) => hasContent(was) && !keeps(was, is);
     const found = name === 'preferences' ? Object.keys(PREFERENCES).filter(part => lost(old?.[part], next?.[part])).map(part => PREFERENCES[part])
       : (Object.hasOwn(PARTS, name) || studioOf(name)) && lost(old, next) ? [PARTS[name] || 'open Studio projects'] : [];
@@ -219,7 +238,7 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
       merged.forEach(row => row.saved && !copies.has(row.id) && files.has(copyName(row)) && names.add(copyName(row)));
       values.set(key, JSON.stringify(merged));
     } else if (name === 'vault-suite-earlier') {
-      const local = rowsOf(name, profile), added = (content || []).filter(row => !local.some(other => other.sealed.data === row.sealed.data));
+      const local = rowsOf(name, profile), known = new Set(local.map(row => row.sealed.data)), added = (content || []).filter(row => !known.has(row.sealed.data));
       values.set(key, JSON.stringify([...local, ...added]));
     } else if (name === 'vault-suite-blob') {
       // A Vault that is open in another tab sees by a new `line` that its vault was replaced on purpose.

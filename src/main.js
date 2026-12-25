@@ -9,7 +9,7 @@ import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
 import { discardAutosaves, finishAutosaves } from './autosave.js';
 import { packageFiles } from './tools/files.js';
 import { droppedFolders, hasFolder, openedFolder, saveToFolder } from './shared/folders.js';
-import { fieldFit, fileRouter, filesFor, nameTypes, shareFiles, typesInFile } from './shared/file-routing.js';
+import { fieldFit, fileRouter, filesFor, nameTypes, shareFiles, typeOf, typesInFile } from './shared/file-routing.js';
 import { watchFolder } from './shared/folder-watch.js';
 import { customToolName, readCustomTool } from './shared/custom-tools.js';
 import { textKind } from './shared/text-kind.js';
@@ -27,7 +27,7 @@ import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
-import { anyDate, resultText, resultNotes, handover } from './shared/results.js';
+import { anyDate, fileText, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { isMissingPart, loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
@@ -811,10 +811,11 @@ function fillDropPreview() {
   const host = document.querySelector('[data-drop-preview]');
   const file = dropState?.files?.[0];
   if (!host || !file) return;
-  if (file.type.startsWith('image/')) {
+  const type = shownType(file);
+  if (type.startsWith('image/')) {
     const url = resultURL(file);
     host.innerHTML = `<img src="${url}" alt="" style="height:32px;border-radius:6px;vertical-align:middle">`;
-  } else if (file.type.startsWith('text/') || typesOf(file).includes('txt') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name)) {
+  } else if (typesOf(file).includes('txt') || !typesOf(file).length && (type.startsWith('text/') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name))) {
     readText(file.slice(0, 2048)).then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
   }
 }
@@ -1066,13 +1067,13 @@ async function startRecipe(chosen) {
   const run = recipeRun = { title, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
   drawRecipeRun();
   const log = message => { if (run.running) recipeLog(run, message); };
-  const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, check: numberProblem, signal, say: log });
+  const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, passOn: handedOver, check: numberProblem, signal, say: log });
   const finish = entry => { run.results.push(entry); drawRecipeResult(run, entry); };
   let failed = 0, message = '';
   try {
     log(`Recipe: ${title}`);
     if (files.length && text.trim()) log('The text input is not used, because files are chosen.');
-    await Promise.all(files.map(learnTypes));
+    await learnAll(files);
     if (!batch) finish({ output: await runWith(files.length ? { files } : { text }) });
     else for (const [index, file] of files.entries()) {
       if (signal.aborted) break;
@@ -1603,7 +1604,10 @@ const catalogOrder = new Map(catalog.map((entry, index) => [entry.id, index]));
 const router = once(() => fileRouter(catalog, aliases));
 // What the content of a file shows about its type. Learned once, before a file is routed.
 const typesOf = file => sniffedExts.get(file) || [];
+// What a file is, for places that go by its type. A text can have the type of a film: Chromium gives one to some .ts files.
+const shownType = file => typeOf(file, typesOf(file)) || (typesOf(file).includes('txt') ? 'text/plain' : '');
 async function learnTypes(file) { if (!sniffedExts.has(file)) sniffedExts.set(file, await typesInFile(file)); }
+const learnAll = files => Promise.all([...files].map(learnTypes));
 // How well a field takes a file, 0 if it does not. place() uses the field that fits best.
 const fieldAccepts = (field, file) => fieldFit(field, file, typesOf(file));
 // What the browser says about a number on the page of a tool, or ''.
@@ -1619,7 +1623,7 @@ async function intake(input) {
   const files = Array.from(input || []);
   if (!files.length) return;
   onboardDone('drop');
-  await Promise.all(files.map(learnTypes));
+  await learnAll(files);
   const candidates = dropCandidates(files);
   navigate(candidates[0] || 'file-inspector', { files, dropCandidates: candidates });
 }
@@ -1691,7 +1695,7 @@ function reportBatch() {
 // Opens one waiting file at a time, so that its tool can finish. Files without a rule are opened together, as if they
 // had been dropped together, after all others.
 async function openWatched(files, signal) {
-  await Promise.all(files.map(learnTypes));
+  await learnAll(files);
   if (signal.aborted) return { done: [] };
   const planned = files.map(file => {
     const [, kind, id] = (watchRuleFor(file) || '').match(/^(recipe|tool):(.*)$/) || [];
@@ -1721,7 +1725,7 @@ async function watchedRecipe(recipe, file, signal) {
   try {
     const ready = await withSecrets(recipe);
     if (!ready) { toast(`Watch: ${file.name} was not processed, because the recipe was cancelled.`); return { outcome: 'stopped' }; }
-    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts, signal, check: numberProblem, left: message => toast(`Watch: ${message}`) });
+    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts, passOn: handedOver, signal, check: numberProblem, left: message => toast(`Watch: ${message}`) });
     const steps = recipeStepsOf(ready).map(step => byID.get(step.id)), secret = steps.some(item => item.secret) || output?.secret;
     if (!secret) recordGallery({ item: steps.at(-1) }, output);
     watchRecipe = false;
@@ -2038,14 +2042,24 @@ const offered = (ids, from) => {
   const list = [...new Set(ids)].filter(id => byID.has(id) && id !== from.id), isFavorite = id => state.favorites.includes(id);
   return [...list.filter(isFavorite), ...list.filter(id => !isFavorite(id))].slice(0, 14).map(id => byID.get(id));
 };
+// What a result hands to another tool. The content of its files says which field takes them.
+async function handedOver(output) {
+  const given = await handover(output);
+  await learnAll(given.files);
+  return given;
+}
+// The same, or null after saying that its files cannot be read.
+async function passedOn(pane) {
+  try { return await handedOver(pane.output); } catch (error) { toast(`The result cannot be passed on: ${explainFailure(error)}`, 8000); return null; }
+}
 function toolsForText(text, from) {
   const worksOn = ({ fields }) => fields && mainTextField(fields)?.type === 'textarea' && worksOnText(fields);
   return offered([...(detectKind(text)?.ids || []), ...catalog.filter(worksOn).map(tool => tool.id)], from);
 }
 async function toolsForFiles(files, from) {
-  await Promise.all(files.map(learnTypes));
+  await learnAll(files);
   const several = files.length === 1 ? null : ['video-suite', 'audio-suite'];
-  const studios = Object.keys(STUDIO_ACCEPTS).filter(id => canReceive(byID.get(id)) && (!several || several.includes(id)) && files.every(file => STUDIO_ACCEPTS[id]({ name: file.name, mime: file.type })));
+  const studios = Object.keys(STUDIO_ACCEPTS).filter(id => canReceive(byID.get(id)) && (!several || several.includes(id)) && files.every(file => STUDIO_ACCEPTS[id]({ name: file.name, mime: shownType(file) })));
   return offered([...studios, ...dropCandidates(files)], from);
 }
 async function openLibraryEntry(entry, targetId) {
@@ -2055,7 +2069,9 @@ async function openLibraryEntry(entry, targetId) {
     toast(!entry.blobId || await isFileGone(entry.blobId) ? 'That file is no longer stored. Re-run its tool to regenerate it.' : 'The browser cannot read that file on this page. Try again, or open LocalKit over localhost or HTTPS.');
     return;
   }
-  const target = targetId || defaultEditorFor(entry);
+  const file = new File([blob], entry.name, { type: entry.mime || blob.type });
+  await learnTypes(file);
+  const target = targetId || defaultEditorFor({ ...entry, mime: shownType(file) });
   if (!target) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
@@ -2064,8 +2080,6 @@ async function openLibraryEntry(entry, targetId) {
     setTimeout(() => URL.revokeObjectURL(link.href), 4000);
     return;
   }
-  const file = new File([blob], entry.name, { type: entry.mime || blob.type });
-  await learnTypes(file);
   navigate(target, { files: [file] });
 }
 let libraryUrls = [];
@@ -2561,8 +2575,8 @@ async function feedNextPane(pane, { pressed = false, keep = false, added = false
   if (!next) return;
   pane.takeEdits?.();
   const ticket = ++next.fed;
-  const passed = await handover(pane.output);
-  if (next.closed || ticket !== next.fed) return;
+  const passed = await passedOn(pane);
+  if (!passed || next.closed || ticket !== next.fed) return;
   // Not awaited: this tool can run again while the next one is still working.
   void next.feed({ ...passed, keep, added, secret: holdsSecret(pane), from: pane.item.name, outdated: Boolean(pane.outdated) });
   if (pressed) next.root.scrollIntoView({ behavior: 'auto', block: 'start' });
@@ -2770,7 +2784,7 @@ function wireForm(pane, pending) {
       if (document.hidden && isOn('notify')) notifyFinished(item);
       updatePresentation?.(output);
       if (pressed && !preview && pane.pipeline) {
-        const given = await handover(output);
+        const given = await handedOver(output);
         if (!current() || nextStep(pane, given)) return;
       }
       if (!preview) await feedNextPane(pane, { pressed, keep });
@@ -3091,10 +3105,9 @@ function wireForm(pane, pending) {
       const editor = mainTextField(item.fields);
       const [file] = pending.files;
       const refuse = message => { toast(message); ended('failed', message); };
-      const isOther = () => typesOf(file).length > 0 && !typesOf(file).includes('txt');
       if (editor && file.size <= 25 * 1024 ** 2) {
         textComing = true;
-        learnTypes(file).then(() => isOther() ? null : readText(file)).then(value => {
+        learnTypes(file).then(() => fileText(file)).then(value => {
           if (pane.closed) return;
           if (value === null) { refuse(`${item.name} works on text, and ${file.name} is not a text file.`); return; }
           fillText(editor, value);
@@ -3459,8 +3472,9 @@ app.addEventListener('click', async event => {
   if (control.dataset.sendTo) {
     const target = byID.get(control.dataset.sendTo);
     if (!target) return;
-    const pane = paneOf(control);
-    const { files, text } = await handover(pane.output);
+    const pane = paneOf(control), given = await passedOn(pane);
+    if (!given) return;
+    const { files, text } = given;
     navigate(target.id, { ...(control.dataset.kind === 'files' ? { files } : { text: text ?? '' }), secret: holdsSecret(pane) });
     return;
   }
@@ -3688,13 +3702,15 @@ app.addEventListener('click', async event => {
       const pane = paneOf(control);
       const panel = pane.root.querySelector('#send-to-panel');
       if (!panel.hidden) { panel.hidden = true; break; }
-      const { files, text } = await handover(pane.output);
+      const given = await passedOn(pane);
+      if (!given) break;
+      const { files, text } = given;
       const textTools = text != null ? toolsForText(text, pane.item) : [];
       const fileTools = files.length ? await toolsForFiles(files, pane.item) : [];
       panel.innerHTML = [
         ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="text">${esc(tool.name)}</button>`),
         ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="files">${esc(tool.name)}</button>`),
-      ].join('') || '<span class="result-note">Run a tool first.</span>';
+      ].join('') || `<span class="result-note">${pane.output == null ? 'Run the tool first.' : 'This result holds no text or file that another tool could use.'}</span>`;
       panel.hidden = false;
       break;
     }
@@ -4321,12 +4337,14 @@ document.addEventListener('paste', event => {
     return;
   }
   else {
-    const text = event.clipboardData.getData('text');
-    if (!text.trim()) return;
-    const [view] = currentRoute();
+    const text = event.clipboardData.getData('text'), [view] = currentRoute();
+    if (!text.trim()) {
+      if (view !== 'tool') toast('The clipboard holds no text or file that LocalKit can open.');
+      return;
+    }
     if (view === 'tool') {
       event.preventDefault();
-      showPasteSuggestions(text, panes[0]?.form);
+      if (!showPasteSuggestions(text, panes[0]?.form)) toast('To use this text here, click into a text field and paste again.');
       return;
     }
     event.preventDefault();
@@ -4339,10 +4357,10 @@ document.addEventListener('paste', event => {
 function showPasteSuggestions(text, anchorEl) {
   document.querySelector('.clipboard-suggest-bar')?.remove();
   const detected = detectKind(text);
-  if (!detected) return;
+  if (!detected) return false;
   const current = anchorEl ? paneOf(anchorEl)?.item.id : currentRoute()[1];
   const ids = detected.ids.filter(id => id !== current).slice(0, 3);
-  if (!ids.length) return;
+  if (!ids.length) return false;
   const bar = document.createElement('div');
   bar.className = 'clipboard-suggest-bar';
   bar.innerHTML = `<span>${esc(detected.label)}.</span><span>Open in:</span>` +
@@ -4354,6 +4372,7 @@ function showPasteSuggestions(text, anchorEl) {
   bar.querySelector('[data-paste-dismiss]').onclick = () => bar.remove();
   const panel = anchorEl?.closest('.tool-panel') || document.querySelector('#main');
   panel?.prepend(bar);
+  return Boolean(panel);
 }
 document.addEventListener('click', event => {
   const toggle = event.target.closest?.('[data-password-toggle]');
