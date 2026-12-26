@@ -64,8 +64,8 @@ const countdown = timed(async (t) => {
 const recorder = {
   async run(t, { id, output, fixture }) {
     await t.click('[data-start]');
-    // No browser on a phone gives a page a picture of the screen.
-    if (id === 'screen-recorder' && ['iphone', 'android'].includes(engine)) return t.until('[role=status]', /^This browser cannot record the screen\.$/);
+    // Browsers on phones give no page a picture of the screen.
+    if (id === 'screen-recorder' && !(await t.page.evaluate(() => 'getDisplayMedia' in navigator.mediaDevices))) return t.until('[role=status]', /^This browser cannot record the screen\.$/);
     await t.page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled);
     if (id === 'webcam-photo') await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0);
     // The sample microphone beeps once in a second. On a busy computer the first beeps can be missing.

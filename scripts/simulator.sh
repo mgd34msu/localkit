@@ -14,7 +14,9 @@ xcrun simctl boot "$device" 2> /dev/null || true
 xcrun simctl bootstatus "$device" -b > /dev/null
 # The simulator has no camera. With these, Safari shows a made-up one, and a microphone that beeps. It still asks before every
 # page, so a small program says yes.
-xcrun simctl spawn "$device" defaults write com.apple.mobilesafari WebKitDebugMockCaptureDevicesEnabled -bool true
+for kind in WebKitInternal WebKitDebug WebKitExperimental WebKit ""; do
+  xcrun simctl spawn "$device" defaults write com.apple.mobilesafari "${kind}MockCaptureDevicesEnabled" -bool true
+done
 xcrun simctl terminate "$device" com.apple.mobilesafari 2> /dev/null || true
 open -a Simulator
 swiftc -o /tmp/out/simulator-allow "$(dirname "$0")/simulator-allow.swift"

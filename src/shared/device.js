@@ -3,7 +3,8 @@
 const radians = Math.PI / 180;
 const angle = part => Math.asin(Math.max(-1, Math.min(1, part))) / radians;
 
-// The tilt of a phone from the beta and gamma of a deviceorientation event, in degrees. `turned` is screen.orientation.angle.
+// The tilt of a phone from the beta and gamma of a deviceorientation event, in degrees. `turned` says how far
+// the page is turned on it.
 //   lying     a flat phone is level. `sideways` and `forward` say how far its right and its upper side are raised.
 //   standing  a phone that stands on one of its edges is level. `sideways` is how far it is rolled away from that edge,
 //             `forward` how far it leans back.

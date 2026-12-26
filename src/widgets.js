@@ -2681,7 +2681,8 @@ function mountBubbleLevel(host) {
     // A computer without a tilt sensor sends one event without values.
     if (event.gamma === null || event.beta === null) { if (!shown) status.textContent = 'This device reports no tilt. Drag on the pad to move the bubble.'; return; }
     if (dragging) return;
-    const tilt = tiltOf(event.beta, event.gamma, screen.orientation?.angle);
+    // The sensor counts from the upright device. An iPad counts screen.orientation.angle from the one that lies on its long side.
+    const tilt = tiltOf(event.beta, event.gamma, window.orientation ?? screen.orientation?.angle);
     ({ sideways, forward } = tilt);
     tiltX = tilt.right;
     tiltY = -tilt.up;

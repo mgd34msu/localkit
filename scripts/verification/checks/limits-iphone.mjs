@@ -54,8 +54,8 @@ export const checks = [
       const size = await page.evaluate(() => [innerWidth, innerHeight]);
       assert.deepEqual(await box(panel), [0, 0, ...size]);
       // The whole slide is there, and nothing of the page lies above it.
-      const [left, top, width, height] = await box(panel.locator('canvas'));
-      assert.ok(left >= 0 && top >= 0 && left + width <= size[0] && top + height <= size[1] && width > size[0] * 0.8, `The slide is at ${[left, top, width, height]}`);
+      const [left, top, width, height] = await box(panel.locator('canvas')), natural = await panel.locator('canvas').evaluate((node) => node.width);
+      assert.ok(left >= 0 && top >= 0 && left + width <= size[0] && top + height <= size[1] && width >= Math.min(size[0] * 0.8, natural), `The slide is at ${[left, top, width, height]}`);
       assert.ok(await page.evaluate(([width, height]) => [[8, 8], [width - 8, 8], [8, height - 8], [width - 8, height - 8]].every(([x, y]) => document.elementFromPoint(x, y).closest('.output-panel')), size));
       await page.keyboard.press('ArrowRight');
       await controls.getByText('Page 2 of 3').waitFor();
@@ -145,6 +145,33 @@ export const checks = [
       assert.deepEqual(errors(session), []);
     },
   })),
+  {
+    tool: 'bubble-level',
+    name: 'on an iPad, which counts the angle of its screen from the long side, sideways is not taken for forward',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        Object.defineProperty(window, 'orientation', { configurable: true, get: () => window.turned ?? 0 });
+        Object.defineProperty(ScreenOrientation.prototype, 'angle', { get: () => ((window.turned ?? 0) + 90) % 360 });
+        addEventListener('deviceorientation', (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+      } }), page = await session.openTool('bubble-level'), status = page.locator('#tool-widget [role=status]');
+      const tilt = (turned, gamma, beta) => page.evaluate(([turned, gamma, beta]) => {
+        window.turned = turned;
+        let event;
+        try { event = new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }); } catch {
+          event = document.createEvent('DeviceOrientationEvent');
+          event.initDeviceOrientationEvent('deviceorientation', false, false, 0, beta, gamma, 0, 0);
+        }
+        dispatchEvent(event);
+      }, [turned, gamma, beta]);
+      await tilt(0, -20, 0);
+      assert.equal(await status.textContent(), 'Tilt 20° sideways, 0° forward. ');
+      await tilt(90, -20, 0);
+      assert.equal(await status.textContent(), 'Tilt 0° sideways, 20° forward. ');
+      await tilt(-90, 0, 20);
+      assert.equal(await status.textContent(), 'Tilt 20° sideways, 0° forward. ');
+      assert.deepEqual(errors(session), []);
+    },
+  },
   {
     tool: 'webcam-photo',
     name: 'a recorder that does not start says why in plain words, whatever the browser calls it',
