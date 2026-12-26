@@ -143,8 +143,12 @@ export const checks = [
     // Safari compiles no script of a page over plain HTTP from another computer, and a call takes twice the room there.
     const slow = await compilesNothing(page);
     assert.ok(slow ? later >= 90 && plain >= 200 : later >= 200 && plain >= 600, error);
-    const work = 'const list = Array.from({ length: 3000 }, (_, id) => ({ id }));\nfor (let i = 0; i < 20; i++) JSON.parse(JSON.stringify(list.map(d => ({ ...d, i })).sort((a, b) => b.id - a.id)));\nawait new Promise(done => setTimeout(done, 300));\n';
-    for (const before of ['', work]) assert.equal((await run({ input: `${before}function r(n) { return n ? r(n - 1) : "ok" }\nr(${plain})` })).text, '→ ok', before);
+    // Work after which a browser compiles more of the engine. A script may calculate for 5 seconds.
+    const work = `const list = Array.from({ length: 3000 }, (_, id) => ({ id }));\nfor (let i = 0; i < ${slow ? 3 : 20}; i++) JSON.parse(JSON.stringify(list.map(d => ({ ...d, i })).sort((a, b) => b.id - a.id)));\nawait new Promise(done => setTimeout(done, 300));\n`;
+    for (const before of ['', work]) {
+      const { text, error } = await run({ input: `${before}function r(n) { return n ? r(n - 1) : "ok" }\nr(${plain})` });
+      assert.equal(error ?? text, '→ ok', before);
+    }
     assert.equal((await run({ input: `async function f(n) { return n && 1 + await f(n - 1); }\nf(${later}).then(n => console.log(n)); 0` })).text, `${later}\n→ 0`);
     assert.equal((await run({ input: `let n = 0;\nfunction r() { n++; r(); }\ntry { r(); } catch (e) { console.log(e.name, e.message, n >= ${plain}); }` })).text, 'InternalError stack overflow true');
   }, { plainHttp: true }),
