@@ -1,3 +1,4 @@
+import './shared/canvas-memory.js';
 import '@fontsource-variable/manrope/wght.css';
 import '@fontsource-variable/space-grotesk/wght.css';
 import './styles/code-font.css';

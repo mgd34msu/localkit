@@ -37,6 +37,7 @@ const closedList = 'On a Mac an arrow key opens a closed list and chooses nothin
 // Browser, check file, how the names of the checks begin, reason. 'mac' is WebKit on a Mac, 'silent' Firefox on a Linux
 // computer without a sound output.
 export const cannotWork = [
+  ...['firefox', 'webkit', 'mac', 'android', 'iphone'].map((browser) => [browser, 'limits-android', 'what is on a canvas stays', 'Only Chromium on a computer can be told to end its process for graphics.']),
   ['android', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['iphone', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],

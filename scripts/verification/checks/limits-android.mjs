@@ -1,5 +1,8 @@
 // What only shows on a phone with a touch screen, above all with Chrome on Android.
 import assert from 'node:assert/strict';
+import { launchBrowser, openSession } from '../browser.mjs';
+import { areas } from '../compare.mjs';
+import { imageDimensions } from '../images.mjs';
 
 const phone = { viewport: { width: 412, height: 783 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true };
 const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
@@ -115,6 +118,46 @@ export const checks = [
         return { word: text.getBoundingClientRect().width, marker: [width, height].map(parseFloat) };
       });
       assert.ok(marker[0] >= word && marker[0] < word * 1.2 && marker[1] < 60, `the word is ${word} wide, the marker ${marker}`);
+    },
+  },
+  {
+    tool: 'whiteboard',
+    name: 'what is on a canvas stays when the process of the browser for graphics starts again',
+    async run({ origin }) {
+      // A graphics card that is made up in software. Without one, Chromium keeps canvases elsewhere.
+      const browser = await launchBrowser({ origin, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'] });
+      try {
+        const session = await openSession(browser, origin), page = await session.openTool('whiteboard'), board = page.locator('#tool-widget canvas');
+        await page.locator('[data-color]').fill('#ff0000');
+        const line = async (height) => {
+          const box = await board.boundingBox(), y = box.y + box.height * height;
+          await page.mouse.move(box.x + box.width * 0.2, y);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width * 0.6, y, { steps: 5 });
+          await page.mouse.up();
+        };
+        const lines = async () => {
+          const bytes = Buffer.from((await board.evaluate((canvas) => canvas.toDataURL('image/png'))).split(',')[1], 'base64');
+          return areas({ size: imageDimensions(bytes)[0], bytes }, '#ff0000', 40, 50).length;
+        };
+        await line(0.3);
+        assert.equal(await lines(), 1);
+        // A canvas that asks for the graphics card tells when that is gone.
+        await page.evaluate(() => {
+          window.probe = document.body.appendChild(document.createElement('canvas'));
+          const lost = new Promise((done) => window.probe.addEventListener('contextrestored', done));
+          window.probe.getContext('2d', { willReadFrequently: false }).fillRect(0, 0, 9, 9);
+          window.graphicsAreBack = () => lost.then(() => true);
+        });
+        await (await browser.newBrowserCDPSession()).send('Browser.crashGpuProcess').catch(() => {});
+        await page.evaluate(() => window.graphicsAreBack());
+        assert.equal(await lines(), 1, 'after the graphics have started again');
+        await line(0.7);
+        assert.equal(await lines(), 2, 'after another line');
+        assert.deepEqual(errors(session), []);
+      } finally {
+        await browser.close();
+      }
     },
   },
 ];

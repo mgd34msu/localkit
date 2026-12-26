@@ -32,10 +32,11 @@ function drawFilm(video) {
     if (signal.aborted || video.readyState < 2 || !video.videoWidth) return;
     const share = Math.min(1, LARGEST / Math.max(video.videoWidth, video.videoHeight)), width = Math.round(video.videoWidth * share), height = Math.round(video.videoHeight * share);
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
-    canvas.getContext('2d').drawImage(video, 0, 0, width, height);
+    canvas.getContext('2d', { willReadFrequently: false }).drawImage(video, 0, 0, width, height);
   };
   const follow = () => { if (signal.aborted) return; draw(); video.requestVideoFrameCallback?.(follow); };
   on(['loadeddata', 'seeked', 'pause', 'ended'], draw);
+  canvas.addEventListener('contextrestored', draw, { signal });
   video.requestVideoFrameCallback?.(follow);
   video.preload = 'auto';
   const parts = [canvas];
