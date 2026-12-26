@@ -1,23 +1,14 @@
-Sat Dec 26 15:51:11 UTC 2026
-== part 7: 450 begun
-15:35:27 439 of 456 checks passed, 15 cannot work in webkit and were left out
-15:35:27 exit 1
-15:13:50 FAIL developer-networks / hmac-signer / LK-534 writes Base64URL
-15:13:50      page.goto: Timeout 60000ms exceeded.
-15:13:50 Call log:
-15:13:50   - navigating to "http://lan.test:53184/#/tool/hmac-signer", waiting until "domcontentloaded"
-15:13:50 
-15:13:50      At other-browsers.mjs:251, browser.mjs:386, browser.mjs:394, developer-networks.mjs:105, developer-networks.mjs:10
-15:13:50      The page shows: about:blank
-15:13:50      The page shows: about:blank
-15:19:50 FAIL limits-drawings / vector-suite / a drawing comes back when Safari has ended its graphics process while the page was hidden
-15:19:50      Expected values to be strictly equal:
-15:19:50 
-15:19:50 361574 !== 0
-15:19:50 
-15:19:50      At limits-drawings.mjs:126
-15:19:50      The page shows: #/tool/vector-suite; in the background; message "Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are in the toolbar."; focus in <canvas data-stage="" width="694" height="521" tabindex="0" role="application" aria-label="Vector canvas" aria-described
-15:35:27 439 of 456 checks passed, 15 cannot work in webkit and were left out
-15:35:27 exit 1
-15:49:07 frames in 3 s: 175 2.23 4.42 13.90
-15:50:11 frames in 3 s: 176 3.67 4.31 13.16
+4dc1014 For the test machines [skip ci]
+{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
+
+== the check
+2 of 2 checks passed
+== tools
+Progress 50 / 131, 0 failed
+Progress 100 / 131, 0 failed
+131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
+Progress 50 / 131, 0 failed
+Progress 100 / 131, 0 failed
+131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
+Report: /tmp/even/results.json
+17:23  up  4:13, 1 user, load averages: 7.05 4.81 3.25
