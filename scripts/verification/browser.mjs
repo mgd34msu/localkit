@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { alteredServer } from './altered-server.mjs';
 import { openPort, scriptText } from './devices.mjs';
-import { engine, forOther, inWebKit, launchOther, onDevice, ownAddress, prepareOther } from './other-browsers.mjs';
+import { engine, forOther, inWebKit, launchOther, onDevice, ownAddress, prepareOther, pressAgain } from './other-browsers.mjs';
 import { browserPath, notStarted, signIn, startProblem } from './target.mjs';
 
 // Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
@@ -347,6 +347,7 @@ export async function openSession(browser, origin, options = {}) {
   browserContext.setDefaultTimeout(patience * slower);
   const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   if (slow > 1) browserContext.on('page', (page) => slowDown(page).catch(() => {}));
+  if (engine === 'firefox') browserContext.on('page', pressAgain);
   const page = await whileRunning(browser, browserContext.newPage());
   if (slower !== 1) waitLonger(slower, page, page.mainFrame?.() ?? page, page.locator?.('body') ?? page);
   const log = [];
@@ -411,10 +412,7 @@ export async function openSession(browser, origin, options = {}) {
       // Before every other part of the page hears of it
       addEventListener('click', press, true);
     });
-    const button = page.locator('#tool-form #run');
-    await button.click();
-    // On a busy computer a press now and then does not arrive in Firefox at all, not even as an event of the window.
-    if (await page.evaluate(() => { const form = document.querySelector('#tool-form'); return form && !form.matches('[data-pressed], [data-heard]'); })) await button.click();
+    await page.locator('#tool-form #run').click();
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');

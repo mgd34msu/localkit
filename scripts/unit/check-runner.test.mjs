@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { firstPage, openSession, waitLonger } from '../verification/browser.mjs';
+import { pressAgain } from '../verification/other-browsers.mjs';
 import { readOptions, readPart, schedule, takePart } from '../verification/schedule.mjs';
 import { startProblem } from '../verification/target.mjs';
 import './asset-urls.mjs';
@@ -178,6 +179,39 @@ test('on a slow computer the limits of a check count as many times longer, and e
     ['default', 3000], ['frame', { timeout: 7 }, { timeout: 15000, polling: 50 }], ['frame', null, undefined], ['frame', null, { timeout: 60 }],
     ['there', { timeout: 300 }], ['what', { timeout: 7 }],
   ]);
+});
+
+test('a press that the page has not heard of is made again, once', async (t) => {
+  const said = [];
+  t.mock.method(console, 'log', (text) => said.push(text));
+  let presses = 0, lost = 0, late = 0, state = null, hasGone = false;
+  const press = () => { const own = state; presses++; if (presses > lost) setTimeout(() => { own.heard = true; }, late); };
+  const listen = async () => { state = { heard: false }; const own = state; return { evaluate: async (read) => { if (hasGone) throw new Error('The page has gone.'); return read(own); } }; };
+  class Frame {
+    locator() { return { first: () => ({ evaluateHandle: listen }) }; }
+    async click() { press(); }
+    async dblclick() { press(); }
+    async tap() { press(); }
+    async check() { presses++; if (presses <= lost) throw new Error('Clicking the checkbox did not change its state'); }
+    async uncheck() { presses++; throw new Error('Timeout'); }
+  }
+  class Mouse { async move() {} async down() { press(); } async click() { press(); } }
+  class Page { frame = new Frame(); mouse = new Mouse(); mainFrame() { return this.frame; } evaluateHandle = listen; }
+  const page = new Page();
+  pressAgain(page);
+  pressAgain(new Page()); // the same kinds a second time
+  const times = async (act, { losing = 0, after = 0 } = {}) => { [presses, lost, late] = [0, losing, after]; await act(); return presses; };
+  for (const act of [() => page.frame.click('a'), () => page.frame.dblclick('a'), () => page.frame.tap('a'), () => page.mouse.click(1, 2), () => page.mouse.down()]) {
+    assert.deepEqual([await times(act), await times(act, { after: 100 }), said.length], [1, 1, 0]);
+    assert.equal(await times(act, { losing: 1 }), 2);
+    assert.equal(await times(act, { losing: 5 }), 2);
+    assert.match(said.splice(0).join(), /^Firefox has lost a press, so it was made again: (?:a|at 1, 2),Firefox has lost/);
+  }
+  assert.deepEqual([await times(() => page.frame.check('b'), { losing: 1 }), said.splice(0).length], [2, 1]);
+  await assert.rejects(times(() => page.frame.uncheck('b')), /Timeout/);
+  assert.equal(await times(() => page.frame.click('a', { trial: true }), { losing: 1 }), 1);
+  hasGone = true;
+  assert.deepEqual([await times(() => page.frame.click('a'), { losing: 1 }), said.length], [1, 0]);
 });
 
 test('a page that opens while its browser ends is given up, and the browser is started once more', async (t) => {

@@ -139,6 +139,64 @@ export async function launchOther(prefs) {
   };
   return browser;
 }
+// Firefox under Playwright loses a press of the mouse now and then while the computer is busy. The page gets no event of it at all,
+// and Playwright does not say so. A person would press once more, and so do the checks. The report of the run names each one.
+const PRESSES = ['pointerdown', 'mousedown', 'touchstart', 'click'], LATE = 300; // milliseconds in which an event can still come
+const patched = new WeakSet(), pageOf = new WeakMap(), lastPlace = new WeakMap();
+// In the page: listens in the window of a part, or at a place unless a frame with a window of its own is there.
+const listenFor = (node, types) => {
+  const state = { heard: false };
+  for (const type of types) node.ownerDocument.defaultView.addEventListener(type, () => { state.heard = true; }, { capture: true, once: true });
+  return state;
+};
+const listenAt = ([types, place]) => {
+  const state = { heard: ['iframe', 'embed', 'object'].includes(place && document.elementFromPoint(place.x, place.y)?.localName) };
+  for (const type of types) addEventListener(type, () => { state.heard = true; }, { capture: true, once: true });
+  return state;
+};
+async function orAgain(press, listening, what) {
+  const own = await listening.catch(() => null);
+  const result = await press();
+  // Without an answer the page has gone on, so it has heard of the press.
+  const isLost = async () => Boolean(own) && !(await own.evaluate((state) => state.heard).catch(() => true));
+  if (!(await isLost())) return result;
+  await new Promise((resolve) => setTimeout(resolve, LATE));
+  if (!(await isLost())) return result;
+  console.log(`Firefox has lost a press, so it was made again: ${what}`);
+  return press();
+}
+/** Makes every press again that the page has not heard of. Call it for each page. */
+export function pressAgain(page) {
+  pageOf.set(page.mouse, page);
+  const frame = Object.getPrototypeOf(page.mainFrame()), mouse = Object.getPrototypeOf(page.mouse);
+  if (patched.has(frame)) return;
+  patched.add(frame);
+  for (const name of ['click', 'dblclick', 'tap']) {
+    const act = frame[name];
+    frame[name] = function (selector, options = {}) {
+      const press = () => act.call(this, selector, options);
+      return options.trial ? press() : orAgain(press, this.locator(selector).first().evaluateHandle(listenFor, PRESSES, { timeout: options.timeout }), selector);
+    };
+  }
+  // Playwright looks at a check box after its press, and says when nothing has changed.
+  for (const name of ['check', 'uncheck']) {
+    const act = frame[name];
+    frame[name] = async function (selector, options) {
+      try { return await act.call(this, selector, options); } catch (error) {
+        if (!/did not change its state/.test(error.message)) throw error;
+        console.log(`Firefox has lost a press, so it was made again: ${selector}`);
+        return act.call(this, selector, options);
+      }
+    };
+  }
+  const { move, down, click } = mouse, at = (own, press) => {
+    const page = pageOf.get(own), place = lastPlace.get(own);
+    return page ? orAgain(press, page.evaluateHandle(listenAt, [PRESSES, place]), `at ${place?.x}, ${place?.y}`) : press();
+  };
+  mouse.move = function (x, y, options) { lastPlace.set(this, { x, y }); return move.call(this, x, y, options); };
+  mouse.down = function (options) { return at(this, () => down.call(this, options)); };
+  mouse.click = function (x, y, options) { lastPlace.set(this, { x, y }); return at(this, () => click.call(this, x, y, options)); };
+}
 // The options of a context without what this browser refuses. WebKit gets its service workers from prepareOther(), because the
 // script with which Playwright blocks them ends with an error in frames that have none.
 export function forOther({ isMobile, permissions = inWebKit && !onMac ? ['camera', 'microphone'] : undefined, ...context }) {
