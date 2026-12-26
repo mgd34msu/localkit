@@ -133,8 +133,8 @@ kbd { border: 1px solid var(--border); background: var(--lift); border-radius: 5
 .hero-copy { padding: clamp(26px, 3.3vw, 50px); display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
 .hero-kicker { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: var(--accent); font: 650 .72rem/1.4 var(--mono); letter-spacing: .09em; }
 .hero h1 { font-size: clamp(3rem, 5.05vw, 5.3rem); font-weight: 700; line-height: .99; letter-spacing: -.08em; }
-.hero h1 em { position: relative; z-index: 0; color: var(--accent-ink); font-style: italic; }
-.hero h1 em::before { content: ''; position: absolute; z-index: -1; inset: .35em -.1em .01em -.05em; border-radius: .15em; background: var(--accent); }
+.hero h1 em { display: inline-block; position: relative; z-index: 0; color: var(--accent-ink); font-style: italic; } /* A block of its own: Chrome on Android leaves an empty part of an inline one on the line before, and the marker starts there. */
+.hero h1 em::before { content: ''; position: absolute; z-index: -1; inset: .206em -.1em -.134em -.05em; border-radius: .15em; background: var(--accent); }
 .hero h1 em span { font-style: normal; }
 .hero-copy p { font-size: .96rem; max-width: 35ch; margin: 19px 0 24px; color: var(--muted); line-height: 1.6; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -34,7 +34,7 @@ import { setDirection } from './shared/direction.js';
 import { withRemovedNotes } from './shared/removed-notes.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
-import { activeShortcuts, esc, followFieldSteps, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
+import { activeShortcuts, esc, followFieldSteps, layerOpen, makeDialog, onBackButton, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
 import { say, resultInWords } from './shared/spoken.js';
@@ -2305,10 +2305,13 @@ function openSearch() {
   drawSearch();
   input.focus();
 }
-// The menu of narrow screens. While it is open, Tab stays in it, and Escape closes it.
+// The menu of narrow screens. While it is open, Tab stays in it, and Escape or the Back button of Android closes it.
+let keepsBack = null;
 function setNav(open) {
   if (state.mobileNav === open) return;
   state.mobileNav = open;
+  keepsBack?.();
+  keepsBack = open ? onBackButton(() => setNav(false)) : null;
   const shell = document.querySelector('.shell');
   const inside = shell.querySelector('.sidebar').contains(document.activeElement) || document.activeElement?.matches('.scrim');
   shell.classList.toggle('nav-open', open);

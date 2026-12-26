@@ -121,8 +121,17 @@ function onLayerFocus({ target }) {
   if (target !== stop && topLayer()?.element.contains(stop)) stop.focus();
 }
 
-// Puts an element that has just been shown on top: Escape calls `close`, Tab stays inside. Returns a
-// function that hides it again and gives the focus back to the control that had it.
+// The Back button of Android closes what lies on top of the page, as Escape does on a keyboard, and goes to the page before only
+// when nothing is open. Returns a function that gives the button back. Browsers without CloseWatcher have no such button.
+export function onBackButton(close) {
+  if (!('CloseWatcher' in window)) return () => {};
+  const watcher = new CloseWatcher();
+  watcher.addEventListener('close', close);
+  return () => watcher.destroy();
+}
+
+// Puts an element that has just been shown on top: Escape and the Back button of Android call `close`, Tab stays inside. Returns
+// a function that hides it again and gives the focus back to the control that had it.
 function addLayer({ element, close, opener = document.activeElement, extra }) {
   if (!watching) {
     watching = true;
@@ -130,9 +139,10 @@ function addLayer({ element, close, opener = document.activeElement, extra }) {
     document.addEventListener('focusin', onLayerFocus, true);
     for (const type of ['keyup', 'pointerdown']) document.addEventListener(type, () => { leaving = null; }, true);
   }
-  const layer = { element, close, extra };
+  const layer = { element, close, extra }, noBack = onBackButton(close);
   layers.push(layer);
   return () => {
+    noBack();
     const at = layers.indexOf(layer);
     if (at >= 0) layers.splice(at, 1);
     const active = document.activeElement;
@@ -162,7 +172,8 @@ function repeatStatus(element, panel) {
 
 // Makes a dialog out of a hidden backdrop element with a [role=dialog] panel in it. It closes with
 // Escape, with a press on the backdrop and with any control that matches `closer`. `first` is the field
-// that gets the focus; without it the panel does, so that a phone does not open its keyboard. `submit` is the button that
+// that gets the focus; without it the panel does, so that a phone does not open its keyboard. On a touch screen only a password
+// gets it, because the keyboard would cover the rest of the dialog. `submit` is the button that
 // Enter presses in the text and number fields of the dialog. A dialog that is opened from another one lies above it.
 export function makeDialog(element, { closer, first, submit, onClose } = {}) {
   const panel = element.matches('[role=dialog]') ? element : element.querySelector('[role=dialog]') || element;
@@ -187,7 +198,8 @@ export function makeDialog(element, { closer, first, submit, onClose } = {}) {
     if (below) element.style.zIndex = (Number(getComputedStyle(below).zIndex) || 0) + 1;
     leave = addLayer({ element, close });
     quiet = repeatStatus(element, panel);
-    ((first && panel.querySelector(first)) || panel).focus({ preventScroll: true });
+    const field = first && panel.querySelector(first);
+    (field && !(isField(field) && field.type !== 'password' && matchMedia('(pointer: coarse)').matches) ? field : panel).focus({ preventScroll: true });
   };
   element.addEventListener('pointerdown', event => { pressed = event.target === element; });
   element.addEventListener('click', event => {
