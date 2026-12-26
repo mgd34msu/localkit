@@ -70,7 +70,14 @@ export const checks = [
         await openNew(page);
         assert.equal(await newDialog(page).evaluate((panel) => panel === document.activeElement), true, id + ': the dialog has the focus');
       }
-      // A password that must be typed gets it at once.
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'vault-suite',
+    name: 'on a touch screen a password that must be typed has the focus at once',
+    async run({ open }) {
+      const session = await open({ context: phone });
       const vault = await session.openTool('vault-suite');
       await vault.locator('#tool-widget [data-create-open]').click();
       await vault.locator('[data-new-master]').fill('a long password');
@@ -81,11 +88,17 @@ export const checks = [
       const next = vault.locator('[data-change-new]');
       await next.waitFor();
       assert.equal(await next.evaluate((field) => field === document.activeElement), true, 'a password has the focus');
-      // With a mouse the name has it, so that typing replaces it.
-      const desk = await open(), page = await desk.openTool('image-editor');
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'with a mouse the name of a new picture has the focus, so that typing replaces it',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('image-editor');
       await openNew(page);
-      assert.equal(await page.locator('[data-create-name]').evaluate((field) => field === document.activeElement), true, 'with a mouse the name has the focus');
-      assert.deepEqual([...errors(session), ...errors(desk)], []);
+      assert.equal(await page.locator('[data-create-name]').evaluate((field) => field === document.activeElement), true);
+      assert.deepEqual(errors(session), []);
     },
   },
   {
