@@ -64,6 +64,8 @@ const countdown = timed(async (t) => {
 const recorder = {
   async run(t, { id, output, fixture }) {
     await t.click('[data-start]');
+    // No browser on a phone gives a page a picture of the screen.
+    if (id === 'screen-recorder' && ['iphone', 'android'].includes(engine)) return t.until('[role=status]', /^This browser cannot record the screen\.$/);
     await t.page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled);
     if (id === 'webcam-photo') await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0);
     // The sample microphone beeps once in a second. On a busy computer the first beeps can be missing.
@@ -82,7 +84,7 @@ const recorder = {
     const [r, g, b] = [0, 1, 2].map((channel) => frame.filter((_, i) => i % 3 === channel).reduce((sum, value) => sum + value, 0) / (frame.length / 3));
     // The screen of the test shows one colour, the sample camera is green. The one of Safari shows a row of colours among others.
     if (id === 'screen-recorder') [r, g, b].forEach((value, i) => near(value, [0x14, 0x55, 0x77][i], 14, 'Colour of the screen'));
-    else if (engine === 'safari') {
+    else if (['safari', 'iphone'].includes(engine)) {
       const [part] = pictures(path, 'crop=160:90:22:300', 0), colours = [[255, 255, 255], [255, 255, 0], [0, 255, 255], [0, 128, 0], [255, 0, 255], [255, 0, 0], [0, 0, 255]];
       for (const [i, colour] of colours.entries()) {
         const at = 3 * (24 * 160 + Math.round(12 + 23.4 * i));
@@ -507,7 +509,15 @@ const flows = {
   'bubble-level': {
     async run(t) {
       const bubble = async () => areas({ size: [280, 280], bytes: await t.picture('canvas') }, '#d3f578', 30, 400)[0];
-      const tilt = (gamma, beta) => t.page.evaluate(([gamma, beta]) => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma })), [gamma, beta]);
+      const tilt = (gamma, beta) => t.page.evaluate(([gamma, beta]) => {
+        // Safari lets a script make such an event only in the old way.
+        let event;
+        try { event = new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }); } catch {
+          event = document.createEvent('DeviceOrientationEvent');
+          event.initDeviceOrientationEvent('deviceorientation', false, false, 0, beta, gamma, 0, 0);
+        }
+        window.dispatchEvent(event);
+      }, [gamma, beta]);
       // Flat on a table
       await tilt(0, 0);
       assert.match(await t.text('[role=status]'), /Level\.$/, 'Flat');
@@ -534,9 +544,9 @@ const flows = {
         for (let i = 0; i < pixels.length; i += 4) sum += Math.max(...pixels.subarray(i, i + 3)) - Math.min(...pixels.subarray(i, i + 3));
         return sum / (pixels.length / 4);
       };
-      // The sample camera shows a green picture.
+      // The sample camera shows a green picture, and the one of Safari a black one with a few colours.
       const plain = await colourful('None');
-      assert.ok(plain > 60, `The photo has no colours (${plain.toFixed(1)})`);
+      assert.ok(plain > (['safari', 'iphone'].includes(engine) ? 3 : 60), `The photo has no colours (${plain.toFixed(1)})`);
       near(await colourful('Grayscale'), 0, 1, 'Colours in the grey photo');
     },
   },
@@ -807,14 +817,18 @@ const flows = {
       assert.equal(await t.text('[data-output]'), 'cubic-bezier(0.42, 0.00, 1.00, 1.00)');
       // The first handle stands at 241.6, 280 of 560 × 320. Up by half of the 240 pixels of the axis.
       await t.drag('canvas', [241.6 / 560, 280 / 320], [160 / 560, 160 / 320]);
-      assert.equal(await t.text('[data-output]'), 'cubic-bezier(0.25, 0.50, 1.00, 1.00)');
+      const css = await t.text('[data-output]'), [x, y, ...rest] = css.match(/[\d.]+/g).map(Number);
+      // One pixel of a phone is two of the drawing.
+      near(x, 0.25, 0.011, 'First handle x');
+      near(y, 0.5, 0.011, 'First handle y');
+      assert.deepEqual([css, ...rest], [`cubic-bezier(${x.toFixed(2)}, ${y.toFixed(2)}, 1.00, 1.00)`, 1, 1]);
       const curve = areas({ size: [560, 320], bytes: await t.picture('canvas') }, '#d3f578', 60, 200)[0];
       // The handles cover up to ten pixels of its ends.
       near(curve.left, 40, 12, 'Start of the curve');
       near(curve.right, 520, 12, 'End of the curve');
       await t.click('[data-copy]');
       await t.until('[role=status]', /^Copied\.$/);
-      await copied(t, 'cubic-bezier(0.25, 0.50, 1.00, 1.00)');
+      await copied(t, css);
     },
   },
   'read-aloud': {

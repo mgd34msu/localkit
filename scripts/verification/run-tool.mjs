@@ -174,22 +174,14 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   async function presentPages() {
     const controls = page.getByRole('group', { name: 'PDF presentation controls' });
     await controls.getByRole('button', { name: 'Full screen', exact: true }).click();
-    // The Safari of GitHub's Macs, which have no real screen, refuses this to most pages, also to one with a single button.
-    // Then the page has to say so, and the keys work without it.
-    const refused = page.getByText('This browser could not enter full screen.');
-    let isFull = true;
-    if (engine === 'safari') for (;;) {
-      isFull = await page.evaluate(() => !!document.fullscreenElement);
-      if (isFull || (await refused.count())) break;
-      await page.waitForTimeout(100);
-    } else await page.waitForFunction(() => !!document.fullscreenElement);
+    // On an iPhone, and in the Safari of GitHub's Macs, which have no real screen, the page fills the window instead.
+    await page.waitForFunction(() => document.fullscreenElement || document.querySelector('.fills-window'));
     await page.keyboard.press('ArrowRight');
     await controls.getByText('Page 2 of 3').waitFor();
     await page.keyboard.press('End');
     await controls.getByText('Page 3 of 3').waitFor();
-    if (!isFull) return;
     await controls.getByRole('button', { name: 'Exit full screen' }).click();
-    await page.waitForFunction(() => !document.fullscreenElement);
+    await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector('.fills-window'));
   }
 
   async function runOwnPage(id) {

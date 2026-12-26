@@ -205,7 +205,11 @@ async function connectPhone() {
   const { webkit } = await import('playwright');
   const browser = await webkit.connectOverCDP(process.env.ENGINE_SERVER || 'http://127.0.0.1:9222', { timeout: 60000 });
   const [context] = browser.contexts();
-  return { context, page: context.pages()[0], close: () => browser.close() };
+  // Safari may have further tabs behind the one that is shown.
+  const isShown = (page) => Promise.race([page.evaluate(() => document.visibilityState === 'visible').catch(() => false), wait(5000)]);
+  let [page] = context.pages();
+  for (const other of context.pages().length > 1 ? context.pages() : []) if (await isShown(other)) { page = other; break; }
+  return { context, page, close: () => browser.close() };
 }
 // Chrome on Android makes no second profile, but tabs. Every session has one, and scripts and routes belong to its page. Chrome
 // answers the questions of a page with no while another tab is in front.
@@ -236,10 +240,13 @@ function lasting(session, steps) {
       if (key === 'then' || typeof key === 'symbol') return undefined;
       if (key === 'page') return () => session.page;
       if (toLocator.has(key)) return (...given) => lasting(session, [...steps, [key, given]]);
-      // An iPhone selects nothing in a number field, so what Playwright types there would stand behind the old number.
+      // On an iPhone, Playwright sets the value of a field by a script. Safari then sends no `change` when the field is left, an
+      // empty text changes nothing, and in a number field the new number stands behind the old one.
       if (key === 'fill') return async (value, options) => {
         const field = follow((await session.hold()).page, steps);
-        if (!(await field.evaluate(fillDirectly, String(value), options))) await field.fill(value, options);
+        if (session.connect === connectAndroid) { if (!(await field.evaluate(fillDirectly, String(value), options))) await field.fill(value, options); return; }
+        for (const end = Date.now() + (options?.timeout ?? session.time); !(await field.evaluate(fillTyped, String(value), options)); await wait(60))
+          if (Date.now() > end) throw new Error('Timeout exceeded. The field cannot be changed.');
       };
       // A phone has no folders to choose.
       if (key === 'setInputFiles') return async (given, options) => {
@@ -271,6 +278,23 @@ function fillDirectly(node, value) {
   node.focus();
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value);
   for (const name of ['input', 'change']) node.dispatchEvent(new Event(name, { bubbles: true }));
+  return true;
+}
+
+// Returns whether the field could be changed. As typed: the browser sends `input` now and `change` when the field is left.
+function fillTyped(node, value) {
+  if (node.tagName === 'LABEL') node = node.control;
+  if (node.disabled || node.readOnly || !node.checkVisibility()) return false;
+  if (!node.isContentEditable && node.localName !== 'textarea' && !['text', 'search', 'password', 'email', 'url', 'tel'].includes(node.type)) {
+    // A date field with the focus opens the wheels of the iPhone, and these put in the time of now.
+    if (['date', 'datetime-local', 'month', 'time', 'week'].includes(node.type)) document.activeElement?.blur(); else node.focus();
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value);
+    for (const name of ['input', 'change']) node.dispatchEvent(new Event(name, { bubbles: true }));
+    return true;
+  }
+  node.focus();
+  if (node.isContentEditable) getSelection().selectAllChildren(node); else node.select();
+  if (value) document.execCommand('insertText', false, value); else document.execCommand('delete');
   return true;
 }
 

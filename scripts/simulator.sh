@@ -11,6 +11,13 @@ device=$(xcrun simctl list devices available --json | node -e '
 [ -n "$device" ] || { echo "Xcode has no simulator called $1."; exit 1; }
 xcrun simctl boot "$device" 2> /dev/null || true
 xcrun simctl bootstatus "$device" -b > /dev/null
+# The simulator has no camera. With these, Safari shows a made-up one, and a microphone that beeps. It still asks before every
+# page, so a small program says yes.
+xcrun simctl spawn "$device" defaults write com.apple.mobilesafari WebKitDebugMockCaptureDevicesEnabled -bool true
+xcrun simctl terminate "$device" com.apple.mobilesafari 2> /dev/null || true
+open -a Simulator
+swiftc -o /tmp/out/simulator-allow "$(dirname "$0")/simulator-allow.swift"
+nohup /tmp/out/simulator-allow > /tmp/out/allow.log 2>&1 &
 # Right after its start a simulator can be too busy to open Safari.
 for _ in $(seq 10); do xcrun simctl openurl "$device" http://127.0.0.1:8318/healthz && break; sleep 10; done
 for _ in $(seq 60); do

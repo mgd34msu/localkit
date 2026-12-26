@@ -25,7 +25,8 @@ export const checks = [
         return shapesOf(bytes);
       };
       await studio.choose('[data-open]', file);
-      await studio.at('[data-stage]').and(studio.page.locator('canvas')).waitFor();
+      // The empty artboard is a canvas as well.
+      await studio.at('[role=status]').filter({ hasText: 'drawing.svg' }).first().waitFor();
       const [opened, ...others] = await svg();
       assert.equal(others.length, 0);
       assert.deepEqual([opened.x, opened.y, opened.width, opened.height, opened.fill], ['20', '30', '100', '60', '#ff0000']);
