@@ -91,6 +91,9 @@ export const settled = (page) => page.waitForFunction(() => new Promise((done) =
   const text = localStorage.getItem('localkit:vault-suite-blob');
   setTimeout(() => done(text === localStorage.getItem('localkit:vault-suite-blob')), 700);
 }));
+// So long that a page that closes or locks makes no note about its last changes, which would bring them back too. Where another
+// window has covered this one meanwhile, there is a note from that moment. It goes at the next unlocking.
+export const rested = (page) => page.waitForFunction(() => Object.keys(localStorage).every((key) => !key.startsWith('localkit-left:') || JSON.parse(localStorage.getItem(key)).time < Date.now() - 6000));
 export const vaultCheck = (name, run, options) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp, ...options })); } }));
 // Runs in the page: keeps the reports of other tabs in `reports` while `isHeld`. release(type) hands over the next one of this
 // type, 'storage' or 'message', and says whether there was one.
@@ -217,8 +220,7 @@ export const checks = [
     await settled(page);
     const old = await oldTab(session);
     await add(page, 'Only here');
-    // So long that no note about the last changes is left, which would bring them back too.
-    await page.waitForFunction(() => !Object.keys(localStorage).some((key) => key.startsWith('localkit-left:')));
+    await rested(page);
     await settled(page);
     await page.click('[data-lock-top]');
     await page.locator('[data-master]').waitFor();

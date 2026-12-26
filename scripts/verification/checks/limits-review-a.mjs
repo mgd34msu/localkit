@@ -8,7 +8,8 @@ const screen = () => {
   window.tries = 0;
   window.idle = 1;
   HTMLMediaElement.prototype.play = function () { return ++window.tries <= window.idle ? new Promise(() => {}) : play.call(this); };
-  navigator.mediaDevices.getDisplayMedia = async () => {
+  // Safari forgets what a page adds to navigator.mediaDevices.
+  MediaDevices.prototype.getDisplayMedia = async () => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 200 }), context = canvas.getContext('2d');
     const paint = () => { context.fillStyle = '#fff'; context.fillRect(0, 0, 640, 200); context.fillStyle = '#000'; context.font = '64px sans-serif'; context.fillText('Lighthouse', 60, 120); };
     if (!window.silent) setInterval(paint, 50);

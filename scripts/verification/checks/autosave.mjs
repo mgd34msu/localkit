@@ -145,6 +145,8 @@ const annotate = async (page, text, at) => {
   await click(page, '[data-pdf-tool="text"]');
   await setField(page, '[data-anno-text]', text);
   await page.waitForFunction(() => document.querySelector('[data-page-info]').textContent.startsWith('Page') && document.querySelector('[data-inner]').offsetHeight);
+  // The window of a Mac in a data center is lower than the page of the test.
+  await page.evaluate(() => { const { top } = document.querySelector('[data-inner]').getBoundingClientRect(); if (top + 200 > innerHeight) scrollBy(0, top - 150); });
   const box = await page.locator('[data-inner]').boundingBox();
   await page.mouse.click(box.x + box.width * at, box.y + Math.min(box.height * at, 200));
   await page.waitForFunction((note) => [...document.querySelectorAll('.anno-text')].some((node) => node.textContent === note), text);

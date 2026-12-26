@@ -161,8 +161,8 @@ const askAllMarks = studio => {
   const start = markKey('');
   return Promise.all(leftKeys(start).filter(key => studioOf(key.slice(start.length)) === studio).map(key => inUse(key.slice(start.length))));
 };
-// Slots of projects whose last state could not be taken over, for lack of room.
-const waitingSlots = new Set();
+// Slots of projects whose last state could not be taken over, with the reason: NO_ROOM, or '' for one that may be gone next time.
+const waitingSlots = new Map();
 function freeSlot(studio, profile) {
   for (let number = 1; ; number++) {
     const slot = studio + (number > 1 ? number : '');
@@ -343,13 +343,20 @@ function isNewer(record, text) {
   const known = parse(text)?.savedAt || 0;
   return text && !known ? record.over === fingerprint(text) : record.savedAt > known;
 }
-// Takes the record out of the database, so that only one tab goes on with it. Returns whether it was still there.
-async function claim(name, { savedAt }) {
+// Notes that this tab moves the record, so that no other one does it too. When the page is left meanwhile, the record is still
+// there, and the note counts no longer than it takes to move one.
+const CLAIMED_FOR = 60000, claimOf = name => name + '-claim';
+async function claim(name, { savedAt }, isHere) {
   await connect();
+  if (!database) return true;
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction('files', 'readwrite'), store = transaction.objectStore('files'), request = store.get(name);
+    const transaction = database.transaction('files', 'readwrite'), store = transaction.objectStore('files'), record = store.get(name), claimed = store.get(claimOf(name));
     let isMine = false;
-    request.onsuccess = () => { isMine = request.result?.savedAt === savedAt; if (isMine) store.delete(name); };
+    claimed.onsuccess = () => {
+      const other = claimed.result, now = Date.now();
+      isMine = (isHere || record.result?.savedAt === savedAt) && !(other?.savedAt === savedAt && now - other.time < CLAIMED_FOR);
+      if (isMine) store.put({ savedAt, time: now }, claimOf(name));
+    };
     transaction.oncomplete = () => resolve(isMine);
     transaction.onabort = () => reject(transaction.error);
   });
@@ -360,21 +367,26 @@ const workOf = (slot, text) => { const { savedAt, ...state } = parse(text); retu
 // slot go with the project there. Returns false when another tab does it.
 async function moveRecord(slot, record, { here, blobOf, textIn }, profile) {
   const name = fileName('autosave', leavingId(slot), profile), isHere = record === here;
-  if (isHere ? readHere(slot, profile)?.savedAt !== record.savedAt : !await claim(name, record)) return false;
-  if (isHere) dropHere(slot, profile);
+  if (!await claim(name, record, isHere)) return false;
+  if (isHere && readHere(slot, profile)?.savedAt !== record.savedAt) { await records('delete', claimOf(name)).catch(() => {}); return false; }
   const get = id => cachedFile('get', fileName('autosave', id, profile)), mark = newId();
+  const drop = async () => { if (isHere) dropHere(slot, profile); else await records('delete', name); return true; };
   let target = null;
   try {
     let text = await textIn(record);
     const { inFile } = parse(text);
-    if (inFile) text = wholeText(parse(text), await (await get(inFile)).text());
-    if (!parse(text)) throw new Error('This description cannot be read.');
+    if (inFile) {
+      const file = await get(inFile);
+      if (!file) throw new LostFile('A file is missing.');
+      text = wholeText(parse(text), await file.text());
+    }
+    if (!parse(text)) throw new LostFile('This description cannot be read.');
     // The tab that had it open has stored it in another slot already, and was closed before this copy was deleted.
     const others = profileKeys(profile).map(key => splitKey(key).name).filter(key => key.startsWith('autosave-')).map(key => key.slice(9)).filter(other => other !== slot && studioOf(other) === studioOf(slot) && parse(textOf(other, profile))?.savedAt);
     for (const other of others) {
       const there = parse(textOf(other, profile)), file = there.inFile && await get(there.inFile);
       if (there.inFile && !file) continue;
-      if (workOf(other, file ? wholeText(there, await file.text()) : JSON.stringify(there)) === workOf(slot, text)) return true;
+      if (workOf(other, file ? wholeText(there, await file.text()) : JSON.stringify(there)) === workOf(slot, text)) return await drop();
     }
     target = freeSlot(studioOf(slot), profile);
     setMark(target, mark, profile);
@@ -390,12 +402,11 @@ async function moveRecord(slot, record, { here, blobOf, textIn }, profile) {
     // What version 1.1.0 has stored is the later one of the two, and the next visit starts with it.
     const state = parse(textOf(slot, profile));
     if (state && !state.savedAt) saveText(keyOf(slot), JSON.stringify({ savedAt: record.savedAt + 1, ...state }), true, profile);
-    return true;
-  } catch (error) {
-    // There may be room at the next visit.
-    if (isHere) writeHere(slot, record, profile); else await records('put', record, name).catch(() => {});
-    throw error;
-  } finally { if (target) clearMark(target, mark, profile); }
+    return await drop();
+  } finally {
+    if (target) clearMark(target, mark, profile);
+    if (database) await records('delete', claimOf(name)).catch(() => {});
+  }
 }
 // One after the other for each project, in all tabs where the browser has locks, and otherwise in this one. Another tab that has
 // the lock and stands still must not hold up this one for ever.
@@ -411,7 +422,7 @@ function inTurn(name, act) {
   turns.set(name, turn.catch(() => {}));
   return turn;
 }
-// `onProgress` gets the number of files that are stored and of all. Another tab can do the same without locks, finish first, and
+// Returns the reason when something newer waits for the next visit. `onProgress` gets the number of files that are stored and of all. Another tab can do the same without locks, finish first, and
 // go on with the project. Its mark says so, and then everything stays as that tab has it.
 const takeOver = (slot, onProgress = () => {}, profile = currentProfile()) => inTurn(hereKey(slot, profile), () => takeOverNow(slot, onProgress, profile));
 async function takeOverNow(slot, onProgress, profile) {
@@ -419,7 +430,8 @@ async function takeOverNow(slot, onProgress, profile) {
   if (isOpened()) return;
   const left = await readLeft(slot, profile), { here, inDatabase, blobOf, textIn } = left;
   let isMoved = false;
-  for (const record of [here, inDatabase].filter(Boolean).sort((a, b) => b.savedAt - a.savedAt)) {
+  const waitingRecords = [here, inDatabase].filter(Boolean).sort((a, b) => b.savedAt - a.savedAt), tried = new Set();
+  for (let record = waitingRecords.shift(); record; record = waitingRecords.shift()) {
     const old = textOf(slot, profile), isLost = !isMoved && old && !parse(old)?.savedAt && record.title;
     if (!isNewer(record, old) && !isLost) continue;
     try {
@@ -443,8 +455,13 @@ async function takeOverNow(slot, onProgress, profile) {
       if (record === here && here.contents) writeHere(slot, { ...here, files: [], contents: '' }, profile);
       await writeDescription(slot, { ...record, text }, undefined, profile);
     } catch (error) {
-      // There may be room at the next visit. Everything else means that a file is lost, and the older project stays.
-      if (isNoRoom(error)) return;
+      // There may be room at the next visit.
+      if (isNoRoom(error)) return NO_ROOM;
+      // While a page is left, Safari can read nothing any more, as if the files were lost. Such a page does not come to the
+      // second try. The browser may also have refused only once.
+      if (!tried.has(record)) { tried.add(record); waitingRecords.unshift(record); await pause(); continue; }
+      // When a file is lost, the older project stays.
+      if (!hasLostFile(error)) return '';
     }
   }
   if (here && readHere(slot, profile)?.savedAt === here.savedAt) dropHere(slot, profile);
@@ -452,6 +469,10 @@ async function takeOverNow(slot, onProgress, profile) {
   if (!inDatabase || (inDatabase.savedAt === (parse(textOf(slot, profile))?.savedAt || 0) && !inDatabase.files.length)) return;
   await (parse(textOf(slot, profile))?.savedAt ? copyDescription(slot, inDatabase.over, isOpened, profile) : deleteLeft(slot, profile));
 }
+// What a closing page has left cannot be put together any more. A file from disk may have changed since.
+class LostFile extends Error {}
+const pause = () => new Promise(resolve => { setTimeout(resolve, 700); });
+const hasLostFile = error => error instanceof LostFile || ['NotReadableError', 'NotFoundError', 'UnreadableFile'].includes(error?.name);
 const isNoRoom = error => isStorageFull(error) || error?.name === 'NoFileStorage' || error?.message === NO_ROOM;
 // Both records of a slot, with blobOf(file) and textIn(record) for what they hold.
 async function readLeft(slot, profile = currentProfile()) {
@@ -459,17 +480,17 @@ async function readLeft(slot, profile = currentProfile()) {
   const contentOfParts = async ([first, end]) => {
     const parts = first === end ? [] : await records('getAll', IDBKeyRange.bound(partName(name, first), partName(name, end - 1)));
     // Another tab that does the same has finished.
-    if (parts.length !== end - first) throw new Error('A part is missing.');
+    if (parts.length !== end - first) throw new LostFile('A part is missing.');
     return parts.map(part => part.data);
   };
   const blobOf = async ({ id, type, width, height, data, parts, at, seen }) => {
     if (at) return new Blob([bytesIn(here.contents.slice(...at))], { type });
     if (!data && !parts) {
       const other = inDatabase?.files.find(file => file.id === id), stored = other ? await blobOf(other) : await cachedFile('get', fileName('autosave', id, profile));
-      if (!stored) throw new Error('A file is missing.');
+      if (!stored) throw new LostFile('A file is missing.');
       return stored;
     }
-    if (data && !await fitsDescription(data, seen)) throw new Error('This file has changed since it was chosen.');
+    if (data && !await fitsDescription(data, seen)) throw new LostFile('This file has changed since it was chosen.');
     const file = data || new Blob(await contentOfParts(parts), { type });
     return width ? pictureFile(width, height, await file.arrayBuffer()) : file;
   };
@@ -506,7 +527,8 @@ async function giveOwnSlotNow(slot) {
       given.add(record.by);
       saver.say('A tab that has just closed had newer changes of this project. They are listed as an earlier project.');
     } catch (error) {
-      if (isNoRoom(error)) return;
+      if (isNoRoom(error) || !hasLostFile(error)) return;
+      await pause(); // as in takeOverNow()
     } finally { clearMark(to, saver.id); }
     await drop();
   }
@@ -526,9 +548,9 @@ async function takeOverLeft(studio, onProgress, profiles = [currentProfile()]) {
   const waiting = [...found.values()].filter(({ slot, profile }) => profiles.includes(profile) && (!studio || studioOf(slot) === studio));
   for (const { slot, profile } of waiting) {
     if (await inUse(slot, profile)) { if (profile === currentProfile()) await giveOwnSlot(slot); continue; }
-    await takeOver(slot, onProgress, profile);
+    const problem = await takeOver(slot, onProgress, profile);
     if (profile !== currentProfile()) continue;
-    if (await newerLeft(slot, profile) && !markOf(slot)) waitingSlots.add(slot); else waitingSlots.delete(slot);
+    if (await newerLeft(slot, profile) && !markOf(slot)) waitingSlots.set(slot, problem || ''); else waitingSlots.delete(slot);
   }
   return waiting;
 }
@@ -646,7 +668,7 @@ export async function prepareAutosave(key, say = () => {}) {
   let state = null, note = '';
   if (project && await inUse(project.slot)) [project, note] = [null, 'Your last project is open in another tab. This tab starts a new one, and both are saved.'];
   // An edit of the older state would take the place of the newer one.
-  else if (project ? waitingSlots.has(project.slot) : [...waitingSlots].some(slot => studioOf(slot) === studio)) [project, note] = [null, 'There is no room to bring back the last changes of your project. Delete something in Settings, then open this Studio again. This is a new project.'];
+  else if (project ? waitingSlots.has(project.slot) : [...waitingSlots.keys()].some(slot => studioOf(slot) === studio)) [project, note] = [null, ([...waitingSlots].some(([slot, reason]) => reason && studioOf(slot) === studio) ? 'There is no room to bring back the last changes of your project. Delete something in Settings, then open this Studio again.' : 'The last changes of your project are still stored, but could not be brought back now. Reload the page to try again.') + ' This is a new project.'];
   else if (project && !isEmpty(project.state)) {
     state = await readState(project.slot);
     if (!state) [project, note] = [null, 'Your last project cannot be read. This is a new one.'];

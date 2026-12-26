@@ -1,7 +1,7 @@
 // Tabs that still run version 1.1.0 store all of what they have once read. What this version has stored since then stays or
 // is asked about: lists, notes and texts, Studio projects, and vaults that nobody had open.
 import assert from 'node:assert/strict';
-import { add, create, oldTab, open, PASSWORD, seal, settled, unlock, until, vaultCheck } from './limits-vault.mjs';
+import { add, create, oldTab, open, PASSWORD, rested, seal, settled, unlock, until, vaultCheck } from './limits-vault.mjs';
 
 const asked = (page) => page.locator('[data-older] .older-row strong').allTextContents();
 const asks = (page, names) => page.waitForFunction((names) => JSON.stringify([...document.querySelectorAll('[data-older] .older-row strong')].map((node) => node.textContent)) === JSON.stringify(names), names, { timeout: 15000 }).catch(async () => assert.deepEqual(await asked(page), names));
@@ -177,8 +177,7 @@ export const checks = [
     await settled(page);
     const old = await oldTab(session);
     await add(page, 'Only here');
-    // So long that no note about the last changes is left, which would bring them back too.
-    await page.waitForFunction(() => !Object.keys(localStorage).some((key) => key.startsWith('localkit-left:')));
+    await rested(page);
     await settled(page);
     await page.close();
     await old.page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.startsWith('localkit-left:')) localStorage.removeItem(key); });

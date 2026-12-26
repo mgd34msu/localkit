@@ -21,7 +21,7 @@ import { basename, dirname, extname, join, relative } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 export const devices = ['iphone', 'android', 'safari'];
-export const oneTab = 'This browser has only one tab.';
+export const oneTab = 'This browser has only one tab.', noPhone = 'Safari on a Mac has no touch screen.';
 const wait = (time) => new Promise((done) => setTimeout(done, time));
 
 // The checks name the keys of Windows and Linux. Apple systems have others for the same, and Tab reaches every control only with Option.
@@ -107,6 +107,11 @@ function keepErrors() {
     const tell = console[kind];
     console[kind] = (...parts) => { add(kind === 'warn' ? 'warning' : kind, parts.map((part) => part?.message ?? part).join(' ')); tell.apply(console, parts); };
   }
+}
+// With Shift, an arrow key of safaridriver has a sign without a shape as its name. A key that a person presses has the right one.
+function nameKeys() {
+  const { get } = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'key');
+  Object.defineProperty(KeyboardEvent.prototype, 'key', { configurable: true, get() { const key = get.call(this); return /^[\p{Cc}\p{Co}]$/u.test(key) ? this.code : key; } });
 }
 // A question of the page would stop everything on an iPhone and in Safari. It gets the answer yes.
 function answerQuestions() {
@@ -475,8 +480,8 @@ async function ask(method, path, body) {
   return turn;
 }
 async function closeWindow(session, own) {
-  await ask('DELETE', `${session}~${own.handle}/window`);
   windows.open = windows.open.filter((other) => other !== own);
+  await ask('DELETE', `${session}~${own.handle}/window`);
   windows.current = null;
 }
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
@@ -560,7 +565,7 @@ function putFiles(node, files) {
 class SafariLocator {
   constructor(page, selector) { Object.assign(this, { page_: page, selector }); }
   with(part) { return new SafariLocator(this.page_, this.selector ? `${this.selector} >> ${part}` : part); }
-  locator(inner) { return this.with(typeof inner === 'string' ? inner : 'internal:chain=' + JSON.stringify(inner.selector)); }
+  locator(inner, conditions = {}) { return this.with(typeof inner === 'string' ? inner : 'internal:chain=' + JSON.stringify(inner.selector)).filter(conditions); }
   first() { return this.with('nth=0'); }
   last() { return this.with('nth=-1'); }
   nth(place) { return this.with('nth=' + place); }
@@ -752,7 +757,8 @@ class SafariPage {
         for (const name of modifiers) await this.keyboard.up(name);
       },
       dblclick: (x, y) => this.mouse.click(x, y, { clickCount: 2 }),
-      move: (x, y, { steps = 1 } = {}) => pointer(at(x, y, steps * 16)),
+      // The pointer may stand there already since the check before, and then no page would hear of it.
+      move: (x, y, { steps = 1 } = {}) => { const isFirst = !this.isPointed; this.isPointed = true; return pointer(...(isFirst ? [at(x + 1, y)] : []), at(x, y, steps * 16)); },
       down: ({ button = 'left' } = {}) => pointer({ type: 'pointerDown', button: buttons[button] }),
       up: ({ button = 'left' } = {}) => pointer({ type: 'pointerUp', button: buttons[button] }),
     };
@@ -776,21 +782,34 @@ class SafariPage {
     });
     this.functions = {};
   }
-  // Runs a function in the page and tells the listeners what has gone wrong there meanwhile.
+  // Runs a function in the page and tells the listeners what has gone wrong there meanwhile. The function may wait for the
+  // answer of an exposed function. Then the script ends early, and another one goes on with it.
   async run_(source, given = []) {
-    const script = `const done = arguments[arguments.length - 1];
-      const pack = ${pack}, unpack = ${unpack};
-      const news = () => [window.kept?.errors.splice(0) ?? [], window.kept?.calls.splice(0) ?? []];
-      Promise.resolve().then(() => (${source})(...unpack(arguments[0]))).then((value) => done([pack(value), news()]), (error) => done([null, news(), String(error?.message ?? error)]));`;
-    const [value, [news, calls], failure] = await ask('POST', this.session + '/execute/async', { script, args: [pack(given)] });
-    for (const [name, id, values] of calls) await this.run_('async (id, answer) => window.kept.answers[id](answer)', [id, await this.functions[name](...values)]);
-    for (const [kind, text] of news) {
-      if (kind === 'pageerror') this.news.emit('pageerror', new Error(text));
-      else if (kind.startsWith('dialog')) this.news.emit('dialog', { type: () => kind.slice(7), message: () => text, accept: nothing, dismiss: nothing });
-      else this.news.emit('console', { type: () => kind, text: () => text });
+    const script = (work) => `const done = arguments[arguments.length - 1];
+      const pack = ${pack}, unpack = ${unpack}, kept = window.kept ?? {};
+      const news = () => [kept.errors?.splice(0) ?? [], kept.calls?.splice(0) ?? []];
+      const work = ${work};
+      const called = new Promise((tell) => { kept.tell = tell; if (kept.calls?.length) tell(); });
+      Promise.race([work, called]).then((end) => { kept.tell = null; kept.work = end ? null : work; done([end ?? null, news()]); });`;
+    const run = (work, args = []) => ask('POST', this.session + '/execute/async', { script: script(work), args });
+    let [result, news] = await run(`Promise.resolve().then(() => (${source})(...unpack(arguments[0]))).then((value) => [pack(value)], (error) => [null, String(error?.message ?? error)])`, [pack(given)]);
+    for (;;) {
+      const [errors, calls] = news;
+      for (const [kind, text] of errors) {
+        if (kind === 'pageerror') this.news.emit('pageerror', new Error(text));
+        else if (kind.startsWith('dialog')) this.news.emit('dialog', { type: () => kind.slice(7), message: () => text, accept: nothing, dismiss: nothing });
+        else this.news.emit('console', { type: () => kind, text: () => text });
+      }
+      const answers = [];
+      for (const [name, id, values] of calls) answers.push([id, await this.functions[name](...values)]);
+      const answer = 'for (const [id, value] of unpack(arguments[0])) kept.answers[id](value);';
+      if (result && !answers.length) break;
+      const [next, more] = await run(`(() => { const { work } = kept; ${answer} return ${result ? '[]' : "work ?? [null, 'The page was left meanwhile.']"}; })()`, [pack(answers)]);
+      result ??= next;
+      news = more;
     }
-    if (failure !== undefined) throw new Error(failure);
-    return unpack(value);
+    if (result.length > 1) throw new Error(result[1]);
+    return unpack(result[0]);
   }
   context() { return this.context_; }
   url() { return this.tab.address ?? 'about:blank'; }
@@ -811,7 +830,7 @@ class SafariPage {
   }
   waitForTimeout(time) { return wait(time); }
   async waitForSelector(selector, options) { await this.locator(selector).first().waitFor(options); }
-  locator(selector) { return new SafariLocator(this, '').locator(selector); }
+  locator(selector, conditions) { return new SafariLocator(this, '').locator(selector, conditions); }
   textContent(selector, options) { return this.locator(selector).first().textContent(options); }
   isVisible(selector) { return this.locator(selector).first().isVisible(); }
   $eval(selector, act, given) { return this.locator(selector).first().evaluate(act, given); }
@@ -824,7 +843,7 @@ class SafariPage {
   async reload() { await ask('POST', this.session + '/refresh', {}); }
   async exposeFunction(name, act) {
     this.functions[name] = act;
-    const script = `window[${JSON.stringify(name)}] = (...values) => new Promise((done) => window.kept.calls.push([${JSON.stringify(name)}, window.kept.answers.push(done) - 1, values]));`;
+    const script = `window[${JSON.stringify(name)}] = (...values) => new Promise((done) => window.kept.calls.push([${JSON.stringify(name)}, window.kept.answers.push(done) - 1, values]) && window.kept.tell?.());`;
     await this.addInitScript(script);
     await this.run_(`async () => { ${script} }`);
   }
@@ -832,14 +851,16 @@ class SafariPage {
   once(name, act) { (name === 'download' ? this.downloads : this.news).once(name, act); return this; }
   off(name, act) { (name === 'download' ? this.downloads : this.news).off(name, act); return this; }
   waitForEvent(name, { timeout = this.time } = {}) { return name === 'download' ? this.downloads.next(timeout) : new Promise((done) => this.news.once(name, done)); }
-  async screenshot({ clip } = {}) {
+  async screenshot({ clip, path } = {}) {
     // Safari draws the shadow of its bar on the first line of the page and cuts the corners of the window.
     const edge = clip && Math.min(clip.x, clip.y) < 20 ? 20 : 0, move = (padding) => this.run_('async (padding) => { document.documentElement.style.padding = padding; }', [padding]);
     if (edge) await move(edge + 'px');
     await this.run_('async () => { const { requestAnimationFrame } = window.__pwClock?.builtins ?? window; for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame.call(window, done)); }');
-    const picture = Buffer.from(await ask('GET', this.session + '/screenshot'), 'base64');
+    let picture = Buffer.from(await ask('GET', this.session + '/screenshot'), 'base64');
     if (edge) await move('');
-    return clip ? execFileSync('magick', ['-', '-crop', `${clip.width}x${clip.height}+${clip.x + edge}+${clip.y + edge}`, '+repage', 'png:-'], { input: picture, maxBuffer: 1 << 26 }) : picture;
+    if (clip) picture = execFileSync('magick', ['-', '-crop', `${clip.width}x${clip.height}+${clip.x + edge}+${clip.y + edge}`, '+repage', 'png:-'], { input: picture, maxBuffer: 1 << 26 });
+    if (path) writeFileSync(path, picture);
+    return picture;
   }
   addInitScript(...script) { return this.context_.addInitScript(...script); }
   addStyleTag({ content }) { return this.run_("async (text) => { document.head.append(Object.assign(document.createElement('style'), { textContent: text })); }", [content]); }
@@ -896,16 +917,19 @@ async function launchSafari() {
     return start();
   });
   await ask('POST', `/session/${sessionId}/timeouts`, { script: 240000, pageLoad: 60000 });
-  await ask('POST', `/session/${sessionId}/window/rect`, { x: 0, y: 0, width: 1300, height: 950 });
+  const wide = (own = '') => ask('POST', `/session/${sessionId}${own}/window/rect`, { x: 0, y: 0, width: 1300, height: 950 });
+  await wide();
+  let isOther = false; // whether a check has changed the size of the window
   const session = '/session/' + sessionId, selectors = selectorScript();
   windows.current = await ask('GET', session + '/window');
   windows.open = [{ handle: windows.current }];
   const closeOthers = async () => { while (windows.open.length > 1) await closeWindow(session, windows.open.at(-1)); };
   return {
     isConnected: () => true, on() {}, once() {}, off() {}, version: () => 'safari', contexts: () => [],
-    async newContext() {
+    async newContext({ viewport, hasTouch } = {}) {
+      if (hasTouch) throw new Error(noPhone);
       const context = {
-        scripts: [[keepSaved], [keepErrors], [answerQuestions], [selectors]],
+        scripts: [[keepSaved], [keepErrors], [nameKeys], [answerQuestions], [selectors]],
         pages_: [], pages: () => [...context.pages_],
         // The first page of a session has the window that is open. Another one gets a window of its own.
         newPage: async () => {
@@ -915,11 +939,16 @@ async function launchSafari() {
           } else await closeOthers();
           const page = new SafariPage(sessionId, context, windows.open.at(-1));
           context.pages_.push(page);
+          if (isOther) await wide('~' + page.tab.handle);
+          isOther = Boolean(viewport) && (viewport.width !== 1280 || viewport.height !== 800);
+          // A window cannot be larger than the screen.
+          if (isOther) await page.setViewportSize(viewport).catch(nothing);
           return page;
         },
         // Scripts of a page run in the order in which they came.
         addInitScript: async (script, given) => { context.scripts.push([script, given]); },
         setDefaultTimeout: (time) => { for (const page of context.pages_) page.setDefaultTimeout(time); },
+        newCDPSession: async () => { throw new Error('CDP session is only available in Chromium'); },
         route: nothing, grantPermissions: nothing, on() {}, once() {}, off() {}, browser: () => null,
         close: closeOthers,
       };

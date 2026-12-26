@@ -105,6 +105,7 @@ export const checks = [
       await there('#tool-widget [data-board-w]', 'artboard width');
       await there('#tool-widget [data-board-h]', 'artboard height');
       await page.goto(session.origin + '/#/settings');
+      await page.waitForFunction(() => /\d/.test(document.querySelector('[data-bind-current]')?.textContent)); // The server has told its port.
       await there('[data-http-port]', 'HTTP port');
       assert.deepEqual(errors(session), []);
     },

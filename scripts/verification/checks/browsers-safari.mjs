@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
 import { engine, onMac } from '../other-browsers.mjs';
+import { EDITS, says, settled } from './autosave.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'localkit-real-safari-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -144,6 +145,51 @@ export const checks = [
       await at('[data-add-entry]').click();
       const { before, after } = await typed(page, '#tool-widget [data-entry] [data-f=title]', 'last word');
       assert.notEqual(after, before, 'vault-suite');
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'the last changes of a closed tab stay stored when the next page is left, or the browser refuses, while they are brought back',
+    timeout: 90000,
+    async run({ open }) {
+      // A window that safaridriver opens does so, because Safari loads it once more. The older project then took the place of the last changes.
+      const session = await open({ init: () => {
+        const { toBlob } = HTMLCanvasElement.prototype;
+        HTMLCanvasElement.prototype.toBlob = function (done, ...values) { return localStorage.getItem('refuses') === 'pictures' ? void setTimeout(done, 0, null) : toBlob.call(this, done, ...values); };
+        // As Safari does it while a page is left
+        const { arrayBuffer } = Blob.prototype;
+        Blob.prototype.arrayBuffer = function () {
+          if (localStorage.getItem('refuses') !== 'files') return arrayBuffer.call(this);
+          window.refused = true;
+          return Promise.reject(new DOMException('The I/O read operation failed.', 'NotReadableError'));
+        };
+      } });
+      const { begin, edit, shown, before, after } = EDITS['image-editor'];
+      let page = await session.openTool('image-editor');
+      await begin(page);
+      await settled(page, 'image');
+      assert.match(await shown(page), before);
+      await edit(page);
+      const next = await session.context.newPage(), closed = page.waitForEvent('close');
+      await page.close({ runBeforeUnload: true });
+      await closed;
+      page = next;
+      await page.goto(session.origin + '/healthz');
+      await page.evaluate(() => localStorage.setItem('refuses', 'files'));
+      await page.goto(session.origin + '/#/tool/image-editor');
+      await page.waitForFunction(() => window.refused || /^Restored/.test(document.querySelector('#tool-widget [role=status]')?.textContent));
+      await page.waitForTimeout(300);
+      await page.goto(session.origin + '/healthz');
+      await page.evaluate(() => localStorage.setItem('refuses', 'pictures'));
+      await page.goto(session.origin + '/#/tool/image-editor');
+      // Firefox has left a packed picture, which nobody can refuse.
+      const words = engine === 'firefox' ? /^Restored/ : /could not be brought back now\. Reload the page/;
+      await until(async () => words.test(await page.locator('#tool-widget [role=status]').first().textContent()));
+      await page.goto(session.origin + '/healthz');
+      await page.evaluate(() => localStorage.removeItem('refuses'));
+      await page.goto(session.origin + '/#/tool/image-editor');
+      await says(page, /^Restored/);
+      await until(async () => after.test(await shown(page)));
     },
   },
 ];

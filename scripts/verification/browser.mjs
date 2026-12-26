@@ -297,8 +297,8 @@ export async function openSession(browser, origin, options = {}) {
   let browserContext;
   // Where all sessions have one storage, an address of its own gives each of them an empty one.
   // Tools that the user added run only when the server allows it. Where Playwright's bypassCSP does not help with that, the server says so.
-  const customTools = inWebKit && context.bypassCSP;
-  const standIn = customTools ? await alteredServer(origin, { customTools }) : ownAddress ? await alteredServer(origin, engine === 'safari' ? { script: () => scriptText(browserContext.scripts) } : {}) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
+  const customTools = (inWebKit || engine === 'safari') && context.bypassCSP;
+  const standIn = customTools || ownAddress ? await alteredServer(origin, { customTools, ...(engine === 'safari' && { script: () => scriptText(browserContext.scripts) }) }) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
   if (onDevice) openPort(engine, new URL(standIn.origin).port);
   const address = new URL(standIn?.origin ?? origin);
   // Safari takes the name from the hosts file. A phone would ask the network for it.
@@ -312,6 +312,8 @@ export async function openSession(browser, origin, options = {}) {
     ...(engine ? forOther(context) : context),
   });
   if (engine) await prepareOther(browserContext, { ...context, plainTab: options.plainTab });
+  // Where the page answers its questions itself, see answerQuestions() in devices.mjs
+  if (onDevice && dialogs === 'dismiss') await browserContext.addInitScript(() => { window.kept.accept = false; });
   if (init) await browserContext.addInitScript(init);
   browserContext.setDefaultTimeout(patience);
   const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });

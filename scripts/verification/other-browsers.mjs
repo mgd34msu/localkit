@@ -3,7 +3,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allControls, appleKey, devices, launchDevice, needsPlace, placeOfKeys } from './devices.mjs';
+import { allControls, appleKey, devices, launchDevice, needsPlace, noPhone, placeOfKeys } from './devices.mjs';
 
 // 'firefox' or 'webkit' when the checks run there, or one of the devices in devices.mjs
 export const engine = process.env.ENGINE;
@@ -33,6 +33,8 @@ const noWorkers = 'Playwright shows the service worker of a page only in Chromiu
 
 const noOutput = 'Firefox starts no sound on a computer without a sound output.';
 const closedList = 'On a Mac an arrow key opens a closed list and chooses nothing, and the check changes it that way.';
+
+const noDisk = 'No page can read a file that safaridriver has chosen, so the checks make the files in the page, and those cannot change on the disk.';
 
 // Browser, check file, how the names of the checks begin, reason. 'mac' is WebKit on a Mac, 'silent' Firefox on a Linux
 // computer without a sound output.
@@ -93,6 +95,10 @@ export const cannotWork = [
   ['mac', 'widgets', 'a double click on Take photo', noCamera],
   ['mac', 'widgets', 'a first chapter that starts later', 'The chapters of the check need an MKV file, and Safari plays none.'],
   ['mac', 'widgets', 'the focus goes from Start to Stop', noCamera],
+  ['safari', 'browsers-files', 'A file that has changed on disk', noDisk],
+  ['safari', 'browsers-files', 'A large file that is written while it is read', noDisk],
+  ['safari', 'browsers-files', 'The check of a file of 3 GB', noDisk],
+  ['safari', 'browsers-files', 'A result that holds a chosen file', noDisk],
 ];
 // Starts this browser for launchBrowser(). Every context has a profile on disk, because a private window keeps no files. On a
 // Playwright server the contexts are private windows.
@@ -225,5 +231,5 @@ export function silentNumbers() {
 export const whyNot = (browser, { area, name }) => cannotWork.find(([where, file, begin]) => where === browser && file === area && name.startsWith(begin))?.[3];
 const isSilent = engine === 'firefox' && process.platform === 'linux' && !process.env.PULSE_SERVER && !existsSync('/dev/snd') && !existsSync(`/run/user/${process.getuid()}/pulse/native`);
 export const leftOut = (check) => whyNot(engine, check) ?? (onMac ? whyNot('mac', check) : isSilent ? whyNot('silent', check) : undefined);
-// What Playwright says about newCDPSession() and page.pdf() in other browsers.
-export const needsChromium = (message) => /CDP session is only available in Chromium|PDF generation is only supported/.test(message);
+// What Playwright says about newCDPSession() and page.pdf() in other browsers, and devices.mjs about a phone in Safari of a Mac.
+export const needsChromium = (message) => /CDP session is only available in Chromium|PDF generation is only supported/.test(message) || message.includes(noPhone);

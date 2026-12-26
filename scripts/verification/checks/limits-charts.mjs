@@ -53,7 +53,8 @@ check('csv-chart', 'the full name is read with the pointer and with the arrow ke
   assert.equal(await page.locator('#result .chart-said').textContent(), `${names[1]}: 2`);
   await page.keyboard.press('Escape');
   await tip.waitFor({ state: 'hidden' });
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  // A Mac with a mouse shows a scrollbar beside the page.
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
 });
 
 check('sankey-generator', 'long names of the nodes stay apart and whole', async ({ open }) => {
