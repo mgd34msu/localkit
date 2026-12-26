@@ -188,4 +188,20 @@ export const checks = [
       assert.match(await tell('og-image-maker', 'caption', 'a '.repeat(400000)), /its end is missing/);
     },
   },
+  {
+    tool: 'markdown-to-html',
+    name: 'a long book is read in parts, with every element in its place',
+    async run({ open }) {
+      const page = await (await open()).openTool('markdown-to-html');
+      const chapter = i => `# Part ${i}\n\nSome *text* <x-y onclick="a()">and <u>more</u></x-y>\n\n<!-- note -->\n\n- one\n- two\n\n<script>alert(1)</script>\n`;
+      await put(field(page, 'input'), Array.from({ length: 4000 }, (_, i) => chapter(i)).join('\n'));
+      await start(page);
+      await ended(page);
+      const file = await page.locator('#result a.download-link').first().evaluate(async link => (await fetch(link.href)).text());
+      const parts = file.slice(file.indexOf('<h1')).split(/(?=<h1)/);
+      assert.equal(parts.length, 4000);
+      for (const i of [0, 700, 1500, 3998]) assert.equal(parts[i].replace(/\s+/g, ' ').trim(), `<h1 id="part-${i}">Part ${i}</h1> <p>Some <em>text</em> and <u>more</u></p> <ul> <li>one</li> <li>two</li> </ul>`);
+      assert.equal(await page.locator('#result .shown-document h1').count(), 4000);
+    },
+  },
 ];
