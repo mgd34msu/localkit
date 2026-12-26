@@ -1,6 +1,10 @@
-Sat Dec 26 15:30:42 UTC 2026
-== part 1: 158 begun
-15:30:26 begins 10648 leftovers-documents.mjs / a LaTeX file in Latin-1 keeps its letters
-15:30:41 begins 10649 leftovers-files.mjs / files whose checksum does not match are named
-15:29:00 frames in 3 s: 160 9.69 12.65 12.07
-15:30:06 frames in 3 s: 157 19.00 14.50 12.79
+Sat Dec 26 15:39:36 UTC 2026
+== part 1: 290 begun
+15:39:30 begins 10649 pdf-studio.mjs / the page list works with the keyboard and says which pages are selected
+15:39:33 begins 10649 pdf-text.mjs / LK-106 prints rupee signs and names of many scripts
+15:31:31 FAIL leftovers-media / filmstrip-sheet / fine patterns get smaller evenly in sheets of video pictures and in timelapses
+15:31:31      gray levels 163 apart
+15:31:31      At leftovers-media.mjs:257
+15:31:31      The page shows: #/tool/timelapse; message "Result: Frames 2, FPS 1. File timelapse.mp4, 1.8 KB."; focus in <button class="button primary-button" id="run" type="submit"></button>
+15:37:54 frames in 3 s: 172 24.07 19.51 15.67
+15:39:01 frames in 3 s: 145 15.27 17.87 15.34

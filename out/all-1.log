@@ -156,3 +156,139 @@
 15:30:24 begins 10649 leftovers-documents.mjs / very large pages can be redacted and adjusted
 15:30:26 begins 10648 leftovers-documents.mjs / a LaTeX file in Latin-1 keeps its letters
 15:30:41 begins 10649 leftovers-files.mjs / files whose checksum does not match are named
+15:30:47 begins 10649 leftovers-home.mjs / of many files only the copies that stay in the list are written
+15:30:53 begins 10649 leftovers-home.mjs / the sections of a filtered list stand in the order of their best answer
+15:30:57 begins 10649 leftovers-home.mjs / long names without spaces stay inside a page of 390 pixels
+15:30:57 begins 10648 leftovers-image-editor.mjs / a PSD keeps what lies outside of the picture, as ImageMagick and a second opening show
+15:31:04 begins 10648 leftovers-image-editor.mjs / Brush, Gradient, Fill and Fill with fill color show the chosen color on a layer with an open effect
+15:31:09 begins 10648 leftovers-image-editor.mjs / the Picker leaves the colors alone where the picture is transparent
+15:31:13 begins 10648 leftovers-look.mjs / New text is black on a light picture and white on a dark or transparent one
+15:31:22 begins 10648 leftovers-media.mjs / pages of text and small icons are duplicates only when they show the same, also with a date or a strip cut off
+15:31:25 begins 10649 leftovers-media.mjs / fine patterns get smaller evenly in sheets of video pictures and in timelapses
+15:31:31 FAIL leftovers-media / filmstrip-sheet / fine patterns get smaller evenly in sheets of video pictures and in timelapses
+15:31:31      gray levels 163 apart
+15:31:31      At leftovers-media.mjs:257
+15:31:31      The page shows: #/tool/timelapse; message "Result: Frames 2, FPS 1. File timelapse.mp4, 1.8 KB."; focus in <button class="button primary-button" id="run" type="submit"></button>
+15:31:31 begins 10649 leftovers-network.mjs / writes names without port and path, and other scripts as browsers send them
+15:31:39 begins 10648 leftovers-network.mjs / writes a form for an operation that takes one
+15:31:43 begins 10648 leftovers-other-tools.mjs / 20,000 objects are written completely
+15:31:45 begins 10649 leftovers-pdf.mjs / the parts of a long PDF go straight into the ZIP file
+15:31:48 begins 10648 leftovers-pictures-files.mjs / an empty setting with a digit in its name stays below a long secret
+15:31:50 begins 10649 leftovers-pictures.mjs / Stop ends the work before the next picture
+15:31:51 begins 10648 leftovers-pictures.mjs / the encoding of a subtitle file can be chosen, and a wrong guess is mentioned
+15:31:56 begins 10648 leftovers-pictures.mjs / codes with a lot of text are read back and mention that they are dense
+15:32:00 begins 10649 leftovers-pictures.mjs / the first picture is closed when the second one cannot be opened
+15:32:03 begins 10649 leftovers-security.mjs / tokens and texts that cannot be read get a sentence, and Bearer is left out
+15:32:07 begins 10649 leftovers-start.mjs / a watched file that failed is named when the last file of the batch has no rule, and not counted again
+15:32:07 begins 10648 leftovers-start.mjs / files that Your Files does not keep are not read for it
+15:32:12 begins 10649 leftovers-start.mjs / recent files stay cleared when a file copy is finished afterwards: switching the list off
+15:32:13 begins 10648 leftovers-storage.mjs / a long text that became short and then long again is whole after a reload in Safari
+15:32:17 begins 10649 leftovers-storage.mjs / a sound made in Audio Studio is stored in a browser whose database takes no Blob, and later saves do not wait for it
+15:32:20 begins 10649 leftovers-studio-files.mjs / The link to an exported video or frame goes when the timeline or an export setting is changed
+15:32:24 begins 10648 leftovers-studio-files.mjs / The link to an exported table goes when the table is changed or another sheet is opened
+15:32:28 begins 10648 leftovers-studio-files.mjs / The last changes of a closed tab come back in another tab in which the vault is open
+15:32:32 begins 10649 leftovers-studios.mjs / Menu bars of all Studios scroll below the page header, also with an open menu
+15:32:40 begins 10649 leftovers-studios.mjs / A font sample that is too long for a picture says so
+15:32:42 begins 10649 leftovers-text-documents.mjs / Leaving a field after the file was made is no change of the document
+15:32:46 begins 10649 leftovers-text-documents.mjs / The backup of a vault is named after it in every script
+15:32:47 begins 10648 leftovers-text-documents.mjs / The fonts of a PDF are loaded side by side
+15:32:51 begins 10649 leftovers-text-documents.mjs / Leaving a tool right after a sound was started causes no error
+15:32:52 begins 10648 leftovers-text.mjs / separates joined addresses and keeps the domain of a login through another computer
+15:32:55 begins 10649 leftovers-vault.mjs / decrypting and reading codes name the missing part and not the password or the picture
+15:32:56 begins 10648 leftovers-vault.mjs / codes, entries and results fit the page, desktop
+15:33:00 begins 10648 leftovers-vault.mjs / ordinary passwords in Cyrillic, Greek and other scripts are rated like those in Latin letters
+15:33:05 begins 10649 leftovers-vector.mjs / style rules of an opened file change neither new shapes nor the background
+15:33:07 begins 10648 leftovers-vector.mjs / text has a size above 0, characters that a file may have and a whole emoji in its name
+15:33:10 begins 10649 leftovers-video.mjs / the subtitle field names the subtitles of the open project, and a new project starts without any
+15:33:11 begins 10648 leftovers-video.mjs / one press of Next frame or Previous frame is one picture, at every frame rate
+15:33:22 begins 10649 leftovers-video.mjs / a long run of signs without spaces is broken into lines, with and without Intl.Segmenter
+15:33:33 begins 10649 leftovers-widgets.mjs / typing a new number does not stop a running timer, and the metronome goes on with the new tempo
+15:33:39 begins 10649 leftovers-widgets.mjs / Enter held down on Delete deletes one entry, and a note that could not be deleted stays in the list
+15:33:45 begins 10649 limits-android.mjs / on a touch screen a password that must be typed has the focus at once
+15:33:48 begins 10649 limits-charts.mjs / long names of the nodes stay apart and whole
+15:33:51 begins 10649 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:33:55 begins 10649 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:33:55 begins 10648 limits-encodings-review.mjs / files that were read in the same way share one question, for all of them or for one
+15:34:00 begins 10648 limits-encodings.mjs / Data Studio replaces the sheet of a file that is read in another encoding
+15:34:00 begins 10649 limits-fields.mjs / the presets with overshoot are the ones of CSS, and the drawing shows the whole curve that the browser animates
+15:34:03 begins 10648 limits-iphone.mjs / a card that is dropped outside of the page gives its text to nobody, and moves inside of it
+15:34:04 begins 10649 limits-iphone.mjs / a recorder that does not start says why in plain words, whatever the browser calls it
+15:34:05 begins 10648 limits-pdf-letters.mjs / headings, lists, tables and code with Hebrew and Arabic have the sides of a page
+15:34:09 begins 10649 limits-phones.mjs / on a phone the timeline and the preview stay under the finger while a clip is trimmed or cropped
+15:34:10 begins 10648 limits-privacy-review.mjs / the button for uncertain numbers keeps changes made to the result by hand when the person says no
+15:34:15 begins 10648 limits-readers.mjs / while someone types, nothing is said, and after a pause the last result once
+15:34:18 begins 10648 limits-readers.mjs / the search says its own name first, and a tool that was opened from it is named by its title
+15:34:20 begins 10648 limits-readers.mjs / the menus of vault-suite are menus with a name, and all they hold are menu items
+15:34:22 begins 10648 limits-readers.mjs / an offer to open a result and the note that autosave is off are said, and a missing entry only as an alert
+15:34:26 begins 10648 limits-readers.mjs / the button that has deleted the last preset keeps the focus
+15:34:28 begins 10649 limits-readers.mjs / the presets for a new project in image-editor keep the focus and say which one is chosen
+15:34:29 begins 10648 limits-review-a.mjs / Screen OCR goes on when the screen begins to play only at the second try, and says when no picture arrives
+15:34:30 begins 10649 limits-safari.mjs / Tab reaches every control in the dialogs of vector-suite and stays there, also where the browser goes with it only to fields
+15:34:38 begins 10649 limits-safari.mjs / the lists with a frame are drawn by the page and not by the browser, and keep their arrow
+15:34:41 begins 10649 limits-vault-review.mjs / notes that a tab of 1.1.0 has dropped are asked about, and stand nowhere unencrypted, localhost
+15:34:45 begins 10648 limits-vault-review.mjs / a vault that a tab of 1.1.0 replaces with another master password is among the earlier vaults, plain HTTP
+15:34:46 begins 10649 limits-vault.mjs / a tab of 1.1.0 that puts another entry in the place of the only one does not bring that back, plain HTTP
+15:34:57 begins 10649 linters.mjs / LK-003: what stands behind an address stays in the advised rule, and services that begin with a digit are taken
+15:35:01 begins 10648 linters.mjs / u-homelab 6: a mistyped or missing FROM is named, and an empty box asks for a Dockerfile
+15:35:11 begins 10648 main.mjs / closing the first of two equal tools closes that one, and what stays keeps its run history
+15:35:14 begins 10649 main.mjs / related tools are those of the same kind first
+15:35:15 begins 10648 main.mjs / the saved chart shows the same as the chart on the page, also with long names
+15:35:16 begins 10649 main.mjs / two slash look-alikes in a row are both listed
+15:35:20 begins 10649 main.mjs / only text from the right has the style for its direction, and long lines do not
+15:35:21 begins 10648 main.mjs / Back returns to the same place of a list after a filter, a reload in the tool and a click on the link of the open page
+15:35:24 begins 10649 media-tools.mjs / LK-121 the preview shows sound that is only on the right channel
+15:35:27 begins 10649 media-tools.mjs / LK-916 5.1 files read as ffmpeg measures them
+15:35:28 begins 10648 media-tools.mjs / LK-608 LK-609 ASS files keep italics and can lack sections or columns
+15:35:33 begins 10649 media-tools.mjs / LK-618 photos play in the order of their numbers
+15:35:34 begins 10648 media.mjs / LK-206 subtitles stored as pictures keep the entry that clears the screen
+15:35:39 begins 10649 media.mjs / a recording in a timeline saved by 1.1.0 gets its length back
+15:35:46 begins 10649 media.mjs / LK-467 Opus output of four channels and of 2.1 sound
+15:35:52 begins 10648 media.mjs / LK-119 Stop export ends a Studio export
+15:35:57 begins 10649 media.mjs / LK-120 WebM output of a moving clip with stereo sound: video-enhance
+15:36:03 begins 10649 media.mjs / LK-122 Video Studio burns visible subtitles
+15:36:06 begins 10648 media.mjs / LK-467 Opus output of ordinary sound: normalize-audio stereo.wav
+15:36:12 begins 10648 media.mjs / LK-470 the common colour format is used
+15:36:12 begins 10649 media.mjs / LK-617 a camera file with PCM sound
+15:36:20 begins 10648 media.mjs / a subtitle track of drawings alone is left out where only MKV can hold it
+15:36:20 begins 10649 media.mjs / odd sizes keep their last column and row, also when a video is only converted
+15:37:02 begins 10648 media.mjs / every offered size works, and a link with another number takes the nearest one
+15:37:11 begins 10649 media.mjs / short, uneven and loud recordings come close to the target, and no peak passes -1.5 dB
+15:37:28 begins 10648 media.mjs / no version is larger than the video, and the playlist names the codecs
+15:37:44 begins 10648 music-games.mjs / LK-264 LK-693 dots sit on the frets that are played
+15:37:45 begins 10649 music-games.mjs / LK-694 short clips and late sounds have a key, and only silence is called silent
+15:37:47 begins 10648 navigation.mjs / LK-269 "Skip to content" moves the focus and keeps the tool open at 1280 pixels
+15:37:50 begins 10649 navigation.mjs / LK-729 every control has a name for screen readers on a desktop
+15:37:50 begins 10648 navigation.mjs / LK-759 a finished tool is notified the way phones allow it, and its result is shown
+15:37:53 begins 10649 navigation.mjs / recipes are edited, saved and deleted with the keyboard without losing the place
+15:37:54 begins 10648 navigation.mjs / a button of the home page empties only its own fields
+15:37:57 begins 10649 navigation.mjs / a tool page shows the favorites, pins and presets of another tab
+15:38:00 begins 10648 numbers.mjs / LK-110 json-graph-viewer shows and saves a whole number above 2^53 unchanged
+15:38:01 begins 10649 numbers.mjs / LK-110 sql-in-clause shows and saves a whole number above 2^53 unchanged
+15:38:03 begins 10648 numbers.mjs / LK-110 a JSONPath filter finds one long ID and keeps awkward keys
+15:38:05 begins 10649 numbers.mjs / LK-110 long keys stay apart, 1.0 and 1 are the same key
+15:38:10 begins 10648 numbers.mjs / LK-146 a Scatter chart of a year reaches the last day
+15:38:10 begins 10649 numbers.mjs / LK-460 a pivot of 200,000 rows
+15:38:14 begins 10649 numbers.mjs / LK-834 the reported row counts blank lines
+15:38:14 begins 10648 odt-rtf-epub.mjs / LK-214 text hidden by a style is left out and mentioned, signs stored as a field are shown
+15:38:18 begins 10649 odt-rtf-epub.mjs / LK-473 LK-476 titles and footers of pictures in any script stay on the page
+15:38:19 begins 10648 offline.mjs / LK-698 a file of the app opened in a tab does not replace the home page offline
+15:38:24 begins 10649 offline.mjs / a missing file of the same release brings no notice about an update
+15:38:27 begins 10649 offline.mjs / LK-765 a shared page opens URL Parser with its address, and shared text keeps title and address
+15:38:31 begins 10649 pdf-pages.mjs / LK-015 LK-123 pdf-extract-odd-even keeps nothing of the other pages, but the form and bookmarks of its own
+15:38:31 begins 10648 pdf-pages.mjs / LK-123 a file for fast web view keeps its title and author
+15:38:34 begins 10649 pdf-pages.mjs / LK-124 pdf-bates marks rotated, cropped and shifted pages where the reader sees them
+15:38:38 begins 10649 pdf-pages.mjs / LK-127 pdf-scale-pages keeps pages upright and hides what was cropped away
+15:38:41 begins 10649 pdf-pages.mjs / LK-128 pdf-scale-pages keeps the answers of a form that leaves the drawing to the reader
+15:38:44 begins 10649 pdf-pages.mjs / LK-128 pdf-to-png shows a tick that is stored under another name
+15:38:47 begins 10648 pdf-pages.mjs / LK-014 LK-622 names of authors are gone from the whole file
+15:38:49 begins 10649 pdf-pages.mjs / LK-622 a title and an author stored as UTF-8 are shown and exported with the right letters
+15:38:56 begins 10649 pdf-pages.mjs / LK-081 PDF Studio refuses a crop that leaves nothing of the page
+15:39:00 begins 10649 pdf-studio-export.mjs / LK-399 the download goes away as soon as the file is no longer what an export gives
+15:39:05 begins 10648 pdf-studio-export.mjs / a watermark leaves the form fields as they are, lies above annotations, and says what covers it
+15:39:11 begins 10648 pdf-studio.mjs / LK-388 stamps with a colour profile and CMYK photos are exported in the colours that the page shows
+15:39:15 begins 10649 pdf-studio.mjs / LK-395 a line that is moved keeps its length and direction
+15:39:18 begins 10648 pdf-studio.mjs / the fields for the place of a mark mean the page as it is seen, also when it is turned
+15:39:19 begins 10649 pdf-studio.mjs / lines, thin shapes and small texts can be grabbed from beside them with a mouse, and what lies there comes first
+15:39:24 begins 10648 pdf-studio.mjs / a text or stamp that is added to a turned page stands upright, on the page and in the file, also after moving, another turn and a reload
+15:39:30 begins 10649 pdf-studio.mjs / the page list works with the keyboard and says which pages are selected
+15:39:33 begins 10649 pdf-text.mjs / LK-106 prints rupee signs and names of many scripts
