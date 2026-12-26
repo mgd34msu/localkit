@@ -257,7 +257,7 @@ export function mountVaultSuite(host) {
           <label>Master password <input type="password" data-new-master autocomplete="new-password"></label>
           <label>Confirm <input type="password" data-confirm-master autocomplete="new-password"></label>
         </div>
-        <p data-dialog-note></p>
+        <p aria-live="polite" data-dialog-note></p>
         <div class="create-actions">
           <button type="button" class="button ghost-button" data-create-cancel>Cancel</button>
           <button type="button" class="button primary-button" data-create>Create vault</button>
@@ -272,7 +272,7 @@ export function mountVaultSuite(host) {
           <label>New master password <input type="password" data-change-new autocomplete="new-password"></label>
           <label>Confirm <input type="password" data-change-confirm autocomplete="new-password"></label>
         </div>
-        <p data-dialog-note></p>
+        <p aria-live="polite" data-dialog-note></p>
         <div class="create-actions">
           <button type="button" class="button ghost-button" data-change-cancel>Cancel</button>
           <button type="button" class="button primary-button" data-change-go>Change password</button>
@@ -287,7 +287,7 @@ export function mountVaultSuite(host) {
           <label>Master password of the backup <input type="password" data-import-master autocomplete="off"></label>
           <label class="switch" data-import-keep-row><input type="checkbox" data-import-keep checked><span></span> Keep the vault that is here now</label>
         </div>
-        <p data-dialog-note></p>
+        <p aria-live="polite" data-dialog-note></p>
         <div class="create-actions">
           <button type="button" class="button ghost-button" data-import-cancel>Cancel</button>
           <button type="button" class="button primary-button" data-import-go>Import backup</button>
@@ -324,7 +324,7 @@ export function mountVaultSuite(host) {
     .vault-editor .totp-row { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: center; padding: 6px 0; }
     .vault-editor .totp-row strong { grid-column: 1 / -1; overflow-wrap: anywhere; }
     .vault-editor .totp-row code { white-space: nowrap; }
-    .vault-editor [data-totp-note]:empty { display: none; }
+    .vault-editor [data-totp-note]:empty { position: absolute; margin: 0; }
     .vault-editor .create-backdrop { position: fixed; inset: 0; background: rgba(8,10,16,.72); display: grid; place-items: center; z-index: 120; }
     .vault-editor .create-backdrop[hidden] { display: none; }
     .vault-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }

@@ -1,6 +1,11 @@
 // What a screen reader says by itself while the user stays where they are.
 import { resultNotes } from './results.js';
 
+// While a dialog is open, VoiceOver knows nothing of the page behind it, and what changes there in the first 200 ms after it has
+// closed is not read. `closedAt` is when the last one closed.
+const UNHEARD = 200;
+let closedAt = -Infinity;
+const isApple = () => /^(?:Mac|iP)/.test(navigator.platform);
 // The lines for it stand in index.html beside the pages, because only a line that was there before its text changes is read
 // out. Safari does not notice when a line gets the words back that it has just had, so two lines take turns. After half a
 // minute the words are gone, so that nobody finds them at the end of the page.
@@ -11,12 +16,17 @@ function speaker(id) {
     clearTimeout(timer);
     clear();
     if (!words) return;
-    const lines = linesFor(id).children;
-    timer = setTimeout(() => {
+    let lines = linesFor(id);
+    const speak = () => {
+      // A dialog can have opened or closed since then.
+      const known = lines, left = isApple() ? closedAt + 2 * UNHEARD - performance.now() : 0;
+      lines = linesFor(id);
+      if (left > 0 || lines !== known) { timer = setTimeout(speak, Math.max(left, 100)); return; }
       turn = 1 - turn;
-      lines[turn].textContent = words;
+      lines.children[turn].textContent = words;
       timer = setTimeout(clear, 30000);
-    }, wait);
+    };
+    timer = setTimeout(speak, wait);
   };
 }
 // VoiceOver does not read what changes behind an open dialog, so a dialog gets two lines of its own.
@@ -36,25 +46,30 @@ export const say = speaker('result');
 // The same for messages that have nothing to do with the result of a tool, so that neither takes the place of the other.
 export const sayMessage = speaker('message');
 
-// A status line that gets the words back that it has is no change for a screen reader, for example "Wrong master password."
-// after a second try. If that follows a click, Enter or a shortcut, the words are said once more. Firefox does that by itself.
-export function sayRepeated() {
-  if (navigator.userAgent.includes('Firefox/')) return;
+// Says what a screen reader misses in the status lines. One that gets the words back that it has is no change for it, for example
+// "Wrong master password." after a second try. If that follows a click, Enter or a shortcut, the words are said once more.
+// Firefox does that by itself. So are those that come as a dialog closes, on a Mac, an iPhone or an iPad.
+export function sayMissed() {
+  const isFirefox = navigator.userAgent.includes('Firefox/');
+  if (isFirefox && !isApple()) return;
   let asked = -Infinity;
   const ask = event => { if (event.type === 'click' || event.key === 'Enter' || (event.ctrlKey || event.metaKey) && event.key.length === 1) asked = performance.now(); };
   for (const type of ['click', 'keydown']) document.addEventListener(type, ask, true);
+  const isClosed = node => node.localName === 'dialog' ? !node.open : node.hidden && (node.matches('[aria-modal="true"]') || node.querySelector('[aria-modal="true"]'));
   new MutationObserver(records => {
-    if (performance.now() - asked > 10000) return;
-    const before = new Map();
-    for (const { target, removedNodes } of records) {
-      if (!before.has(target) && target.matches('[role="status"]:not([data-says] > *)')) before.set(target, [...removedNodes].map(node => node.textContent).join(''));
+    const before = new Map(), now = performance.now();
+    for (const { type, target, removedNodes } of records) {
+      if (type === 'attributes') { if (isClosed(target)) closedAt = now; }
+      else if (!before.has(target) && target.matches('[role="status"]:not([data-says] > *)')) before.set(target, [...removedNodes].map(node => node.textContent).join(''));
     }
     for (const [line, words] of before) {
-      if (!line.textContent.trim()) continue;
+      const text = line.textContent.trim();
+      if (!text) continue;
+      const isRepeated = !isFirefox && now - asked < 10000 && line.textContent === words;
       asked = -Infinity;
-      if (line.textContent === words && line.checkVisibility()) sayMessage(words.trim());
+      if ((isRepeated || isApple() && now - closedAt < UNHEARD) && line.checkVisibility()) sayMessage(text);
     }
-  }).observe(document.body, { childList: true, subtree: true });
+  }).observe(document.body, { childList: true, subtree: true, attributeFilter: ['hidden', 'open'] });
 }
 
 const LONGEST = 200;

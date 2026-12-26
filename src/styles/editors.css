@@ -77,7 +77,8 @@
 .create-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 /* What the status line says, which the dialog covers. It stays in view while the dialog scrolls. */
 .dialog-status { position: sticky; bottom: -18px; z-index: 1; margin: 12px -18px -18px; padding: 12px 18px; background: var(--panel); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-.dialog-status:empty { display: none; }
+/* Without `display: none`, because VoiceOver does not read the first words of a line that was not laid out. */
+.dialog-status:empty { position: absolute; bottom: auto; margin: 0; padding: 0; border: 0; }
 .create-body { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 18px; }
 @media (max-width: 760px) { .create-body { grid-template-columns: minmax(0, 1fr); } }
 .create-body label:not(.switch), .create-body .hint { display: block; margin: 8px 0; }

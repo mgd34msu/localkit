@@ -37,7 +37,7 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, esc, followColorFields, followFieldSteps, layerOpen, makeDialog, onBackButton, onFiles, setDisabled, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
-import { say, sayMessage, sayRepeated, resultInWords } from './shared/spoken.js';
+import { say, sayMessage, sayMissed, resultInWords } from './shared/spoken.js';
 import { forgetReading } from './shared/decode.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
@@ -3508,7 +3508,7 @@ try {
   });
 } catch { /* BroadcastChannel unavailable */ }
 void joinWatching();
-sayRepeated();
+sayMissed();
 const placeAtStart = placeInHistory();
 render();
 if (placeAtStart) goTo(placeAtStart);

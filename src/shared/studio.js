@@ -174,11 +174,14 @@ function addLayer({ element, close, opener = document.activeElement, extra }) {
 }
 
 // Shows what the status line of a Studio says at the bottom of a dialog that covers it. A dialog that has a line of its own
-// for that keeps it. Returns a function that ends this.
+// for that keeps it. Meanwhile the lines behind it are silent, because some screen readers would read both. Returns a function that ends this.
 function repeatStatus(element, panel) {
-  const lines = element.parentElement?.closest('.widget-panel')?.querySelectorAll('[role=status]') || [];
-  const status = [...lines].find(line => !line.closest('[role=dialog]'));
-  if (!status || panel.querySelector('[role=status]:not(.dialog-status), [role=alert], [data-dialog-note]')) return () => {};
+  const lines = [...element.parentElement?.closest('.widget-panel')?.querySelectorAll('[role=status]') || []].filter(line => !panel.contains(line));
+  const status = lines.find(line => !line.closest('[role=dialog]')), loud = lines.filter(line => !line.hasAttribute('aria-live'));
+  if (!status) return () => {};
+  for (const line of loud) line.setAttribute('aria-live', 'off');
+  const end = () => { for (const line of loud) line.removeAttribute('aria-live'); };
+  if (panel.querySelector('[role=status]:not(.dialog-status), [role=alert], [data-dialog-note]')) return end;
   let line = panel.querySelector('.dialog-status');
   if (!line) {
     line = document.createElement('p');
@@ -188,7 +191,7 @@ function repeatStatus(element, panel) {
   }
   const watcher = new MutationObserver(() => { line.textContent = status.textContent; });
   watcher.observe(status, { childList: true, characterData: true, subtree: true });
-  return () => { watcher.disconnect(); line.textContent = ''; };
+  return () => { watcher.disconnect(); line.textContent = ''; end(); };
 }
 
 // Makes a dialog out of a hidden backdrop element with a [role=dialog] panel in it. It closes with

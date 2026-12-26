@@ -446,6 +446,82 @@ export const checks = [
     },
   },
   {
+    tool: 'text-suite',
+    name: 'the message line of a dialog is laid out before it has words, and the line behind the dialog is silent until it closes',
+    async run({ open }) {
+      const session = await open();
+      const seen = (page, line) => page.evaluate((line) => {
+        const panel = [...document.querySelectorAll('#tool-widget [role=dialog]')].find((node) => node.checkVisibility()), own = panel?.querySelector(line), box = own?.getBoundingClientRect();
+        const status = [...document.querySelectorAll('#tool-widget [role=status]')].find((node) => !node.closest('[role=dialog]'));
+        return { isThere: own?.checkVisibility() ?? false, height: box && Math.round(box.height), words: own?.textContent, behind: status.getAttribute('aria-live'), more: panel ? panel.scrollHeight - panel.clientHeight : 0 };
+      }, line);
+      for (const [tool, opener, line, words, press, closer] of [
+        ['text-suite', '[data-menu-action="create"]', '.dialog-status', null, null, '[data-create-close]'],
+        ['document-suite', '[data-menu-action="doc-settings"]', '.dialog-status', /^Document saved/, '[data-save-spec]', '[data-dock-close]'],
+        ['vault-suite', '[data-create-open]', '[data-dialog-note]', /at least|Enter|password/i, '[data-create]', '[data-create-cancel]'],
+      ]) {
+        const page = await openStudio(session, tool);
+        assert.equal((await seen(page, line)).behind, null, tool);
+        await page.locator(opener).first().evaluate((node) => node.click());
+        await page.waitForFunction(() => [...document.querySelectorAll('#tool-widget [role=dialog]')].some((node) => node.checkVisibility()));
+        const empty = await seen(page, line);
+        assert.deepEqual([empty.isThere, empty.height, empty.words, empty.behind], [true, 0, '', 'off'], tool);
+        if (press) {
+          await page.locator(press).evaluate((node) => node.click());
+          await page.waitForFunction((line) => [...document.querySelectorAll(line)].some((node) => node.checkVisibility() && node.textContent), line);
+          const full = await seen(page, line);
+          assert.match(full.words, words, tool);
+          assert.ok(full.height > 10, `${tool}: ${full.height}`);
+          assert.equal(full.behind, 'off', tool);
+        }
+        await page.locator(closer).first().evaluate((node) => node.click());
+        assert.equal((await seen(page, line)).behind, null, tool + ', closed');
+      }
+    },
+  },
+  {
+    tool: 'vault-suite',
+    name: 'on a Mac, what a status line says as a dialog closes is said a moment later, because VoiceOver misses it',
+    async run({ open }) {
+      for (const platform of ['MacIntel', 'Linux x86_64']) {
+        const session = await open({ init: `Object.defineProperty(Navigator.prototype, 'platform', { get: () => '${platform}' });\n${init}` });
+        const page = await openStudio(session, 'vault-suite');
+        // When the dialogs close and when words come into the lines for messages.
+        await page.evaluate(() => {
+          window.closed = -Infinity;
+          const spoken = window.messages.push;
+          window.messages.push = (words) => { window.after = performance.now() - window.closed; return spoken.call(window.messages, words); };
+          new MutationObserver((records) => { if (records.some(({ target }) => target.hidden || target.localName === 'dialog' && !target.open)) window.closed = performance.now(); }).observe(document.body, { subtree: true, attributeFilter: ['hidden', 'open'] });
+        });
+        await page.click('[data-create-open]');
+        await page.fill('[data-new-master]', PASSWORD);
+        await page.fill('[data-confirm-master]', PASSWORD);
+        await messages(page);
+        await page.click('[data-create]');
+        await page.waitForSelector('[data-add-entry]');
+        if (platform === 'MacIntel') {
+          const [words, ...more] = await hearMessage(page);
+          assert.match(words, /^Vault unlocked/);
+          assert.deepEqual(more, []);
+          assert.ok(await page.evaluate(() => window.after) >= 380, 'too early for VoiceOver');
+        } else {
+          await page.waitForTimeout(1500);
+          assert.deepEqual(await messages(page), [], 'the other screen readers read the status line itself');
+        }
+        // A short message that comes while a dialog is still open, and the dialog closes at once.
+        await page.evaluate(() => {
+          const dialog = document.body.appendChild(document.createElement('dialog'));
+          dialog.showModal();
+          document.querySelector('.tool-heading [data-star]').click();
+          dialog.close();
+        });
+        assert.equal((await hearMessage(page)).length, 1);
+        assert.ok(await page.evaluate(() => [...document.querySelectorAll('[data-says="message"] > p')].find((line) => line.textContent).closest('dialog') === null), 'said behind a closed dialog');
+        if (platform === 'MacIntel') assert.ok(await page.evaluate(() => window.after) >= 380, 'too early for VoiceOver');
+      }
+    },
+  },
+  {
     tool: 'secure-notes',
     name: 'the line for messages of Secure Notes stays in the page, so that it is read out',
     async run({ open }) {

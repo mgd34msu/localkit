@@ -130,7 +130,7 @@ export const checks = [
   check('data-suite', async ({ page, open }) => {
     await open();
     await at(page, 'input[type=file]').setInputFiles({ name: 'sales.csv', mimeType: 'text/csv', buffer: Buffer.from('city,sales\nOslo,3\nRome,5\nLima,2\n') });
-    await says(page, /sales\.csv|rows/);
+    await says(page, /^(?!Opening).*(?:sales\.csv|rows)/);
     await page.locator('.menu > [data-menu]', { hasText: 'Analyze' }).first().evaluate((node) => node.click());
     await press(page, '[data-menu-action="tool:chart"]');
     await press(page, '[data-chart-draw]');
