@@ -202,10 +202,11 @@ function lengthInside(bytes) {
 // decides: a key says how long it is, and a readable text does not end in signs that cannot be read. `pasted` says that the
 // line break between them is not the one of the file, so that a value with its own line breaks was put in there.
 function shortLine(run, part, pasted) {
-  const first = bytesIn(run), both = bytesIn(run + part), length = lengthInside(first);
-  if (length === first.length) return 'setting';
+  // Lines whose length is no multiple of four, such as 65, end in the middle of a group.
+  const isWhole = run.length % 4 === 0, first = bytesIn(run.slice(0, run.length & ~3)), both = bytesIn(run + part), length = lengthInside(first);
+  if (isWhole && length === first.length) return 'setting';
   if (length === both.length) return 'end';
-  return readable(first) && !readable(both) ? 'setting' : pasted ? 'end' : '';
+  return isWhole && readable(first) && !readable(both) ? 'setting' : pasted ? 'end' : '';
 }
 const emptySetting = (text, run, wrapped) => surelyName.test(text) || (run && wrapped ? /^(?:[A-Z]+|[a-z]+)=$/ : run && !mayGoOn(run) ? /^[A-Za-z][A-Za-z0-9]{0,15}=$/ : likeName).test(text);
 // Without the backslash that carries a line on to the next one, as a shell reads it.
@@ -224,12 +225,14 @@ function parseEnv(source, shortLines = SHORT_LINES[0]) {
     if (!trimmed || trimmed.startsWith('#')) { lead.push({ text: all[index].trimEnd(), kind: trimmed ? 'comment' : 'blank' }); run = ''; broken = false; continue; }
     const part = unbroken(trimmed);
     const fits = run && part.endsWith('=') && (run.length + part.length) % 4 === 0 && mixed(run);
-    // Behind several full lines a short one is the end. Behind a single one, or a shorter one, it can also be a setting.
+    // Behind several full lines a short one is the end, unless it is written like a name. Behind a single one, or a shorter
+    // one, it can also be a setting.
     let short = '', asked = false;
-    if (fits && !broken && base64Line.test(part) && mayGoOn(run, wrapped) && (!wrapped || ended) && /^[A-Za-z][A-Za-z0-9]*=$/.test(part) && !surelyName.test(part) && entries.length) {
-      short = shortLine(run, part, breaks[index] && breaks[index] !== breaks[index - 1] && [breaks[index], undefined].includes(breaks[index - 2]));
-      asked = !short;
-      if (asked) short = [emptySetting(part, run, wrapped) ? 'setting' : 'unclear', 'setting', 'end'][Math.max(0, SHORT_LINES.indexOf(shortLines))];
+    if (fits && !broken && base64Line.test(part) && (mayGoOn(run, wrapped) || shortLines === SHORT_LINES[2]) && /^[A-Za-z][A-Za-z0-9]*=$/.test(part) && !surelyName.test(part) && entries.length) {
+      const like = emptySetting(part, run, wrapped) ? 'setting' : wrapped && !ended ? 'end' : 'unclear';
+      if (!wrapped || ended) short = shortLine(run, part, breaks[index] && breaks[index] !== breaks[index - 1] && [breaks[index], undefined].includes(breaks[index - 2]));
+      asked = !short && like !== 'end';
+      short ||= [like, 'setting', 'end'][Math.max(0, SHORT_LINES.indexOf(shortLines))];
     }
     const named = short === 'setting' || short === 'unclear';
     if (asked && shortLines !== SHORT_LINES[1] && shortLines !== SHORT_LINES[2]) {
@@ -323,7 +326,7 @@ function redactedComments(rows, shortLines, unsure) {
       const before = run, fits = before && body.endsWith('=') && (before.length + body.length) % 4 === 0;
       run = '';
       if (!before || !/^[A-Za-z][A-Za-z0-9]{0,15}=$/.test(body)) return null;
-      const found = surelyName.test(body) || !mayGoOn(before) ? emptySetting(body, before) && 'setting' : fits ? shortLine(before, body) : 'setting';
+      const found = surelyName.test(body) || !fits ? 'setting' : shortLine(before, body);
       if (found === '') unsure.push(row);
       if (found !== 'setting' && !(found === '' && shortLines === SHORT_LINES[1])) return null;
       wrapped = false;
