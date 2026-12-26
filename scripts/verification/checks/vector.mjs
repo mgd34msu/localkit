@@ -657,21 +657,19 @@ export const checks = [
     }, true);
   }),
   vector('a border of the svg element looks as in the browser, with every kind of line, round corners and uneven sides', async s => {
-    const shape = '<path d="M60 60h80v60z" fill="#c00"/>', size = 'viewBox="0 0 200 200" width="200" height="200"', files = {}, rounds = {}, isChromium = await s.page.evaluate(() => /Chrome/.test(navigator.userAgent));
+    const shape = '<path d="M60 60h80v60z" fill="#c00"/>', size = 'viewBox="0 0 200 200" width="200" height="200"', files = {}, rounds = {};
     // With round corners, a drawing looks as in a web page, which has room for its border on every side.
     const add = (name, css) => { (css.includes('border-radius') ? rounds : files)[name] = [shape, `${size} style="${css}"`]; };
-    // Every browser has its own shades of a color for the others.
-    for (const kind of ['double', ...isChromium ? ['groove', 'ridge', 'inset', 'outset'] : []]) {
+    for (const kind of ['double', 'groove', 'ridge', 'inset', 'outset', 'dashed', 'dotted']) {
       add(kind, `border:12px ${kind} #88f`);
-      add(kind + ', round', `border:12px ${kind} #88f;border-radius:40px`);
+      // The checks in browsers-pictures.mjs have round corners with dashes, which are as in Chromium everywhere.
+      if (!/dashed|dotted/.test(kind)) add(kind + ', round', `border:12px ${kind} #88f;border-radius:40px`);
       add(kind + ', all sides', `border:12px ${kind} #a60;transform:scale(.5)`);
     }
-    if (isChromium) {
-      add('without a color', 'color:red;border:13px ridge');
-      add('dark', 'border:13px inset #111');
-      add('each side its own', 'border-width:12px;border-style:double groove solid ridge;border-color:#88f;transform:scale(.5)');
-      add('dashes, round', 'border:10px dashed red;border-radius:40px');
-    }
+    add('without a color', 'color:red;border:13px ridge');
+    add('without a color, round', 'color:red;border:13px ridge;border-radius:40px');
+    add('dark', 'border:13px inset #111');
+    add('each side its own', 'border-width:12px;border-style:double groove solid ridge;border-color:#88f;transform:scale(.5)');
     add('turned', 'border:11px double #a60;transform:rotate(20deg) scale(.7)');
     add('uneven', 'border-style:double;border-width:24px 12px 12px 24px;border-color:#a0f;transform:scale(.5)');
     add('uneven, round', 'border-style:solid;border-width:30px 8px 10px 12px;border-color:#a80 red green blue;border-radius:50px 20px 60px 10px;transform:scale(.5)');

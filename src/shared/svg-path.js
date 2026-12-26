@@ -487,35 +487,21 @@ export function entersCorners(points, closed, { box, radii }, { fill = 'nonzero'
   });
 }
 
-// ---- The border of an svg element, as Chromium draws it
-// The dark and the light shade of the colors [r, g, b] from 0 to 255 for borders that look carved or raised.
-function borderShades(color) {
-  const by = (color, change) => { const most = Math.max(...color) / 255, factor = most && Math.min(1, Math.max(0, most + change)) / most; return most || change < 0 ? color.map(part => Math.floor(part / 255 * factor * 255.9999)) : [84, 84, 84]; };
-  // What is about as dark as #202020 has no darker shade that could be seen, so both are lighter.
-  const [r, g, b] = color.map(part => part <= 10 ? part / 3294.6 : ((part / 255 + .055) / 1.055) ** 2.4), light = by(color, .33);
-  return .2126 * r + .7152 * g + .0722 * b < .01445 ? [light, by(light, .33)] : [by(color, -.33), light];
+// ---- The border of an svg element with lines of one color each, with dashes as in Chromium
+// The stripes of a border line of `width` pixels, from its outer edge at 0 to its inner edge at 1, as [from, to].
+function borderStripes(kind, width) {
+  const third = Math.round(width / 3) / width;
+  return kind === 'double' && width >= 3 ? [[0, third], [1 - third, 1]] : [[0, 1]];
 }
-// The stripes of a border line of `width` pixels, from its outer edge at 0 to its inner edge at 1, as [from, to, shade].
-function borderStripes(kind, width, isRound) {
-  const third = Math.round(width / 3) / width, half = Math[isRound ? 'floor' : 'ceil'](width / 2) / width;
-  if (kind === 'double' && width >= 3) return [[0, third], [1 - third, 1]];
-  if ((kind === 'groove' || kind === 'ridge') && width >= 2) return [[0, half, kind === 'groove' ? 'inset' : 'outset'], [half, 1, kind === 'groove' ? 'outset' : 'inset']];
-  return [[0, 1, kind === 'inset' || kind === 'outset' ? kind : undefined]];
-}
-// The shapes for the border of a box of `w` by `h` as [name, attributes]. The lists go around it: `widths`, `kinds`, `colors`
-// (as in CSS) and `channels` (the same as [r, g, b, opacity]) from the top side to the left one, `radii` ([rx, ry]) from the
-// left upper corner to the left lower one. `px` is the size of a unit in pixels. Only sides in `drawn` are needed. For a side
-// of dashes or dots it returns nothing, or with round corners the line around the box to put them on. Where the sides differ,
-// a third value { side, clip } says which part of that line is to be seen.
-export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px = 1, drawn = [0, 1, 2, 3] }) {
-  const next = i => (i + 1) % 4, isRound = radii.some(([rx, ry]) => rx && ry), stripes = kinds.map((kind, i) => borderStripes(kind, widths[i] * px, isRound)), shapes = [];
+// The shapes for the border of a box of `w` by `h` as [name, attributes]. The lists go around it: `widths`, `kinds` and `colors`
+// (as in CSS) from the top side to the left one, and `radii` ([rx, ry]) from the left upper corner to the left lower one. `px`
+// is the size of a unit in pixels. Only sides in `drawn` are needed. For a side of dashes or dots it returns nothing, or with
+// round corners the line around the box to put them on. Where the sides differ, a third value { side, clip } says which part of
+// that line is to be seen.
+export function borderShapes({ w, h, widths, kinds, colors, radii, px = 1, drawn = [0, 1, 2, 3] }) {
+  const next = i => (i + 1) % 4, isRound = radii.some(([rx, ry]) => rx && ry), stripes = kinds.map((kind, i) => borderStripes(kind, widths[i] * px)), shapes = [];
   const corners = [[0, 0, 1, 1], [w, 0, -1, 1], [w, h, -1, -1], [0, h, 1, -1]], isBroken = kind => kind === 'dashed' || kind === 'dotted', spot = (x, y) => `${rounded(x, 4)} ${rounded(y, 4)}`;
   const isAlike = list => list.every(item => item === list[0]), isEven = [widths, kinds, colors].every(isAlike);
-  const colorOf = (i, shade) => {
-    if (!shade) return colors[i];
-    const [r, g, b, a = 1] = channels[i], own = borderShades([r, g, b])[(shade === 'inset') === (i === 0 || i === 3) ? 0 : 1];
-    return a < 1 ? `rgba(${[...own, a].join(', ')})` : '#' + own.map(part => part.toString(16).padStart(2, '0')).join('');
-  };
   // How far the edge of a stripe lies inside of the box, on each side. Sides of one kind have their edges in the same place.
   const insets = (side, stripe, end) => widths.map((width, i) => (kinds[i] === kinds[side] && stripes[i].length === stripes[side].length ? stripes[i] : stripes[side])[stripe][end] * width);
   // One edge along some sides as steps [x, y, rx, ry], where radii stand for an arc to that place. At its ends it is cut on
@@ -543,7 +529,7 @@ export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px 
   };
   // Dashes begin at the upper side, behind its left corner.
   const middleLine = () => { const [, first, ...others] = edge([0, 1, 2, 3], widths.map(width => width / 2)); return along([first, ...others, first]).join('') + 'Z'; };
-  if (isEven && !stripes[0][0][2]) {
+  if (isEven) {
     const [width] = widths, [[rx, ry]] = radii, drawnBy = { fill: 'none', stroke: colors[0] };
     if (isBroken(kinds[0])) return isRound ? [['path', { d: middleLine(), ...drawnBy, 'stroke-width': width }]] : [];
     // An outline has the right corners only when the inner edge is still round or the outer one is not any more.
@@ -557,13 +543,11 @@ export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px 
   const sides = drawn.filter(i => widths[i] && !isBroken(kinds[i]));
   for (const stripe of [0, 1]) {
     // Sides beside each other become one shape where they look alike, so that no line shows between them.
-    const runs = [], isLike = (a, b) => kinds[a] === kinds[b] && stripes[a].length === stripes[b].length && colorOf(a, stripes[a][stripe][2]) === colorOf(b, stripes[b][stripe][2]);
+    const runs = [], isLike = (a, b) => kinds[a] === kinds[b] && stripes[a].length === stripes[b].length && colors[a] === colors[b];
     for (const side of sides) if (stripes[side][stripe]) { if (runs.at(-1)?.at(-1) === side - 1 && isLike(side, side - 1)) runs.at(-1).push(side); else runs.push([side]); }
     if (runs.length > 1 && runs[0][0] === 0 && runs.at(-1).at(-1) === 3 && isLike(0, 3)) runs[0].unshift(...runs.pop());
     for (const run of runs) {
-      const [side] = run, fill = colorOf(side, stripes[side][stripe][2]), isBelow = isRound && !stripe && stripes[side][1]?.[0] === stripes[side][0][1] && !(channels[side][3] < 1);
-      // Between two arcs beside each other the ground would show through, so the inner one lies on the other.
-      const outer = edge(run, insets(side, stripe, 0)), inner = edge(run, insets(side, isBelow ? 1 : stripe, 1));
+      const [side] = run, fill = colors[side], outer = edge(run, insets(side, stripe, 0)), inner = edge(run, insets(side, stripe, 1));
       if (isRound) shapes.push(['path', { d: outline(outer, inner), fill, stroke: 'none' }]);
       else shapes.push(['polygon', { points: [...outer, ...inner.reverse()].map(([x, y]) => `${rounded(x, 4)},${rounded(y, 4)}`).filter((point, i, all) => point !== all[i - 1]).join(' '), fill, stroke: 'none' }]);
     }

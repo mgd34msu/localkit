@@ -14,6 +14,8 @@
 // defs      the definitions that raw elements need, as markup by id. sheet: style rules for them.
 // about     the title and the description of the file, as markup. names: class, role, labels and the like of its svg element.
 // removed   what the file may not hold, as in readSVG(). fixed: why elements are raw, as plain words with counts.
+//
+// `write(drawing, style)` turns such an answer back into the text of a file whose svg element has this style.
 import { markedRules, openSVG, readSVG, withoutForbidden } from './svg.js';
 import { loadProblem } from './loading.js';
 import { drawingFrame } from './svg-frame.js';
@@ -223,8 +225,25 @@ function needsFrame(look, { size, place, corners }) {
   if (corners) return false;
   const isMoved = turnOf(look, size.board.px ?? 1) !== IDENTITY, shadows = look.boxShadow === 'none' ? [] : look.boxShadow.match(/(?:\([^()]*\)|[^(),])+/g) ?? [], isInside = shadow => /\binset\b/.test(shadow);
   const isBeside = look.outlineStyle !== 'none' && parseFloat(look.outlineWidth) > 0 || !shadows.every(isInside);
-  return look.backgroundImage !== 'none' || (look.borderImageSource || 'none') !== 'none' || shadows.some(isInside) || isMoved && isSeenColor(look.backgroundColor) || isBeside && (isMoved || place.some(Boolean))
-    || SIDES.some(side => parseFloat(look[`border${side}Width`]) && !/^(?:solid|double|none|hidden)$/.test(look[`border${side}Style`]));
+  return look.backgroundImage !== 'none' || shadows.some(isInside) || isMoved && isSeenColor(look.backgroundColor) || isBeside && (isMoved || place.some(Boolean))
+    || !isPlain(look);
+}
+// Whether the border has only lines that every browser draws alike. With round corners it is also for other programs, which show
+// no border of an svg element. So with `isBroken` dashes and dots count as well, although their number is not the same everywhere.
+const isPlain = (look, isBroken) => (look.borderImageSource || 'none') === 'none' && SIDES.every(side => !parseFloat(look[`border${side}Width`]) || (isBroken ? /^(?:solid|double|dashed|dotted)$/ : /^(?:solid|double)$/).test(look[`border${side}Style`]));
+// A picture with nothing but the border of the svg element, round corners included, around a box of this size. A picture is only
+// as large as what lies inside of the border, whatever its size is given for, so the border is made smaller in it to fit.
+function borderNode(root, look, { w, h, px }, isRuled) {
+  const list = make => SIDES.map(make).join(' '), other = 'rgb(1, 2, 3)', colors = SIDES.map(side => look[`border${side}Color`]), [color, priority] = [root.style.getPropertyValue('color'), root.style.getPropertyPriority('color')], own = look.color;
+  // Without a color of their own, carved lines are light gray in Chromium and Safari, and not in the color of the text.
+  root.style.setProperty('color', other, 'important');
+  const isUnset = SIDES.map((side, i) => colors[i] !== other && look[`border${side}Color`] === other);
+  root.style.removeProperty('color');
+  if (color) root.style.setProperty('color', color, priority);
+  const [top, right, bottom, left] = SIDES.map(side => parseFloat(look[`border${side}Width`]) || 0), wide = Math.max(1, w * px - left - right), high = Math.max(1, h * px - top - bottom), by = Math.min(wide / (w * px), high / (h * px));
+  const css = { color: own, transform: `scale(${by})`, 'transform-origin': '0 0', 'border-style': list(side => look[`border${side}Style`]), 'border-width': list(side => look[`border${side}Width`]), 'border-color': list((side, i) => isUnset[i] ? 'currentcolor' : colors[i].replace(/, /g, ',')),
+    'border-radius': [0, 1].map(axis => radiiOf(look, w * px, h * px).map(both => tidy(both[axis]) + 'px').join(' ')).join(' / '), ...(look.borderImageSource || 'none') !== 'none' && { 'border-image': `${look.borderImageSource} ${look.borderImageSlice} / ${look.borderImageWidth} / ${look.borderImageOutset} ${look.borderImageRepeat}` } };
+  return pictureNode(root.ownerDocument, `<svg xmlns="${SVG}" width="${tidy(wide)}" height="${tidy(high)}" style="${quoted(Object.entries(css).map(([name, value]) => `${name}:${value}`).join(';'))}"/>`, { w: wide / px / by, h: high / px / by, px: px * by }, isRuled);
 }
 // Returns functions that write the drawing for such pictures: `all` with everything, `frame` without what is in it, and `edge`
 // as a white area that is as large as what the browser shows of the drawing in it. `text` is the file, of the size `board`.
@@ -281,7 +300,7 @@ function cornersOf(root, { board }) {
   if (!radii.some(([rx]) => rx)) return null;
   const within = radii.map(([rx, ry], i) => { const both = [rx - (i === 0 || i === 3 ? left : right), ry - (i < 2 ? top : bottom)]; return both.every(value => value > 0) ? both : [0, 0]; });
   // Below a line that hides it the background ends in the middle of that line, so that nothing of it shows at the soft outer edge.
-  const isHidden = SIDES.every(side => look[`border${side}Style`] === 'solid' && sampled(look[`border${side}Color`])[3] === 1), half = border.map(width => isHidden ? width / 2 : 0);
+  const isHidden = (look.borderImageSource || 'none') === 'none' && SIDES.every(side => look[`border${side}Style`] === 'solid' && sampled(look[`border${side}Color`])[3] === 1), half = border.map(width => isHidden ? width / 2 : 0);
   const ground = { box: { x: half[3], y: half[0], w: box.w - half[1] - half[3], h: box.h - half[0] - half[2] }, radii: radii.map(([rx, ry], i) => { const both = [rx - half[i === 0 || i === 3 ? 3 : 1], ry - half[i < 2 ? 0 : 2]]; return both.every(value => value > 0) ? both : [0, 0]; }) };
   return {
     turn: turnOf(look, px), ground, isSheer: look.opacity < 1 && sampled(look.backgroundColor)[3] > 0, whole: { w: box.w, h: box.h }, content,
@@ -358,22 +377,16 @@ function framed(size, root, { isCounted, isRuled, corners, place, frame }) {
     image.style.setProperty('clip-path', `inset(0 round ${corner})`, isRuled ? 'important' : '');
     root.style.setProperty('background-image', 'none', 'important');
   }
-  if (border.some(Boolean) && !frame) {
-    const colors = SIDES.map(side => look[`border${side}Color`]), kinds = SIDES.map(side => look[`border${side}Style`]), isBroken = kind => kind === 'dashed' || kind === 'dotted', [t, r, b, l] = border;
-    const isCarved = kind => /^(?:groove|ridge|inset|outset)$/.test(kind);
-    if (kinds.some(isCarved)) {
-      // Without a color of their own these are light gray in Chromium and Safari, and not in the color of the text.
-      const [color, priority] = [root.style.getPropertyValue('color'), root.style.getPropertyPriority('color')], other = 'rgb(1, 2, 3)';
-      root.style.setProperty('color', other, 'important');
-      const isUnset = SIDES.map((side, i) => isCarved(kinds[i]) && colors[i] !== other && look[`border${side}Color`] === other);
-      root.style.removeProperty('color');
-      if (color) root.style.setProperty('color', color, priority);
-      isUnset.forEach((is, i) => { if (is) colors[i] = 'rgb(238, 238, 238)'; });
-    }
+  const opacity = corners?.isSheer ? 1 : look.opacity, [, r, b] = border;
+  if (border.some(Boolean) && !frame && !isPlain(look, true)) {
+    const line = group.appendChild(borderNode(root, look, { w, h, px }, isRuled));
+    if (opacity < 1) line.style.setProperty('opacity', opacity, 'important');
+  } else if (border.some(Boolean) && !frame) {
     const radii = radiiOf(look, w * px, h * px).map(both => both.map(value => value / px));
     // What lies outside of the picture is left out.
     const drawn = [0, 1, 2, 3].filter(i => matrix.join() !== IDENTITY.join() || !(i === 1 && w - Math.max(r, radii[1][0], radii[2][0]) >= shown.w || i === 2 && h - Math.max(b, radii[2][1], radii[3][1]) >= shown.h));
-    const parts = borderShapes({ w, h, widths: border, kinds, colors, channels: colors.map(channelsOf), radii, px, drawn }), isLine = parts.length && isBroken(kinds[0]) && kinds.every(kind => kind === kinds[0]);
+    const colors = SIDES.map(side => look[`border${side}Color`]), kinds = SIDES.map(side => look[`border${side}Style`]), isBroken = kind => kind === 'dashed' || kind === 'dotted', [t, , , l] = border;
+    const parts = borderShapes({ w, h, widths: border, kinds, colors, radii, px, drawn }), isLine = parts.length && isBroken(kinds[0]) && kinds.every(kind => kind === kinds[0]);
     const around = part => Math.floor(make(...part).getTotalLength() * px) / px; // Chromium takes whole pixels.
     if (isLine && !parts[0][2]) Object.assign(parts[0][1], dashes(kinds[0], t, around(parts[0]), true));
     else {
@@ -392,7 +405,7 @@ function framed(size, root, { isCounted, isRuled, corners, place, frame }) {
         parts.push(['line', { x1: x1 + ax, y1: y1 + ay, x2: x2 - ax, y2: y2 - ay, stroke: colors[i], 'stroke-width': border[i], ...dashes(kinds[i], border[i], i % 2 ? h : w) }]);
       }
     }
-    for (const [name, attributes] of parts) group.append(draw(name, { ...attributes, opacity: corners?.isSheer ? 1 : look.opacity }));
+    for (const [name, attributes] of parts) group.append(draw(name, { ...attributes, opacity }));
   }
   if (corners?.isSheer) { root.style.setProperty('opacity', 1, 'important'); root.style.setProperty('background-color', 'transparent', 'important'); }
   root.replaceWith(outer);
