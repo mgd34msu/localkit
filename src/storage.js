@@ -437,6 +437,15 @@ export async function openFiles() {
     request.onerror = () => reject(request.error);
   });
 }
+// Safari keeps a page that the user leaves in memory, together with a transaction that is still open there. Every later page then
+// waits for it without end. So all transactions with one step get a commit() at once, and this gives up the others with the page.
+const inSteps = new Set();
+export function givenUpWithPage(transaction) {
+  inSteps.add(transaction);
+  for (const type of ['complete', 'abort']) transaction.addEventListener(type, () => inSteps.delete(transaction));
+  return transaction;
+}
+globalThis.addEventListener?.('pagehide', () => { for (const transaction of inSteps) try { transaction.abort(); } catch { /* it is about to end */ } });
 // Why a transaction has ended. A request that was still waiting then does not let anyone read its error.
 const abortReason = (transaction, request) => transaction.error || (request.readyState === 'done' && request.error) || new DOMException('The browser ended the transaction.', 'AbortError');
 async function cachedFileIdb(action, id, file) {
@@ -450,6 +459,7 @@ async function cachedFileIdb(action, id, file) {
       store.transaction.oncomplete = () => resolve(result);
       // An error event comes before the transaction has its error, so wait for the abort that follows it.
       store.transaction.onabort = () => reject(abortReason(store.transaction, request));
+      store.transaction.commit?.();
     });
   } finally {
     database.close();
@@ -462,7 +472,7 @@ export const vaultCopy = (action, value) => cachedFileIdb(action, fileName('auto
 // undone, so nothing is stored.
 export const takesBlobs = database => new Promise(resolve => {
   try {
-    const transaction = database.transaction('files', 'readwrite'), request = transaction.objectStore('files').put(new Blob(['x']), 'test');
+    const transaction = givenUpWithPage(database.transaction('files', 'readwrite')), request = transaction.objectStore('files').put(new Blob(['x']), 'test');
     request.onsuccess = () => { resolve(true); transaction.abort(); };
     transaction.onabort = () => resolve(isStorageFull(abortReason(transaction, request)));
   } catch (error) { resolve(isStorageFull(error)); }
@@ -490,7 +500,7 @@ async function readDatabase(read) {
   const database = await openFiles();
   try {
     await new Promise((resolve, reject) => {
-      const request = database.transaction('files').objectStore('files').openCursor();
+      const request = givenUpWithPage(database.transaction('files')).objectStore('files').openCursor();
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) { resolve(); return; }

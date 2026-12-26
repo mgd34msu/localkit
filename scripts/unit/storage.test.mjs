@@ -267,7 +267,7 @@ globalThis.indexedDB = {
       next();
       return step;
     };
-    request.result = { transaction: () => ({ objectStore: () => objectStore }), close() {} };
+    request.result = { transaction: () => ({ objectStore: () => objectStore, addEventListener() {} }), close() {} };
     setTimeout(() => request.onsuccess());
     return request;
   },

@@ -55,7 +55,7 @@ globalThis.indexedDB = {
       });
       return own;
     };
-    request.result = { close() {}, transaction: () => { const transaction = { error: null, abort() {} }; transaction.objectStore = () => store(transaction); return transaction; } };
+    request.result = { close() {}, transaction: () => { const transaction = { error: null, abort() {}, addEventListener() {} }; transaction.objectStore = () => store(transaction); return transaction; } };
     setTimeout(() => request.onsuccess());
     return request;
   },

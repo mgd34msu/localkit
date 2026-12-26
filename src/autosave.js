@@ -41,7 +41,7 @@ import { usablePart } from './shared/stored.js';
 import { showRows } from './shared/studio.js';
 import { changeBetween, describeAs, restOf, studioFiles, wholeText, withChanges } from './shared/studio-files.js';
 import { characters } from './shared/words.js';
-import { cachedFile, currentProfile, DELETED_NOTE, deleteFiles, deleteUnheld, fileInfo, fileName, fingerprint, fullKey, heldKey, heldNotes, isStorageFull, LEAVING, leftKeys, listProfiles, openFiles, profileKeys, saveText, splitKey, storedFiles, takesBlobs, waitsForTab } from './storage.js';
+import { cachedFile, currentProfile, DELETED_NOTE, deleteFiles, deleteUnheld, fileInfo, fileName, fingerprint, fullKey, givenUpWithPage, heldKey, heldNotes, isStorageFull, LEAVING, leftKeys, listProfiles, openFiles, profileKeys, saveText, splitKey, storedFiles, takesBlobs, waitsForTab } from './storage.js';
 
 const DELAY = 1200, FIRST_DELAY = 300, LONGEST_DELAY = 5000;
 // localStorage holds about 5 million characters for all of LocalKit, so a longer description goes into a file, and
@@ -311,6 +311,7 @@ async function records(action, ...values) {
     const request = transaction.objectStore('files')[action](...values);
     transaction.oncomplete = () => resolve(request.result);
     transaction.onabort = () => reject(transaction.error);
+    transaction.commit?.();
   });
 }
 const deleteLeft = async (slot, profile) => { try { await records('delete', leftRange(fileName('autosave', leavingId(slot), profile))); } catch { /* there is no database */ } };
@@ -350,7 +351,7 @@ async function claim(name, { savedAt }, isHere) {
   await connect();
   if (!database) return true;
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction('files', 'readwrite'), store = transaction.objectStore('files'), record = store.get(name), claimed = store.get(claimOf(name));
+    const transaction = givenUpWithPage(database.transaction('files', 'readwrite')), store = transaction.objectStore('files'), record = store.get(name), claimed = store.get(claimOf(name));
     let isMine = false;
     claimed.onsuccess = () => {
       const other = claimed.result, now = Date.now();

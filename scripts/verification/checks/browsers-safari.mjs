@@ -163,6 +163,40 @@ export const checks = [
     },
   })),
   {
+    tool: 'audio-suite',
+    name: 'no transaction of the database stays open in a page that Safari keeps in memory',
+    async run({ open }) {
+      // Such a page locks the database for all later ones, and Audio Studio stayed at "Loading…". So a transaction gets a commit() at
+      // once, or it is given up with the page. This keeps those without a commit() open, as if the page was left just then.
+      const session = await open({ init: [slowRecorder, () => {
+        delete globalThis.FileSystemFileHandle?.prototype.createWritable; // Then recordings go into the database, as in Safari.
+        const { transaction } = IDBDatabase.prototype, { commit } = IDBTransaction.prototype;
+        window.transactions = [];
+        IDBTransaction.prototype.commit = function () { this.known.end = 'commit'; return commit.call(this); };
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          const made = transaction.call(this, names, mode, options), known = made.known = { mode: made.mode, end: '' };
+          window.transactions.push(known);
+          made.addEventListener('abort', () => { known.end ||= 'abort'; });
+          queueMicrotask(() => {
+            const store = made.objectStore([names].flat()[0]), more = () => { if (!known.end) store.count().onsuccess = more; };
+            more();
+          });
+          return made;
+        };
+      }].map((script) => `(${script})();`).join('\n') });
+      const page = await session.openTool('voice-recorder'), known = () => page.evaluate(() => window.transactions);
+      await page.click('#tool-widget [data-start]');
+      await until(async () => /^Recording/.test(await page.locator('#tool-widget [role=status]').first().textContent()));
+      await page.click('#tool-widget [data-stop]');
+      await until(async () => (await known()).some(({ mode, end }) => mode === 'readwrite' && end === 'commit'));
+      await session.openTool('audio-suite');
+      await until(async () => (await known()).length > 1);
+      await page.waitForTimeout(500);
+      await page.evaluate(() => { dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+      await until(async () => (await known()).every(({ end }) => end));
+    },
+  },
+  {
     tool: 'image-editor',
     name: 'before Safari quits, a page answers at once: it keeps a small picture and asks for a large one',
     async run({ open }) {

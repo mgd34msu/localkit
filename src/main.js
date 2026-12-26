@@ -1350,6 +1350,7 @@ async function watchIdb(action, value) {
     const request = action === 'set' ? store.put(value, 'watch-folder') : action === 'delete' ? store.delete('watch-folder') : store.get('watch-folder');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+    request.transaction.commit?.(); // See givenUpWithPage().
   });
 }
 // Files that savedCopy() gave to a tool, each with the name of its stored copy.
