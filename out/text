@@ -1,12 +1,18 @@
-Node.js v24.22.3
+1 of 1 checks passed
 FAIL limits-android / pdf-suite / the second tap of a double tap does not press what has moved under the finger
-     the tool after the second tap
+     Expected values to be strictly deep-equal:
 + actual - expected
 
-+ 'hand'
-- 'highlight'
+FAIL limits-android / pdf-suite / the second tap of a double tap does not press what has moved under the finger
+     the second tap came 625 ms after the first, which is no double tap
+     At limits-android.mjs:180, limits-android.mjs:188
+     The page shows: #/tool/pdf-suite; message "Highlight added to page 1, 10% from the left and 10% from the top. The arrow keys move it."; focus in <button type="button" class="button button-ghost" 
+file:///tmp/scripts/phone.mjs:42
+    if (!at) throw new Error('the touch did not arrive');
+                   ^
 
-     At limits-android.mjs:188
-     The page shows: #/tool/pdf-suite; message "Highlight added to page 1, 10% from the left and 10% from the top. The arrow keys move it."; focus in <button type="button" class="button button-ghost" data-pdf-tool="hand" aria-pres
-13 of 16 checks passed, 2 cannot work in android and were left out
-Sat Dec 26 14:38:25 UTC 2026
+Error: the touch did not arrive
+    at page.measure (file:///tmp/scripts/phone.mjs:42:20)
+    at async file:///tmp/scripts/realtap.mjs:6:1
+
+Node.js v24.22.3
