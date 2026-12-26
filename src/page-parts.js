@@ -14,7 +14,7 @@ export const app = document.querySelector('#app');
 export const toolHref = id => '#/tool/' + encodeURIComponent(id);
 export const groupHref = id => '#/category/' + encodeURIComponent(id);
 export const size = value => value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`;
-let notifier;
+let notifier, untilDrawn;
 const sniffedExts = new WeakMap();
 // Download addresses made outside a tool's result, such as a profile export.
 export const resultURLs = new Set();
@@ -56,9 +56,11 @@ function noticeArea() {
   }
   return area;
 }
-// Long messages need more time to read. With `quiet`, screen readers get the same words from another place.
+// Long messages need more time to read. The time begins when the message is on the screen, because a page that is busy for some
+// seconds would hide it before anyone has seen it. With `quiet`, screen readers get the same words from another place.
 export function toast(message, duration = Math.min(Math.max(3800, String(message).length * 60), 15000), { quiet = false } = {}) {
   clearTimeout(notifier);
+  cancelAnimationFrame(untilDrawn);
   let node = document.querySelector('#notice');
   if (!node) {
     node = document.createElement('div');
@@ -69,7 +71,7 @@ export function toast(message, duration = Math.min(Math.max(3800, String(message
   node.textContent = oneStop(message);
   node.hidden = false;
   if (!quiet) sayMessage(node.textContent);
-  notifier = setTimeout(() => { node.hidden = true; }, duration);
+  untilDrawn = requestAnimationFrame(() => { untilDrawn = requestAnimationFrame(() => { notifier = setTimeout(() => { node.hidden = true; }, duration); }); });
 }
 // A notice that stays until it is dismissed. A newer one with the same id takes its place. An `urgent` one interrupts
 // screen readers.

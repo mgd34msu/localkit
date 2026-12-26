@@ -399,9 +399,10 @@ check('LK-365 every row of a table with 1,040,000 rows can be reached', null, as
     assert.deepEqual([await at(), await studio.shown('A' + (from - 40)), await studio.inView('A' + (from - 40))], [from - 40, String(from - 40), true]);
     for (let i = 0; i < 3; i++) await page.keyboard.press('PageUp');
     const up = await at();
-    assert.ok(up < from - 60 && await studio.inView('A' + up));
+    assert.ok(up < from - 60 && await studio.inView('A' + up), `up from ${from} to ${up}`);
     await page.keyboard.press('PageDown');
-    assert.ok(await at() > up && await studio.inView('A' + await at()));
+    const down = await at();
+    assert.ok(down > up && await studio.inView('A' + down), `down from ${up} to ${down}, now at ${await at()}`);
   }
   await page.keyboard.press('Control+Home');
   assert.deepEqual([await studio.focused(), await studio.inView('A1')], ['Cell A1', true]);

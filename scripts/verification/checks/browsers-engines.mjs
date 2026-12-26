@@ -90,6 +90,48 @@ export const checks = [
     },
   },
   {
+    tool: 'data-suite',
+    name: 'the cell that a key reaches is in view when the browser takes the scrolling back',
+    async run({ open }) {
+      // Firefox does that on a busy computer.
+      const init = () => addEventListener('keydown', ({ key }) => {
+        if (key !== 'PageDown') return;
+        const box = document.querySelector('[data-grid-scroll]'), top = box?.scrollTop;
+        if (box) requestAnimationFrame(() => { window.taken ||= box.scrollTop !== top; box.scrollTop = top; });
+      }, true);
+      const page = await (await open({ init })).openTool('data-suite');
+      await page.locator('[data-open]').setInputFiles({ name: 'long.csv', mimeType: 'text/csv', buffer: Buffer.from('n\n' + Array.from({ length: 2000 }, (_, i) => i).join('\n')) });
+      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.startsWith('Loaded long'));
+      await page.locator('[data-cell-r="1"][data-cell-c="0"]').click();
+      for (let i = 0; i < 3; i++) await page.keyboard.press('PageDown');
+      await page.waitForFunction(() => {
+        const cell = document.activeElement.getBoundingClientRect(), box = document.querySelector('[data-grid-scroll]').getBoundingClientRect();
+        return cell.top >= document.querySelector('[data-grid-head]').getBoundingClientRect().bottom - 1 && cell.bottom <= box.bottom + 1;
+      }, null, { timeout: 10000 });
+      assert.ok(await page.evaluate(() => window.taken && Number(document.activeElement.dataset.cellR) > 10));
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a message is on the screen for its time when the page is busy as it comes',
+    async run({ open }) {
+      const page = await (await open()).openTool('word-counter');
+      await page.locator('#tool-form textarea').fill('a'.repeat(20000));
+      await page.evaluate(() => {
+        const watch = new MutationObserver(() => {
+          const notice = document.getElementById('notice');
+          if (!/too large/.test(notice?.textContent)) return;
+          if (!window.free) { const begin = performance.now(); while (performance.now() - begin < 5000); window.free = performance.now(); }
+          if (notice.hidden) window.gone = performance.now() - window.free;
+        });
+        watch.observe(document.body, { childList: true, subtree: true, attributeFilter: ['hidden'] });
+      });
+      await page.locator('[data-action="copy-link"]').click();
+      await page.waitForFunction(() => window.gone, null, { timeout: 20000 });
+      assert.ok(await page.evaluate(() => window.gone) > 3000, `${await page.evaluate(() => window.gone)} ms`);
+    },
+  },
+  {
     tool: 'gradient-generator',
     name: 'Tab reaches every color field of a page, forwards and backwards',
     async run({ open }) {

@@ -12,7 +12,7 @@ import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, text
 import { showEncodings } from './shared/encoding-choice.js';
 import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { keptContext } from './shared/canvas.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, showPresets, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, showAcross, showPresets, undoKeys } from './shared/studio.js';
 import { repeatedNote } from './shared/repeated-keys.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
 import { sortedIndexes } from './shared/tables.js';
@@ -780,7 +780,19 @@ export function mountDataStudio(host) {
       drawColumns(c);
     }
     const input = inputAt(r, c);
-    if (input) { input.focus(); input.select(); }
+    if (!input) return;
+    input.focus();
+    input.select();
+    // On a busy computer Firefox goes back to where the table was in the picture before, and the cell would be out of view.
+    let isMoved = false;
+    const moves = new AbortController();
+    for (const type of ['wheel', 'pointerdown']) scroller.addEventListener(type, () => { isMoved = true; }, { passive: true, signal: moves.signal });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      moves.abort();
+      if (isMoved || document.activeElement !== input) return;
+      revealRow(r);
+      showAcross(input);
+    }));
   };
   // Gives the focus to the table, when the button that had it can no longer be used. On a phone or tablet the focus in a cell
   // would open the keyboard of the screen. The filter can hide the selected cell. With `stay` nothing is scrolled, so only a

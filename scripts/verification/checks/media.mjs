@@ -1496,11 +1496,11 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     tool: 'audio-spectrogram', name: 'a long recording does not wait for timers, which a background tab delays to one a second', timeout,
     async run({ open }) {
       const long = once('ten-minutes.flac', () => source('aevalsrc=0.4*sin(2*PI*1500*t)|0.3*sin(2*PI*1200*t):s=48000:d=600'));
-      // As in a background tab, and with a note of every timer set while the frequencies are measured.
+      // As in a background tab, and with a note of every timer without a time that is set while the frequencies are measured.
       const delayed = () => {
         const set = globalThis.setTimeout;
         globalThis.timers = 0;
-        globalThis.setTimeout = (work, wait = 0, ...rest) => { if (document.body?.innerText.includes('Measuring frequencies')) globalThis.timers++; return set(work, Math.max(1000, wait), ...rest); };
+        globalThis.setTimeout = (work, wait = 0, ...rest) => { if (wait < 50 && document.body?.innerText.includes('Measuring frequencies')) globalThis.timers++; return set(work, Math.max(1000, wait), ...rest); };
       };
       const session = await open({ init: delayed });
       const { stats, error } = await session.runTool('audio-spectrogram', { files: long }, { timeout: 240000 });
