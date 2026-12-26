@@ -1,15 +1,5 @@
-9cc2d14 For the test machines [skip ci]
-{"ok":true,"version":"fb6e43465995a1c1","appVersion":"1.2.0","profile":"full","host":"0.0.
+b55969b For the test machines [skip ci]
+{"ok":true,"version":"a3764c10fff815d3","appVersion":"1.2.1","profile":"full","host":"0.0.
 
-9cc2d14 For the test machines [skip ci]
-FAIL browsers-films / video-frames / pictures, joined films and letters have the colors that the browser shows in a film with wide colors
-     Expected values to be strictly equal:
-+ actual - expected
-
-+ 'video-frames with old.mp4: 43 apart, 106.106.106 39.39.39 179.179.179 182.39.10 0.179.141 38.73.179 142.142.18 109.39.107 instead of 147.147.147 81.81.81 204.204.204 208.81.44 0.204.177 81.116.203 176.176.47 150.81.148\n' +
-+   'video-frames with half.mp4: 33 apart, 139.139.139 72.72.72 199.199.199 215.59.12 0.202.167 61.108.205 169.169.0 150.69.144 instead of 129.129.129 64.64.64 193.193.193 193.64.32 33.193.161 65.97.192 160.160.32 130.64.130\n' +
-+   'video-joiner with half.mp4: 33 apart, 140.140.140 73.73.73 200.200.200 216.59.1
-     At browsers-films.mjs:181
-     The page shows: #/tool/word-counter
-     The browser says: requestfailed: blob:http://127.0.0.1:51690/1d9ff148-0baf-448c-8845-8367ec3ff33d The operation couldn’t be completed. (WebKitBlobResource error 1.) | console.error: Failed to load resource: The operation couldn’t be completed. (WebKitBlobResource error 1.)
-11 of 12 checks passed
+b55969b For the test machines [skip ci]
+1 of 1 checks passed
