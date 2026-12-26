@@ -47,6 +47,8 @@ function parts({ content }) {
   for (let at = 0; at < content.length;) { const part = readDer(content, at); found.push(part); at += part.bytes.length; }
   return found;
 }
+/** The values inside a DER value, each as { tag, bytes, content }. */
+export const derParts = bytes => parts(readDer(bytes));
 function readOid({ content }) {
   const numbers = [];
   let value = 0;

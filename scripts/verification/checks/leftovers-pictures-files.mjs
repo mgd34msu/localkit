@@ -68,9 +68,11 @@ export const checks = [
         made: 'const r = () => new Promise((done, fail) => { r().then(done, fail); });\nr().catch(e => console.log("c", e.name));',
       };
       for (const [name, code] of Object.entries(chains)) assert.equal(good(await run(code)).text, 'c InternalError', name);
-      assert.match((await run('let n = 0;\n\nasync function r() { n++; await r(); }\nr();')).error, /^Uncaught InternalError: stack overflow \(line 3\)\. .*Look for a function that calls itself/);
-      // Calls that end still work.
-      assert.equal(good(await run('async function f(n) { return n && 1 + await f(n - 1); }\nf(200).then(n => console.log(n));')).text, '200');
+      const { error } = await run('let n = 0;\n\nasync function r() { n++; await r(); }\nr();');
+      assert.match(error, /^Uncaught InternalError: stack overflow \(line 3\)\. .*Look for a function that calls itself/);
+      // Calls that end still work, as many as the message says.
+      const [, deep] = /Async functions can go about (\d+) calls deep/.exec(error);
+      assert.equal(good(await run(`async function f(n) { return n && 1 + await f(n - 1); }\nf(${deep}).then(n => console.log(n));`)).text, deep);
     },
   },
   {

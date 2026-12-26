@@ -7,14 +7,13 @@
 //   inside each other, a call takes 0.4 KB of about 490 KB from then on. After loops or many short calls it takes 0.6 KB,
 //   and 900 calls do not fit any more.
 // - Safari on Apple systems has less than 400 KB for a worker, and a call takes 1 to 2 KB until everything that it uses is
-//   compiled completely. So the engine works for a moment before the script starts there.
+//   compiled completely. So the engine works for a moment before the script starts there. It compiles nothing on a page
+//   that comes over plain HTTP from another computer, and a call takes 1 KB there, one of an async function 3 KB.
 // The limit follows from what is measured then.
 
 const MOST = 200 * 1024;
 // What the engine counts for one call, in bytes: of the smallest function, of one with a value, and of an async one.
 const SMALLEST = 176, USUAL = 195, ASYNC = 385;
-// A call takes less than this of the browser's stack, in bytes, as soon as the engine is compiled completely.
-const COMPILED = 800;
 
 // A call puts its values on the browser's stack, 8 bytes each. The answer comes from one of them, because the build leaves
 // out a call whose result it can foresee.
@@ -37,7 +36,7 @@ const kinds = `
   function plain(n) { if (n) plain(n - 1); else end(); }
   async function later(n) { if (n) await later(n - 1); else end(); }`;
 // Calls of many kinds, because the browser compiles each part of the engine only after it was used often.
-const work = `(() => {
+const work = times => `(() => {
   const end = () => {};
   ${kinds}
   const made = n => new Promise((done, fail) => { if (n) made(n - 1).then(done, fail); else done(); });
@@ -47,7 +46,7 @@ const work = `(() => {
   const replaced = n => n ? 'a'.replace(/a/, () => replaced(n - 1)) : 'b';
   const read = { left: 0, get next() { return this.left-- > 0 ? this.next : 0; } };
   class Made { constructor(n) { this.inner = n ? new Made(n - 1) : null; } }
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < ${times}; i++) {
     plain(8); later(8); made(4); listed(2); mapped(4); sorted(4); replaced(4); new Made(4);
     read.left = 8; read.next;
     JSON.stringify(JSON.parse('[[[[[[1]]]]]]'));
@@ -80,16 +79,20 @@ export async function prepareEngine(engine) {
   };
   let now = measure();
   if (now.all / now.plain < 1000) {
-    // The browser compiles beside this worker, so there are pauses. It is ready when a call takes little and two rounds changed
-    // nothing. On a busy computer that takes longer. A browser that does not get there is not waited for.
     const begun = Date.now();
-    for (let same = 0, better = begun; !(same > 1 && now.plain < COMPILED) && Date.now() - better < 1500 && Date.now() - begun < 6000;) {
-      run(work);
+    // Works, and says whether a call takes less than before. The browser compiles beside this worker, so there are pauses.
+    const round = async times => {
+      run(work(times));
       await new Promise(done => setTimeout(done, 10));
-      const next = measure();
-      if (next.plain < now.plain * .95 || next.later < now.later * .95) { same = 0; better = Date.now(); } else same++;
-      now = next;
-    }
+      const before = now;
+      now = measure();
+      return now.plain < before.plain * .95 || now.later < before.later * .95;
+    };
+    // Where nothing gets better in this time, the browser does not compile.
+    let better = false;
+    while (!better && Date.now() - begun < 400) better = await round(25);
+    // It is ready when two long rounds changed nothing.
+    for (let same = 0; better && same < 2 && Date.now() - begun < 3000;) same = await round(400) ? 0 : same + 1;
   }
   const limit = Math.min(MOST, Math.floor(now.all / now.plain * .92 * SMALLEST));
   return { limit, plain: limit / USUAL, later: Math.min(limit / ASYNC, (now.all - reserve.length * 8) / now.later) * .9 };

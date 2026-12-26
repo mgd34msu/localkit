@@ -2,7 +2,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { fillText, firstPage, hasEnded, launchBrowser, openSession, readResult } from './browser.mjs';
+import { fillText, firstPage, hasEnded, launchBrowser, openSession, readResult, slower } from './browser.mjs';
 import { checkResult, exact } from './check-result.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
@@ -14,7 +14,7 @@ import { runWidget } from './widgets.mjs';
 const patienceAfter = 30000;
 const slow = new Set(['latex-editor', 'duckdb-explorer', 'hls-ladder', 'video-compare']);
 // How long a tool may take for its result. Encoding a film takes long on a busy computer.
-const patience = (id, category) => (slow.has(id) || category === 'media' ? 200000 : 90000);
+const patience = (id, category) => slower * (slow.has(id) || category === 'media' ? 200000 : 90000);
 
 // What the checks of a tool did not notice. A tool may run several times, with other input each time. Then a statistic
 // counts as checked when one run compares it, a table, text or file when one run compares all of it.

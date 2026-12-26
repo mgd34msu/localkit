@@ -1,14 +1,12 @@
-// Hashes, HMAC, PBKDF2, AES and Ed25519 for every page. Browsers offer Web Crypto only on localhost and
-// HTTPS. Over plain HTTP the bundled @noble packages return the same bytes.
+// Hashes, HMAC, PBKDF2, scrypt, AES and Ed25519 for every page. Browsers offer Web Crypto only on localhost and
+// HTTPS. Over plain HTTP the bundled @noble packages and password-keys.js return the same bytes.
 import { nextTurn } from './turns.js';
-
-export const needsSecurePage = 'This needs localhost or HTTPS.';
 
 // Web Crypto, or undefined over plain HTTP.
 export const webCrypto = () => globalThis.crypto?.subtle;
-// Shows the message above instead of a missing-property error from code that has no replacement here.
+// For code that has no replacement here. Its own message would be about a missing property.
 export function requireWebCrypto() {
-  if (!webCrypto()) throw new Error(needsSecurePage);
+  if (!webCrypto()) throw new Error('This needs localhost or HTTPS.');
   return webCrypto();
 }
 
@@ -55,8 +53,24 @@ export async function pbkdf2(password, salt, { iterations, length = 32, algorith
     const material = await webCrypto().importKey('raw', secret, 'PBKDF2', false, ['deriveBits']);
     return new Uint8Array(await webCrypto().deriveBits({ name: 'PBKDF2', salt: saltBytes, iterations, hash: algorithm }, material, length * 8));
   }
+  if (algorithm === 'SHA-256' && length === 32) {
+    const key = await rounds(({ pbkdf2Rounds }) => pbkdf2Rounds(secret, saltBytes, iterations));
+    if (key) return key;
+  }
   const { pbkdf2Async } = await import('@noble/hashes/pbkdf2.js');
   return pbkdf2Async(await nobleHash(algorithm), secret, saltBytes, { c: iterations, dkLen: length });
+}
+// Browsers offer no scrypt at all. The key has 32 bytes, and `cost` is a power of two.
+export async function scrypt(password, salt, { cost, blockSize, parallel }) {
+  const secret = bytesFrom(password), key = await rounds(({ scryptRounds }) => scryptRounds(secret, salt, { cost, blockSize, parallel }));
+  if (key) return key;
+  const { scryptAsync } = await import('@noble/hashes/scrypt.js');
+  return scryptAsync(secret, salt, { N: cost, r: blockSize, p: parallel, dkLen: 32 });
+}
+// The slow part in WebAssembly, or null where the browser cannot do that. JavaScript makes the same key then.
+async function rounds(make) {
+  const parts = await import('./password-keys.js');
+  try { return await make(parts); } catch { return null; }
 }
 
 function checkAes(mode, key, iv) {

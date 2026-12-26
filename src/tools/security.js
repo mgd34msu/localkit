@@ -1,8 +1,9 @@
 import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, readBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, randomText, lines, asSecret, usedWith, freshField, uncertainField } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
-import { isMissingPart, loadProblem, workerProblem } from '../shared/loading.js';
-import { aesDecrypt, aesEncrypt, aesUnwrapKey, aesWrapKey, requireWebCrypto } from '../shared/crypto.js';
+import { isMissingPart, loadProblem } from '../shared/loading.js';
+import { aesDecrypt, aesEncrypt, aesUnwrapKey, aesWrapKey, requireWebCrypto, scrypt } from '../shared/crypto.js';
+import { workerJob } from '../shared/worker-job.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, pem;
@@ -145,8 +146,7 @@ function concat(...arrays) {
   return total;
 }
 async function makeCipher(secret, salt, nonce) {
-  const [{ scryptAsync }, { gcm }] = await Promise.all([import('@noble/hashes/scrypt.js'), import('@noble/ciphers/aes.js')]);
-  const key = await scryptAsync(utf8(secret), salt, { N: 32768, r: 8, p: 3, dkLen: 32 });
+  const [key, { gcm }] = await Promise.all([scrypt(secret, salt, { cost: 32768, blockSize: 8, parallel: 3 }), import('@noble/ciphers/aes.js')]);
   return gcm(key, nonce, signature);
 }
 async function lock(payload, secret) {
@@ -215,24 +215,9 @@ async function rsa(bits, signal, progress) {
     const key = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: bits, publicExponent: Uint8Array.of(1, 0, 1), hash: 'SHA-256' }, true, ['sign', 'verify']);
     return [pem('PUBLIC KEY', new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))), pem('PRIVATE KEY', new Uint8Array(await crypto.subtle.exportKey('pkcs8', key.privateKey)))];
   }
-  progress?.('Making the RSA key. Over plain HTTP this can take several minutes. Through localhost or HTTPS it takes about a second.');
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./rsa-worker.js', import.meta.url), { type: 'module' });
-    const timer = setTimeout(() => finish(new Error('Key generation took longer than 15 minutes. Choose a smaller key, or open LocalKit through localhost or HTTPS, where it takes about a second.')), 900000);
-    const abort = () => finish(new Error('Key generation was cancelled.'));
-    function finish(error, output) {
-      worker.terminate();
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      if (error) reject(error);
-      else resolve(output);
-    }
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener('abort', abort, { once: true });
-    worker.onerror = event => finish(workerProblem(event, 'The part that makes RSA keys'));
-    worker.onmessage = ({ data }) => finish(data.error && new Error(data.error), data.output);
-    worker.postMessage(bits);
-  });
+  progress?.('Making the RSA key…');
+  const { publicKey, privateKey } = await workerJob(new Worker(new URL('./rsa-worker.js', import.meta.url), { type: 'module' }), bits, { signal, name: 'The part that makes RSA keys' });
+  return [pem('PUBLIC KEY', publicKey), pem('PRIVATE KEY', privateKey)];
 }
 for (const [id, about] of Object.entries({
   'key-pair-generator': 'Generate a public and a private key as PEM files, Ed25519 at first, or RSA.',
@@ -431,6 +416,8 @@ function certSubject(forge, name, organization, [first]) {
   if (!commonName && !organizationName) throw new Error('Enter a common name.');
   return Object.entries({ commonName, organizationName }).filter(([, value]) => value).map(([type, value]) => ({ name: type, value, valueTagClass: forge.asn1.Type.UTF8 }));
 }
+// node-forge ends its lines as Windows does, and some programs refuse such a file.
+const plainLines = text => text.replaceAll('\r\n', '\n');
 async function certKeys(forge, bits, signal, progress) {
   const [publicPem, privatePem] = await rsa(Number(bits), signal, progress);
   return { publicKey: forge.pki.publicKeyFromPem(publicPem), privateKey: forge.pki.privateKeyFromPem(privatePem) };
@@ -452,8 +439,8 @@ tools['csr-generator'] = tool('Create a certificate signing request (CSR) to ord
   csr.setSubject(subject);
   if (altNames.length) csr.setAttributes([{ name: 'extensionRequest', extensions: [{ name: 'subjectAltName', altNames }] }]);
   csr.sign(keys.privateKey, forge.md.sha256.create());
-  const csrPem = forge.pki.certificationRequestToPem(csr);
-  const keyPem = forge.pki.privateKeyToPem(keys.privateKey);
+  const csrPem = plainLines(forge.pki.certificationRequestToPem(csr));
+  const keyPem = plainLines(forge.pki.privateKeyToPem(keys.privateKey));
   return { text: csrPem, files: [download('request.csr.pem', csrPem, 'text/plain'), download('private-key.pem', keyPem, 'text/plain')], note: 'The private key is exported without a passphrase. Keep it secret.' };
 }, { secret: true });
 tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a small CA) for LAN testing.', [...certSubjectFields, number('days', 'Validity (days)', 365, { min: 1, max: 3650 }), toggle('isCa', 'CA certificate', false)], async ({ commonName, organization, sans, bits, days, isCa }, { progress, signal } = {}) => {
@@ -480,8 +467,8 @@ tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a s
     { name: 'subjectKeyIdentifier' },
   ]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
-  const certPem = forge.pki.certificateToPem(cert);
-  const keyPem = forge.pki.privateKeyToPem(keys.privateKey);
+  const certPem = plainLines(forge.pki.certificateToPem(cert));
+  const keyPem = plainLines(forge.pki.privateKeyToPem(keys.privateKey));
   return { text: certPem, files: [download('certificate.pem', certPem, 'text/plain'), download('private-key.pem', keyPem, 'text/plain')], note: isCa ? 'This is a CA certificate. Install it as a trusted root only on your own devices.' : 'Self-signed certificates warn in browsers until you trust them or terminate TLS with a real CA.' + (altNames.length ? '' : ' This one has no alternative names, so browsers reject it even then.'), stats: { 'Not after': cert.validity.notAfter.toISOString().slice(0, 10), 'Is CA': isCa ? 'Yes' : 'No' } };
 }, { secret: true });
 

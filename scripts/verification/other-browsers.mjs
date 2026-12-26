@@ -173,13 +173,24 @@ function pressMacKeys(page) {
     };
   }
 }
+// On a Mac, WebKit loads a page over plain HTTP once more when its address changes from outside, also when only the part after
+// the # is another one. A link in the page does not do that, and people go from tool to tool by links.
+function goByLinks(page) {
+  const { goto } = page;
+  page.goto = async (address, options) => {
+    const here = page.url(), there = new URL(address, here).href;
+    if (there === here || !there.includes('#') || there.split('#')[0] !== here.split('#')[0]) return goto.call(page, address, options);
+    await page.evaluate((there) => { location.href = there; }, there);
+    return null;
+  };
+}
 function withoutWorkers() {
   try { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); } catch { /* a frame without them */ }
 }
 // Gives the pages of a context what the checks use and this browser lacks.
 export async function prepareOther(context, { serviceWorkers, plainTab: plain = false } = {}) {
   plainTab = plain;
-  if (onMac) context.on('page', pressMacKeys);
+  if (onMac) context.on('page', (page) => { pressMacKeys(page); goByLinks(page); });
   if (onDevice) return serviceWorkers === 'allow' ? undefined : context.addInitScript(withoutWorkers);
   if (engine === 'webkit') {
     if (serviceWorkers !== 'allow') await context.addInitScript(withoutWorkers);

@@ -7,7 +7,7 @@
 // vault is open, so storing needs no waiting and also works while the page closes or locks.
 import { saveSoon } from './autosave.js';
 import { changeStored, fullKey, LEFT, leftKeys, load, saveProblem, saveText, sealer, VAULT_LEFT, VAULT_PASSED, vaultCopy, watchStored } from './storage.js';
-import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecurePage, requireWebCrypto, webCrypto } from './shared/crypto.js';
+import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, webCrypto } from './shared/crypto.js';
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
 import { askBeforeLeaving } from './shared/recordings.js';
 import { loadProblem } from './shared/loading.js';
@@ -1224,12 +1224,14 @@ export function mountVaultSuite(host) {
   const rsa = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
   const signWith = async (entry, message) => {
     if (entry.type === 'Ed25519') return ed25519Sign(fromBase64(entry.privateKey), message);
-    const subtle = requireWebCrypto();
+    const subtle = webCrypto();
+    if (!subtle) return (await import('./shared/rsa.js')).rsaSign(fromBase64(entry.privateKey), new TextEncoder().encode(message));
     return new Uint8Array(await subtle.sign(rsa.name, await subtle.importKey('pkcs8', fromBase64(entry.privateKey), rsa, false, ['sign']), new TextEncoder().encode(message)));
   };
   const verifyWith = async (entry, signature, message) => {
     if (entry.type === 'Ed25519') return ed25519Verify(fromBase64(entry.publicKey), signature, message);
-    const subtle = requireWebCrypto();
+    const subtle = webCrypto();
+    if (!subtle) return (await import('./shared/rsa.js')).rsaVerify(fromBase64(entry.publicKey), signature, new TextEncoder().encode(message));
     return subtle.verify(rsa.name, await subtle.importKey('spki', fromBase64(entry.publicKey), rsa, false, ['verify']), signature, new TextEncoder().encode(message));
   };
   const madeAt = entry => { const date = new Date(entry.createdAt); return Number.isFinite(+date) ? localDateTime(date).replace('T', ' ') : entry.createdAt; };
@@ -1286,7 +1288,7 @@ export function mountVaultSuite(host) {
       if (keys !== own || run !== signing) return;
       $('[data-sign-out]').value = signature;
       say('Signed with ' + keyName(keyEntry) + ' (' + keyEntry.type + ').');
-    } catch (error) { if (keys === own) say(error.message === needsSecurePage ? 'RSA keys: ' + needsSecurePage : loadProblem(error) ? 'The message was not signed. ' + loadProblem(error) : 'Signing failed.'); }
+    } catch (error) { if (keys === own) say(loadProblem(error) ? 'The message was not signed. ' + loadProblem(error) : 'Signing failed.'); }
   });
   for (const field of ['[data-sign-message]', '[data-sign-key]']) $(field).addEventListener('input', dropSignature);
   for (const field of ['[data-verify-message]', '[data-verify-sig]']) $(field).addEventListener('input', dropAnswer);
@@ -1294,16 +1296,16 @@ export function mountVaultSuite(host) {
     const own = keys, out = $('[data-verify-out]'), message = $('[data-verify-message]').value;
     if (!vault?.keys.length) { out.textContent = 'Generate a key first.'; return; }
     const run = ++checking;
-    let signature, missing = false, problem = '';
+    let signature, problem = '';
     try { signature = fromBase64($('[data-verify-sig]').value); } catch { out.textContent = 'The signature is not Base64 text.'; return; }
     if (!signature.length) { out.textContent = 'Paste a signature first.'; return; }
     for (const entry of [...vault.keys].reverse()) {
-      const valid = await verifyWith(entry, signature, message).catch(error => { missing ||= error.message === needsSecurePage; problem ||= loadProblem(error); return false; });
+      const valid = await verifyWith(entry, signature, message).catch(error => { problem ||= loadProblem(error); return false; });
       if (keys !== own || run !== checking) return;
       if (valid) { out.textContent = 'Signature VALID for ' + keyName(entry) + '.'; return; }
     }
     if (problem) { out.textContent = 'The signature was not checked. ' + problem; return; }
-    out.textContent = 'Signature does not match any key in this vault.' + (missing ? ' RSA keys were not tried: ' + needsSecurePage : '');
+    out.textContent = 'Signature does not match any key in this vault.';
   });
 
   // dialogs

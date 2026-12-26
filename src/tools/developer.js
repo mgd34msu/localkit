@@ -909,14 +909,14 @@ tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and con
   if (!mode.startsWith('RSA')) return result;
   const rsa = keys.find(key => key.kty === 'RSA');
   if (!rsa) throw new Error('No RSA key was found. Only a key with "kty": "RSA" can be written as PEM here.');
-  const forge = await import('node-forge').then(module => module.default || module);
-  const bigInt = name => {
+  const [{ numberOf, rsaPublicKey }, { toPem }] = await Promise.all([import('../shared/rsa.js'), import('../shared/certificates.js')]);
+  const value = name => {
     let bytes;
     try { bytes = fromBase64(rsa[name]); } catch { bytes = []; }
     if (!bytes.length) throw new Error(`The RSA key has no readable "${name}" value. It must be Base64URL text.`);
-    return new forge.jsbn.BigInteger(asHex(bytes), 16);
+    return numberOf(bytes);
   };
-  const pem = forge.pki.publicKeyToPem(forge.pki.setRsaPublicKey(bigInt('n'), bigInt('e')));
+  const pem = toPem('PUBLIC KEY', rsaPublicKey(value('n'), value('e')));
   return { ...result, text: pem, files: [download('jwks-public.pem', pem, 'text/plain')] };
 }));
 // Each lockfile reader returns [name, version, license] rows. Yarn and pnpm record no licenses.

@@ -10,6 +10,8 @@ process.setMaxListeners(0);
 // Reaching the test server under this name gives the page the same limits as plain HTTP on a
 // local network address: no crypto.subtle, clipboard, camera or private file storage.
 const LAN_HOST = 'lan.test';
+// LOCALKIT_TEST_PLAIN_HTTP=1 opens every page under it, as other devices of the network do.
+const alwaysPlain = process.env.LOCALKIT_TEST_PLAIN_HTTP === '1';
 
 // `origin` counts as a secure address in this browser, so camera, clipboard and file storage also work
 // on a server of the local network. `scrollbars` shows scrollbars, which a browser without a window hides otherwise.
@@ -249,7 +251,9 @@ export async function roomForFile(context, megabytes) {
 }
 
 // How long the page may take for one step. Only a page that hangs reaches it, so it leaves room for a very busy computer.
-export const patience = 60000;
+// LOCALKIT_TEST_SLOWER=4 waits four times as long, for a slow computer or browser.
+export const slower = Number(process.env.LOCALKIT_TEST_SLOWER) || 1;
+export const patience = 60000 * slower;
 
 // How Chromium, Firefox and WebKit call a request that the page gave up, because it was left or needs the answer no more.
 // A server that does not answer has other words.
@@ -264,13 +268,14 @@ const isHarmless = (text, origin) => /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}
 // Opens a fresh browser profile. `log` collects page errors, console errors, failed requests except canceled ones, and
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
 export async function openSession(browser, origin, options = {}) {
-  const { plainHttp = false, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
+  const { plainHttp = alwaysPlain, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
   let browserContext;
   // Where all sessions have one storage, an address of its own gives each of them an empty one.
   const standIn = ownAddress ? await alteredServer(origin, engine === 'safari' ? { script: () => scriptText(browserContext.scripts) } : {}) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
   if (onDevice) openPort(engine, new URL(standIn.origin).port);
   const address = new URL(standIn?.origin ?? origin);
-  if (plainHttp && !onDevice) address.hostname = LAN_HOST;
+  // Safari takes the name from the hosts file. A phone would ask the network for it.
+  if (plainHttp && (!onDevice || engine === 'safari')) address.hostname = LAN_HOST;
   const target = address.origin;
   browserContext = await browser.newContext({
     viewport,

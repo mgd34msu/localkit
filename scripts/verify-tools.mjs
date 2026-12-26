@@ -34,6 +34,9 @@ const help = `Runs every tool of a running LocalKit in a browser and compares th
                           password, as in https://me:secret@192.168.1.5:8443. Self-signed certificates are accepted.
   LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
   LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
+  LOCALKIT_TEST_PLAIN_HTTP  1: every page is opened as other devices of a network open it, without HTTPS. In Safari
+                          and WebKit, lan.test must be a name of this computer.
+  LOCALKIT_TEST_SLOWER    how many times longer than usual the run waits, for a slow computer or browser
   LOCALKIT_TEST_RESULTS   folder for samples, exported files and results.json. Without it a temporary folder is used,
                           and after a run without failures only results.json stays there.
 

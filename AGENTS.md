@@ -87,7 +87,7 @@ GitHub runs all of this for every push and pull request (`.github/workflows/ci.y
 
 - `dist/` is large (about 900 MB, most of it for TeX) and gitignored. Vite keeps old hashed chunks (`emptyOutDir: false`) so already-open tabs survive redeploys; `scripts/offline.mjs` removes files of earlier builds a day after the build that replaced them.
 - Browsers keep the old bundle until reload after a redeploy — that is by design.
-- Plain HTTP on the network covers nearly everything. Only localhost or HTTPS (a secure context) allow Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, the microphone of Audio Studio, and RSA keys in Vault Studio; also screen capture, folder watching, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing as an app.
+- Plain HTTP on the network covers nearly everything. Only localhost or HTTPS (a secure context) allow Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, and the microphone of Audio Studio; also screen capture, folder watching, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing as an app.
 - Custom (user-added) tools stay inert unless `LOCALKIT_ALLOW_CUSTOM_TOOLS=1` — intended.
 - Names such as LK-123 in tests and comments are numbers of findings from the review of version 1.1.0, which version 1.2.0 fixed.
 

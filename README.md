@@ -123,7 +123,7 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 - **Search** with Ctrl/⌘+K, favorites, recent files, presets, and drop-a-file-anywhere tool matching.
 - **Optional password** — set a server password for shared networks, in Settings or with `LOCALKIT_PASSWORD`. Without one, only the server's own machine or a setup code from its log can change server settings.
 
-Plain HTTP on your network is enough for nearly everything. Browsers allow a few things only on localhost or over HTTPS: Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, the microphone of Audio Studio, and RSA keys in Vault Studio. The same goes for screenshots of the screen, watching a folder, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing LocalKit as an app.
+Plain HTTP on your network is enough for nearly everything. Browsers allow a few things only on localhost or over HTTPS: Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, and the microphone of Audio Studio. The same goes for screenshots of the screen, watching a folder, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing LocalKit as an app.
 
 ## Screenshots
 
