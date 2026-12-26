@@ -1,6 +1,6 @@
 // What a page offers after a tool has run: tables, the editable text, the JSON tree, charts, pinned results and samples.
 import assert from 'node:assert/strict';
-import { fillText, processorTime } from '../browser.mjs';
+import { fillText, processorTime, until } from '../browser.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -15,8 +15,7 @@ const press = (page, action) => page.locator(`.result-tools [data-action="${acti
 async function copied(page, action) {
   await page.evaluate(() => navigator.clipboard.writeText('(nothing copied)'));
   await action();
-  await page.waitForFunction(async () => await navigator.clipboard.readText() !== '(nothing copied)', null, { timeout: 30000 }).catch(() => {});
-  return page.evaluate(() => navigator.clipboard.readText());
+  return until(() => page.evaluate(() => navigator.clipboard.readText()), (text) => text !== '(nothing copied)', 'the clipboard gets something');
 }
 const fromSpreadsheet = (text) => Papa.parse(text, { delimiter: '\t' }).data;
 const cells = (page, column = 1) => page.locator(`#result tbody tr:visible td:nth-child(${column})`).allInnerTexts();

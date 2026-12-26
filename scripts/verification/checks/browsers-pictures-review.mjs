@@ -1,6 +1,7 @@
 // SVG files whose look depends on the size at which a browser draws them, in the small pictures that the page shows of them, and
 // what is around the svg element of a file. These checks run in Chromium, Firefox and WebKit.
 import assert from 'node:assert/strict';
+import { until } from '../browser.mjs';
 import { editor } from '../image-editor-page.mjs';
 import { difference, render } from '../pdf-read.mjs';
 import { different, inStudio } from './browsers-pictures.mjs';
@@ -13,7 +14,7 @@ const link = markup => 'data:image/svg+xml,' + encodeURIComponent(markup);
 const colored = async (page, selector) => {
   const image = page.locator(selector).first();
   await image.scrollIntoViewIfNeeded();
-  return page.waitForFunction(async selector => {
+  return until(() => page.evaluate(async selector => {
     const image = document.querySelector(selector), to = Object.assign(document.createElement('canvas'), { width: 100, height: 100 }).getContext('2d', { willReadFrequently: true });
     // As large as on the page, because browsers lay the drawing out at that size.
     const shown = new Image();
@@ -24,7 +25,7 @@ const colored = async (page, selector) => {
     for (let i = 0; i < data.length; i += 4) if (data[i] > 180 && data[i + 2] < 60 && data[i + 3] > 200) count++;
     // A picture in a picture, or one with shares instead of pixels, was put in the place of the file.
     return /[\d.]+v[wh]\b|<image /.test(await (await fetch(image.src)).text()) && count / 1e4;
-  }, selector).then(handle => handle.jsonValue());
+  }, selector), Boolean, 'a picture of the drawing with colors');
 };
 
 export const checks = [

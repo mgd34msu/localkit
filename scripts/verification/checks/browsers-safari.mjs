@@ -265,8 +265,12 @@ export const checks = [
     async run({ open }) {
       // A window that safaridriver opens does so, because Safari loads it once more. The older project then took the place of the last changes.
       const session = await open({ init: () => {
+        // The tab that is closed, and the page after it, which gets no files, are left while they still pack a picture.
         const { toBlob } = HTMLCanvasElement.prototype;
-        HTMLCanvasElement.prototype.toBlob = function (done, ...values) { return localStorage.getItem('refuses') === 'pictures' ? void setTimeout(done, 0, null) : toBlob.call(this, done, ...values); };
+        HTMLCanvasElement.prototype.toBlob = function (done, ...values) {
+          const refused = localStorage.getItem('refuses');
+          if (refused === 'pictures') setTimeout(done, 0, null); else if (refused !== 'files' && !window.isClosing) toBlob.call(this, done, ...values);
+        };
         // As Safari does it while a page is left
         const { arrayBuffer } = Blob.prototype;
         Blob.prototype.arrayBuffer = function () {
@@ -280,6 +284,7 @@ export const checks = [
       await begin(page);
       await settled(page, 'image');
       assert.match(await shown(page), before);
+      await page.evaluate(() => { window.isClosing = true; });
       await edit(page);
       const next = await session.context.newPage(), closed = page.waitForEvent('close');
       await page.close({ runBeforeUnload: true });

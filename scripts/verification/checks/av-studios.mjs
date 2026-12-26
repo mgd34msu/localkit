@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { av1Problem } from '../../../src/shared/media.js';
+import { until } from '../browser.mjs';
 import { toolCommand } from '../fixtures.mjs';
 import { engine, inWebKit, noMkv, silentNumbers } from '../other-browsers.mjs';
 import { manualPdf } from '../pdf-samples.mjs';
@@ -211,7 +212,7 @@ export const checks = [
       await page.evaluate(() => { window.kept.length = 0; });
       // The browser gives the room back some time after nothing uses the files any more.
       if (!engine) await page.context().newCDPSession(page).then((tools) => tools.send('HeapProfiler.collectGarbage'));
-      await page.waitForFunction(() => new Blob([new Uint8Array(12 << 20)]).slice(0, 1).arrayBuffer().then(() => true, () => false));
+      await until(() => page.evaluate(() => new Blob([new Uint8Array(12 << 20)]).slice(0, 1).arrayBuffer().then(() => true, () => false)), Boolean, 'room for a file');
       await start('wav');
       await says(page, /^Export ready: mixdown.wav/);
       const bytes = await page.locator('#tool-widget a[download]').first().evaluate(async (link) => (await (await fetch(link.href)).arrayBuffer()).byteLength);
