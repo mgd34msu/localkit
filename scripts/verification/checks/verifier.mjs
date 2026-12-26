@@ -28,13 +28,12 @@ export async function verify(origin, args, { stopAt, stopWhen, env = {}, ...alte
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...inherited, TMPDIR: folder, LOCALKIT_TEST_ORIGIN: server.origin, LOCALKIT_TEST_CHROMIUM: await browserPath(), ...env },
     });
-    let output = '';
-    const stop = () => {
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGTERM'), 50);
-    };
+    let output = '', isTwice = false;
+    const stop = () => child.kill('SIGTERM');
     const read = (part) => {
       output += part;
+      // A second signal while the browsers are closed changes nothing. All of that can take less than 50 ms.
+      if (!isTwice && /^Stopped after/m.test(output)) { isTwice = true; stop(); }
       if (!stopAt?.test(output)) return;
       stopAt = null;
       stop();
