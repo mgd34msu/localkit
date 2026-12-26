@@ -35,6 +35,7 @@ const noOutput = 'Firefox starts no sound on a computer without a sound output.'
 const noScreen = 'The check starts a screen that nobody sees with Xvfb, and macOS has none.';
 const closedList = 'On a Mac an arrow key opens a closed list and chooses nothing, and the check changes it that way.';
 
+const noWideFilms = 'How Safari shows films with other primaries on a canvas has not been measured.';
 const noDisk = 'No page can read a file that safaridriver has chosen, so the checks make the files in the page, and those cannot change on the disk.';
 
 // Browser, check file, how the names of the checks begin, reason. 'mac' is WebKit on a Mac, 'silent' Firefox on a Linux
@@ -50,6 +51,7 @@ export const cannotWork = [
   ['android', 'social-studio', 'LK-406', 'The check changes the size of the window. A phone has a size of its own.'],
   ['android', 'shared-controls', 'LK-096 in the fields of Document Studio', 'The check changes a date with the arrow keys. The date field of Android opens a calendar and takes no arrow keys.'],
   ...['LK-419 Copy all', 'LK-489 features that need localhost'].map((name) => ['android', 'shared-controls', name, 'The check needs plain HTTP from another address. The phone reaches the test server only as 127.0.0.1, which counts as safe.']),
+  ...['mac', 'safari', 'iphone'].map((browser) => [browser, 'browsers-films', 'pictures, joined films and letters', noWideFilms]),
   ['android', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['iphone', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],

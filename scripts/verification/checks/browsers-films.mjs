@@ -25,9 +25,11 @@ const H264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-g', '15
 const PATCHES = ['808080', '404040', 'c0c0c0', 'c04020', '20c0a0', '4060c0', 'a0a020', '804080'];
 const patches = ([w, h]) => ['-f', 'lavfi', '-i', `color=black:s=${w}x${h}:r=15:d=2,format=rgb24,${PATCHES.map((color, i) => `drawbox=x=${i % 4}*iw/4:y=${i >> 2}*ih/2:w=iw/4:h=ih/2:c=0x${color}:t=fill`).join()}`];
 const SMALL = [320, 160], LARGE = [1280, 720];
+// `stated` is the name for the matrix, the primaries and the curve, or a list of the three.
 const colored = (name, size, matrix, stated) => {
+  const [space, primaries = space, curve = space] = [stated].flat();
   const raw = file(`${name}.yuv`, ...patches(size), '-vf', `scale=out_color_matrix=${matrix}:out_range=tv,format=yuv420p`, '-f', 'rawvideo');
-  return file(`${name}.mp4`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', size.join('x'), '-r', '15', '-i', raw, ...(stated ? ['-vf', `setparams=colorspace=${stated}:color_primaries=${stated}:color_trc=${stated}:range=tv`] : []), ...H264);
+  return file(`${name}.mp4`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', size.join('x'), '-r', '15', '-i', raw, ...(stated ? ['-vf', `setparams=colorspace=${space}:color_primaries=${primaries}:color_trc=${curve}:range=tv`] : []), ...H264);
 };
 const picture = () => file('patches.png', ...patches(LARGE), '-frames:v', '1');
 // The colors of the patches as this browser shows a film or a picture.
@@ -135,6 +137,33 @@ const list = [
       await check('video-to-gif', { files: [large], duration: 1, width: 320 }, 8);
       await check('filmstrip-sheet', { files: [large], frames: 1, columns: 1 }, 8);
       await check('timelapse', { files: [picture()], fps: 1 }, 8, false, await seen(await session.openTool('word-counter'), picture()));
+    },
+  },
+  {
+    tool: 'video-frames',
+    name: 'pictures, joined films and letters have the colors that the browser shows in a film with wide colors',
+    async run({ open }) {
+      // Chromium brings the primaries and the curve that a film states into those of the screen, when it states both. Firefox does not.
+      const film = (name, primaries, curve, size = LARGE) => colored(name, size, 'bt709', ['bt709', primaries, curve]);
+      const wide = colored('wide', LARGE, 'bt2020', ['bt2020nc', 'bt2020', 'bt2020-10']), phone = film('phone', 'smpte432', 'iec61966-2-1'), pal = film('pal', 'bt470bg', 'bt709'), old = film('old', 'bt470bg', 'bt470bg'), half = film('half', 'smpte432', 'unknown');
+      const plain = colored('stated', LARGE, 'bt709', 'bt709'), session = await open(), faults = [];
+      const look = async (...what) => seen(await session.openTool('word-counter'), ...what);
+      // One step near black becomes several when Chromium converts it, and it does so with 8 bits. Unconverted colors are more than 30 apart.
+      const compare = async (label, like, ...what) => { try { alike(await look(...what), await look(like), 12, label); } catch (error) { faults.push(error.message); } };
+      for (const [tool, name, values, isHalf] of [
+        ['video-frames', wide, { count: 1 }], ['video-frames', old, { count: 1 }], ['video-frames', half, { count: 1 }], ['video-thumbnails', phone, { count: 1 }], ['video-to-gif', pal, { duration: 1, width: 320 }],
+        ['video-to-webp', wide, { width: 320 }], ['sticker-maker', film('square', 'smpte432', 'bt709', [640, 640]), { format: 'WebP' }],
+        ['video-joiner', wide, { files: [wide, plain] }], ['video-joiner', half, { files: [half, plain] }], ['video-compare', phone, { other: [plain], layout: 'Stacked' }, true],
+      ]) await compare(`${tool} with ${name.split('/').at(-1)}`, name, await run(session, tool, { files: [name], ...values }), isHalf);
+      // The clips keep their colors when they agree. Then the letters have to be brought into those.
+      const page = await session.openTool('video-suite');
+      await add(page, wide);
+      const frame = await result(page, '[data-export-frame]');
+      for (const [name, value] of [['overlay-text', '█'], ['overlay-size', 400], ['overlay-color', '#20c0a0'], ['text-x', 50], ['text-y', 50], ['crf', 4], ['format', 'mp4']]) await put(page, name, value);
+      const titled = await result(page, '[data-export2]'), [middle] = await look(titled, 'middle');
+      await compare('saved frame', wide, frame);
+      try { alike([middle], [[32, 192, 160]], 12, 'text'); } catch (error) { faults.push(error.message); }
+      assert.equal(faults.join('\n'), '');
     },
   },
   {

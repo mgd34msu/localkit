@@ -13,28 +13,31 @@ const BT2020 = { matrix: 'bt2020nc', primaries: 'bt2020', curve: 'bt2020-10' };
 // Pictures of a screen.
 const SRGB = { ...BT709, curve: 'iec61966-2-1' };
 // Safari, iPhones and iPads, like all players of Apple, take the primaries and the curve into account. The curve that they use for
-// films makes middle tones lighter than those of a picture with the same numbers. Other browsers show both alike, also Chrome on
-// a Mac and WebKit on Linux, which has the names of Safari but not its platform.
-const isApple = 'GestureEvent' in globalThis && /^(?:Mac|iP)/.test(navigator.platform);
+// films makes middle tones lighter than those of a picture with the same numbers. Chromium, also on a Mac, takes both into account
+// too, but shows the usual curves like the one of pictures, see seenAs(). Firefox does neither, and nor does WebKit on Linux, which
+// has the names of Safari but not its platform.
+const isFirefox = 'mozGetMetadata' in (globalThis.HTMLMediaElement?.prototype || {}), isWebKit = 'GestureEvent' in globalThis;
+const PLAYER = isWebKit ? /^(?:Mac|iP)/.test(navigator.platform) ? 'apple' : '' : isFirefox ? '' : 'chromium';
 // The height from which the browser takes films that state nothing for BT.709. Firefox and Safari do so at any size.
-const isFirefox = 'mozGetMetadata' in (globalThis.HTMLMediaElement?.prototype || {});
-export const FULL_COLORS_FROM = isFirefox || isApple ? 0 : 'GestureEvent' in globalThis ? 577 : 720;
+export const FULL_COLORS_FROM = isFirefox || PLAYER === 'apple' ? 0 : isWebKit ? 577 : 720;
 
 const isRgb = ({ pix_fmt: format = '' }) => /^(?:pal8|gbr|rgb|bgr|argb|abgr|0rgb|0bgr)/.test(format);
 export const isHdr = track => HDR.test(track.color_transfer);
 // The colors of a track of a probe() result. What it does not state is taken from its size, as most players do. VP8 is always
 // BT.601, by its description, and Firefox records it without a statement.
-export function colorsOf(track) {
+export function colorsOf(track, { player = PLAYER } = {}) {
   if (isRgb(track)) return SRGB;
+  // Chromium looks at the primaries and the curve only when the film states all three.
+  const counts = player !== 'chromium' || isHdr(track) || (MATRIX.test(track.color_space) && PRIMARIES.test(track.color_primaries) && CURVE.test(track.color_transfer));
   const matrix = MATRIX.test(track.color_space) ? track.color_space : isHdr(track) ? 'bt2020nc' : track.codec_name === 'vp8' || track.height < 720 ? 'smpte170m' : 'bt709';
   // Small films without a statement have the matrix of BT.601, but come from cameras and screens with the primaries of BT.709, and
   // all browsers show them that way. A camera that stores a JPEG picture at a time has the curve of pictures.
   const usual = track.codec_name === 'mjpeg' ? SRGB : matrix === 'bt2020nc' ? BT2020 : BT709;
-  return { matrix, primaries: PRIMARIES.test(track.color_primaries) ? track.color_primaries : usual.primaries, curve: CURVE.test(track.color_transfer) ? track.color_transfer : usual.curve };
+  return { matrix, primaries: counts && PRIMARIES.test(track.color_primaries) ? track.color_primaries : usual.primaries, curve: counts && CURVE.test(track.color_transfer) ? track.color_transfer : usual.curve };
 }
 // The colors for a film made from several tracks: their own when they agree, so that every player shows it like them.
 export function sharedColors(tracks, { hdr = true } = {}) {
-  const [first, ...rest] = tracks.map(colorsOf);
+  const [first, ...rest] = tracks.map(track => colorsOf(track));
   return first && (hdr || !tracks.some(isHdr)) && rest.every(other => Object.keys(first).every(key => first[key] === other[key])) ? first : BT709;
 }
 // The encoder for WebM is VP8. Firefox reads all VP8 as BT.601, whatever it states.
@@ -44,22 +47,36 @@ export const colorsFor = (format, colors) => /webm/i.test(format) ? { ...colors,
 export const statement = ({ matrix, primaries, curve }, isFull = false) => `setparams=colorspace=${matrix}:color_primaries=${primaries}:color_trc=${curve}:range=${isFull ? 'pc' : 'tv'}`;
 // Chromium records VP8 with the whole range. Only the file says so, not the pictures that the engine makes of it.
 const isFull = ({ color_range: range, pix_fmt: format }) => range === 'pc' || /^yuvj/.test(format);
-const known = /^(?:bt709|bt470m|bt470bg|smpte170m|smpte240m|bt2020)$/, knownCurve = /^(?:bt709|bt470m|bt470bg|smpte170m|smpte240m|iec61966-2-1|bt2020-10|bt2020-12)$/;
-const sameCurve = curve => /^(?:bt709|smpte170m|bt2020-1[02])$/.test(curve) ? 'bt709' : curve;
-// Other primaries and another curve, where the browser takes them into account.
-function shownColors(from, to, { apple = isApple } = {}) {
-  if (!apple || (from.primaries === to.primaries && sameCurve(from.curve) === sameCurve(to.curve)) || ![from.primaries, to.primaries].every(name => known.test(name)) || ![from.curve, to.curve].every(name => knownCurve.test(name))) return '';
-  return `format=yuv444p,colorspace=ispace=${to.matrix}:iprimaries=${from.primaries}:itrc=${from.curve}:irange=tv:space=${to.matrix}:primaries=${to.primaries}:trc=${to.curve}:range=tv:format=yuv444p`;
+// The primaries and the curve that a player takes for those of a film. Chromium, measured in version 158, shows the primaries of NTSC
+// as those of BT.709, the usual curves as the one of pictures, and nothing converted with the curves of xvYCC and BT.1361.
+const seenAs = {
+  apple: ({ primaries, curve }) => [primaries, /^(?:smpte170m|bt2020-1[02])$/.test(curve) ? 'bt709' : curve],
+  chromium: ({ primaries, curve }) => /^(?:iec61966-2-4|bt1361e)$/.test(curve) ? ['bt709', 'iec61966-2-1']
+    : [/^smpte(?:170|240)m$/.test(primaries) ? 'bt709' : primaries, /^(?:bt709|smpte170m|smpte240m|bt2020-1[02])$/.test(curve) ? 'iec61966-2-1' : curve],
+};
+// Those that the player knows and the filter below as well.
+const known = {
+  apple: [/^(?:bt709|bt470m|bt470bg|smpte170m|smpte240m|bt2020|smpte43[12])$/, /^(?:bt709|bt470m|bt470bg|smpte240m|iec61966-2-1)$/],
+  chromium: [/^(?:bt709|bt470m|bt470bg|film|bt2020|smpte43[12])$/, /^(?:iec61966-2-1|bt470m|bt470bg|linear)$/],
+};
+// Brings numbers with the matrix of `to` into other primaries and another curve, where the browser takes them into account.
+function shownColors(from, to, { player = PLAYER, format = 'yuv444p' } = {}) {
+  if (!player) return '';
+  const given = seenAs[player](from), wanted = seenAs[player](to);
+  if (String(given) === String(wanted) || ![given, wanted].every(names => names.every((name, i) => known[player][i].test(name)))) return '';
+  return `format=${format},colorspace=ispace=${to.matrix}:iprimaries=${given[0]}:itrc=${given[1]}:irange=tv:space=${to.matrix}:primaries=${wanted[0]}:trc=${wanted[1]}:range=tv:format=${format}`;
 }
+// Runs filters that know nothing of transparency and gives the picture its own back. `name` sets the labels apart in a graph.
+const besideAlpha = (filters, name) => `split[${name}a][${name}b];[${name}b]alphaextract[${name}c];[${name}a]${filters}[${name}d];[${name}d][${name}c]alphamerge`;
 // Filters that bring a track into the colors of a film, as a list. `size` is "width:height" for a new size.
-export function intoColors(track, to, { size = '', apple } = {}) {
-  const own = colorsOf(track), toned = isHdr(track) && !HDR.test(to.curve), from = toned ? BT709 : own;
+export function intoColors(track, to, { size = '', player } = {}) {
+  const own = colorsOf(track, { player }), toned = isHdr(track) && !HDR.test(to.curve), from = toned ? BT709 : own;
   const plain = isRgb(track) ? 'format=yuv444p' : /^yuvj/.test(track.pix_fmt) ? 'format=' + track.pix_fmt.replace('yuvj', 'yuv') : '';
   const isOther = isRgb(track) || isFull(track) || from.matrix !== to.matrix;
   return [
     !isRgb(track) && statement(own, isFull(track)), toned && TONE_MAP,
     (size || isOther) && `scale=${size && size + ':'}out_color_matrix=${to.matrix}:out_range=tv${isOther ? ':flags=' + EXACT : ''}`, plain,
-    shownColors(from, to, { apple }), statement(to),
+    shownColors(from, to, { player }), statement(to),
   ].filter(Boolean);
 }
 // The same for a tool that makes one film from one, in the same colors.
@@ -70,14 +87,17 @@ const each = expression => `lutrgb=${['r', 'g', 'b'].map(channel => `${channel}=
 // Filters that make pictures for PNG, GIF or WebP from a track, with the colors that the browser shows in the film, as a text.
 // `change` are the filters for time and size, which stand in between: a scale filter there can already be the one that makes
 // red, green and blue. `formats` are the pixel formats that the encoder takes.
-export function pictureColors(track, change = '', { formats = 'rgb24|rgba|rgb48be|rgba64be', apple = isApple } = {}) {
+export function pictureColors(track, change = '', { formats = 'rgb24|rgba|rgb48be|rgba64be', player = PLAYER } = {}) {
   if (isRgb(track)) return change || 'null';
-  const own = colorsOf(track), from = isHdr(track) ? BT709 : own, exponent = apple && exponentOf(from.curve);
-  const light = `pow(val/maxval,${exponent})`, primaries = shownColors(from, { ...from, primaries: 'bt709' }, { apple });
+  const own = colorsOf(track, { player }), from = isHdr(track) ? BT709 : own, apple = player === 'apple', exponent = apple && exponentOf(from.curve);
+  const light = `pow(val/maxval,${exponent})`;
+  // For Apple only the primaries: the curve is the one of the film until the numbers are those of a picture. Films with more than 8
+  // bits stay finer than 8 bits.
+  const shown = shownColors(from, { ...from, primaries: 'bt709', curve: apple ? from.curve : SRGB.curve }, { player, format: /(?:9|1[0-6])[bl]e$/.test(track.pix_fmt) ? 'yuv444p12' : 'yuv444p' });
+  const inside = shown && `scale=out_range=tv,${shown}`;
   return [
     statement(own, isFull(track)), change, isHdr(track) && TONE_MAP,
-    // Only the primaries: the curve is the one of the film until the numbers are those of a picture.
-    primaries && `scale=out_range=tv,${primaries}`,
+    inside && /^(?:yuva|ya|ayuv|vuya)/.test(track.pix_fmt) ? besideAlpha(inside, 'lk') : inside,
     'scale=flags=' + EXACT, `format=${apple ? 'rgb24|rgba' : formats}`, exponent && each(`maxval*if(lte(${light},0.0031308),12.92*${light},1.055*pow(${light},1/2.4)-0.055)`),
     // Without this, PNG files get the curve of the film, and browsers show them lighter than the film.
     'setparams=color_primaries=bt709:color_trc=iec61966-2-1',
@@ -85,10 +105,15 @@ export function pictureColors(track, change = '', { formats = 'rgb24|rgba|rgb48b
 }
 // A track that has these colors, for pictures of a film that is still being made.
 export const trackIn = ({ matrix, primaries, curve }) => ({ pix_fmt: 'yuv420p', color_space: matrix, color_primaries: primaries, color_transfer: curve });
-// Filters for a picture that is laid over a film with these colors, so that the browser shows it there as it is.
-export function letteringColors({ matrix, curve }, { apple = isApple } = {}) {
-  const exponent = apple && exponentOf(curve);
-  return ['format=rgba', exponent && each(`maxval*pow(if(lte(val/maxval,0.04045),val/maxval/12.92,pow((val/maxval+0.055)/1.055,2.4)),1/${exponent})`), `scale=out_color_matrix=${matrix}:out_range=tv:flags=${EXACT}`, 'format=yuva420p'].filter(Boolean).join(',');
+// Filters for a picture that is laid over a film with these colors, so that the browser shows it there as it is. `name` is needed
+// where a graph has several, see besideAlpha().
+export function letteringColors(colors, { player = PLAYER, name = 'lk' } = {}) {
+  const apple = player === 'apple', exponent = apple && exponentOf(colors.curve), numbers = `scale=out_color_matrix=${colors.matrix}:out_range=tv:flags=${EXACT}`;
+  const shown = shownColors({ ...colors, primaries: 'bt709', curve: apple ? colors.curve : SRGB.curve }, colors, { player });
+  return [
+    'format=rgba', exponent && each(`maxval*pow(if(lte(val/maxval,0.04045),val/maxval/12.92,pow((val/maxval+0.055)/1.055,2.4)),1/${exponent})`),
+    shown ? besideAlpha(`${numbers},${shown}`, name) : numbers, 'format=yuva420p',
+  ].filter(Boolean).join(',');
 }
 
 // ---- Where a browser takes the numbers for others

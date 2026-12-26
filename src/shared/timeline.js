@@ -168,7 +168,7 @@ export function timelineGraph(parts, frame, { picture = true, sound = true, rate
     if (picture) {
       const letters = text && input('-i', text.name);
       filters.push(`[${from}:${shown.index}]${pictureFilters(clip, shown, frame, rate, moved(by + roundedBy(shown, info, seek)), colors)}[${text ? 'p' : 'v'}${i}]`);
-      if (text) filters.push(`[${letters}:v]${letteringColors(colors)}[t${i}]`, `[p${i}][t${i}]overlay=${text.x}:${text.y}[v${i}]`);
+      if (text) filters.push(`[${letters}:v]${letteringColors(colors, { name: 't' + i })}[t${i}]`, `[p${i}][t${i}]overlay=${text.x}:${text.y}[v${i}]`);
     }
     if (sound) filters.push((heard && !clip.mute ? `[${from}:${heard.index}]${soundFilters(clip, heard, rate, later)}` : `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=end=${short(clipLength(clip, rate))},aformat=sample_fmts=fltp`) + `[a${i}]`);
     return (picture ? `[v${i}]` : '') + (sound ? `[a${i}]` : '');

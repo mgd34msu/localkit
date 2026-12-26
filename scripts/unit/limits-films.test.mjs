@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BT709, colorsFor, colorsOf, correction, intoColors, keepColors, pictureColors, sharedColors, trackIn } from '../../src/shared/film-colors.js';
+import { BT709, colorsFor, colorsOf, correction, intoColors, keepColors, letteringColors, pictureColors, sharedColors, trackIn } from '../../src/shared/film-colors.js';
 import { pictureTimes } from '../../src/shared/picture-times.js';
 import { filmToShow, stateMatrix, webmTrack } from '../../src/shared/stated-film.js';
 import { timelineGraph } from '../../src/shared/timeline.js';
@@ -96,6 +96,66 @@ test('the filters bring every film into the wanted colors', () => {
   for (const [args, own] of [[large, {}], [small, { height: 360 }], [full, { color_range: 'pc' }]]) {
     const w = own.height ? 80 : 160, h = own.height ? 46 : 90, data = ffmpeg(...args, '-vf', pictureColors(track(own)), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-');
     near(COLORS.map((_, i) => [...data.subarray((Math.floor(h / 2) * w + (i + 0.5) * w / 4) * 3, (Math.floor(h / 2) * w + (i + 0.5) * w / 4) * 3 + 3)]), 'picture');
+  }
+});
+
+// The colors that Chromium 158 shows on a canvas for these numbers when a film states other primaries or another curve.
+const WIDE = { matrix: 'bt709', primaries: 'bt2020', curve: 'bt2020-10' };
+const SHOWN = [
+  [WIDE, [[128, 128, 128], [238, 0, 10], [0, 202, 158], [0, 98, 195]]],
+  [{ matrix: 'bt709', primaries: 'smpte432', curve: 'iec61966-2-1' }, [[128, 128, 128], [210, 49, 10], [0, 195, 159], [54, 97, 193]]],
+  [{ matrix: 'bt709', primaries: 'smpte431', curve: 'bt709' }, [[128, 128, 128], [205, 50, 13], [0, 196, 158], [56, 96, 193]]],
+  [{ matrix: 'bt709', primaries: 'bt470bg', curve: 'bt709' }, [[128, 128, 128], [196, 64, 35], [0, 192, 160], [62, 96, 186]]],
+  [{ matrix: 'bt709', primaries: 'bt470bg', curve: 'bt470bg' }, [[106, 106, 106], [184, 40, 12], [0, 179, 143], [37, 72, 173]]],
+];
+const within = (actual, expected, most, label) => { const worst = Math.max(...actual.flatMap((color, i) => color.map((value, k) => Math.abs(value - expected[i][k])))); assert.ok(worst <= most, `${label}: ${worst} apart, ${actual.join(' ')} instead of ${expected.join(' ')}`); };
+// Reads the raw patches as red, green and blue.
+const READ = 'setparams=colorspace=bt709:range=tv,scale=flags=accurate_rnd+full_chroma_int,format=rgba';
+// The colors in the middle of the four patches, with their opacity for 4 bytes.
+const middles = (args, w, h, bytes = 3) => { const data = ffmpeg(...args, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', bytes === 3 ? 'rgb24' : 'rgba', '-'); return COLORS.map((_, i) => { const at = (Math.floor(h / 2) * w + (i + 0.5) * w / 4) * bytes; return [...data.subarray(at, at + bytes)]; }); };
+test('pictures and joined films have the colors that Chromium shows in films with wide colors', () => {
+  const player = 'chromium', film = patches('wide.yuv', '160x90', 'bt709');
+  for (const [colors, shown] of SHOWN) {
+    const own = track(trackIn(colors)), name = `${colors.primaries} ${colors.curve}`;
+    within(middles([...film, '-vf', pictureColors(own, '', { player })], 160, 90), shown, 7, 'picture ' + name);
+    within(colorsIn([...film, '-vf', intoColors(own, BT709, { player }).join()], 'bt709', 160, 90), shown, 7, 'joined ' + name);
+    // Firefox takes the numbers as they are, and a film of one kind keeps its own in every browser.
+    within(middles([...film, '-vf', pictureColors(own, '', { player: '' })], 160, 90), RGB, 4, 'other browsers ' + name);
+    assert.doesNotMatch(intoColors(own, colors, { player }).join(), /colorspace=ispace/);
+  }
+  // These it shows as they are.
+  for (const curve of ['bt709', 'smpte170m', 'smpte240m', 'iec61966-2-1', 'bt2020-10', 'bt2020-12', 'iec61966-2-4', 'bt1361e']) for (const primaries of ['bt709', 'smpte170m', 'smpte240m', ...(/-4$|1361/.test(curve) ? ['bt2020', 'smpte432'] : [])]) {
+    assert.doesNotMatch(pictureColors(track(trackIn({ matrix: 'bt709', primaries, curve })), '', { player }), /colorspace=ispace/, `${primaries} ${curve}`);
+  }
+  // A film that states only one of the two is one that states neither, but not in the players of Apple. High dynamic range stays.
+  const half = track({ color_space: 'bt709', color_primaries: 'smpte432' });
+  assert.deepEqual(colorsOf(half, { player }), BT709);
+  assert.equal(colorsOf(half, { player: 'apple' }).primaries, 'smpte432');
+  assert.equal(colorsOf(track({ color_transfer: 'smpte2084' }), { player }).curve, 'smpte2084');
+  // The films of iPhones in Safari.
+  assert.match(pictureColors(track(trackIn(SHOWN[1][0])), '', { player: 'apple' }), /iprimaries=smpte432:.*:primaries=bt709:/);
+});
+
+test('pictures of films with wide colors keep their transparency and their depth', () => {
+  const mixed = `${READ},geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(between(X,80,119),100,255)'`, film = patches('wide.yuv', '160x90', 'bt709'), [, shown] = SHOWN[0];
+  for (const format of ['yuva420p', 'yuva444p10le']) {
+    const made = middles([...film, '-vf', `${mixed},scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=${format},${pictureColors({ ...track(trackIn(WIDE)), pix_fmt: format }, '', { player: 'chromium' })}`], 160, 90, 4);
+    within(made.map((color) => color.slice(0, 3)), shown, 7, format);
+    assert.deepEqual(made.map((color) => color[3]), [255, 255, 100, 255]);
+  }
+  for (const [format, depth] of [['yuv420p', 8], ['yuv420p10le', 16]]) {
+    const path = join(folder, 'depth.png');
+    ffmpeg(...film, '-vf', `format=${format},${pictureColors({ ...track(trackIn(WIDE)), pix_fmt: format }, '', { player: 'chromium' })}`, '-frames:v', '1', path);
+    assert.equal(readFileSync(path)[24], depth, format);
+  }
+});
+
+test('letters over a film with wide colors have the chosen colors, also those of two clips', () => {
+  const letters = `${READ},geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(Y,45),255,0)'`, given = patches('letters.yuv', '160x90', 'bt709');
+  for (const player of ['chromium', 'apple']) for (const [colors] of SHOWN) {
+    const graph = [0, 1].map((i) => `[${i}:v]${letters},${letteringColors(colors, { player, name: 't' + i })}[t${i}];color=c=gray:s=160x90,format=yuv420p,setparams=colorspace=bt709:color_primaries=${colors.primaries}:color_trc=${colors.curve}:range=tv[p${i}];[p${i}][t${i}]overlay=0:0:shortest=1,trim=end_frame=1[v${i}]`).join(';');
+    // The middle row of the letters of the first and of the second one.
+    for (const twice of [45, 225]) within(middles([...given, ...given, '-filter_complex', `${graph};[v0][v1]vstack,${pictureColors(track(trackIn(colors)), '', { player })}[out]`, '-map', '[out]'], 160, twice), RGB, 7, `${player} ${colors.primaries} ${colors.curve} ${twice}`);
   }
 });
 
