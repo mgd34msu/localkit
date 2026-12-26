@@ -3304,7 +3304,7 @@ window.addEventListener('keydown', event => {
     next.scrollIntoView({ block: 'nearest' });
     return;
   }
-  if (event.key === 'Enter' && (document.activeElement === document.body || document.activeElement?.id === 'main')) {
+  if (event.key === 'Enter' && (document.activeElement === document.body || document.activeElement?.matches('#main, #main h1'))) {
     const focused = document.querySelector('#main .jk-focus');
     if (focused) { event.preventDefault(); focused.click(); return; }
   }
@@ -3388,12 +3388,12 @@ function goTo({ top = 0, filter } = {}) {
   if (filter) void loadSearchWords(); // This can find other tools, see redrawSearches().
 }
 // Shows the page that the address names. The focus moves to its start, unless a control outside the page or on the
-// new page has it.
+// new page has it. The link that skips to the content gets it back when the search closes, and does not keep it.
 function openPage(place) {
   say('');
   render();
   goTo(place);
-  if (!document.activeElement || document.activeElement === document.body) pageStart().focus({ preventScroll: true });
+  if (!document.activeElement || document.activeElement.matches('body, .skip')) pageStart().focus({ preventScroll: true });
 }
 window.addEventListener('hashchange', () => {
   for (const dialog of document.querySelectorAll('body > dialog[open]')) dialog.close('cancel');

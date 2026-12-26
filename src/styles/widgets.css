@@ -67,7 +67,9 @@
 body.focus-mode :is(.shell:not(.nav-open) .sidebar, .foot):not(:hover, :focus-within) { opacity: .12; }
 body.popout-mode .sidebar, body.popout-mode .topbar, body.popout-mode .foot, body.popout-mode .scrim { display: none !important; }
 body.popout-mode .shell { grid-template-columns: 1fr !important; }
-body.studio-app .tool-heading, body.studio-app .related, body.studio-app .foot { display: none !important; }
+body.studio-app :is(.related, .foot), body.studio-app .tool-heading :is(button, .glyph, p) { display: none !important; }
+/* A Studio starts with a bar of its own. Its title stays for screen readers, which read it out when the page opens. */
+body.studio-app .tool-heading { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 body.studio-app [role="status"] { font-size: .82rem; margin: 4px 0; color: var(--muted); }
 /* The answer to a button stays in view when its Studio is longer than the window. */
 body.studio-app #tool-widget > * > [role="status"]:not(:empty) { position: sticky; top: var(--status-top, 0px); bottom: 0; z-index: 3; margin: 0; padding: 4px 0; max-height: calc(30 * var(--dvh)); overflow: auto; background: var(--panel); }

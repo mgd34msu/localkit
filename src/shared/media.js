@@ -504,7 +504,8 @@ export async function lengthFrom(job, start, kind) {
 }
 
 // Length of the file in a video or audio element, or 0 when it cannot be found out. Browser recordings report Infinity
-// until the player has seen their end. When that takes longer than `wait` milliseconds, the media engine measures the file.
+// until the player has seen their end, and 0 or nothing in Safari on a Mac. When the end does not come within `wait`
+// milliseconds, the media engine measures the file.
 export async function playableDuration(media, wait = 10000) {
   if (media.duration === Infinity) {
     await new Promise(resolve => {
@@ -520,8 +521,7 @@ export async function playableDuration(media, wait = 10000) {
     });
     media.currentTime = 0;
   }
-  if (Number.isFinite(media.duration)) return media.duration;
-  if (media.duration !== Infinity) return 0;
+  if (Number.isFinite(media.duration) && media.duration > 0) return media.duration;
   try {
     const recording = await (await fetch(media.currentSrc || media.src)).blob();
     return await engineTask([new File([recording], 'recording.webm')], job => job.duration());

@@ -64,6 +64,7 @@ const layers = []; // open dialogs and menus, the top one last
 let watching = false;
 
 const visible = node => Boolean(node?.isConnected && node.getClientRects().length);
+const canFocus = node => visible(node) && node.checkVisibility?.({ visibilityProperty: true }) !== false && !node.closest('[inert]');
 const topLayer = () => {
   while (layers.length && !visible(layers.at(-1).element)) layers.pop().close();
   return layers.at(-1);
@@ -73,11 +74,19 @@ export const layerOpen = () => Boolean(topLayer() || document.querySelector('dia
 // Controls that Tab reaches inside an element, in order.
 export function focusableIn(element) {
   const nodes = [...element.querySelectorAll('a[href], button, input, select, textarea, summary, audio[controls], video[controls], [tabindex], [contenteditable]')];
-  return nodes.filter(node => node.tabIndex >= 0 && node.type !== 'hidden' && !node.matches(':disabled') && visible(node)
+  return nodes.filter(node => node.tabIndex >= 0 && node.type !== 'hidden' && !node.matches(':disabled') && canFocus(node)
     && !(node.type === 'radio' && !node.checked && nodes.some(other => other.type === 'radio' && other.name === node.name && other.form === node.form && other.checked)));
 }
+// On Apple systems, Safari and Firefox go with Tab only to text fields and lists, unless the user has changed that in the settings.
+// From the last field of a dialog they would go on to a field behind it, or to the address bar.
+const passesOver = () => onMac() && !/Chrome\//.test(navigator.userAgent);
+const isField = node => node.matches('select, textarea, [contenteditable]') || node.matches('input') && TEXT_INPUTS.test(node.type);
+// In these, Tab has steps of its own, such as the day, the month and the year.
+const hasSteps = node => node.matches('audio, video, input:is([type=date], [type=month], [type=week], [type=time], [type=datetime-local])');
+let leaving = null; // what Tab is leaving on the browser's own way, and where it has to lead
 
 function onLayerKey(event) {
+  leaving = null;
   if (event.isComposing || (event.key !== 'Escape' && event.key !== 'Tab')) return;
   if (!layers.length || document.querySelector('dialog[open]')) return;
   const layer = topLayer();
@@ -88,19 +97,39 @@ function onLayerKey(event) {
     layer.close();
     return;
   }
-  const stops = [...(layer.extra || []), ...focusableIn(layer.element)];
-  if (!stops.length) { event.preventDefault(); return; }
-  const at = stops.indexOf(document.activeElement);
-  const inside = at >= 0 || layer.element.contains(document.activeElement);
-  if (inside && !(event.shiftKey ? at <= 0 : at === stops.length - 1) && !layer.extra) return;
+  const from = document.activeElement, { stop, around } = nextStop(layer, from, event.shiftKey);
+  if (stop && !around && !layer.extra) {
+    if (!passesOver()) return;
+    if (isField(stop) || hasSteps(from)) { leaving = { from, stop }; return; }
+  }
   event.preventDefault();
-  stops[(at + (event.shiftKey ? (at < 0 ? 0 : -1) : 1) + stops.length) % stops.length].focus();
+  stop?.focus();
+}
+// Where Tab leads from a control or from another place in the dialog. `around`: from the end to the start, or the other way.
+function nextStop({ element, extra }, from, back) {
+  const stops = [...(extra || []), ...focusableIn(element)], at = stops.indexOf(from), count = stops.length;
+  if (!count) return {};
+  if (at >= 0) return { stop: stops[(at + (back ? -1 : 1) + count) % count], around: at === (back ? 0 : count - 1) };
+  const wanted = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const near = element.contains(from) ? stops[back ? 'findLast' : 'find'](stop => from.compareDocumentPosition(stop) & wanted) : null;
+  return { stop: near || stops.at(back ? -1 : 0), around: !near };
+}
+function onLayerFocus({ target }) {
+  if (!leaving || target === leaving.from) return;
+  const { stop } = leaving;
+  leaving = null;
+  if (target !== stop && topLayer()?.element.contains(stop)) stop.focus();
 }
 
 // Puts an element that has just been shown on top: Escape calls `close`, Tab stays inside. Returns a
 // function that hides it again and gives the focus back to the control that had it.
 function addLayer({ element, close, opener = document.activeElement, extra }) {
-  if (!watching) { document.addEventListener('keydown', onLayerKey, true); watching = true; }
+  if (!watching) {
+    watching = true;
+    document.addEventListener('keydown', onLayerKey, true);
+    document.addEventListener('focusin', onLayerFocus, true);
+    for (const type of ['keyup', 'pointerdown']) document.addEventListener(type, () => { leaving = null; }, true);
+  }
   const layer = { element, close, extra };
   layers.push(layer);
   return () => {
@@ -403,7 +432,8 @@ const keyLabel = keys => [keys].flat().map(name => onMac() ? name.replace('Ctrl'
 //   over: true                                   also while a dialog or menu of the Studio is open
 //   no run                                       only listed; something else handles the key
 //   hold: false                                  once per press, however long the key is held
-// A shortcut runs while the focus is in the Studio, or where a click on a canvas leaves it.
+// A shortcut runs while the focus is in the Studio, or where a click on a canvas leaves it, or on the title of the page, which has it
+// when the Studio opens.
 export function bindShortcuts(host, table) {
   const typed = table.some(row => row.typing === 'undo' || row.typing === 'redo') ? watchTyping(host) : null;
   const allowed = ({ typing, fields }, control) => fields && !fields(control) ? false : typeof typing === 'function' ? typing(control)
@@ -416,7 +446,7 @@ export function bindShortcuts(host, table) {
   const onKey = event => {
     if (event.defaultPrevented || event.isComposing || !host.isConnected) return;
     const target = event.target;
-    if (!host.contains(target) && !target?.contains?.(host)) return;
+    if (!host.contains(target) && !target?.contains?.(host) && !target?.matches?.('#main h1')) return;
     const entry = table.find(row => row.run && [row.keys].flat().some(keys => matchesKeys(event, keys)) && (!row.when || row.when()));
     if (!entry || covered(entry)) return;
     if (controlUsesKey(target, event) && !allowed(entry, target)) return;

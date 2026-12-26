@@ -334,7 +334,7 @@ function tiffSamples(UTIF, buffer, page, { samples, depth, packing, planar }) {
       else for (let x = Math.min(wide, width - left) - 1; x >= 0; x--) for (let b = 0; b < step; b++) data[to + ((left + x) * samples + plane) * step + b] = block.data[from + x * step + b];
     }
   }
-  if (!found) throw new Error('No picture data');
+  if (!found) throw Object.assign(new Error('No picture data'), { empty: true });
   return { data, incomplete };
 }
 
@@ -490,7 +490,7 @@ export async function pictureOf(file, { side } = {}) {
 async function opened(file, side, content) {
   const named = pictureFormat(file);
   const format = !content || (content === 'TIFF' && RAW.test(named)) ? named : content;
-  const read = { SVG: drawing, TIFF: tiff, HEIC: heic }[format];
+  const read = { SVG: drawing, TIFF: tiff, HEIC: heic }[format], damaged = `This ${format} file could not be read. It may be damaged.`;
   let refusal = '';
   if (format === 'HEIC') {
     try { return await createImageBitmap(file); } catch { /* Only Safari reads it itself, which is much quicker. */ }
@@ -498,6 +498,7 @@ async function opened(file, side, content) {
   if (read) {
     try { return await read(file, side); } catch (error) {
       if (isMissingPart(error)) throw error;
+      if (error?.empty) throw new Error(damaged); // Safari reads TIFF files itself and would open an empty picture.
       if (error?.refused) refusal = error.message;
     }
   }
@@ -505,7 +506,6 @@ async function opened(file, side, content) {
   const drawn = read ? null : await throughElement(file).catch(() => null);
   if (await isGone(file)) throw new Error(goneNote(file.name || 'The file', { again: 'Choose' }));
   if (drawn) return drawn;
-  throw new Error(refusal || (OPENED.includes(format)
-    ? `This ${format} file could not be read. It may be damaged.`
+  throw new Error(refusal || (OPENED.includes(format) ? damaged
     : `${format || 'This kind of'} files cannot be opened here. Use ${OPENED.slice(0, -1).join(', ')} or ${OPENED.at(-1)}.`));
 }

@@ -518,8 +518,9 @@ function fillTimer(host, alarm, widget) {
     const remaining = countdown ? amount * 60000 - delta : delta;
     bell.check();
     // The time that is left is rounded up, so that it reaches 0 when it is over. A millisecond is left to the rounding of numbers.
-    face.textContent = input && !timer && !input.value ? '—' : ticks ? amount + ' BPM' : formatClock(countdown ? Math.ceil((remaining - 1) / 1000) * 1000 : remaining);
-    if (countdown && !ticks && remaining <= 0 && timer && !notified) {
+    const shown = countdown ? Math.ceil((remaining - 1) / 1000) * 1000 : remaining;
+    face.textContent = input && !timer && !input.value ? '—' : ticks ? amount + ' BPM' : formatClock(shown);
+    if (countdown && !ticks && shown <= 0 && timer && !notified) {
       notified = true; elapsed += performance.now() - start; status.textContent = 'Time’s up.';
       // The planned tone is just beginning, so it must not be cancelled.
       clearInterval(timer); timer = null;
