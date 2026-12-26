@@ -523,6 +523,8 @@ export const checks = [
     async run({ open }) {
       const session = await open({ init: canBeFull }), rows = (page) => page.locator(widget + ' .snippet-row').count();
       const focused = (page) => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.tagName);
+      // One question for every entry that a key asked to delete. It is counted when the key is up again, without a wait.
+      const asked = () => session.log.filter((line) => line.startsWith('dialog confirm')).length;
       const hold = async (page) => {
         for (let i = 0; i < 12; i++) { await page.keyboard.down('Enter'); await pause(60); }
         await page.keyboard.up('Enter');
@@ -538,22 +540,26 @@ export const checks = [
       }
       await page.locator('[data-del]').first().focus();
       await hold(page);
-      await until(() => rows(page), (count) => count === 3, 'not exactly one note is deleted');
-      assert.equal(await focused(page), 'Delete b');
+      assert.equal(asked(), 1, 'Secure Notes, Enter held down: not one question');
+      await until(() => rows(page), (count) => count === 3, 'Secure Notes, Enter held down: not exactly one note is deleted');
+      assert.equal(await focused(page), 'Delete b', 'Secure Notes: the focus after a delete');
       await setFull(page, true);
       await page.keyboard.press('Enter');
       await says(page, /^The note was not deleted\. Browser storage is full\./);
-      assert.deepEqual(await page.locator(widget + ' .snippet-row strong').allTextContents(), ['b', 'c', 'd']);
+      assert.equal(asked(), 2, 'Secure Notes, storage full: not one question');
+      assert.deepEqual(await page.locator(widget + ' .snippet-row strong').allTextContents(), ['b', 'c', 'd'], 'Secure Notes, storage full');
       await setFull(page, false);
       const snippets = await withData(session, 'snippets', { snippets: ['a', 'b', 'c'].map((name) => ({ name, body: 'x' })) });
       await snippets.locator('[data-del]').first().focus();
       await hold(snippets);
-      assert.equal(await rows(snippets), 2);
+      assert.equal(asked(), 3, 'Snippets, Enter held down: not one question');
+      assert.equal(await rows(snippets), 2, 'Snippets, Enter held down: not exactly one is deleted');
       // The last button of a column can be one that is switched off.
       const board = await withData(session, 'kanban-board', { kanban: { done: ['one', 'two'] } });
       await board.locator('[data-column-id=done] [data-delete]').last().focus();
       await board.keyboard.press('Enter');
-      await until(() => focused(board), (name) => name === 'Delete card one', 'the focus is not on the other card');
+      await until(() => focused(board), (name) => name === 'Delete card one', 'Kanban: the focus is not on the other card');
+      assert.equal(asked(), 4, 'Kanban: not one question');
     },
   },
   {
