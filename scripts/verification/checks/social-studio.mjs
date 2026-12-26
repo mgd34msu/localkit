@@ -1,6 +1,7 @@
 // Social Studio and Content Calendar. The Vector Studio checks are here because both Studios had the same faults.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { boxOnScreen } from '../browser.mjs';
 
 const SIZES = [[1080, 1080], [1080, 1920], [1600, 900], [1500, 500], [1200, 627], [1584, 396], [1280, 720], [2560, 1440], [1200, 630], [512, 512]];
 const LONG = 'We are opening our new store in Berlin next Friday, come and say hello to the whole team';
@@ -211,8 +212,8 @@ export const checks = [
     assert.ok(Math.abs(alone.right - alone.left - (many.right - many.left)) < 0.01, `${JSON.stringify(alone)} ${JSON.stringify(many)}`);
     assert.equal(many.lines, 8);
     // Down past the edge and back up: the headline follows at once.
-    await page.locator('[data-stage]').scrollIntoViewIfNeeded();
     await page.locator('[data-text-str]').fill('Two lines of text that are long');
+    await boxOnScreen(page, page.locator('[data-stage]'));
     const stage = await box(page, '[data-stage]'), at = (y) => [stage.left + stage.width / 2, stage.top + stage.height * y];
     const edge = Number(await page.inputValue('[data-text-y]')) / 100;
     await page.mouse.move(...at(edge));

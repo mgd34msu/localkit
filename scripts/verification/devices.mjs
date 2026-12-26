@@ -300,12 +300,15 @@ function lasting(session, steps) {
     },
   });
 }
-// Playwright touches only pages that it has opened itself with a touch screen.
+// Playwright touches only pages that it has opened itself with a touch screen. The click comes a moment after the finger has
+// left, and not at all where the page does something else with the touch.
 async function touch(page, x, y) {
   const session = await page.context().newCDPSession(page);
+  await page.evaluate(() => { window.afterTouch = new Promise((done) => addEventListener('click', () => setTimeout(done), { capture: true, once: true })); });
   try {
     await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
     await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.evaluate(() => Promise.race([window.afterTouch, new Promise((done) => setTimeout(done, 400))]));
   } finally { await session.detach(); }
 }
 // Not for a field that a person types in: `change` comes when such a field is left, and would be one more step for Undo here.
