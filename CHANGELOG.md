@@ -1,5 +1,63 @@
 # Changelog
 
+## 1.2.2 — 2026-12-26
+
+Patch release. 46 tools that did the same as another tool are now part of that tool. LocalKit has 857 tools, and each job has one name.
+
+### Merged tools
+
+The tool on the left does what the tools on the right did, with the same fields and the same results. The search finds it by the former names as well. LocalKit no longer knows those names in favorites, recipes, presets, drop rules, and links, so choose the tool on the left there.
+
+| Tool | Tools that are now part of it |
+| --- | --- |
+| Add Text to Image | Image Watermark, Meme Generator, Add Caption to Image |
+| Batch Resize | Batch Image Processor |
+| Battery Runtime Calculator | UPS Runtime Calculator |
+| Color Blindness Simulator | Color Blindness Check (Image) |
+| Color Extractor | Palette from Image |
+| Countdown Timer | Countdown |
+| CSS clamp() Generator | Responsive Font Calculator |
+| CSV to SQL INSERT | SQL INSERT Generator |
+| Diff Checker | Text Diff, Markdown Diff |
+| Favicon Generator | Image to ICO, PNG to ICO |
+| File Inspector | Hex Viewer |
+| GIF Maker | Images to GIF |
+| Gradient Generator | Background Generator |
+| Image Combiner | Contact Sheet |
+| Image Filters | Image Effects |
+| Image Metadata | EXIF Viewer |
+| Image Viewer | Image Dimensions |
+| JWT Decoder | Token Inspector |
+| Loan Calculator | EMI Calculator |
+| Markdown Editor | Markdown Preview |
+| Mock Data Generator | Mock JSON Generator |
+| Nginx Generator | Reverse Proxy Generator |
+| Noise Texture Generator | CSS Noise Generator |
+| Pattern Generator | CSS Pattern Generator |
+| PDF Editor | PDF Quick Edit |
+| Protect PDF | Change PDF Password |
+| Remove Metadata | EXIF Remover |
+| Remove Solid Background | Remove White Background, Signature Extractor |
+| Reorder Pages | Page Organizer |
+| Resize PDF Pages | Add Margins to PDF |
+| Scientific Calculator | Scientific Calculator Pro, Math Evaluator |
+| Social Image Maker | Social Image Resizer |
+| Statistics Calculator | Standard Deviation Calculator |
+| Steganography | Steganography Tool |
+| SVG Viewer | SVG Inspector |
+| Text ⇄ Unicode Code Points | Unicode Escape Converter |
+| Time Calculator | Duration Calculator |
+| Timestamp Converter | Unix Timestamp, ISO 8601 Formatter |
+| URL Cleaner | UTM Cleaner |
+
+### Other changes
+
+- Scientific Calculator also gives the formula with its result as text to copy.
+- Steganography names the new picture after the original. It says that anyone can reveal the message, and why a message can be missing.
+- PDF Screenshot no longer shows a search field that did nothing.
+- The search puts Diff Checker first for "text diff" and Mock Data Generator first for "json generator".
+- Links and stored lists with the former id of Split PDF by Bookmarks, `pdf-split-outline`, no longer lead to that tool.
+
 ## 1.2.1 — 2026-12-26
 
 Patch release. It repairs what 1.2.0 left open, and the faults that showed in Safari and Firefox, in simulators of iPhone, iPad, and Android, and with the screen readers VoiceOver and NVDA. Everything that 1.2.0 and 1.1.0 stored still opens.

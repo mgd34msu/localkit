@@ -1,6 +1,6 @@
 # LocalKit — agent install & run guide
 
-LocalKit is a self-hosted, offline-first browser toolbox: about 900 tools, 11 of them full-screen editors called Studios. The Node server only serves static files; all tool processing happens in the browser. The version is in `package.json`. MIT license.
+LocalKit is a self-hosted, offline-first browser toolbox: about 860 tools, 11 of them full-screen editors called Studios. The Node server only serves static files; all tool processing happens in the browser. The version is in `package.json`. MIT license.
 
 ## Prerequisites
 

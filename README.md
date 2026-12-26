@@ -1,6 +1,6 @@
 # LocalKit
 
-LocalKit is a self-hosted, offline-first toolbox that runs entirely in your browser: about 900 tools for images, PDFs, data, developer work, text, design, files, utilities, business, social, security, media, and homelab tasks. 11 of them are full-screen editors, called Studios (Image, GIF, PDF, Data, Video, Audio, Text, Vector, Document, Social, Vault).
+LocalKit is a self-hosted, offline-first toolbox that runs entirely in your browser: about 860 tools for images, PDFs, data, developer work, text, design, files, utilities, business, social, security, media, and homelab tasks. 11 of them are full-screen editors, called Studios (Image, GIF, PDF, Data, Video, Audio, Text, Vector, Document, Social, Vault).
 
 The Node server only serves static files; all processing happens in the browser. Your files never leave your device unless you explicitly send a request with a tool (for example the HTTP Client to a LAN address you choose). Tool engines (FFmpeg, TeX, OCR, PDF, archives) are bundled and load when a tool needs them. On localhost or HTTPS, the browser keeps LocalKit for offline use and can install it as an app.
 
