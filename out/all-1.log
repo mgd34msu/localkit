@@ -122,3 +122,37 @@
 15:27:33 begins 10648 layout.mjs / LK-338 tool pages are not wider than a 768 pixel window at 125 percent
 15:27:36 begins 10648 layout.mjs / LK-338 text and menus in Settings and the guide are complete at 320 pixels and 125 percent
 15:27:39 begins 10648 layout.mjs / LK-339 small text in the Studios and widgets is readable in the dark theme
+15:28:30 begins 10649 layout.mjs / LK-341 a long result is printed completely, landscape
+15:28:33 begins 10649 layout.mjs / LK-342 Image Editor shows the selected tool and no other
+15:28:36 begins 10649 layout.mjs / LK-345 line items have a usable description and four reachable buttons at 375 pixels and 100 percent
+15:28:38 begins 10649 layout.mjs / LK-359 every switch in PDF Studio and Data Studio is drawn and shows its state
+15:28:40 begins 10649 layout.mjs / LK-495 when tabbing, the focused piano key and its frame are completely visible
+15:28:43 begins 10649 layout.mjs / LK-767 'Full motion' and 'Reduced' overrule the system, which asks for no-preference
+15:28:43 begins 10648 layout.mjs / LK-771 dialogs are centred, as high as their content and inside a 1440x900 window
+15:28:45 begins 10649 layout.mjs / LK-858 the number on every tile has enough contrast
+15:28:48 begins 10648 leftovers-1.mjs / a file that cannot be read is named and not counted as an image
+15:28:51 begins 10648 leftovers-1.mjs / the international form has the groups that were typed
+15:28:55 begins 10648 leftovers-app-2.mjs / the content of a pasted file decides between a text tool and a film tool
+15:28:58 begins 10648 leftovers-app.mjs / what the user chose in the next tool of a chain stays
+15:29:00 begins 10649 leftovers-app.mjs / an edit in the result of a recipe is kept when the page is left at once
+15:29:04 begins 10648 leftovers-audio.mjs / chapters follow another speed, silence that goes, and sound that runs backwards
+15:29:04 begins 10649 leftovers-audio.mjs / a recording that is too short for a loudness is named so
+15:29:15 begins 10649 leftovers-backup.mjs / the Vault and Secure Notes stay open in other tabs while a profile with the same vaults is imported
+15:29:26 begins 10649 leftovers-backup.mjs / the project in image-editor is there after a reload when storing a Blob in the database throws
+15:29:32 begins 10648 leftovers-backup.mjs / a dropped file that cannot be read is named when nothing else fits
+15:29:34 begins 10649 leftovers-checksums.mjs / posts keep their id in every export, and a line with commas gets the right reason
+15:29:34 begins 10648 leftovers-data-studio.mjs / Every query sees the sheet, whatever an earlier one has called data
+15:29:41 begins 10649 leftovers-data-studio.mjs / Loading a pivot closes the preview of an earlier one, and a new workbook has no chart
+15:29:45 begins 10649 leftovers-data-studio.mjs / Numbers from an Excel file are written as there
+15:29:48 begins 10649 leftovers-data-studio.mjs / A new workbook starts without the texts and choices of the one before
+15:29:50 begins 10648 leftovers-data-vector-sound.mjs / SQL with a text function on a column of numbers says how to write it
+15:29:50 begins 10649 leftovers-data-vector-sound.mjs / Ctrl+Z in a field of an entry takes back a run of typing and not one letter
+15:29:55 begins 10648 leftovers-data.mjs / results of statements with words such as update and delete in texts and names are shown
+15:29:55 begins 10649 leftovers-developer.mjs / finds a download that reaches a shell through groups, starters, quoted commands, variables and files
+15:30:02 begins 10649 leftovers-developer.mjs / the result of a path is quoted for readers of YAML 1.1
+15:30:06 begins 10649 leftovers-developer.mjs / the script starts when the frame has its size
+15:30:10 begins 10649 leftovers-documents-text.mjs / after redacting a protected PDF, the note about the missing password is there once
+15:30:18 begins 10649 leftovers-documents.mjs / a barcode in a form keeps its bars
+15:30:24 begins 10649 leftovers-documents.mjs / very large pages can be redacted and adjusted
+15:30:26 begins 10648 leftovers-documents.mjs / a LaTeX file in Latin-1 keeps its letters
+15:30:41 begins 10649 leftovers-files.mjs / files whose checksum does not match are named

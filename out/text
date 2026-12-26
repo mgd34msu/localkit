@@ -1,6 +1,6 @@
-Sat Dec 26 15:28:23 UTC 2026
-== part 1: 124 begun
-15:27:36 begins 10648 layout.mjs / LK-338 text and menus in Settings and the guide are complete at 320 pixels and 125 percent
-15:27:39 begins 10648 layout.mjs / LK-339 small text in the Studios and widgets is readable in the dark theme
-15:26:49 frames in 3 s: 144 17.17 14.73 12.60
-15:27:55 frames in 3 s: 180 14.24 14.21 12.55
+Sat Dec 26 15:30:42 UTC 2026
+== part 1: 158 begun
+15:30:26 begins 10648 leftovers-documents.mjs / a LaTeX file in Latin-1 keeps its letters
+15:30:41 begins 10649 leftovers-files.mjs / files whose checksum does not match are named
+15:29:00 frames in 3 s: 160 9.69 12.65 12.07
+15:30:06 frames in 3 s: 157 19.00 14.50 12.79
