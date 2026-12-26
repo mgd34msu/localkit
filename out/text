@@ -1,19 +1,45 @@
-bbdf413 For the test machines [skip ci]
-{"ok":true,"version":"1db18479497c2a78","appVersion":"1.2.0","profile":"full","host":"0.0.
-
-webcam-recorder ["Ready to download.","2345 ms",1.6471655328798185,"Ready to download."]
-audio-suite ["Added Recording 1 (0:00.0).","429 ms",null,"Added Recording 1 (0:00.0)."]
-voice-recorder ["Ready to download.","180 ms",0.3466666666666667,"Ready to download."]
-webcam-recorder ["Ready to download.","1158 ms",7158280.011666667,"Ready to download."]
-webcam-recorder ["Ready to download.","1707 ms",7158280.011666667,"Ready to download."]
-audio-suite ["Added Recording 1 (0:00.1).","395 ms",null,"Added Recording 1 (0:00.1)."]
-voice-recorder ["Ready to download.","239 ms",0.3466666666666667,"Ready to download."]
-webcam-recorder ["Ready to download.","1769 ms",1.2524263038548753,"Ready to download."]
-webcam-recorder ["Ready to download.","1522 ms",1.205986394557823,"Ready to download."]
-audio-suite ["Added Recording 1 (0:00.2).","134 ms",null,"Added Recording 1 (0:00.2)."]
-voice-recorder ["Ready to download.","262 ms",0.3466666666666667,"Ready to download."]
-webcam-recorder ["Ready to download.","1257 ms",1.205986394557823,"Ready to download."]
-webcam-recorder ["Ready to download.","1602 ms",1.1131065759637189,"Ready to download."]
-audio-suite ["Added Recording 1 (0:00.2).","274 ms",null,"Added Recording 1 (0:00.2)."]
-voice-recorder ["Ready to download.","231 ms",0.3466666666666667,"Ready to download."]
-webcam-recorder ["Ready to download.","1022 ms",1.136326530612245,"Ready to download."]
+1 av slice 200 for 300 {"parts":[128782,26226],"video":1.2988662131519275,"decoded":1.2988541666666666}
+1 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
+1 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+1 a slice 200 for 2000 {"parts":[1804,749,677,573,713,1497,631,590,683,1497],"video":2.065,"decoded":2.0172291666666666}
+1 a slice 0 for 2000 {"parts":[9112],"video":2.065,"decoded":2.0172291666666666}
+1 av slice 200 for 2000 {"parts":[184389,145832],"video":2.0651247165532878,"decoded":2.0651041666666665}
+1 av slice 200 for 300 {"parts":[182872,29959],"video":1.1595464852607709,"decoded":1.1595416666666667}
+1 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
+1 a slice 0 for 300 {"parts":[2439],"video":0.3233333333333333,"decoded":0.2757291666666667}
+2 av slice 200 for 300 {"parts":[127921,30260],"video":1.1595464852607709,"decoded":1.1595416666666667}
+2 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
+2 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+2 a slice 200 for 2000 {"parts":[1869,684,677,573,713,1434,637,647,683,1497],"video":2.065,"decoded":2.0172291666666666}
+2 a slice 0 for 2000 {"parts":[8665],"video":2.0416666666666665,"decoded":1.994}
+2 av slice 200 for 2000 {"parts":[181101,143767],"video":2.0651247165532878,"decoded":2.0651041666666665}
+2 av slice 200 for 300 {"parts":[183526,30218],"video":1.182766439909297,"decoded":1.18275}
+2 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
+2 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+3 av slice 200 for 300 {"parts":[129752,26207],"video":1.2292063492063492,"decoded":1.2291875}
+3 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
+3 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+3 a slice 200 for 2000 {"parts":[1869,684,677,573,1041,1169,631,590,683,1497],"video":2.065,"decoded":2.0172291666666666}
+3 a slice 0 for 2000 {"parts":[8158],"video":2.0416666666666665,"decoded":1.994}
+3 av slice 200 for 2000 {"parts":[181188],"video":1.0434467120181405,"decoded":1.0434375}
+3 av slice 200 for 300 {"parts":[179576,30247],"video":1.1595464852607709,"decoded":1.1595416666666667}
+3 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
+3 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+4 av slice 200 for 300 {"parts":[131310,26234],"video":1.182766439909297,"decoded":1.18275}
+4 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
+4 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+4 a slice 200 for 2000 {"parts":[1869,804,618,628,1082,1074,569,720,689,1361],"video":2.065,"decoded":2.0172291666666666}
+4 a slice 0 for 2000 {"parts":[8720],"video":2.065,"decoded":2.0172291666666666}
+4 av slice 200 for 2000 {"parts":[183130],"video":1.0666666666666667,"decoded":1.0666666666666667}
+4 av slice 200 for 300 {"parts":[181708,430],"video":1.1595464852607709,"decoded":1.1595416666666667}
+4 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
+4 a slice 0 for 300 {"parts":[2439],"video":0.3233333333333333,"decoded":0.2757291666666667}
+5 av slice 200 for 300 {"parts":[128218,30166],"video":1.1131065759637189,"decoded":1.1131041666666666}
+5 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
+5 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+5 a slice 200 for 2000 {"parts":[1804,749,677,573,713,1434,637,647,683,1497],"video":2.065,"decoded":2.0172291666666666}
+5 a slice 0 for 2000 {"parts":[8158],"video":2.0416666666666665,"decoded":1.994}
+5 av slice 200 for 2000 {"parts":[181802],"video":1.0666666666666667,"decoded":1.0666666666666667}
+5 av slice 200 for 300 {"parts":[183087,30204],"video":1.205986394557823,"decoded":1.2059791666666666}
+5 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
+5 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
