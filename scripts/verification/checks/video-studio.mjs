@@ -165,8 +165,13 @@ const shownFile = async (page, name, w, h, times = [0]) => {
     document.body.append(node);
     await new Promise((resolve, reject) => { node[isFilm ? 'onloadeddata' : 'onload'] = resolve; node.onerror = () => reject(new Error('The browser does not show ' + file.name)); node.src = URL.createObjectURL(file); });
   }, [w, h]);
-  const all = [];
+  const all = [], shot = async () => {
+    const to = path(`${++results}-shown.png`);
+    writeFileSync(to, await page.screenshot({ clip: { x: 0, y: 0, width: w, height: h } }));
+    return raw(to, 'null');
+  };
   for (const time of times) {
+    const before = time ? await shot() : null;
     if (time) await page.evaluate((to) => new Promise((resolve) => {
       const video = window.madeFile, done = () => setTimeout(resolve, 60);
       // The first picture that is reported can still be the one before the jump. Safari tells other times.
@@ -175,9 +180,10 @@ const shownFile = async (page, name, w, h, times = [0]) => {
       video.addEventListener('seeked', () => setTimeout(resolve, 1000), { once: true });
       video.currentTime = to;
     }), time);
-    const to = path(`${++results}-shown.png`);
-    writeFileSync(to, await page.screenshot({ clip: { x: 0, y: 0, width: w, height: h } }));
-    all.push(raw(to, 'null'));
+    // On a busy computer the screen can still have the picture of before the jump.
+    let now = await shot();
+    for (let tries = 0; tries < 10 && before?.equals(now); tries++) { await wait(200); now = await shot(); }
+    all.push(now);
   }
   await page.evaluate(() => { window.madeFile.remove(); document.querySelector('#made-file').remove(); });
   return all;
