@@ -157,3 +157,213 @@
 15:15:24 begins 70722 leftovers-audio.mjs / every speaker of an Ogg file keeps its place
 15:15:26 begins 70723 leftovers-audio.mjs / a typed value stays with its track, and the press after it does what it should
 15:15:32 begins 70723 leftovers-backup.mjs / a backup that is as large as what is stored is imported although the storage is full
+15:15:55 begins 70722 leftovers-backup.mjs / in Safari a file from disk goes to its own place a moment after it was added, and is never handed over
+15:15:57 begins 70724 leftovers-backup.mjs / a browser that keeps no files says once that work has to be exported (storing throws)
+15:15:57 begins 70723 leftovers-checksums.mjs / slides named Progress and Counter keep their place, and the page number is shown
+15:16:00 begins 70722 leftovers-data-studio.mjs / Text that is being typed into a header when an SQL result arrives stays
+15:16:03 begins 70723 leftovers-data-studio.mjs / Another separator changes only the sheet in view
+15:16:05 begins 70724 leftovers-data-studio.mjs / A line chart of 100,000 jumping values does not freeze the page
+15:16:07 begins 70723 leftovers-data-studio.mjs / Sheet names are different, and the dialog proposes a free one
+15:16:12 begins 70724 leftovers-data-vector-sound.mjs / Another separator splits the file again after Undo and Redo, but not after an edit
+15:16:13 begins 70723 leftovers-data-vector-sound.mjs / The status line says when the mix was stopped and when it has ended, and keeps other messages
+15:16:18 begins 70724 leftovers-data.mjs / rows with # stay, and uneven files with a title, extra cells or mostly short rows get their columns
+15:16:21 begins 70722 leftovers-data.mjs / a workbook with a value in the last column opens
+15:16:22 begins 70723 leftovers-developer.mjs / converts both ways without losing digits, text or keys
+15:16:27 begins 70723 leftovers-developer.mjs / a page that opens an address through eval, a computed name or an inner frame connects to nobody
+15:16:34 begins 70722 leftovers-documents-text.mjs / a link that ends with a backslash stays a link in bold text, and a hidden checkbox is no task
+15:16:43 begins 70723 leftovers-documents-text.mjs / a page or header added while a file is still being read is not lost
+15:16:51 begins 70724 leftovers-documents.mjs / joins soft breaks with a blank and reads Western European bytes
+15:16:51 begins 70722 leftovers-documents.mjs / a file that everybody could open is not called protected
+15:16:57 begins 70723 leftovers-files.mjs / unusual and repeated names
+15:16:58 begins 70724 leftovers-home.mjs / a star on the home page shows at once in Favorites, Getting started and Collections
+15:16:58 begins 70722 leftovers-home.mjs / a widget that is open in another tab does not store its draft again after drafts were turned off
+15:17:03 begins 70724 leftovers-home.mjs / screen OCR says so when the browser cannot make a picture
+15:17:04 begins 70722 leftovers-image-editor.mjs / Blur of a selected part has the same soft border as Blur of the whole layer, and going back to 0 leaves no step
+15:17:09 begins 70723 leftovers-image-editor.mjs / files that were dropped before another picture was opened or created are not added to it
+15:17:09 begins 70724 leftovers-image-editor.mjs / a collapsed Layer panel says so also after another layer was chosen
+15:17:10 begins 70722 leftovers-look.mjs / Colors, gaps and lines of the controls in the other Studios
+15:17:15 begins 70724 leftovers-media.mjs / words in doubled braces stay when WebVTT subtitles are joined with SRT or ASS
+15:17:19 begins 70723 leftovers-media.mjs / transparent parts of pictures stay, and fine patterns get smaller evenly
+15:17:26 begins 70723 leftovers-network.mjs / takes the key out of a whole DKIM record and leaves out an empty report address
+15:17:30 begins 70724 leftovers-network.mjs / the time limit starts when the part that runs expressions is loaded
+15:17:36 begins 70723 leftovers-other-tools.mjs / tells what a shell behind a download gets, and settings that a program would refuse are named
+15:17:39 begins 70724 leftovers-pdf.mjs / a book or office file that is something else is named in plain words
+15:17:45 begins 70722 leftovers-pictures-files.mjs / words with zero bytes between them are plain text, and a doubtful encoding is called likely
+15:17:46 begins 70723 leftovers-pictures-files.mjs / Stop ends the work before the next picture
+15:17:48 begins 70724 leftovers-pictures.mjs / a drawing with only a viewBox gets the size of the viewBox, and icons stay large enough to see
+15:17:53 begins 70722 leftovers-pictures.mjs / a very tall picture is shown reduced, with its size
+15:17:55 begins 70723 leftovers-pictures.mjs / the result keeps dots in the name, and tools for pictures refuse a file with only sound
+15:17:57 begins 70724 leftovers-security.mjs / a key cut at 57 characters does not stop the scan, and a PDF in a ZIP is listed as not scanned
+15:18:03 begins 70724 leftovers-start.mjs / Stop while a folder is read for the first time ends the watching, and another folder can be watched
+15:18:08 begins 70723 leftovers-start.mjs / a file pasted into a field of the Recipes page becomes the input, and text is pasted as before
+15:18:10 begins 70723 leftovers-start.mjs / recent files stay cleared when a file copy is finished afterwards: Clear history over plain HTTP
+15:18:11 begins 70722 leftovers-storage.mjs / a backup of version 1.1.0 brings its text layers, and the picture that it does not hold is named
+15:18:13 begins 70724 leftovers-storage.mjs / a Studio says what it is waiting for when many pictures of the last visit have to be stored first
+15:18:15 begins 70723 leftovers-storage.mjs / HTTP Client reaches LocalKit under the name it was opened by, and says in plain words what is wrong with an address or header
+15:18:19 begins 70722 leftovers-studio-files.mjs / A file that has changed on disk since it was chosen is not called damaged or impossible to play
+15:18:21 begins 70722 leftovers-studio-files.mjs / Edits in tabs that still run version 1.1.0 stand in their fields, and nothing that other tabs added is lost, plain HTTP
+15:18:22 begins 70724 leftovers-studio-files.mjs / Reused shapes get the colors that the browser gives them, whatever lies around the original
+15:18:26 begins 70723 leftovers-studios.mjs / A watermark with a colour profile or in CMYK has its colours in the PDF, any other keeps its file
+15:18:27 begins 70724 leftovers-studios.mjs / The cover of a book keeps its file with its colour profile
+15:18:32 begins 70724 leftovers-text-documents.mjs / Text Studio opens every kind of text that a tool before it makes
+15:18:37 begins 70723 leftovers-text-documents.mjs / A trim is offered only as long as the selection and the file are those it was made from
+15:18:39 begins 70724 leftovers-text-documents.mjs / Running the first tool of a chain again renews its sheet in Data Studio, and leaves edited sheets alone
+15:18:43 begins 70722 leftovers-text-documents.mjs / After "Erase local data" in another tab the half-typed entry is not stored again
+15:18:47 begins 70723 leftovers-text.mjs / leaves a year out of an international number
+15:18:47 begins 70724 leftovers-vault.mjs / a server that cannot be reached: creating a vault, codes, keys, signing and checking say so
+15:18:50 begins 70722 leftovers-vault.mjs / the import dialog says what happens to the vault that is here
+15:18:51 begins 70723 leftovers-vault.mjs / a stored file that is damaged is named, and the others still download
+15:18:53 begins 70722 leftovers-vector.mjs / lines that cross or touch in a transparent group are one part, and lines apart from each other are not
+15:18:55 begins 70723 leftovers-vector.mjs / a shape that is still being drawn is in neither export
+15:18:57 begins 70722 leftovers-video.mjs / after typing in a field of a clip, the first click selects another card, and a card can be dragged
+15:18:57 begins 70723 leftovers-video.mjs / a clip that ends early is named with the place, after the export and while it plays, and the next clip follows
+15:19:16 begins 70724 leftovers-video.mjs / 1080p is 1080 × 1920 for a project that stands upright, and a new project starts with its own settings
+15:19:17 begins 70722 leftovers-widgets.mjs / sent text is above the answer of the device, on a line of its own
+15:19:25 begins 70722 leftovers-widgets.mjs / the stored name is read back without a date and when it is empty
+15:19:34 begins 70723 leftovers-widgets.mjs / a key changes only its own letter in the passage
+15:19:37 begins 70722 limits-android.mjs / the Back button of Android closes a menu, a dialog and the navigation, and nothing else keeps it
+15:19:43 begins 70723 limits-charts.mjs / long names that begin alike are written whole under bars and in the legend of a pie
+15:19:44 begins 70724 limits-drawings.mjs / a drawing comes back when Safari has ended its graphics process while the page was hidden
+15:19:47 begins 70722 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:19:50 FAIL limits-drawings / vector-suite / a drawing comes back when Safari has ended its graphics process while the page was hidden
+15:19:50      Expected values to be strictly equal:
+15:19:50 
+15:19:50 361574 !== 0
+15:19:50 
+15:19:50      At limits-drawings.mjs:126
+15:19:50      The page shows: #/tool/vector-suite; in the background; message "Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are in the toolbar."; focus in <canvas data-stage="" width="694" height="521" tabindex="0" role="application" aria-label="Vector canvas" aria-described
+15:19:50 begins 70724 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:19:50 begins 70723 limits-encodings.mjs / an encoding that is chosen while the tool still works reads the file again
+15:19:53 begins 70722 limits-encodings.mjs / UTF-32 without a mark and with control characters opens as text
+15:19:54 begins 70724 limits-iphone.mjs / an iPhone does not zoom in on a field, and other browsers keep their zoom with two fingers
+15:19:56 begins 70723 limits-iphone.mjs / the actions in the search list look like the tools above them, and no button has the color that the browser gives it
+15:20:00 begins 70723 limits-phones.mjs / on a phone the picture stays where it is when a tap has placed a text and the options of the Text tool go away
+15:20:01 begins 70722 limits-pdf-letters-review.mjs / a paragraph of a slide that is set from the right begins at the right, also with a Latin word first
+15:20:03 begins 70724 limits-plain-http.mjs / an RSA key in the vault signs and checks over plain HTTP as OpenSSL does
+15:20:06 begins 70722 limits-privacy.mjs / the button below the notes hides the uncertain numbers in one step and keeps the text
+15:20:10 begins 70724 limits-readers.mjs / a long run says that it works, and that it was stopped, each once
+15:20:10 begins 70722 limits-readers.mjs / the menus of audio-suite are menus with a name, and all they hold are menu items
+15:20:13 begins 70722 limits-readers.mjs / a button that is clicked in Safari has the focus afterwards, but not one that leaves it to a text field
+15:20:14 begins 70724 limits-readers.mjs / the focus goes to a new row at once, in Firefox when NVDA has read the rows, and never away from where the user has gone
+15:20:15 begins 70723 limits-readers.mjs / a menu that opens with Enter gives the focus to its first entry, and from menu to menu no button has it in between
+15:20:15 begins 70722 limits-readers.mjs / the presets for a new project in vector-suite keep the focus and say which one is chosen
+15:20:19 begins 70722 limits-safari.mjs / Tab reaches every control in the dialogs of video-suite and stays there, also where the browser goes with it only to fields
+15:20:19 begins 70724 limits-safari.mjs / a recording whose length the browser gives as NaN is measured, in Video Trim and in Video Studio
+15:20:20 begins 70723 limits-vault-review.mjs / what a tab of 1.1.0 has dropped or brought back is asked about, in every tab and after a reload
+15:20:23 begins 70724 limits-vault-review.mjs / an entry stays when a tab of 1.1.0 stores while no vault page is open, plain HTTP
+15:20:28 begins 70722 limits-vault.mjs / "Delete" for what a tab of 1.1.0 has emptied counts in every tab, and Undo takes it back, plain HTTP
+15:20:30 begins 70723 limits-vault.mjs / what a tab of 1.1.0 deletes right after it was added here stays deleted
+15:20:36 begins 70724 linters.mjs / rest-53 009: a picture or a PDF is not read as a table, and a table with a zero byte or in UTF-16 is
+15:20:38 begins 70723 main.mjs / closing a tool in the middle of a chain leaves the ones behind it with their results
+15:20:48 begins 70724 main.mjs / Hebrew and Arabic text runs from right to left in the fields, other text from left to right
+15:20:49 begins 70723 main.mjs / colors in lists, tables, code and beside an emoji are listed
+15:20:55 begins 70724 main.mjs / a table with lines on the shared screen is read
+15:20:59 begins 70723 main.mjs / Back brings the first of two equal tools back to its place, with what was set there
+15:21:02 begins 70724 main.mjs / Remove in the line of a folder leaves the files that are not from it
+15:21:06 begins 70723 main.mjs / more than two digits after \x are refused, and bytes written with two are read
+15:21:08 begins 70724 media-tools.mjs / LK-205 subtitles that are off stay off when another one is added or clips are joined
+15:21:11 begins 70722 media-tools.mjs / LK-609 signs stay when a clip with SRT subtitles is joined with one that has ASS
+15:21:17 begins 70723 media-tools.mjs / LK-614 pictures without a type and all kinds of PSD become stickers
+15:21:33 begins 70722 media.mjs / LK-206 a clip whose subtitle track has no cues does not remove those of the others: WebVTT in WebM
+15:21:56 begins 70723 media.mjs / LK-122 cues drawn by the browser have outlines as wide as those of the engine
+15:22:29 begins 70722 media.mjs / LK-122 LK-470 the cover picture and further video tracks are kept: deshake
+15:22:38 begins 70724 media.mjs / LK-119 a Video Studio export has no time limit
+15:22:48 begins 70724 media.mjs / LK-120 WebM output of a moving clip with stereo sound: video-trim
+15:22:56 begins 70723 media.mjs / LK-122 burned subtitles are visible, and only while a cue is on
+15:22:57 begins 70722 media.mjs / LK-467 Opus output of ordinary sound: extract-audio surround.mkv
+15:22:57 begins 70724 media.mjs / LK-470 odd picture sizes: video-joiner
+15:23:04 begins 70722 media.mjs / LK-613 chapters are counted in the file that was written
+15:23:17 begins 70723 media.mjs / the comparison is as long as the longer picture, whatever the length of the sound
+15:23:20 begins 70724 media.mjs / the shown size, the rotation, the frame rate and the tags of Ogg files are listed
+15:23:35 begins 70722 media.mjs / a clip of another shape stands in the middle and is not cut
+15:23:40 begins 70724 media.mjs / a note says when a louder recording is cut off at full scale
+15:23:48 begins 70722 media.mjs / an export begins with the picture that the preview shows, also right before the next one
+15:23:58 begins 70724 music-games.mjs / LK-967 the key has its usual name, and noise is no good match for any key
+15:24:07 begins 70724 music-games.mjs / LK-969 Snake and 2048 leave browser shortcuts alone and are played with the keyboard
+15:24:13 begins 70724 navigation.mjs / LK-708 Studios and Copy link have their own icons
+15:24:14 begins 70723 navigation.mjs / LK-752 the menu of a phone takes the focus, keeps Tab inside and closes with Escape
+15:24:17 begins 70724 navigation.mjs / a change in another tab keeps what is typed, and shows up in Settings and on the home page
+15:24:18 begins 70723 navigation.mjs / saved drop rules follow another tab and deleted preferences, and lines that do not fit stay in the field
+15:24:23 begins 70724 navigation.mjs / Tab ends the renaming of a file at the next control, and another tab or window does not end it
+15:24:25 begins 70723 numbers.mjs / LK-110 json-sort-keys shows and saves a whole number above 2^53 unchanged
+15:24:29 begins 70722 numbers.mjs / LK-110 yaml-json shows and saves a whole number above 2^53 unchanged
+15:24:29 begins 70723 numbers.mjs / LK-110 bson-viewer reads 64-bit whole numbers exactly
+15:24:29 begins 70724 numbers.mjs / LK-149 profiles of very large values, signed values and phone numbers
+15:24:36 begins 70723 numbers.mjs / LK-146 a Bar chart of a year reaches the last day
+15:24:37 begins 70722 numbers.mjs / LK-458 a value split by an unquoted comma is reported
+15:24:39 begins 70724 numbers.mjs / LK-110 GeoJSON with a number that is too large says so
+15:24:43 begins 70722 odt-rtf-epub.mjs / LK-213 LK-214 replacement characters, hidden groups, quotes and tables
+15:24:43 begins 70723 odt-rtf-epub.mjs / LK-473 signature, watermark, header, date, number and text in any script
+15:24:45 begins 70724 offline.mjs / LK-314 LK-697 a new release keeps the engines that did not change, and loads the others again
+15:24:46 begins 70722 offline.mjs / LK-320 an open tab whose files are gone after an update keeps text and files, says why, and reloads when asked
+15:24:51 begins 70722 offline.mjs / LK-731 the Server page shows the version and names the engines that were left out
+15:24:54 begins 70722 pdf-pages.mjs / LK-015 LK-123 pdf-delete-pages keeps nothing of the other pages, but the form and bookmarks of its own
+15:24:59 begins 70722 pdf-pages.mjs / LK-123 merging keeps forms, bookmarks and labels of all files, and values of fields with the same name
+15:25:06 begins 70724 pdf-pages.mjs / LK-124 pdf-watermark marks rotated, cropped and shifted pages where the reader sees them
+15:25:08 begins 70723 pdf-pages.mjs / LK-127 pdf-resize keeps pages upright and hides what was cropped away
+15:25:10 begins 70722 pdf-pages.mjs / LK-128 pdf-booklet keeps the answers of a form that leaves the drawing to the reader
+15:25:14 begins 70724 pdf-pages.mjs / LK-128 pdf-redact keeps ticks and values when a page becomes a picture
+15:25:17 begins 70723 pdf-pages.mjs / LK-128 LK-473 a value outside Western European is drawn, and characters without a font are pictures or named
+15:25:17 begins 70722 pdf-pages.mjs / LK-011 PDF Studio exports nothing of deleted or unselected pages
+15:25:22 begins 70724 pdf-pages.mjs / LK-076 work saved by version 1.1.0 opens with its marks where they were
+15:25:28 begins 70722 pdf-studio-export.mjs / LK-396 the reason is shown when selected pages or a split fail
+15:25:30 begins 70724 pdf-studio-export.mjs / LK-799 LK-801 page numbers start at 0, count to the last number, and go on through split files
+15:25:38 begins 70722 pdf-studio.mjs / LK-388 a large photo as a stamp moves smoothly and is exported at about its own size
+15:25:39 begins 70724 pdf-studio.mjs / LK-393 one worker runs however many documents were opened, and none after leaving
+15:25:54 begins 70723 pdf-studio.mjs / the tools and side panels of the Studios stay in view while a long page scrolls
+15:25:55 begins 70724 pdf-studio.mjs / a text that is longer than the page begins on it at every turn, and the arrow keys move it in their direction only
+15:26:03 begins 70723 pdf-studio.mjs / a stamp is as wide and high on the page as in the file, however high it is
+15:26:07 begins 70724 pdf-studio.mjs / a text or stamp near the right edge is moved left until it fits, and a text that is wider than the page is named
+15:26:09 begins 70722 pdf-studio.mjs / Enter in a field of the New dialog creates the document, and its tabs name the chosen one
+15:26:10 begins 70723 pdf-text.mjs / LK-107 keeps indentation, tabs and columns of plain text
+15:26:12 begins 70724 pdf-text.mjs / LK-109 prints numbers, and nested items with a bullet and an indent
+15:26:13 begins 70722 pdf-text.mjs / LK-450 accepts WebP, GIF, BMP and SVG pictures as logo
+15:26:14 begins 70723 pdf-text.mjs / LK-450 LK-453 prints embedded WebP and SVG pictures and leaves out unreadable ones with a note
+15:26:16 begins 70724 pdf-text.mjs / names the slides whose text is damaged in the file
+15:26:21 begins 70724 pdf-tools.mjs / LK-208 checkboxes, lists and radio buttons are filled, and other names are reported
+15:26:24 begins 70723 pdf-tools.mjs / LK-472 files with editing restrictions work without a password
+15:26:28 begins 70724 pdf-tools.mjs / LK-620 encryption is reported, with and without the password
+15:26:32 begins 70722 pdf-tools.mjs / LK-839 new passwords may begin with - or @
+15:26:34 begins 70723 pdf-tools.mjs / An image that cannot be read is named (found while fixing LK-619)
+15:26:36 begins 70724 pdf.mjs / comparing texts tells how much was added and removed, and when nothing was
+15:26:40 begins 70722 pdf.mjs / a scan gives no text to the next step of a recipe, and a PDF without form fields none either
+15:26:40 begins 70723 personal.mjs / LK-231 numbers dialled with 00, behind customer numbers, counted labels and in lists with words are hidden to their last digit
+15:26:46 begins 70723 personal.mjs / hides phone numbers beside cards, years, amounts and two spaces whole, and those dialled with an 8
+15:26:47 begins 70724 phones.mjs / time stamps, amounts with full stops and decimal numbers below one stay
+15:26:48 begins 70722 phones.mjs / row numbers, amounts, years and account numbers beside a phone number leave no digit of it, amounts stay
+15:26:53 begins 70723 phones.mjs / the 8 is listed where it is dialled, and no row number, date or thousands
+15:26:53 begins 70724 phones.mjs / a phone number between the number of a room and a postcode is hidden
+15:26:54 begins 70722 playgrounds.mjs / LK-639 an endless loop of slow built-in functions ends after a few seconds, with its lines
+15:26:57 begins 70723 playgrounds.mjs / LK-219 scripts and forms that open an address get a message, and the page stays
+15:26:58 begins 70724 playgrounds.mjs / LK-219 text that only looks like a handler stays as typed
+15:27:08 begins 70722 playgrounds.mjs / LK-631 one statement may use the changed name of 1.1.0 and the next one the name in the file
+15:27:08 begins 70724 playgrounds.mjs / LK-636 requests.sh stays a list of comments and complete commands
+15:27:14 begins 70722 psd.mjs / LK-036 keeps transparency in the merged picture
+15:27:14 begins 70724 psd.mjs / LK-300 shows layers clipped to a gradient, names those clipped to text, and names vector masks without a picture
+15:27:14 begins 70723 psd.mjs / LK-603 says when a file holds neither a merged picture nor layers that can be drawn
+15:27:22 begins 70722 quoting.mjs / LK-180 reads a command split over lines with backslashes
+15:27:22 begins 70724 quoting.mjs / LK-253 declares named volumes and networks, also for the example
+15:27:30 begins 70724 reach.mjs / the small board fits on a phone, and flags can be set by touch
+15:27:30 begins 70722 recipes.mjs / LK-043 a chosen file is the text of a tool without a file field, also in a batch
+15:27:30 begins 70723 quoting.mjs / LK-572 keeps values when sorting and quotes them from JSON
+15:27:36 begins 70722 recipes.mjs / LK-307 a run goes on while another page is open, can be stopped there again, and shows its result
+15:27:38 begins 70723 recipes.mjs / LK-047 LK-322 a watch rule runs all steps of a recipe on a new file
+15:27:38 begins 70724 recipes.mjs / the note under a password in a recipe step says when it is asked for
+15:27:42 begins 70722 recipes.mjs / the charts of a batch are named after the input files, in the ZIP and in Your Files
+15:27:45 begins 70724 recipes.mjs / Save as new keeps the year in the name of a recipe
+15:27:47 begins 70722 recorders-trackers.mjs / LK-137 two tabs of Secure Notes keep each other's notes, and an erased vault is noticed
+15:27:49 begins 70724 recorders-trackers.mjs / LK-260 the streak counts every day in a row, and yesterday's run stays until today is over
+15:27:51 begins 70723 recorders-trackers.mjs / LK-691 Disconnect and leaving the page close the serial port, and it can be opened again
+15:27:53 begins 70722 render.mjs / LK-239 the time grows with the length of the text, not faster
+15:27:53 begins 70724 render.mjs / LK-249 keeps HTML links, HTML pictures and lists that start at 0
+15:27:57 begins 70722 render.mjs / LK-483 a sample replaces an opened file, a preset leaves it open
+15:27:58 begins 70723 render.mjs / shown documents work over plain HTTP, and result tables in them can be sorted
+15:27:58 begins 70724 results.mjs / LK-317 columns sort by value: thousands, money, percentages, sizes and dates
+15:28:03 begins 70723 results.mjs / LK-494 a column of small fractions fills the height of the chart
+15:28:05 begins 70722 results.mjs / LK-746 a long list says how many items are not shown and shows them on request
+15:28:07 begins 70724 results.mjs / the mark below a quoted line stands below the place that it means
+15:28:10 begins 70723 running-tools.mjs / LK-048 a value outside the allowed range is named instead of keeping the old figures
+15:28:12 begins 70724 running-tools.mjs / LK-313 a result that is only a file is passed on as its content, not its name
+15:28:12 begins 70723 running-tools.mjs / LK-319 a Studio keeps the saved work when it is chosen under Send output to, and offers the result
+15:28:13 begins 70722 running-tools.mjs / LK-324 a result for earlier input says so, also when the tool was still working
+15:28:19 begins 70724 running-tools.mjs / notes and unreadable input are shown above a result and stay text

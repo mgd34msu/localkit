@@ -1,7 +1,7 @@
-Sat Dec 26 15:15:39 UTC 2026
-== part 7: 151 begun
-15:15:26 begins 70723 leftovers-audio.mjs / a typed value stays with its track, and the press after it does what it should
-15:15:32 begins 70723 leftovers-backup.mjs / a backup that is as large as what is stored is imported although the storage is full
+Sat Dec 26 15:28:23 UTC 2026
+== part 7: 354 begun
+15:28:13 begins 70722 running-tools.mjs / LK-324 a result for earlier input says so, also when the tool was still working
+15:28:19 begins 70724 running-tools.mjs / notes and unreadable input are shown above a result and stay text
 15:13:50 FAIL developer-networks / hmac-signer / LK-534 writes Base64URL
 15:13:50      page.goto: Timeout 60000ms exceeded.
 15:13:50 Call log:
@@ -10,5 +10,12 @@ Sat Dec 26 15:15:39 UTC 2026
 15:13:50      At other-browsers.mjs:251, browser.mjs:386, browser.mjs:394, developer-networks.mjs:105, developer-networks.mjs:10
 15:13:50      The page shows: about:blank
 15:13:50      The page shows: about:blank
-15:13:57 frames in 3 s: 160 25.85 22.74 12.72
-15:15:02 frames in 3 s: 163 29.73 24.79 14.24
+15:19:50 FAIL limits-drawings / vector-suite / a drawing comes back when Safari has ended its graphics process while the page was hidden
+15:19:50      Expected values to be strictly equal:
+15:19:50 
+15:19:50 361574 !== 0
+15:19:50 
+15:19:50      At limits-drawings.mjs:126
+15:19:50      The page shows: #/tool/vector-suite; in the background; message "Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are in the toolbar."; focus in <canvas data-stage="" width="694" height="521" tabindex="0" role="application" aria-label="Vector canvas" aria-described
+15:26:41 frames in 3 s: 143 37.01 38.49 28.68
+15:27:51 frames in 3 s: 160 37.31 38.23 29.36
