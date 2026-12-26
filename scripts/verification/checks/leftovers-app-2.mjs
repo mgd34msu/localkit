@@ -31,10 +31,10 @@ export const checks = [
     async run({ open }) {
       const { page, openTool } = await open();
       await openTool('instagram-post-image');
-      // Firefox and Safari answer 255 where Chromium averages.
+      // LocalKit draws a small test. Firefox answers 255 where Chromium averages. Safari gets a test of its own, 15 pixels wide.
       await page.evaluate(() => {
         const read = CanvasRenderingContext2D.prototype.getImageData, create = document.createElement;
-        CanvasRenderingContext2D.prototype.getImageData = function (...area) { const pixels = read.apply(this, area); if (this.canvas.width === 1 && this.canvas.height === 1) { pixels.data[0] = 255; window.asked = true; } return pixels; };
+        CanvasRenderingContext2D.prototype.getImageData = function (...area) { const pixels = read.apply(this, area), { width, height } = this.canvas; if (height === 1 && [1, 15].includes(width)) { window.asked = true; if (width === 1) pixels.data[0] = 255; } return pixels; };
         let canvases = 0;
         document.createElement = function (name, ...rest) { if (name === 'canvas' && ++canvases > 500) throw new Error('Too many canvases.'); return create.call(this, name, ...rest); };
       });

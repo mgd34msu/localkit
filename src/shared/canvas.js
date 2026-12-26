@@ -58,7 +58,8 @@ export function canvasWorks(canvas) {
 // drawImage() that keeps fine detail when a picture is made much smaller. By default browsers skip pixels, and Firefox and
 // Safari do so with the setting for high quality too. There the picture is halved until less than a factor of 2 is left,
 // because halving uses every pixel. What is left is drawn in twice the size and halved as well, from a factor of 1.3 on:
-// below that, the browser alone comes closer. `area` is the same as for drawImage().
+// below that, the browser alone comes closer. Safari makes all halvings but the last in one step, see averagesAtOnce().
+// `area` is the same as for drawImage().
 export function drawSmooth(ctx, image, ...area) {
   const before = ctx.imageSmoothingQuality;
   ctx.imageSmoothingQuality = 'high';
@@ -74,10 +75,16 @@ export function drawSmooth(ctx, image, ...area) {
   }
   // One pixel is the end: a line drawn thinner than half a pixel would be halved for ever.
   const tooLong = (length, drawn, factor = 2) => length > 1 && length >= drawn * factor;
+  // How many times smaller the next step makes a side
+  const step = (length, drawn) => {
+    let factor = 1;
+    while (tooLong(Math.ceil(length / factor), drawn)) factor *= 2;
+    return averagesAtOnce() ? factor : Math.min(factor, 2);
+  };
   let source = image;
   const use = next => { if (source !== image) source.width = source.height = 0; source = next; from = [0, 0, next.width, next.height]; };
   const seen = across && down;
-  for (let next; seen && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages() && (next = halved(source, from, tooLong(from[2], across), tooLong(from[3], down)));) use(next);
+  for (let next; seen && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages() && (next = reduced(source, from, step(from[2], across), step(from[3], down)));) use(next);
   const last = [tooLong(from[2], across, 1.3), tooLong(from[3], down, 1.3)];
   const small = seen && last.includes(true) && !averages() && twiceHalved(source, from, [x, y, width, height], matrix, [across, down], last);
   if (small) {
@@ -107,7 +114,7 @@ function twiceHalved(image, from, area, { a, b, c, d, e, f }, size, [across, dow
     ctx.setTransform(a * scale[0], 0, 0, d * scale[1], (e - at[0]) * scale[0], (f - at[1]) * scale[1]);
     ctx.drawImage(image, ...from, ...area);
   } else ctx.drawImage(image, ...from, 0, 0, ...large);
-  const small = halved(canvas, [0, 0, ...large], across, down);
+  const small = reduced(canvas, [0, 0, ...large], ...scale);
   canvas.width = canvas.height = 0;
   return small && { canvas: small, at: straight && at };
 }
@@ -125,11 +132,32 @@ function averages() {
   small.drawImage(large, 0, 0, 1, 1);
   return averaging = small.getImageData(0, 0, 1, 1).data[0] < 128;
 }
-// A part of a picture in half the width, half the height, or both. Returns null where Safari has no room for it.
-function halved(image, [x, y, width, height], across, down) {
-  const canvas = anyCanvas(across ? Math.ceil(width / 2) : width, down ? Math.ceil(height / 2) : height);
+// Whether this is Safari on one of Apple's systems. With the setting 'medium' it averages whole pictures in memory, by every
+// factor and to the nearest number. Halving cuts off fractions there, so white with a little noise would get darker each time.
+// WebKit on Linux skips pixels with 'medium' too: stripes of two black and two white pixels, 4.3 times smaller, are no even gray.
+let atOnce = isSafari ? undefined : false;
+function averagesAtOnce() {
+  if (atOnce !== undefined) return atOnce;
+  const stripes = keptContext(anyCanvas(64, 2)), small = keptContext(anyCanvas(15, 1));
+  stripes.fillRect(0, 0, 64, 2);
+  stripes.fillStyle = '#fff';
+  for (let x = 2; x < 64; x += 4) stripes.fillRect(x, 0, 2, 2);
+  small.imageSmoothingQuality = 'medium';
+  small.drawImage(stripes.canvas, 0, 0, 15, 1);
+  return atOnce = small.getImageData(0, 0, 15, 1).data.every((value, i) => i % 4 === 3 || value > 100 && value < 155);
+}
+// A part of a picture made smaller by these factors, which are powers of 2. Returns null where Safari has no room for it.
+function reduced(image, [x, y, width, height], across, down) {
+  const [wide, high] = sizeOf(image);
+  if (across * down > 1 && averagesAtOnce() && (x || y || width !== wide || height !== high)) { // It skips pixels in parts of pictures.
+    const part = reduced(image, [x, y, width, height], 1, 1), small = part && reduced(part, [0, 0, part.width, part.height], across, down);
+    if (part) part.width = part.height = 0;
+    return small;
+  }
+  const canvas = anyCanvas(across > 1 ? Math.ceil(width / across) : width, down > 1 ? Math.ceil(height / down) : height), ctx = canvas.getContext('2d', isSafari ? { willReadFrequently: true } : undefined);
   if (isSafari && !canvasWorks(canvas)) { canvas.width = canvas.height = 0; return null; }
-  canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height);
+  if (Math.max(across, down) > 2) ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
 

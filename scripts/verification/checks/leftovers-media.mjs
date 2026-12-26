@@ -225,6 +225,20 @@ export const checks = [
     },
   },
   {
+    tool: 'image-convert', name: 'a gray scan keeps every value', timeout,
+    async run({ open }) {
+      // iPhones and iPads give gray pictures a noise of one step when they open them in the usual way.
+      const session = await open(), gray = ['-colorspace', 'Gray', '-define', 'png:color-type=0', '-define', 'png:bit-depth=8'];
+      const scan = magick('scan.png', '-size', '640x256', 'gradient:white-black', ...gray), white = magick('white.jpg', '-size', '640x480', 'xc:white', '-colorspace', 'Gray');
+      assert.deepEqual([scan, white].map((from) => say('magick', 'identify', '-format', '%[channels]', from).split(' ')[0]), ['gray', 'gray']);
+      for (const from of [scan, white]) {
+        const [wanted, made] = [from, saved((await run(session, 'image-convert', { files: from, format: 'PNG' })).files[0])].map((one) => toolCommand('magick', [one, '-depth', '8', 'gray:-']));
+        assert.equal(made.length, wanted.length);
+        assert.equal(made.filter((value, i) => value !== wanted[i]).length, 0, 'so many pixels differ');
+      }
+    },
+  },
+  {
     tool: 'gif-maker', name: 'soft shadows and faint pictures look as on white, and a note says so', timeout,
     async run({ open }) {
       const session = await open();

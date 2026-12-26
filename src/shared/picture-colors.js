@@ -7,6 +7,7 @@
 //   const bitmap = await steadyBitmap(blob)      null where the browser does it right, or where the profile is not understood
 //   const markup = await steadyLinks(markup)      the same for the pictures inside of a drawing
 //   const { cmyk, icc, cicp } = await colorsIn(bytes)   what a PNG, JPEG, WebP, AVIF or BMP file says about its colors
+import { canvasWorks, keptContext } from './canvas.js';
 import { linksIn, withoutLineEnds } from './ready-image.js';
 
 const SRGB = [[.4361, .2225, .0139], [.3851, .7169, .0971], [.1431, .0606, .7141]], WHITE = [.9642, 1, .8249], D65 = [.3127, .329];
@@ -23,6 +24,15 @@ export function pictureKind(bytes) {
   return bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : '';
 }
 const isIcon = bytes => letters(bytes, 0) === '\0\0\x01\0';
+// The segments of a JPEG file that stand before its picture. `channels` is a number in the one that describes the picture: 1 for gray, 4 for CMYK.
+function* segmentsOf(bytes) {
+  for (let at = 2; at + 10 < bytes.length && bytes[at] === 0xff && bytes[at + 1] !== 0xda;) {
+    const marker = bytes[at + 1], end = at + 2 + (bytes[at + 2] << 8 | bytes[at + 3]);
+    if (marker === 0xff) { at++; continue; }
+    yield { marker, at, end, channels: marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) ? bytes[at + 9] : undefined };
+    at = end;
+  }
+}
 const fitting = (icc, isGray = false) => isGray || letters(icc, 16) !== 'GRAY' ? { icc } : { misfit: icc };
 // `icc`: the profile. `misfit`: one for gray pictures in a picture with colors, or in a PNG also the other way round. Firefox passes over it. `cicp`: the
 // numbers of the primaries and the curve, and in a PNG also matrix and range. `places`: where white, red, green and blue are in the diagram of all colors,
@@ -32,16 +42,10 @@ export async function colorsIn(bytes) {
   if (pictureKind(bytes) === 'image/jpeg') {
     const parts = [];
     let isGray = false;
-    for (let at = 2; at + 10 < bytes.length && bytes[at] === 0xff && bytes[at + 1] !== 0xda;) {
-      const marker = bytes[at + 1];
-      if (marker === 0xff) { at++; continue; }
-      const end = at + 2 + view.getUint16(at + 2);
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-        if (bytes[at + 9] === 4) return { cmyk: true };
-        isGray = bytes[at + 9] === 1;
-      }
+    for (const { marker, at, end, channels } of segmentsOf(bytes)) {
+      if (channels === 4) return { cmyk: true };
+      if (channels) isGray = channels === 1;
       if (marker === 0xe2 && letters(bytes, at + 4, 12) === 'ICC_PROFILE\0') parts[bytes[at + 16]] = bytes.subarray(at + 18, end);
-      at = end;
     }
     return parts.length ? fitting(await joined(parts.filter(Boolean)), isGray) : {};
   }
@@ -268,9 +272,9 @@ const pixelsOf = (bitmap, y = 0, height = bitmap.height) => {
 };
 const screenChanges = () => changed ||= (async () => {
   if (!CSS.supports('-moz-appearance', 'none')) return false;
-  const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(SAMPLE), char => char.charCodeAt(0))], { type: 'image/png' }));
-  return pixelsOf(bitmap).data.filter((_, i) => i % 4 < 3).some((value, i) => Math.abs(value - COLORS[i]) > 1);
+  return pixelsOf(await sampleOf(SAMPLE)).data.filter((_, i) => i % 4 < 3).some((value, i) => Math.abs(value - COLORS[i]) > 1);
 })().catch(() => false);
+const sampleOf = text => createImageBitmap(new Blob([Uint8Array.from(atob(text), char => char.charCodeAt(0))], { type: 'image/png' }));
 
 export async function steadyBitmap(blob) {
   if (!await screenChanges()) return null;
@@ -310,4 +314,25 @@ export async function steadyLinks(markup) {
   }
   return markup;
 }
-export const bitmapOf = async blob => await steadyBitmap(blob).catch(() => null) || createImageBitmap(blob);
+
+// 32 × 32 pixels of a gray PNG, one half white and one half black. iPhones and iPads give gray pictures a noise of one step when
+// they open them into a bitmap, so white is 254 here and there, and a scan saved as PNG gets many times larger.
+const GRAY = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQAAAABbAUdZAAAAEElEQVR42mP4/5+BgWHwEgAtjD/BjYA5EgAAAABJRU5ErkJggg==';
+let noisy = null;
+const addsNoise = () => noisy ||= (async () => 'GestureEvent' in globalThis && pixelsOf(await sampleOf(GRAY)).data.some(value => value % 255))().catch(() => false);
+const isGray = bytes => pictureKind(bytes) === 'image/png' ? !(bytes[25] & 3) : pictureKind(bytes) === 'image/jpeg' && [...segmentsOf(bytes)].some(({ channels }) => channels === 1);
+// A gray picture without this noise: an image that is drawn on a canvas in memory has none. Returns null for all others.
+async function quietBitmap(blob) {
+  if (!await addsNoise() || !isGray(new Uint8Array(await blob.arrayBuffer()))) return null;
+  const image = new Image(), address = URL.createObjectURL(blob), canvas = document.createElement('canvas');
+  try {
+    image.src = address;
+    await image.decode();
+    [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
+    const context = keptContext(canvas);
+    if (!canvasWorks(canvas)) return null;
+    context.drawImage(image, 0, 0);
+    return await createImageBitmap(canvas);
+  } finally { URL.revokeObjectURL(address); canvas.width = canvas.height = 0; }
+}
+export const bitmapOf = async blob => await steadyBitmap(blob).catch(() => null) || await quietBitmap(blob).catch(() => null) || createImageBitmap(blob);
