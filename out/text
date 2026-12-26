@@ -1,27 +1,17 @@
-17:40  up  2:29, 1 user, load averages: 10.53 43.80 81.84
-{"ok":true,"version":"77884ba5196b0cc8","appVersion":"1.2.0","profile":"full","host":"0.0.0.0","port":8318,"httpsPort":4
-
-{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.0.0","port":8319,"httpsPort":4
-
-== port 8318
-FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
-     The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
-     The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
-0 of 1 checks passed
-== port 8319
-FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
-     The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
-     The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
-0 of 1 checks passed
-== port 8318
-FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
-     The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
-     The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
-0 of 1 checks passed
-== tools, port 8318
-2 tools checked: 2 gave the exact result, 0 load only, 0 with a known fault, 0 failed
-== tools, port 8319
-FAIL color-extractor The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
-FAIL image-palette The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
-2 tools checked: 0 gave the exact result, 0 load only, 0 with a known fault, 2 failed
-17:44  up  2:33, 1 user, load averages: 26.12 29.70 65.99
+17:45  up  2:34, 1 user, load averages: 12.63 25.47 62.16
+"#fefefe\n#000000\n#7f7f7f\n#bebebe"
+ImageBitmap 384x256 -> 384x1 [0 255 384 1 0 0 384 1] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:252 255,255,254,255:60 255,254,255,255:48 254,255,255,255:24
+ImageBitmap 384x256 -> 384x1 [0 255 384 1 0 0 384 1] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:252 255,255,254,255:60 255,254,255,255:48 254,255,255,255:24
+ImageBitmap 384x256 -> 384x256 [0 0] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:45521 0:19186 255,255,254,255:7361 254,255,255,255:7126 255,254,255,255:6361 0,1,0,255:2922 1,0,0,255:2889 0,0,1,255:2601 255,254,254,255:1006 254,255,254,255:961 254,254,255,255:683 1,0,1,255:590 1,1,0,255:489 0,1,1,255:339
+HTMLCanvasElement 384x256 -> 192x128 [0 0 384 256 0 0 192 128] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    0:7176 255,255,254,255:2814 254,255,255,255:2442 255:2163 255,254,255,255:2134 254,255,254,255:2078 254:2039 254,254,255,255:1820 255,254,254,255:1754 127:156
+HTMLCanvasElement 192x128 -> 96x64 [0 0 192 128 0 0 96 64] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    254:3762 0:1748 255,254,254,255:198 254,255,254,255:132 127:92 255,254,255,255:66 254,254,255,255:66 190:52 190,191,190,255:10 190,191,191,255:5 191,190,190,255:5 222:4 190,190,191,255:4
+HTMLCanvasElement 96x64 -> 96x64 [0 0 96 64 0 0 96 64] high {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    254:3762 0:1748 255,254,254,255:198 254,255,254,255:132 127:92 255,254,255,255:66 254,254,255,255:66 190:52 190,191,190,255:10 190,191,191,255:5 191,190,190,255:5 222:4 190,190,191,255:4
+   "url": "about:blank",
+87008 /tmp/out/simulator-allow
+1 of 1 checks passed
