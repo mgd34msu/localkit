@@ -13,8 +13,7 @@ const lateCamera = () => {
       set.call(this, stream && !times ? null : stream);
     },
   });
-  // Safari forgets what is added to navigator.mediaDevices itself.
-  MediaDevices.prototype.getUserMedia = async () => {
+  navigator.mediaDevices.getUserMedia = async () => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 240 }), context = canvas.getContext('2d');
     setInterval(() => { context.fillStyle = `rgb(200, ${Math.random() * 50}, 0)`; context.fillRect(0, 0, 320, 240); }, 50);
     return canvas.captureStream(20);

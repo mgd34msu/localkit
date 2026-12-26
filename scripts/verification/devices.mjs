@@ -959,6 +959,8 @@ export async function launchDevice(engine) {
     },
   };
 }
+// Safari clears these away while nobody uses them, and makes new ones without what a check has put in place of their functions.
+const holdParts = () => { window.heldParts = ['mediaDevices', 'clipboard', 'storage', 'serviceWorker', 'wakeLock'].map((name) => navigator[name]); };
 async function launchSafari() {
   const start = () => ask('POST', '/session', { capabilities: { alwaysMatch: JSON.parse(process.env.ENGINE_OPTIONS || '{"browserName":"safari","webkit:alwaysAllowAutoplay":true}') } });
   // There can be one session only, and a page that does not answer any more keeps it for good.
@@ -982,7 +984,7 @@ async function launchSafari() {
     async newContext({ viewport, hasTouch } = {}) {
       if (hasTouch) throw new Error(noPhone);
       const context = {
-        scripts: [[keepSaved], [keepErrors], [nameKeys], [answerQuestions], [selectors]],
+        scripts: [[holdParts], [keepSaved], [keepErrors], [nameKeys], [answerQuestions], [selectors]],
         pages_: [], pages: () => [...context.pages_],
         // The first page of a session has the window that is open. Another one gets a window of its own.
         newPage: async () => {
