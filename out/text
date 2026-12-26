@@ -1,8 +1,6 @@
-Sat Dec 26 15:00:57 UTC 2026
-15:00  up 55 mins, 1 user, load averages: 0.61 0.78 1.04
-1
-9164395 For the test machines [skip ci]
-{"ok":true,"version":"be476a255d0835bc","appVersion":"1.2.1","profile":"full","host":"0.0.
-
-frames in 3 s: 174
-Sat Dec 26 15:01:48 UTC 2026
+Sat Dec 26 15:07:21 UTC 2026
+== part 6: 119 begun
+15:07:15 begins 90552 image-editor-layers.mjs / LK-031 a feathered selection mixes old and new pixels, however often a stroke crosses its edge
+15:07:19 begins 90553 image-editor-layers.mjs / LK-715 Invert and Feather work on the selection while a text layer is active
+15:05:03 frames in 3 s: 154 23.15 12.40 5.96
+15:06:12 frames in 3 s: 170 33.76 17.43 8.30

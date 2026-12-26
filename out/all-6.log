@@ -1,0 +1,119 @@
+15:01:53 begins 90551 archives-mail.mjs / LK-176 all 31 files are extracted
+15:01:53 begins 90552 archives-mail.mjs / LK-551 hard links in links.tar.xz are named
+15:01:53 begins 90553 archives-mail.mjs / LK-556 long paths of files sent from another tool are complete
+15:01:58 begins 90553 archives-mail.mjs / LK-171 the multi-part notice is not the body
+15:01:59 begins 90551 archives-mail.mjs / LK-170 text with a file name, UTF-16 files and Windows-1252 codes
+15:01:59 begins 90552 archives-mail.mjs / LK-560 UTF-16 without a mark and UTF-32 become UTF-8
+15:02:02 begins 90553 audio-studio.mjs / LK-349 a click on a waveform is no step for Undo and keeps Redo
+15:02:05 begins 90551 audio-studio.mjs / LK-354 leaving while the mix is prepared starts no sound
+15:02:07 begins 90553 audio-studio.mjs / LK-687 a video is cut at typed times
+15:02:13 begins 90551 autosave.mjs / LK-024 the last edit in audio-suite is there after closing the tab, and so is a project that was only just begun
+15:02:13 begins 90552 autosave.mjs / LK-024 the last edit in image-editor is there after a reload over plain HTTP, and so is a project that was only just begun
+15:02:22 begins 90553 autosave.mjs / LK-287 the last edit in social-suite is there after going to another page and back, and so is a project that was only just begun
+15:02:26 begins 90551 autosave.mjs / LK-023 the mark of a tab that has crashed does not lock its project
+15:02:27 begins 90552 autosave.mjs / LK-025 leaving deletes the files that only Undo held, and keeps those of a removal that was undone
+15:02:33 begins 90553 autosave.mjs / LK-084 a file opened from Your Files stays in pdf-suite while the last project comes back slowly, and that project can be opened again
+15:02:35 begins 90551 autosave.mjs / LK-287 pan, equalizer and fades of a track are saved like every other edit
+15:02:44 begins 90552 autosave.mjs / LK-439 a new project in video-suite is still empty after a reload, and the one before can be opened or deleted with its files
+15:02:44 begins 90551 autosave.mjs / a restored project in audio-suite can still be exported after changes that were saved
+15:02:48 begins 90553 av-studios.mjs / The settings of a tool come into view on a phone, and the next Tab goes to them
+15:02:57 begins 90552 av-studios.mjs / The cards of clips that show one picture for a long time have it at once
+15:03:03 begins 90552 av-studios.mjs / The line says that another project is being opened, not that a clip for the one before is being read
+15:03:05 begins 90553 av-studios.mjs / Undo of Clear timeline shows the clip that was shown before, not the first one
+15:03:07 begins 90552 browsers-engines.mjs / a film that the browser refuses at the first tries is opened in video-trim-widget
+15:03:08 begins 90551 browsers-engines.mjs / the cell that a key reaches is in view when the browser takes the scrolling back
+15:03:11 begins 90552 browsers-files.mjs / A file that has changed on disk since it was chosen is refused, and the message names it
+15:03:12 begins 90553 browsers-files.mjs / A large file that is written while it is read ends with an error and never with half of the old and half of the new content
+15:03:14 begins 90551 browsers-films.mjs / a clip without a preview plays to its end without a message, and its pictures are saved
+15:03:19 begins 90553 browsers-markdown.mjs / a Word document and a list of links are made of a text with large pictures
+15:03:19 begins 90552 browsers-pictures-review.mjs / a drawing that holds another drawing keeps it in tools, in the Image Editor and in a PDF
+15:03:24 begins 90553 browsers-pictures.mjs / pictures in the page are written so that every browser shows them whole
+15:03:28 begins 90551 browsers-pictures.mjs / round corners of the svg element cut off its background, its border and the drawing, as in a web page: dashes beside a solid side; dots beside dashes; dashes of two widths; dashes and a corner that is not round
+15:03:32 begins 90553 browsers-review-b.mjs / the place and the size of an element with a long name can be read on a phone
+15:03:36 begins 90553 browsers-safari.mjs / grey areas of a film are as bright on the screen in a WebM and a GIF file as in an MP4 file
+15:03:38 begins 90552 browsers-safari.mjs / brackets in a line with Hebrew and English words stand on a canvas where they belong
+15:03:42 begins 90552 browsers-saving.mjs / a project in pdf-suite that was begun this moment, and a change of this moment, are there after the tab is closed with a question before over plain HTTP
+15:03:43 begins 90551 browsers-saving.mjs / a project in audio-suite that was begun this moment, and a change of this moment, are there after another address is opened over plain HTTP
+15:03:47 begins 90553 browsers-saving.mjs / a change in pdf-suite while the files of the project are still being read stays, also when the tab closes before they are there
+15:03:53 begins 90552 browsers-saving.mjs / what a closing Studio leaves makes room for other tools, although nobody opens a Studio again
+15:03:54 begins 90551 browsers-slow-texts.mjs / tags without an end are read at once, and too many lists inside each other get a message
+15:03:58 begins 90551 browsers-svg-webkit.mjs / with round corners, a clip path, a mask and a filter of the svg element count for its background too, as in a web page
+15:04:05 begins 90552 business-documents.mjs / LK-455 the pack total is the sum of the printed totals
+15:04:09 begins 90552 business-documents.mjs / LK-075 Text Studio saves a Tab and a new file name
+15:04:12 begins 90553 business-documents.mjs / LK-455 the monthly pack holds a document per month, and Undo also takes back a chosen logo
+15:04:15 begins 90552 business.mjs / u-text 4 18 21 struck-out text, tasks and tables from HTML, without the title of the page
+15:04:15 begins 90553 calendars-calculators.mjs / LK-255 a whole-day event from 1 to 4 July ends on the 5th
+15:04:20 begins 90552 calendars-calculators.mjs / LK-680 LK-681 LK-840 file sizes, shoe and clothing sizes, paces
+15:04:20 begins 90553 canvas-svg.mjs / LK-726 cleans a JPEG whose end marker is missing
+15:04:21 begins 90551 canvas-svg.mjs / LK-114 keeps the look of rules that name elements in mixed case, and of values that depend on a group
+15:04:24 begins 90553 canvas-svg.mjs / LK-115 blurs, brightens, shifts hues and inverts in a browser without canvas filters
+15:04:25 begins 90552 canvas-svg.mjs / LK-725 writes real WebP data in a browser that cannot encode WebP
+15:04:31 begins 90552 catalog.mjs / LK-856 the renamed converters stay first for the formats their names no longer hold
+15:04:39 begins 90553 catalog.mjs / LK-855 links, favorites, history, rules, recipes and Your Files of the removed bookmark tool lead to the kept one
+15:04:40 begins 90552 catalog.mjs / a dropped .gz file opens the decompress tool, a .tar.gz the TAR Browser
+15:04:40 begins 90551 certificates.mjs / LK-131 LK-479 certificates with elliptic-curve keys and accented names appear in all three reports
+15:04:44 begins 90552 certificates.mjs / LK-641 the page keeps reacting while a 4096-bit key is made
+15:04:45 begins 90553 certificates.mjs / LK-645 the secret starts empty and is required
+15:04:48 begins 90552 color-vision-webcam.mjs / the saved picture has the colors of the published model of color vision
+15:04:49 begins 90551 converters.mjs / LK-891 CDATA beside child elements and names such as constructor are kept
+15:04:51 begins 90553 converters.mjs / LK-543 binary data and long decimals are written as text and named
+15:04:55 begins 90553 converters.mjs / LK-604 says what is missing
+15:04:55 begins 90551 data-formats.mjs / LK-113 LK-501 JSONC keeps comments and commas inside text
+15:04:55 begins 90552 data-formats.mjs / LK-499 one worker filters all records and stops when the user leaves
+15:05:00 begins 90551 data-formats.mjs / LK-508 time stamps are numbers, and undefined is null
+15:05:01 begins 90552 data-formats.mjs / LK-512 decimals and JSON inside lists and structs keep every digit, and intervals are shown
+15:05:08 begins 90552 data-studio-analysis.mjs / LK-071 a query can be stopped, ends with the tool and explains its errors
+15:05:11 begins 90551 data-studio-analysis.mjs / LK-782 the sort arrow stays with its column and its sheet
+15:05:12 begins 90553 data-studio-files.mjs / LK-373 a CSV file with 200,000 rows opens and is exported again
+15:05:20 begins 90551 data-studio-files.mjs / LK-780 cells with tabs and carriage returns are quoted in TSV and CSV files
+15:05:23 begins 90553 data-studio-grid.mjs / LK-060 Undo and Redo show the cell of the change, also far down
+15:05:23 begins 90552 data-studio-grid.mjs / LK-064 empty cells and text are not counted as 0
+15:05:24 begins 90551 data-studio-grid.mjs / LK-363 a range can reach to the last row of a spreadsheet
+15:05:29 begins 90551 data-studio-grid.mjs / LK-368 a row that the filter hides is not deleted
+15:05:29 begins 90552 data-studio-grid.mjs / LK-360 a workbook that version 1.1.0 has stored opens unchanged
+15:05:29 begins 90553 data-studio.mjs / Beside the table the tools open without moving the page, and the formula bar shows the whole hint
+15:05:34 begins 90552 data-studio.mjs / The picture of a chart is made again from columns whose names are there twice, are empty or have changed, and only an unclear one is refused
+15:05:34 begins 90551 data-studio.mjs / Calculated cells of an Excel file keep their number format when rows and columns move, after Undo, after a reload and in the next Excel file, and an empty result is no missing one
+15:05:35 begins 90553 data.mjs / data 6 a drawn result can be saved as a picture
+15:05:42 begins 90551 data.mjs / u-data 4 amounts with commas behind them, and rows of three-digit numbers
+15:05:46 begins 90552 data.mjs / look-data-3 sentences about a value with a point at its end, quoted values on lines with others, repeated keys of a schema
+15:05:50 begins 90551 developer-encoders.mjs / LK-161 leaves a comment for the next section outside the block before it
+15:05:54 begins 90551 developer-encoders.mjs / LK-523 rejects what an XML parser rejects
+15:05:59 begins 90553 developer-encoders.mjs / LK-874 refuses a day that the month does not have
+15:06:01 begins 90552 developer-encoders.mjs / LK-879 keeps letters of every script
+15:06:08 begins 90552 developer-networks.mjs / LK-162 decodes Bitcoin addresses into version and program
+15:06:08 begins 90551 developer-networks.mjs / LK-529 writes an RSA key as PEM and shows no empty box
+15:06:08 begins 90553 developer-networks.mjs / LK-533 keeps comments when it formats
+15:06:14 begins 90553 developer-networks.mjs / applies a diff that ends in a line break
+15:06:14 begins 90552 developer.mjs / finds common types, also with the dot, and the lists say when nothing fits
+15:06:15 begins 90551 developer.mjs / knows the password formats of Linux, web servers and MySQL
+15:06:20 begins 90551 developer.mjs / says that \u{…} and \p{…} in brackets need the u or v flag
+15:06:20 begins 90553 developer.mjs / shows the user name and password of an address
+15:06:21 begins 90552 document-studio-use.mjs / a watermark image and a watermark text are both printed, apart from each other
+15:06:25 begins 90553 document-studio-use.mjs / a new document starts with the usual settings, or with the branding when that is chosen
+15:06:27 begins 90551 file-tools.mjs / LK-172 two files with the same name in different folders
+15:06:31 begins 90552 file-tools.mjs / LK-558 entries without the right password are not called corrupt
+15:06:31 begins 90551 file-tools.mjs / LK-562 a file of 300 MB is patched
+15:06:32 begins 90553 file-tools.mjs / LK-560 Gujarati in UTF-16 without a mark, mixed with Latin letters
+15:06:37 begins 90551 files-intake.mjs / LK-753 a folder name that 1.1.0 left behind is not offered for resuming
+15:06:37 begins 90553 files-intake.mjs / LK-311 a default for .zip files or many visits to a ZIP tool do not change where Word and Excel files open
+15:06:41 begins 90551 files-intake.mjs / LK-310 a list of accepted types works, and damaged definitions do not stop any page
+15:06:42 begins 90552 files-intake.mjs / LK-333 a file that another profile lists is not deleted with the row
+15:06:43 begins 90553 files-intake.mjs / the capture date of WebP files is found
+15:06:47 begins 90552 gif-editor.mjs / LK-140 areas that a GIF leaves free or clears do not get a solid background color
+15:06:47 begins 90553 gif-editor.mjs / LK-851 one given side keeps the proportions, and the empty box says so
+15:06:49 begins 90551 homelab-checkers.mjs / LK-183 warns only about base images without a version
+15:06:52 begins 90552 homelab-checkers.mjs / LK-573 serves plain HTTP when TLS is off
+15:06:54 begins 90553 homelab-checkers.mjs / LK-583 shows the fingerprint of the key in a certificate
+15:06:57 begins 90551 homelab-networks.mjs / LK-191 takes the commands of an older link
+15:06:57 begins 90553 homelab-networks.mjs / LK-584 follows a download through groups and quoted scripts
+15:06:58 begins 90552 homelab-networks.mjs / LK-899 reads merge keys
+15:07:00 begins 90551 homelab-networks.mjs / LK-900 works over plain HTTP
+15:07:02 begins 90553 homelab.mjs / u-homelab 9 and 10 copies the files behind the install step and reads single quotes
+15:07:03 begins 90552 homelab.mjs / u-homelab c2 names --restart in Extra arguments, and reserves memory beside a GPU
+15:07:06 begins 90551 image-editor-filters.mjs / LK-027 with several layers a layer turns by itself, and the Image menu turns the whole picture
+15:07:08 begins 90553 image-editor-filters.mjs / LK-033 a photo of 12 megapixels stays as large as it is
+15:07:09 begins 90552 image-editor-filters.mjs / LK-718 LK-719 Picker, Fill and Wand use the pixel under the pointer, and tolerance 0 means one color
+15:07:15 begins 90551 image-editor-layers.mjs / LK-026 Undo takes back one step, and Redo brings back every step, also in a new document
+15:07:15 begins 90552 image-editor-layers.mjs / LK-031 a feathered selection mixes old and new pixels, however often a stroke crosses its edge
+15:07:19 begins 90553 image-editor-layers.mjs / LK-715 Invert and Feather work on the selection while a text layer is active
