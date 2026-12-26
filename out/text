@@ -1,12 +1,2 @@
-4dc1014 For the test machines [skip ci]
-{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
-
-== the check
-2 of 2 checks passed
-== the probe
-0 
-saved 370x208 253..253
-saved 370x208 127..127
-1 
-saved 370x208 253..253
-saved 370x208 127..127
+     144 /tmp/answers/out/white-false.txt
+     144 /tmp/answers/out/white-true.txt
