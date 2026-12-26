@@ -154,7 +154,14 @@ const shownFile = async (page, name, w, h, times = [0]) => {
   }, [w, h]);
   const all = [];
   for (const time of times) {
-    if (time) await page.evaluate((to) => new Promise((resolve) => { const video = window.madeFile; video.requestVideoFrameCallback(() => setTimeout(resolve, 60)); video.currentTime = to; setTimeout(resolve, 3000); }), time);
+    if (time) await page.evaluate((to) => new Promise((resolve) => {
+      const video = window.madeFile, done = () => setTimeout(resolve, 60);
+      // The first picture that is reported can still be the one before the jump. Safari tells other times.
+      const look = () => video.requestVideoFrameCallback((_, { mediaTime }) => { if (Math.abs(mediaTime - to) < 0.05) done(); else look(); });
+      look();
+      video.addEventListener('seeked', () => setTimeout(resolve, 1000), { once: true });
+      video.currentTime = to;
+    }), time);
     const to = path(`${++results}-shown.png`);
     writeFileSync(to, await page.screenshot({ clip: { x: 0, y: 0, width: w, height: h } }));
     all.push(raw(to, 'null'));
