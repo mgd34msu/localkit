@@ -1,0 +1,124 @@
+15:19:18 begins 10649 audio-studio.mjs / LK-357 an MP3 export gives the whole mix, and a failed one names the reason
+15:19:19 begins 10648 audio-studio.mjs / LK-963 after a file the browser cannot open, nothing of the earlier file can be exported
+15:19:25 begins 10649 autosave.mjs / LK-024 the last edit in video-suite is there after a reload, and so is a project that was only just begun
+15:19:25 begins 10648 autosave.mjs / LK-287 the last edit in pdf-suite is there after going to another page and back, and so is a project that was only just begun
+15:19:39 begins 10649 autosave.mjs / LK-287 the last edit in data-suite is there after going to another page and back, and after a reload
+15:19:40 begins 10648 autosave.mjs / LK-025 1500 ms after a track was deleted, a reload keeps every name with its own sound
+15:19:47 begins 10648 autosave.mjs / LK-024 the browser asks before a tab closes while a very large file is not stored yet
+15:19:47 begins 10649 autosave.mjs / LK-084 a PDF chosen while the last one is still coming back shows its own pages, without the notes of the other
+15:19:51 begins 10648 autosave.mjs / LK-285 LK-439 audio-suite stays empty after its last item was deleted, and its files are gone
+15:20:01 begins 10648 autosave.mjs / LK-347 a reload while clips are being reordered keeps every name with its own video
+15:20:09 begins 10649 av-studios.mjs / rest-47 001 A clip in AV1 is named when it is added, and other clips do not start the engine for that
+15:20:20 begins 10648 av-studios.mjs / Whole files are not called damaged when pictures stand for seconds or subtitles are longer, and one sentence is enough for a file that was added twice
+15:20:23 begins 10649 av-studios.mjs / rest-34 029 rest-34 030 rest-34 031 Without a track its fields are empty and off, and every command says what is missing
+15:20:30 begins 10649 av-studios.mjs / rest-34 034 The active tab of the dialog for a new project is announced as selected
+15:20:32 begins 10649 av-studios.mjs / A frame that was saved while the project was changed says that it is from before the changes
+15:20:42 begins 10649 browsers-engines.mjs / a picture with the name of a film is refused in video-suite
+15:20:44 begins 10649 browsers-fields.mjs / Ctrl+Z takes back one press of an arrow key after the other in a number field, and the result follows
+15:20:51 begins 10649 browsers-films.mjs / exports of the Video Studio have the colors of the clips, also together with clips of another kind
+15:21:21 begins 10649 browsers-films.mjs / a film whose times begin at 10 seconds is on the screen after it was added and after every jump
+15:21:36 begins 10649 browsers-markdown.mjs / Text Studio shows a large picture beside the text and saves it in the page
+15:21:42 begins 10649 browsers-pictures.mjs / style rules about neighbors count for gradients, patterns and reused parts among thousands of others: the last one; not the first one; behind another one; its number, with less weight than another rule; rules in rules
+15:21:50 begins 10649 browsers-pictures.mjs / an SVG file with this on its svg element is drawn at every size: transform
+15:22:03 begins 10649 browsers-pictures.mjs / round corners of the svg element cut off its background, its border and the drawing, as in a web page: turned; turned, with a border; transparent; transparent background
+15:22:11 begins 10649 browsers-review-b.mjs / an empty file is called empty, and no other tool is offered to convert it
+15:22:13 begins 10649 browsers-safari.mjs / a recording that is stopped at once in Safari is not lost in audio-suite
+15:22:21 begins 10648 browsers-saving.mjs / a project in gif-editor that was begun this moment, and a change of this moment, are there after the tab is closed over plain HTTP
+15:22:22 begins 10649 browsers-saving.mjs / a project in video-suite that was begun this moment, and a change of this moment, are there after the tab is closed with a question before over plain HTTP
+15:22:29 begins 10648 browsers-saving.mjs / a change in social-suite while the files of the project are still being read stays, also when the tab closes before they are there
+15:22:31 begins 10649 browsers-saving.mjs / the last word in data-suite is there after the tab was closed, also in a long text
+15:22:39 begins 10649 browsers-saving.mjs / the clips of a tab that stood still can be read and stored after another tab has deleted them over plain HTTP
+15:22:50 begins 10648 browsers-slow-texts.mjs / long rows of one sign and long words in Arabic are laid out at once, in fields, results, messages and Text Studio
+15:22:56 begins 10649 browsers-svg-webkit.mjs / clip paths with a name, places along a path and padding look the same in a very large drawing
+15:22:59 begins 10648 business-documents.mjs / LK-143 LK-496 the billable report has four cells in every line and names what it cannot read
+15:23:03 begins 10648 business-documents.mjs / LK-382 a document that version 1.1.0 has saved comes back with its empty number and date
+15:23:06 begins 10648 business.mjs / rest-48 005 struck, raised and bold text and links are kept in a PDF from Markdown
+15:23:10 begins 10648 business.mjs / every cell of a struck-out table is struck out in Markdown, and rules and code stay whole
+15:23:14 begins 10648 calendars-calculators.mjs / LK-944 an end before the start and an empty start are refused
+15:23:16 begins 10649 calendars-calculators.mjs / LK-941 a third decimal is rounded and the result says so
+15:23:17 begins 10648 canvas-svg.mjs / LK-114 keeps style blocks, style attributes, reused shapes and embedded pictures
+15:23:19 begins 10649 canvas-svg.mjs / LK-114 removes only the class names that its own style block used
+15:23:21 begins 10648 canvas-svg.mjs / LK-116 keeps an opaque photo opaque, and strength 0 changes nothing
+15:23:23 begins 10649 canvas-svg.mjs / LK-595 saves transparent images as JPEG on white
+15:23:27 begins 10649 catalog.mjs / LK-856 "heic to jpg" leads to a tool that writes a JPEG from a HEIC file
+15:23:31 begins 10649 catalog.mjs / LK-856 Rotate / Flip Video can flip
+15:23:36 begins 10648 certificates.mjs / LK-130 an opened file is used, whatever its name, and never the text box
+15:23:40 begins 10648 certificates.mjs / LK-227 serial numbers are positive
+15:23:40 begins 10649 certificates.mjs / LK-641 over plain HTTP a worker makes the key, and leaving the page ends it
+15:23:45 begins 10649 converters.mjs / LK-541 the download is JSON-LD and </script> stays in the script
+15:23:48 begins 10649 converters.mjs / LK-544 0x prefixes are not data, and other text is refused
+15:23:50 begins 10648 converters.mjs / LK-604 says that EPS pictures cannot be used and that an empty document has no page
+15:23:52 begins 10649 data-formats.mjs / LK-502 YAML files with several documents open and stay apart
+15:23:57 begins 10649 data-formats.mjs / LK-150 Avro files with nullable fields and named types open
+15:24:01 begins 10649 data-formats.mjs / LK-508 the keys 1 and "1" are both shown
+15:24:04 begins 10648 data-studio-analysis.mjs / LK-068 blank cells are left out of averages, minimums and maximums
+15:24:05 begins 10649 data-studio-analysis.mjs / LK-367 the same values are sorted the same way from every order
+15:24:07 begins 10649 data-studio-files.mjs / LK-009 opening a file adds a sheet to the workbook, and Undo takes it away
+15:24:09 begins 10648 data-studio-files.mjs / LK-376 blank rows of CSV and Excel files stay, so that row numbers match
+15:24:12 begins 10648 data-studio-files.mjs / LK-786 export names keep letters of every script and dots
+15:24:15 begins 10648 data-studio-grid.mjs / LK-062 formula results keep their digits on screen, in other formulas and in files
+15:24:15 begins 10649 data-studio-grid.mjs / LK-067 totals stay right when rows are sorted or deleted
+15:24:19 begins 10648 data-studio-grid.mjs / LK-365 every row of a table with 1,040,000 rows can be reached
+15:24:19 begins 10649 data-studio-grid.mjs / LK-790 Enter stores the cell of the last row
+15:24:23 begins 10649 data-studio.mjs / An Excel file with formulas and a cell in column XFD opens at once, and a clean-up keeps the empty column that a formula uses
+15:24:28 begins 10649 data-studio.mjs / When the press on a link ends the typing in a cell, the message says why the file is no longer offered
+15:24:33 begins 10649 data-studio.mjs / The columns keep their width in every part of a long table, and the wheel takes the table away from the cell with the focus
+15:24:40 begins 10649 data-studio.mjs / A mistake in the second statement is named with its line in the whole query
+15:24:47 begins 10649 data.mjs / data 10 the first column becomes the header
+15:24:51 begins 10649 data.mjs / u-data 7 coordinates in metres keep their proportions
+15:24:51 begins 10648 data.mjs / look-data-5 a repeated key of typed JSON is named in the page by the tools of other groups too
+15:24:57 begins 10649 developer-encoders.mjs / LK-161 indents a block text that is a whole document
+15:25:00 begins 10649 developer-encoders.mjs / LK-522 leaves the rows of COPY ... FROM stdin as they are
+15:25:02 begins 10648 developer-encoders.mjs / LK-876 shows no branch for pull requests and issues
+15:25:04 begins 10649 developer-encoders.mjs / LK-882 reads four digits, special bits and ls output
+15:25:07 begins 10648 developer-networks.mjs / LK-537 keeps either day of month or weekday, in both directions
+15:25:09 begins 10649 developer-networks.mjs / LK-531 ignores branch and tag names
+15:25:11 begins 10648 developer-networks.mjs / LK-536 reads group prefixes as one token
+15:25:12 begins 10649 developer.mjs / requests have the required parameters and the example of the document
+15:25:14 begins 10648 developer.mjs / reads the dates of programs and of other countries alike in every browser
+15:25:16 begins 10649 developer.mjs / finds a hunk that has moved and says where
+15:25:19 begins 10649 developer.mjs / accepts only a number or off as the line length
+15:25:22 begins 10649 developer.mjs / addresses with a token and bodies with a password stay out of the storage
+15:25:26 begins 10648 document-studio-use.mjs / the settings dialogs of the Studios show what the status line says
+15:25:29 begins 10649 document-studio-use.mjs / an image that cannot be used is named when it is chosen, and the one before stays
+15:25:33 begins 10648 file-tools.mjs / LK-892 LK-172 pages are in reading order with full names, and other files do not count
+15:25:34 begins 10649 file-tools.mjs / LK-559 other tools take dropped folders with their paths
+15:25:36 begins 10648 file-tools.mjs / LK-564 names with dots keep their extension
+15:25:36 begins 10649 files-intake.mjs / LK-045 three PDFs that arrive together are all processed
+15:25:43 begins 10648 files-intake.mjs / LK-051 files of the same name are all saved, and existing files stay
+15:25:47 begins 10648 files-intake.mjs / LK-739 a drop rule counts for several files and for other spellings of its type
+15:25:51 begins 10648 files-intake.mjs / LK-310 without permission from the server, stored definitions stay off and Settings says why
+15:25:53 begins 10648 files-intake.mjs / LK-764 opening a row that is gone says so, and a row without its file leaves the list
+15:25:57 begins 10648 files.mjs / pictures are not called unreadable when the part that reads drawings could not be loaded
+15:26:00 begins 10648 gif-editor.mjs / LK-847 the button says Play while nothing plays, and a menu closes on a click elsewhere and with Escape
+15:26:08 begins 10648 gif-editor.mjs / LK-853 the loop count of a GIF is shown and kept: once, several times, forever
+15:26:12 begins 10648 homelab-checkers.mjs / LK-570 leaves no part of a key in the copy
+15:26:13 begins 10649 homelab-checkers.mjs / LK-185 reads yes, on and 1
+15:26:16 begins 10649 homelab-networks.mjs / LK-165 keeps the dots of addresses outside Gmail
+15:26:18 begins 10648 homelab-networks.mjs / LK-539 lists only days that match both fields when one starts with *
+15:26:19 begins 10649 homelab-networks.mjs / LK-192 reads ports written as service names
+15:26:22 begins 10648 homelab-networks.mjs / LK-587 gives port 22 as tcp and 6053 as ESPHome
+15:26:22 begins 10649 homelab.mjs / u-homelab 1 takes a server address and refuses that of the peer
+15:26:26 begins 10649 homelab.mjs / u-homelab c1 names the right spelling of a time zone, and takes the instance of a template as folder
+15:26:26 begins 10648 homelab.mjs / u-homelab 14 and 15 refuses --rm with a restart policy, and a list of services
+15:26:30 begins 10648 image-editor-filters.mjs / LK-029 Clone paints without gaps from the chosen place, at every zoom
+15:26:32 begins 10649 image-editor-filters.mjs / LK-293 filters keep the colors at the edge of a cut-out picture and work on large areas in strips
+15:26:36 begins 10648 image-editor-layers.mjs / LK-003 painting, filters, turning and scaling keep the part of a layer that lies outside
+15:26:37 begins 10649 image-editor-layers.mjs / LK-026 LK-030 thirty random actions can be undone and redone one by one, seed 2
+15:26:40 begins 10648 image-editor-layers.mjs / LK-295 shapes and text keep the size that Transform gives them, and an outline of 0 stays 0
+15:26:44 begins 10649 image-editor-layers.mjs / LK-720 LK-721 a click with a shape tool adds no layer, and G, I and W choose their tools
+15:26:45 begins 10648 image-editor.mjs / A picture layer keeps its proportions when a finger drags its corner, and a switch turns that off
+15:26:48 begins 10649 image-editor.mjs / Enter in a field of the dialog Canvas size resizes the document once
+15:26:49 begins 10648 image-editor.mjs / Dropped files are opened after all when the picture that was chosen after them cannot be opened
+15:26:52 begins 10649 image-formats-design.mjs / LK-597 extracts icons with 2, 16 and 256 colors as PNG files with the right colors and transparent parts
+15:26:57 begins 10648 image-formats-design.mjs / LK-905 hides and reveals a message in a 48-megapixel photo
+15:26:59 begins 10649 image-formats-design.mjs / LK-870 the PNG looks like the CSS for every type of gradient
+15:27:06 begins 10649 image-tools.mjs / LK-198 LK-593 means and size belong to the photo, and transparency has its own curve
+15:27:06 begins 10648 image-tools.mjs / LK-594 follows the input range that a color table declares
+15:27:11 begins 10648 images.mjs / the note about six files counts one more file
+15:27:13 begins 10649 images.mjs / uses all the room of the sheet and says which copies did not fit
+15:27:15 begins 10648 images.mjs / rest-49 016 names of characters keep their meaning, and markup as pages have it is not called damaged
+15:27:30 begins 10648 layout.mjs / LK-337 the whole sidebar can be reached at 1440x900 and 125 percent
+15:27:33 begins 10648 layout.mjs / LK-338 tool pages are not wider than a 768 pixel window at 125 percent
+15:27:36 begins 10648 layout.mjs / LK-338 text and menus in Settings and the guide are complete at 320 pixels and 125 percent
+15:27:39 begins 10648 layout.mjs / LK-339 small text in the Studios and widgets is readable in the dark theme
