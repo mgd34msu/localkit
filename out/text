@@ -1,21 +1,14 @@
-d4c1199 For the test machines [skip ci]
-{"ok":true,"version":"fb6e43465995a1c1","appVersion":"1.2.0","profile":"full","host":"0.0.
+9cc2d14 For the test machines [skip ci]
+{"ok":true,"version":"fb6e43465995a1c1","appVersion":"1.2.0"
 
-d4c1199 For the test machines [skip ci]
-== webkit
-1 of 1 checks passed
-== safari
+FAIL browsers-films / video-frames / pictures, joined films and letters have the colors that the browser shows in a film with wide colors
      Expected values to be strictly equal:
 + actual - expected
 
-+ 'engine in wide.mp4: 87 apart, 119.183.162 instead of 32.192.160\n' +
-+   'browser in wide.mp4: 87 apart, 119.183.162 instead of 32.192.160\n' +
-+   'style in wide.mp4: 87 apart, 119.183.162 instead of 32.192.160\n' +
-+   'engine in pal.mp4: 20 apart, 52.191.159 instead of 32.192.160\n' +
-+   'browser in pal.mp4: 20 apart, 52.191.159 instead of 32.192.160\n' +
-+   'style in pal.mp4: 20 apart, 52.191.159 instead of 32.192.160'
-- ''
-
-     At browsers-films.mjs:197
++ 'video-frames with old.mp4: 43 apart, 106.106.106 39.39.39 179.179.179 182.39.10 0.179.141 38.73.179 142.142.18 109.39.107 instead of 147.147.147 81.81.81 204.204.204 208.81.44 0.204.177 81.116.203 176.176.47 150.81.148\n' +
++   'video-frames with half.mp4: 33 apart, 139.139.139 72.72.72 199.199.199 215.59.12 0.202.167 61.108.205 169.169.0 150.69.144 instead of 129.129.129 64.64.64 193.193.193 193.64.32 33.193.161 65.97.192 160.160.32 130.64.130\n' +
++   'video-joiner with half.mp4: 33 apart, 140.140.140 73.73.73 200.200.200 216.59.1
+     At browsers-films.mjs:181
      The page shows: #/tool/word-counter
+     The browser says: requestfailed: blob:http://127.0.0.1:51552/f0a60049-a01c-4d94-b252-07de81e575ad The operation couldn’t be completed. (WebKitBlobResource error 1.) | console.error: Failed to load resource: The operation couldn’t be completed. (WebKitBlobResource error 1.)
 0 of 1 checks passed
