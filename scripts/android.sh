@@ -45,7 +45,9 @@ adb shell settings put global window_animation_scale 0
 # for speaking also brings the voices for reading aloud, and stays.
 adb shell 'for keyboard in $(ime list -a -s); do case "$keyboard" in *.tts/*) ;; *) pm disable-user --user 0 "${keyboard%%/*}" ;; esac; done' > /dev/null
 # Chrome reads its options from this file when it is the app that is being tested.
-adb shell 'echo "chrome --disable-fre --no-default-browser-check --no-first-run --use-fake-device-for-media-stream --use-fake-ui-for-media-stream" > /data/local/tmp/chrome-command-line; chmod 644 /data/local/tmp/chrome-command-line'
+# In the emulator the process of Chrome for graphics ends now and then. After the third time Chrome would change to another
+# way of drawing, in which a canvas without transparency loses what is on it, also in a page without LocalKit.
+adb shell 'echo "chrome --disable-gpu-process-crash-limit --disable-fre --no-default-browser-check --no-first-run --use-fake-device-for-media-stream --use-fake-ui-for-media-stream" > /data/local/tmp/chrome-command-line; chmod 644 /data/local/tmp/chrome-command-line'
 adb shell am set-debug-app --persistent com.android.chrome
 # This way of reaching this computer ends whenever adb starts again, so it comes last.
 adb reverse tcp:8318 tcp:8318 > /dev/null
