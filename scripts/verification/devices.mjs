@@ -735,7 +735,12 @@ class SafariPage {
       type: (text) => typed(...[...text].map((letter) => (letter === '\n' ? keys.Enter : letter)).flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }])),
       insertText: (text) => this.run_("async (text) => document.execCommand('insertText', false, text)", [text]),
     };
-    this.clock = ownClock('webkit', (script) => this.addInitScript(script), (script) => this.run_(`async () => { ${script} }`));
+    // safaridriver measures the time of a script with the clock of the page. A step of more than its 240 seconds would end the script.
+    const limit = (script) => ask('POST', this.session + '/timeouts', { script });
+    this.clock = ownClock('webkit', (script) => this.addInitScript(script), async (script) => {
+      await limit(2e9);
+      try { await this.run_(`async () => { ${script} }`); } finally { await limit(240000); }
+    });
     this.functions = {};
   }
   // Runs a function in the page and tells the listeners what has gone wrong there meanwhile.

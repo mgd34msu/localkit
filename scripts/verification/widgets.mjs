@@ -367,7 +367,17 @@ const flows = {
   },
   'clipboard-manager': {
     async run(t) {
-      const put = (text) => t.page.evaluate((text) => navigator.clipboard.writeText(text), text);
+      // Safari lets a page write only while the user does something in it.
+      const put = engine !== 'safari' ? (text) => t.page.evaluate((text) => navigator.clipboard.writeText(text), text) : async (text) => {
+        await t.page.evaluate((text) => {
+          const button = Object.assign(document.createElement('button'), { id: 'put', textContent: 'Copy' });
+          button.style.cssText = 'position: fixed; left: 0; top: 0; z-index: 99999';
+          button.onclick = () => navigator.clipboard.writeText(text).then(() => button.remove());
+          document.body.append(button);
+        }, text);
+        await t.page.locator('#put').click();
+        await t.page.waitForFunction(() => !document.querySelector('#put'));
+      };
       await put('First copy');
       await t.click('[data-capture]');
       await t.at('[data-list] >> text=First copy').waitFor();

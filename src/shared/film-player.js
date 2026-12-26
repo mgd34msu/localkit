@@ -1,13 +1,14 @@
-// WebM films in Safari 27. As soon as a <video> with such a film has a place on the page, Safari stops the whole tab for
+// WebM films in Safari 27.2. As soon as a <video> with such a film has a place on the page, Safari stops the whole tab for
 // good: its player takes a lock (platformVideoLayer) and then waits for the same lock (videoLayerSize). Without a place on the
-// page the player works. So the page draws its pictures on a canvas there, with buttons of its own where the video had them.
+// page the player works. So LocalKit draws its pictures on a canvas there, with buttons of its own where the video had them.
+// Version 26 could not be tried and is treated the same.
 
 const version = navigator.vendor.startsWith('Apple') && /^(?:Mac|iP)/.test(navigator.platform) ? Number(/Version\/(\d+)/.exec(navigator.userAgent)?.[1] ?? 27) : 0;
 const LARGEST = 1920; // pixels of the longer side of a drawn picture
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
 /** Whether a <video> with this file must not have a place on the page. */
-export const needsCanvas = file => version >= 27 && (/webm|matroska/i.test(file.type) || /\.(?:webm|mkv)$/i.test(file.name ?? ''));
+export const needsCanvas = file => version >= 26 && (/webm|matroska/i.test(file.type) || /\.(?:webm|mkv)$/i.test(file.name ?? ''));
 
 const drawn = new WeakMap(); // video → what ends its canvas
 /** Call it before the video on the page gets the address of `file`. */
@@ -56,6 +57,7 @@ function drawFilm(video) {
     place.addEventListener('input', () => { video.currentTime = place.value; });
     sound.addEventListener('click', () => { video.muted = !video.muted; });
     on(['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'ended', 'volumechange'], show);
+    on(['error'], () => { canvas.hidden = true; bar.textContent = 'This browser cannot play this film. Download it to watch it.'; });
     show();
     parts.push(bar);
   }

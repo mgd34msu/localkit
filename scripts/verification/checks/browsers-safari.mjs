@@ -52,6 +52,10 @@ export const checks = [
       await until(async () => (await picture(canvas)).sum !== before.sum);
       await until(async () => (await play.textContent()) === 'Play');
       await neverPlaced(page);
+      // A film that the browser cannot play says so instead of an empty canvas.
+      await page.locator('#result video').evaluate((node) => { node.src = URL.createObjectURL(new Blob(['no film'], { type: 'video/webm' })); });
+      await until(async () => (await page.locator('#result .film-bar').innerText()) === 'This browser cannot play this film. Download it to watch it.');
+      assert.equal(await canvas.isVisible(), false);
       // A film of another kind keeps the player of the browser.
       await session.runTool('video-converter', { files: film(), format: 'MP4' });
       await page.locator('#result video').waitFor();
