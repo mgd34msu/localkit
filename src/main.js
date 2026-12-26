@@ -3383,9 +3383,36 @@ function holdPlace() {
   if (window.innerWidth !== held.width || performance.now() > held.until) held = null;
   else putToPlace();
 }
-new ResizeObserver(holdPlace).observe(app);
+// A part above the view that is filled in later would push away what is being read. Chromium and Firefox move the page along
+// with it. Safari does not, or no longer once the user has scrolled.
+const KEEPS_SIGHT = 'GestureEvent' in globalThis;
+let sight = null, sightTimer = null; // what stands at the top of the view, and where
+const topOf = node => node.getBoundingClientRect().top;
+function noteSight() {
+  sight = null;
+  if (held || leaving || !window.scrollY) return;
+  const under = document.querySelector('.topbar')?.getBoundingClientRect().bottom || 0, { left, width } = app.getBoundingClientRect();
+  for (let y = under + 4; y < window.innerHeight; y += 20) {
+    const node = document.elementFromPoint(left + width / 2, y);
+    if (app.contains(node) && topOf(node) >= under - 40) { sight = { node, top: topOf(node), scrolled: window.scrollY, width: window.innerWidth }; return; }
+  }
+}
+function keepSight() {
+  if (sight?.node.isConnected && !leaving && !held && window.scrollY === sight.scrolled && window.innerWidth === sight.width) {
+    const by = topOf(sight.node) - sight.top;
+    if (Math.abs(by) > 1) window.scrollBy({ top: by, behavior: 'instant' });
+  }
+  noteSight();
+}
+new ResizeObserver(() => { holdPlace(); if (KEEPS_SIGHT) keepSight(); }).observe(app);
+if (KEEPS_SIGHT) window.addEventListener('scroll', () => {
+  sight = null;
+  clearTimeout(sightTimer);
+  sightTimer = setTimeout(noteSight, 100);
+}, { passive: true });
 for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'input']) window.addEventListener(type, () => { held = null; }, { capture: true, passive: true });
 function goTo({ top = 0, filter } = {}) {
+  sight = null;
   showFiltered(filter);
   held = { top, width: window.innerWidth, until: performance.now() + 30000 };
   putToPlace();

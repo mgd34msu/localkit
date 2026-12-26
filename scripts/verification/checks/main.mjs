@@ -1257,7 +1257,7 @@ export const checks = [
       await until(() => page.evaluate(() => scrollY), (now) => now === 1500, 'the page is not at its place');
       await page.mouse.move(700, 400);
       await page.mouse.wheel(0, 700);
-      await until(() => page.evaluate(() => scrollY), (now) => now > 2100, 'the wheel does not scroll');
+      await until(() => page.evaluate(() => scrollY), (now) => now === 2200, 'the wheel does not scroll'); // WebKit gets there in several steps.
       const text = (await seen())[1];
       await page.waitForTimeout(2600);
       await calm();
