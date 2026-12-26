@@ -13,6 +13,8 @@
 const MOST = 200 * 1024;
 // What the engine counts for one call, in bytes: of the smallest function, of one with a value, and of an async one.
 const SMALLEST = 176, USUAL = 195, ASYNC = 385;
+// A call takes less than this of the browser's stack, in bytes, as soon as the engine is compiled completely.
+const COMPILED = 800;
 
 // A call puts its values on the browser's stack, 8 bytes each. The answer comes from one of them, because the build leaves
 // out a call whose result it can foresee.
@@ -78,13 +80,14 @@ export async function prepareEngine(engine) {
   };
   let now = measure();
   if (now.all / now.plain < 1000) {
-    // The browser compiles beside this worker, so there are pauses. It is ready when two rounds changed nothing.
-    const until = Date.now() + 1500;
-    for (let same = 0; same < 2 && Date.now() < until;) {
+    // The browser compiles beside this worker, so there are pauses. It is ready when a call takes little and two rounds changed
+    // nothing. On a busy computer that takes longer. A browser that does not get there is not waited for.
+    const begun = Date.now();
+    for (let same = 0, better = begun; !(same > 1 && now.plain < COMPILED) && Date.now() - better < 1500 && Date.now() - begun < 6000;) {
       run(work);
       await new Promise(done => setTimeout(done, 10));
       const next = measure();
-      same = next.plain < now.plain * .95 || next.later < now.later * .95 ? 0 : same + 1;
+      if (next.plain < now.plain * .95 || next.later < now.later * .95) { same = 0; better = Date.now(); } else same++;
       now = next;
     }
   }
