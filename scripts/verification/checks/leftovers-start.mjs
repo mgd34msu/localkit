@@ -43,7 +43,8 @@ const folders = (rules) => `${store({ preferences: { watchRules: rules } })}
     window.waits = 0;
     window.hold = (kind) => { held = kind; open = new Promise((done) => { go = done; }); };
     window.release = () => { held = ''; go(); };
-    const wait = (kind) => { if (kind !== held) return Promise.resolve(); window.waits++; return open; };
+    // The first look at a new file reads its start, but all of a small file where the page compares its content, as in Firefox.
+    const wait = (kind) => { if (kind !== held && !(held === 'start' && kind === 'file')) return Promise.resolve(); window.waits++; return open; };
     const { values } = FileSystemDirectoryHandle.prototype, { arrayBuffer } = Blob.prototype;
     // While files are written, the folder is not read, so that they come in one batch also on a slow computer.
     window.reading = 0;
@@ -407,8 +408,9 @@ export const checks = [
               FileSystemFileHandle.prototype.createWritable = async function (...rest) { if (late()) await wait; return create.apply(this, rest); };
               // Deleting takes longer than the rest of the copy.
               FileSystemDirectoryHandle.prototype.removeEntry = async function (...rest) { if (window.slow) await new Promise((done) => setTimeout(done, 1500)); return removeEntry.apply(this, rest); }; }
-            // Reading the file comes before writing the copy to IndexedDB.
-            const { arrayBuffer } = Blob.prototype; Blob.prototype.arrayBuffer = async function () { if (this.size === 1 && !window.FileSystemFileHandle?.prototype.createWritable && late()) await wait; return arrayBuffer.call(this); }; }` });
+            // Reading one byte of the file comes before writing the copy to IndexedDB. In Firefox the page reads all of a small file for it.
+            const byte = 'mozGetMetadata' in HTMLMediaElement.prototype ? 5000 : 1;
+            const { arrayBuffer } = Blob.prototype; Blob.prototype.arrayBuffer = async function () { if (this.size === byte && !window.FileSystemFileHandle?.prototype.createWritable && late()) await wait; return arrayBuffer.call(this); }; }` });
         const page = await session.openTool('file-inspector');
         const choose = (name) => page.locator('#tool-form input[type=file]').first().setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(5000) });
         const names = async () => (await stored(page, 'recent') || []).map((row) => row.name);
