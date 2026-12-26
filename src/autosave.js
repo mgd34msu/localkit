@@ -556,6 +556,7 @@ async function writeDescription(slot, { savedAt, title, text }, isOld = () => fa
 
 // ---- Events of the page
 let listening = false;
+let isPressed = false; // whether a mouse button, a finger or a pen is down, in browsers that need changes early
 function ensureListeners() {
   if (listening) return;
   listening = true;
@@ -573,6 +574,12 @@ function ensureListeners() {
     waitForWriting();
   });
   addEventListener('pageshow', ({ persisted }) => { if (persisted) { savers.forEach(saver => saver.mark()); noteOwn(); } });
+  if (NEEDS_EARLY) for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) addEventListener(type, ({ buttons }) => {
+    const before = isPressed;
+    isPressed = type === 'pointerdown' || type === 'pointermove' && isPressed && buttons > 0;
+    // The Studio hears of this event only after it.
+    if (before && !isPressed) setTimeout(() => savers.forEach(saver => saver.pointerIsUp()));
+  }, { capture: true, passive: true });
   addEventListener('beforeunload', event => {
     if ([...savers].some(saver => saver.needsTime())) event.preventDefault();
     else savers.forEach(saver => saver.leave(LEAVING_BYTES));
@@ -681,7 +688,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   let restoring = false, unfinished = null; // the state whose restore has not ended
   let touched = false; // whether the user did something meanwhile
   let blank = null; // the state of an empty Studio
-  let timer = null, earlyTimer = null, restTimer = null, lastEarly = 0, firstDirtyAt = 0;
+  let timer = null, earlyTimer = null, restTimer = null, lastEarly = 0, waitsForPointer = false, firstDirtyAt = 0;
   let jobs = [], current = null; // states to store that cannot be captured again, and the one that is being stored
   let running = Promise.resolve();
 
@@ -985,12 +992,22 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
   const leaveEarly = async () => {
     earlyTimer = null;
+    waitsForPointer = false;
     lastEarly = Date.now();
     await connect();
     if (timer !== null) await storeFromDisk();
     if (timer === null) return; // it was stored meanwhile, or is being stored
-    if (!unsaved().some(job => missingBytes(job) > BEGUN_BYTES)) leave(LEAVING_BYTES, { closing: false });
+    const bytes = Math.max(0, ...unsaved().map(job => missingBytes(job)));
+    // A stroke changes the picture with every movement, and each time the whole picture would be read and stored.
+    if (bytes && isPressed) waitsForPointer = true;
+    else if (bytes <= BEGUN_BYTES) leave(LEAVING_BYTES, { closing: false });
     else if (restTimer === null) rest();
+  };
+
+  const pointerIsUp = () => {
+    if (!waitsForPointer) return;
+    waitsForPointer = false;
+    earlyTimer ??= setTimeout(leaveEarly);
   };
 
   // ---- Restoring, and more than one project
@@ -1120,7 +1137,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
 
   const saver = {
-    id, studio, host, say, flush, leave, showEarlier, keepOwn,
+    id, studio, host, say, flush, leave, showEarlier, keepOwn, pointerIsUp,
     get slot() { return project.slot; },
     get isOpen() { return isOpen; },
     // Whether something would be lost if the page closed now

@@ -2065,12 +2065,13 @@ function mountSpeech(host) {
   <button class="button primary-button" data-start>Speak</button><button class="button secondary-button" data-stop>Stop</button></div><p role="status"></p></div>`;
   const status = host.querySelector('[role=status]');
   const select = host.querySelector('[data-voice]');
-  const available = 'speechSynthesis' in window;
+  // Safari forgets a listener on this object when nothing holds the object itself.
+  const speech = window.speechSynthesis, available = Boolean(speech);
   let voices = [], picked, current = null;
   // The list arrives late in some browsers and can change. A voice that the user has picked stays.
   const fillVoices = () => {
     if (!available) return;
-    voices = window.speechSynthesis.getVoices();
+    voices = speech.getVoices();
     const same = picked && voices.find(voice => voice.voiceURI === picked.voiceURI && voice.lang === picked.lang);
     const chosen = picked === null ? null : same || voiceFor(voices, navigator.language);
     select.replaceChildren(new Option(`Browser’s choice (${navigator.language})`, ''), ...voices.map((voice, index) => new Option(`${voice.name} (${voice.lang})`, String(index))));
@@ -2078,12 +2079,12 @@ function mountSpeech(host) {
   };
   fillVoices();
   select.addEventListener('change', () => { picked = voices[select.value] || null; });
-  if (available) window.speechSynthesis.onvoiceschanged = fillVoices;
+  if (available) speech.onvoiceschanged = fillVoices;
   if (!available) status.textContent = 'Speech synthesis is not available in this browser.';
   host.querySelector('[data-start]').addEventListener('click', () => {
     if (!available) return;
     current = null;
-    window.speechSynthesis.cancel();
+    speech.cancel();
     const text = host.querySelector('textarea').value;
     if (!text.trim()) { status.textContent = 'Enter a text to read.'; return; }
     const utterance = current = new SpeechSynthesisUtterance(text);
@@ -2095,16 +2096,16 @@ function mountSpeech(host) {
     // Stop and a new reading end this one with an error too, but then it is no longer the current one.
     utterance.onend = () => { if (utterance === current) status.textContent = 'Finished.'; };
     utterance.onerror = ({ error }) => { if (utterance === current) status.textContent = ['interrupted', 'canceled'].includes(error) ? 'Stopped.' : 'Speech failed in this browser.'; };
-    window.speechSynthesis.speak(utterance);
+    speech.speak(utterance);
     status.textContent = 'Speaking…';
   });
   host.querySelector('[data-stop]').addEventListener('click', () => {
     if (!available) return;
     current = null;
-    window.speechSynthesis.cancel();
+    speech.cancel();
     status.textContent = 'Stopped.';
   });
-  return () => { if (available) { current = null; window.speechSynthesis.onvoiceschanged = null; window.speechSynthesis.cancel(); } };
+  return () => { if (available) { current = null; speech.onvoiceschanged = null; speech.cancel(); } };
 }
 const trimClock = seconds => {
   const total = Math.max(0, Math.round(seconds * 100) / 100);
