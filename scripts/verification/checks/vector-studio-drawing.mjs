@@ -28,8 +28,11 @@ async function studio(open, options) {
       await page.evaluate(() => new Promise(done => setTimeout(done, 120))); // The app scrolls to the top 80 ms after this click.
     },
     async file(inner, box = '800 600') {
+      const isNext = await s.rows() > 0;
       await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${box}">${inner}</svg>`) });
       await page.waitForFunction(() => /^Imported/.test(document.querySelector('.vector-studio [role=status]').textContent));
+      // The row with the project before comes a moment later. It stands above the artboard and moves that down.
+      if (isNext) await page.locator('.earlier-projects').waitFor({ timeout: 5000 }).catch(() => {});
     },
     // The lines of the exported SVG, one for each element
     async svg() {
