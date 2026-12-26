@@ -133,6 +133,7 @@ test('files that only Undo needed go when the project is opened again, but not a
   // The page was closed instead: what it had stored is there again.
   Object.assign(stored, left);
   delete stored['localkit-open:main:audio'];
+  for (const key of Object.keys(stored)) if (key.startsWith('localkit-held:')) delete stored[key];
   for (const [name, file] of held) files.set(name, file);
   const again = await openStudio('audio');
   await wait();

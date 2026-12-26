@@ -235,7 +235,7 @@ test('LK-023 marks that a killed browser left are removed also where no project 
   stored['localkit-open:main:image'] = 'other';
   const studio = await openStudio('text');
   await wait(1200);
-  assert.deepEqual(Object.keys(stored).filter((key) => key.startsWith('localkit-open:') && key.includes('text')), ['localkit-open:main:text2']);
+  assert.deepEqual(Object.keys(stored).filter((key) => key.startsWith('localkit-open:') && key.includes('text')), ['localkit-open:main:text']);
   await studio.leave();
   assert.deepEqual(Object.keys(stored), ['localkit-open:main:image']);
 });

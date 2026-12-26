@@ -18,9 +18,9 @@ import './styles/print.css';
 import { goneFiles, hasChanged, watchFiles } from './shared/changed-files.js';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
-import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
+import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, waitsForTab, encryptText, decryptText } from './storage.js';
 import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
-import { discardAutosaves, finishAutosaves } from './autosave.js';
+import { discardAutosaves, finishAutosaves, releaseFiles } from './autosave.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { filesFor, fitText, shareFiles } from './shared/file-routing.js';
 import { watchFolder } from './shared/folder-watch.js';
@@ -2455,11 +2455,12 @@ async function eraseData(everything) {
   await finishAutosaves();
   if (everything || state.prefs.watchName) await watchIdb('delete').catch(() => {});
   stopWatching();
+  await releaseFiles(true);
   clearPreferences(everything ? null : profile);
   const left = await deleteFiles(everything ? {} : { profile }).catch(() => [null]);
   discardAutosaves();
   announceChange();
-  const message = left.length ? 'Settings and texts were erased, but some stored files could not be deleted. Close other LocalKit tabs and erase again.' : everything ? 'All profiles erased.' : profiles.length > 1 ? `Profile “${profile}” erased.` : 'Local data erased.';
+  const message = (left.length ? 'Settings and texts were erased, but some stored files could not be deleted. Close other LocalKit tabs and erase again.' : everything ? 'All profiles erased.' : profiles.length > 1 ? `Profile “${profile}” erased.` : 'Local data erased.') + (waitsForTab() ? ' The files that another tab still has open go when you close it.' : '');
   places.clear();
   // The reload also drops what the page still holds in memory.
   reloadWith(message);
@@ -2911,6 +2912,7 @@ app.addEventListener('click', async event => {
       if (!confirm(`Delete everything stored under "${name}"? This cannot be undone.`)) break;
       const files = filesOfKey(name), rowButtons = () => [...document.querySelectorAll('.storage-row button')], position = rowButtons().indexOf(control);
       await finishAutosaves();
+      if (files) await releaseFiles(true);
       localStorage.removeItem(key);
       // Before anything else on this page can store the old value again.
       if (name === 'recipe-draft') draftErased();
@@ -2923,7 +2925,7 @@ app.addEventListener('click', async event => {
       if (name === 'custom-tools') refreshSettings();
       await renderStorageInventory();
       (rowButtons()[position] || rowButtons().at(-1) || document.querySelector('[data-action="storage-info"]'))?.focus();
-      toast(left.length ? `Deleted ${name}, but some of its files could not be deleted.` : files ? `Deleted ${name} and its files.` : `Deleted ${name}.`);
+      toast(left.length ? `Deleted ${name}, but some of its files could not be deleted.` : files ? `Deleted ${name} and its files.${waitsForTab() ? ' Those that another tab still has open go when you close it.' : ''}` : `Deleted ${name}.`);
       break;
     }
     case 'delete-leftover-files':

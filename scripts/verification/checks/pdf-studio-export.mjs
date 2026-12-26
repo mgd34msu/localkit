@@ -259,8 +259,10 @@ export const checks = [
         window.written = 0;
         const { write } = FileSystemWritableFileStream.prototype;
         FileSystemWritableFileStream.prototype.write = function (data) { window.written += data?.data?.size ?? data?.data?.byteLength ?? data?.size ?? data?.byteLength ?? 0; return write.call(this, data); };
-        const { put } = IDBObjectStore.prototype;
-        IDBObjectStore.prototype.put = function (value, ...rest) { const seen = (item, depth = 0) => (item instanceof Blob ? item.size : item?.byteLength ? item.byteLength : item && typeof item === 'object' && depth < 3 ? Object.values(item).reduce((sum, part) => sum + seen(part, depth + 1), 0) : 0); window.written += seen(value); return put.call(this, value, ...rest); };
+        for (const name of ['put', 'add']) {
+          const store = IDBObjectStore.prototype[name];
+          IDBObjectStore.prototype[name] = function (value, ...rest) { const seen = (item, depth = 0) => (item instanceof Blob ? item.size : item?.byteLength ? item.byteLength : item && typeof item === 'object' && depth < 3 ? Object.values(item).reduce((sum, part) => sum + seen(part, depth + 1), 0) : 0); window.written += seen(value); return store.call(this, value, ...rest); };
+        }
       },
     }), { page } = app;
     await app.stored();

@@ -35,15 +35,17 @@ const tab = async (session, tool, ready) => {
 // Runs in the page before its scripts. WebKit 27 answers a Blob in a private window with a failed request, WebKit 17 throws.
 // `all`: the database takes nothing at all. `once`: only the first Blob is refused.
 const refuseBlobs = ({ how, all, once }) => {
-  const put = IDBObjectStore.prototype.put;
   let count = 0;
-  IDBObjectStore.prototype.put = function (value, ...key) {
-    if ((!all && !(value instanceof Blob)) || (once && count++)) return put.call(this, value, ...key);
-    if (how === 'throws') throw new DOMException('Failed to store record in an IDBObjectStore: BlobURLs are not yet supported.', 'DataCloneError');
-    const request = put.call(this, 0, ...key);
-    this.transaction.abort();
-    return request;
-  };
+  for (const name of ['put', 'add']) {
+    const store = IDBObjectStore.prototype[name];
+    IDBObjectStore.prototype[name] = function (value, ...key) {
+      if ((!all && !(value instanceof Blob)) || (once && count++)) return store.call(this, value, ...key);
+      if (how === 'throws') throw new DOMException('Failed to store record in an IDBObjectStore: BlobURLs are not yet supported.', 'DataCloneError');
+      const request = store.call(this, 0, ...key);
+      this.transaction.abort();
+      return request;
+    };
+  }
 };
 // Runs in the page before its scripts: dropped files whose name begins with 'locked' cannot be read.
 const lockFiles = () => {
@@ -194,13 +196,13 @@ export const checks = [
     async run({ open }) {
       const session = await open({ plainHttp: true });
       await session.page.addInitScript(refuseBlobs, { how: 'throws' });
-      const page = await session.openTool('audio-suite'), add = (name) => picker(page, '[data-add-tracks]').setInputFiles(wavFile(name, 1));
-      await add('first.wav');
+      const page = await session.openTool('audio-suite'), add = (name, seconds) => picker(page, '[data-add-tracks]').setInputFiles(wavFile(name, seconds));
+      await add('first.wav', 1);
       await page.waitForFunction(() => document.querySelectorAll('[data-track-name]').length === 1);
       await settled(page, 'audio');
-      // Reading the next file for the database never ends.
+      // Reading the next file for the database never ends, and it is too large for localStorage.
       await page.evaluate(() => { File.prototype.slice = () => ({ arrayBuffer: () => new Promise(() => {}) }); });
-      await add('second.wav');
+      await add('second.wav', 80);
       await page.waitForFunction(() => document.querySelectorAll('[data-track-name]').length === 2);
       await page.click('body', { position: { x: 1, y: 1 } });
       await page.reload();
@@ -236,12 +238,14 @@ export const checks = [
       // next visit moves to another entry cannot be read any more.
       const session = await open({ plainHttp: true, init: () => {
         window.GestureEvent ??= class extends UIEvent {};
-        const put = IDBObjectStore.prototype.put;
         window.puts = [];
-        IDBObjectStore.prototype.put = function (value, key) {
-          window.puts.push(value instanceof Blob ? 'file ' + key : value?.files?.some(({ data }) => data instanceof Blob) ? 'handed over' : 'other');
-          return put.call(this, value, key);
-        };
+        for (const name of ['put', 'add']) {
+          const store = IDBObjectStore.prototype[name];
+          IDBObjectStore.prototype[name] = function (value, key) {
+            window.puts.push(value instanceof Blob ? 'file ' + key : value?.files?.some(({ data }) => data instanceof Blob) ? 'handed over' : 'other');
+            return store.call(this, value, key);
+          };
+        }
       } });
       const page = await session.openTool('audio-suite');
       await wait(700);

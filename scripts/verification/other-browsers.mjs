@@ -52,7 +52,6 @@ export const cannotWork = [
   ['webkit', 'image-formats-design', 'LK-202', 'The font that WebKit takes for half blocks in the container of Playwright draws them twice as wide.'],
   ['webkit', 'leftovers-audio', 'a recording that the browser cannot decode', noCamera],
   ['webkit', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
-  ['webkit', 'leftovers-backup', 'a file from disk is handed over when the tab closes', 'In Safari nothing is handed over while a tab closes, so files from disk are stored earlier there.'],
   ['webkit', 'leftovers-security', 'a custom tool runs whatever its fields are called', noCustomTools],
   ['webkit', 'leftovers-security', 'hidden fields of a custom tool stay hidden', noCustomTools],
   ['webkit', 'leftovers-security', 'values that version 1.1.0 stored for fields with any id', noCustomTools],

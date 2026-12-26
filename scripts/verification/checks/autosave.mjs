@@ -277,8 +277,6 @@ export const checks = [
         const folder = await fixtures(), session = await open({ plainHttp });
         let page = await session.openTool(tool);
         await begin(page, folder);
-        // Safari loses what is not stored when the page closes, so it stores a new project a moment after its beginning.
-        if (process.env.ENGINE === 'webkit') await page.waitForTimeout(500);
         page = await leave(session, page, tool);
         await says(page, /^Restored/);
         await looks(shown, page, before, 'the new project');
@@ -354,6 +352,8 @@ export const checks = [
       await last.goto(session.origin + '/#/tool/text-suite');
       await says(last, /^Restored/);
       const texts = [await editor(last).inputValue()];
+      // A tab that was closed without a word is asked first, which takes a second.
+      await last.waitForSelector('.earlier-projects:not([hidden])');
       const others = await projects(last);
       assert.equal(others.length, 1);
       await openProject(last, 'Tab');
@@ -1049,4 +1049,4 @@ export const checks = [
   })),
 ];
 // For leftovers-storage.mjs
-export { EDITS, descriptions, editor, filesOf, gifFile, layerNames, picker, picture, pixel, projects, says, setField, settled, slowFiles, statusOf, trackNames, wait, wavFile };
+export { EDITS, LEAVE, descriptions, looks, editor, filesOf, gifFile, layerNames, picker, picture, pixel, projects, says, setField, settled, slowFiles, statusOf, trackNames, wait, wavFile };

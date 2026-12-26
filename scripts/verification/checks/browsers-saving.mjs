@@ -1,0 +1,255 @@
+// What stays of a project when its tab closes in the middle of the work, and of its files when another tab takes the project
+// over. GitHub runs these in Chromium, Firefox and WebKit.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { EDITS, LEAVE, descriptions, editor, filesOf, looks, picker, picture, says, setField, settled, statusOf, wait } from './autosave.mjs';
+
+// Closes the tab and returns a new one with the same Studio.
+const CLOSE = {
+  'the tab is closed': LEAVE['closing the tab'],
+  'the tab is closed with a question before': async (session, page, tool) => {
+    const next = await session.context.newPage(), closed = page.waitForEvent('close');
+    await page.close({ runBeforeUnload: true });
+    await closed;
+    await next.goto(`${session.origin}/#/tool/${tool}`);
+    return next;
+  },
+  'another address is opened': async (session, page, tool) => {
+    await page.goto('about:blank');
+    await page.goto(`${session.origin}/#/tool/${tool}`);
+    return page;
+  },
+};
+// What a closing page leaves behind until the next visit.
+const leftHere = (page) => page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('localkit-leaving:') || key === 'localkit-room'));
+const until = async (test, text) => { for (let tries = 0; tries < 150; tries++, await wait(100)) if (await test()) return; assert.fail(text); };
+const colored = (page, name, color, width, height, noise = false) => page.evaluate(([fill, w, h, isNoisy]) => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h }), context = canvas.getContext('2d');
+  context.fillStyle = fill;
+  context.fillRect(0, 0, w, h);
+  if (isNoisy) {
+    const data = context.getImageData(0, 0, w, h), numbers = new Uint32Array(data.data.buffer);
+    for (let i = 0, value = 1; i < numbers.length; i++) { value = Math.imul(value, 48271) + 11; numbers[i] = value | 0xff000000; }
+    context.putImageData(data, 0, 0);
+  }
+  return canvas.toDataURL('image/png').split(',')[1];
+}, [color, width, height, noise]).then((data) => ({ name, mimeType: 'image/png', buffer: Buffer.from(data, 'base64') }));
+
+const TEXTS = [
+  ['text-suite', 'text', (page, word) => editor(page).fill(word), (page) => editor(page).inputValue()],
+  ['document-suite', 'document', (page, word) => setField(page, '[data-doc-title]', word), (page) => page.locator('[data-doc-title]').first().inputValue()],
+  ['data-suite', 'data', (page, word) => setField(page, '[data-cell-r="0"][data-cell-c="0"]', word), (page) => page.locator('[data-cell-r="0"][data-cell-c="0"]').first().inputValue()],
+];
+// A tab that stands still for a moment, as a browser does it with one in the background: it gives no answer to the others.
+const standsStill = () => {
+  const { postMessage } = BroadcastChannel.prototype;
+  window.isStill = false;
+  BroadcastChannel.prototype.postMessage = function (data) { if (!(window.isStill && data?.here)) postMessage.call(this, data); };
+};
+
+export const checks = [
+  ...Object.entries(CLOSE).flatMap(([how, close]) => Object.entries(EDITS).map(([tool, { studio, begin, edit, shown, before, after }]) => ({
+    tool,
+    name: `a project in ${tool} that was begun this moment, and a change of this moment, are there after ${how} over plain HTTP`,
+    timeout: 90000,
+    async run({ open, fixtures }) {
+      const folder = await fixtures(), session = await open({ plainHttp: true });
+      let page = await session.openTool(tool);
+      await begin(page, folder);
+      page = await close(session, page, tool);
+      await says(page, /^Restored/);
+      await looks(shown, page, before, 'the new project');
+      await edit(page);
+      page = await close(session, page, tool);
+      await says(page, /^Restored/);
+      await looks(shown, page, after, 'the change');
+      await settled(page, studio);
+      assert.deepEqual(await leftHere(page), []);
+      assert.ok(!Object.keys(await filesOf(page, studio)).some((name) => name.endsWith('-leaving')));
+    },
+  }))),
+  ...TEXTS.map(([tool, studio, edit, shown]) => ({
+    tool,
+    name: `the last word in ${tool} is there after the tab was closed, also in a long text`,
+    timeout: 90000,
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), long = 'žluťoučký kůň '.repeat(tool === 'text-suite' ? 40000 : 10);
+      let page = await session.openTool(tool);
+      for (const word of ['first word', long + 'second word', long + 'third word', 'last word']) {
+        await edit(page, word);
+        // A tab that has not even taken the text yet can be ended with it.
+        await page.evaluate(() => new Promise((resolve) => { setTimeout(resolve); }));
+        page = await LEAVE['closing the tab'](session, page, tool);
+        await says(page, /^Restored|newer changes/);
+        // On a busy computer the new tab can be there before the old one has closed. Then the last state is a project of its own.
+        if ((await shown(page)) !== word) {
+          await says(page, /newer changes/);
+          await page.waitForSelector('.earlier-projects:not([hidden])');
+          await page.locator('.earlier-projects .text-button').first().click();
+          await page.waitForFunction(() => !/newer changes/.test(document.querySelector('#tool-widget [role=status]').textContent));
+        }
+        assert.equal((await shown(page)).slice(-40), word.slice(-40));
+      }
+      await settled(page, studio);
+      assert.deepEqual(await leftHere(page), []);
+    },
+  })),
+  {
+    tool: 'document-suite',
+    name: 'a logo that was chosen this moment is there after the tab was closed',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      let page = await session.openTool('document-suite');
+      await setField(page, '[data-doc-title]', 'Příliš “long” 名前');
+      await picker(page, '[data-logo-image]').setInputFiles(await picture(page, 'logo.png', '#c00000', 200, 100));
+      await page.waitForFunction(() => document.querySelector('[data-logo-image]').files.length === 1);
+      await wait(20);
+      page = await LEAVE['closing the tab'](session, page, 'document-suite');
+      await says(page, /^Restored your autosaved document\.$/);
+      assert.equal(await page.locator('[data-doc-title]').first().inputValue(), 'Příliš “long” 名前');
+      await page.waitForFunction(() => document.querySelector('[data-logo-image]').files[0]?.name === 'logo.png');
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'a picture that is too large to be kept while the tab closes is either there at the next visit, or the browser has asked',
+    timeout: 90000,
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      let page = await session.openTool('image-editor');
+      await page.mouse.click(5, 5);
+      const file = await colored(page, 'large.png', '#00a000', 2600, 2000, true);
+      await picker(page, '[data-open]').setInputFiles(file);
+      await page.waitForFunction(() => document.querySelector('[data-layer-name]')?.value === 'large');
+      page = await CLOSE['the tab is closed with a question before'](session, page, 'image-editor');
+      const hasAsked = session.log.some((line) => line.startsWith('dialog beforeunload'));
+      await page.waitForSelector('#tool-widget :not([data-studio-wait]) > [role=status]', { state: 'attached' });
+      if (!hasAsked) await says(page, /^Restored/);
+      assert.ok(hasAsked || (await page.locator('[data-layer-name]').count()) === 1, await statusOf(page));
+      // A moment later nobody is asked any more.
+      if (await page.locator('[data-layer-name]').count() === 0) await picker(page, '[data-open]').setInputFiles(file);
+      await settled(page, 'image');
+      session.log.length = 0;
+      page = await CLOSE['the tab is closed with a question before'](session, page, 'image-editor');
+      await says(page, /^Restored/);
+      assert.ok(!session.log.some((line) => line.startsWith('dialog beforeunload')), session.log.join());
+    },
+  },
+  {
+    tool: 'social-suite',
+    name: 'a full localStorage keeps what it holds when a tab closes, and a new picture is kept or the browser asks',
+    timeout: 90000,
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      let page = await session.openTool('social-suite');
+      await page.mouse.click(5, 5);
+      await page.evaluate(() => {
+        localStorage.setItem('localkit:scratchpad', JSON.stringify('my notes'));
+        for (let size = 1 << 20, index = 0; size >= 1; ) try { localStorage.setItem('filler' + index++, 'x'.repeat(size)); } catch { size >>= 1; }
+      });
+      const before = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => /^filler|scratchpad/.test(key)).map(([key, text]) => key + text.length).sort().join());
+      await picker(page, '[data-subject]').setInputFiles(await picture(page, 'subject.png', '#0000c0', 700, 500));
+      await says(page, /^Subject loaded/);
+      page = await CLOSE['the tab is closed with a question before'](session, page, 'social-suite');
+      assert.equal(await page.evaluate(() => Object.entries(localStorage).filter(([key]) => /^filler|scratchpad/.test(key)).map(([key, text]) => key + text.length).sort().join()), before);
+      await page.waitForSelector('#tool-widget :not([data-studio-wait]) > [role=status]', { state: 'attached' });
+      const hasAsked = session.log.some((line) => line.startsWith('dialog beforeunload'));
+      // With room again, everything that was handed over comes back.
+      await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.startsWith('filler')) localStorage.removeItem(key); });
+      await page.reload();
+      await page.waitForSelector('#tool-widget :not([data-studio-wait]) > [role=status]', { state: 'attached' });
+      if (!hasAsked) await says(page, /^Restored/);
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'a large picture is stored also while the browser clears its memory',
+    timeout: 90000,
+    async run({ open }) {
+      // Firefox ends a worker that nothing refers to when it does that, and the picture was never stored.
+      const session = await open({ plainHttp: true, init: () => { setInterval(() => { window.junk = Array.from({ length: 20000 }, () => ({ a: {} })); }, 30); } });
+      const page = await session.openTool('image-editor');
+      for (const name of ['first', 'second', 'third']) {
+        await picker(page, '[data-open]').setInputFiles(await colored(page, name + '.png', '#00a000', 2600, 2000, true));
+        await page.waitForFunction((text) => document.querySelector('[data-layer-name]')?.value === text, name);
+        await page.waitForFunction((text) => Object.entries(localStorage).some(([key, value]) => key.startsWith('localkit:autosave-image') && value.includes(text)), name, { timeout: 25000 });
+      }
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'erasing everything deletes the clips of a tab that is still open as soon as it closes, and says so',
+    timeout: 90000,
+    async run({ open, fixtures }) {
+      const session = await open({ plainHttp: true }), buffer = await readFile(join(await fixtures(), 'video.mp4'));
+      const first = await session.openTool('video-suite');
+      await picker(first, '[data-add-clips]').setInputFiles({ name: 'one.mp4', mimeType: 'video/mp4', buffer });
+      await says(first, /^Added/);
+      await settled(first, 'video');
+      const second = await session.context.newPage();
+      second.on('dialog', (dialog) => dialog.accept());
+      await second.goto(session.origin + '/#/settings');
+      await second.locator('[data-action="erase"]').first().click();
+      await second.waitForFunction(() => /The files that another tab still has open go when you close it/.test(document.body.textContent));
+      const count = () => second.evaluate(async () => {
+        const database = await new Promise((resolve) => { const request = indexedDB.open('localkit-files', 1); request.onsuccess = () => resolve(request.result); });
+        const keys = await new Promise((resolve) => { const request = database.transaction('files').objectStore('files').getAllKeys(); request.onsuccess = () => resolve(request.result); });
+        database.close();
+        return keys.length;
+      });
+      await second.waitForSelector('[data-action="erase"]');
+      await first.close();
+      await until(async () => await count() === 0, 'nothing should be stored any more');
+    },
+  },
+  ...[true, false].map((plainHttp) => ({
+    tool: 'video-suite',
+    name: `the clips of a tab that stood still can be read and stored after another tab has deleted them${plainHttp ? ' over plain HTTP' : ''}`,
+    timeout: 90000,
+    async run({ open, fixtures }) {
+      const session = await open({ plainHttp, init: standsStill }), buffer = await readFile(join(await fixtures(), 'video.mp4'));
+      const first = await session.openTool('video-suite'), clips = async (page) => (await page.locator('[data-clip] strong').allTextContents()).map((name) => name.slice(3, -4));
+      await picker(first, '[data-add-clips]').setInputFiles(['one', 'two'].map((name) => ({ name: name + '.mp4', mimeType: 'video/mp4', buffer })));
+      await says(first, /^Added/);
+      await settled(first, 'video');
+      // From now on this tab reads the stored files, not those from the disk.
+      await first.reload();
+      await says(first, /^Restored/);
+      await settled(first, 'video');
+      await first.evaluate(() => { window.isStill = true; });
+      const second = await session.context.newPage();
+      await second.goto(session.origin + '/#/tool/video-suite');
+      await says(second, /^Restored/);
+      assert.equal(Object.keys(await filesOf(second, 'video')).length, 2);
+      await second.locator('[data-clip-del]').first().evaluate((node) => node.click());
+      await settled(second, 'video');
+      // Leaving the Studio ends Undo, so the file of the deleted clip goes: nothing lists it any more.
+      await second.evaluate(() => { location.hash = '#/settings'; });
+      await second.waitForFunction(() => !Object.keys(localStorage).some((key) => key.startsWith('localkit-open:main:video')) && JSON.parse(localStorage.getItem('localkit:autosave-video')).clips.length === 1);
+      await second.waitForSelector('[data-action="storage-info"]');
+      const listed = () => second.evaluate(async () => { document.querySelector('[data-action="storage-info"]').click(); await new Promise((resolve) => setTimeout(resolve, 300)); return document.querySelector('#storage-info').textContent; });
+      await until(async () => /autosave-video · [^·]* and 1 file,/.test(await listed()), 'Settings should list one file of the project');
+      // The first tab goes on. It gets a project of its own with both clips.
+      await first.evaluate(() => { window.isStill = false; });
+      await setField(first, '#tool-widget [data-volume]', '40');
+      await says(first, /Another tab has changed the saved project/);
+      await until(async () => (await descriptions(first, 'video2')).includes('one.mp4'), 'the first tab should store its own copy');
+      assert.equal(await first.locator('#storage-notice').count(), 0);
+      await first.reload();
+      await says(first, /^Restored/);
+      assert.deepEqual(await clips(first), ['one', 'two']);
+      const sizes = Object.values(await filesOf(first, 'video2'));
+      assert.deepEqual(sizes, [buffer.length, buffer.length]);
+      // Nobody holds the deleted file any more.
+      const names = () => first.evaluate(async () => {
+        const database = await new Promise((resolve) => { const request = indexedDB.open('localkit-files', 1); request.onsuccess = () => resolve(request.result); });
+        const keys = await new Promise((resolve) => { const request = database.transaction('files').objectStore('files').getAllKeys(); request.onsuccess = () => resolve(request.result); });
+        database.close();
+        if (navigator.storage?.getDirectory) for await (const name of (await navigator.storage.getDirectory()).keys()) keys.push(decodeURIComponent(name));
+        return keys.filter((key) => /:video-clip-/.test(key));
+      });
+      await until(async () => (await names()).length === 1, 'the content of the deleted clip should be gone');
+    },
+  })),
+];

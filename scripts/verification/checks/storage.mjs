@@ -832,7 +832,7 @@ export const checks = [
         const full = () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
         Storage.prototype.setItem = full;
         FileSystemFileHandle.prototype.createWritable = async () => full();
-        IDBObjectStore.prototype.put = full;
+        IDBObjectStore.prototype.put = IDBObjectStore.prototype.add = full;
       } });
       const page = await session.openTool('text-suite');
       await page.locator('#tool-widget textarea').first().fill('text');

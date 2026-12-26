@@ -2,6 +2,7 @@ import { toBase64, fromBase64 } from './tools/schema.js';
 import { hasChanged } from './shared/changed-files.js';
 import { aesDecrypt, aesEncrypt, DecryptError, pbkdf2 } from './shared/crypto.js';
 import { usablePart } from './shared/stored.js';
+import { isOwnName } from './shared/studio-files.js';
 
 // ---- Profiles and settings (localStorage)
 // Keys of the profile 'main' start with 'localkit:', keys of any other profile with 'localkit:p:<name>:'.
@@ -151,11 +152,12 @@ export function checkRoom(values, isSure = false) {
   const more = isSure ? Math.max(characters, size) : Math.min(characters, size), name = probe.slice(0, Math.max(0, more));
   if (name) try { localStorage.setItem(name, 'x'.repeat(more - name.length)); } finally { localStorage.removeItem(name); }
 }
+export const LEAVING = 'localkit-leaving:';
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
-  // src/autosave.js notes here which projects are open, and when the others were.
-  const notes = ['localkit-open:', 'localkit-closed:'].map(note => name === null ? note : `${note}${name}:`);
+  // src/autosave.js notes here which projects are open, when the others were, and what a closing page could not store as usual.
+  const notes = ['localkit-open:', 'localkit-closed:', LEAVING].map(note => name === null ? note : `${note}${name}:`);
   try { Object.keys(localStorage).filter(key => notes.some(note => key.startsWith(note))).forEach(key => localStorage.removeItem(key)); } catch { /* storage is blocked */ }
 }
 
@@ -424,8 +426,8 @@ async function cachedFileIdb(action, id, file) {
   const database = await openFiles();
   try {
     return await new Promise((resolve, reject) => {
-      const store = database.transaction('files', action === 'get' ? 'readonly' : 'readwrite').objectStore('files');
-      const request = action === 'put' ? store.put(file, id) : store[action](id);
+      const store = database.transaction('files', action.startsWith('get') ? 'readonly' : 'readwrite').objectStore('files');
+      const request = ['put', 'add'].includes(action) ? store[action](file, id) : store[action](id);
       let result;
       request.onsuccess = () => { result = request.result; };
       store.transaction.oncomplete = () => resolve(result);
@@ -446,13 +448,17 @@ export const takesBlobs = database => new Promise(resolve => {
   } catch (error) { resolve(isStorageFull(error)); }
 });
 // WebKit takes no Blob in a private window, but it takes bytes. Such a file is { type, bytes } in the database.
-async function putInDatabase(id, file) {
-  try { await cachedFileIdb('put', id, file); }
+// With 'add' as `action`, a file that another tab has stored under this name meanwhile stays, and the result is false.
+async function putInDatabase(id, file, action) {
+  const isThere = error => action === 'add' && error?.name === 'ConstraintError';
+  try { await cachedFileIdb(action, id, file); }
   catch (error) {
+    if (isThere(error)) return false;
     if (isStorageFull(error)) throw error;
-    try { await cachedFileIdb('put', id, { type: file.type, bytes: await file.arrayBuffer() }); }
-    catch (second) { throw isStorageFull(second) ? second : new NoFileStorage('This browser keeps no files here.', { cause: error }); }
+    try { await cachedFileIdb(action, id, { type: file.type, bytes: await file.arrayBuffer() }); }
+    catch (second) { if (isThere(second)) return false; throw isStorageFull(second) ? second : new NoFileStorage('This browser keeps no files here.', { cause: error }); }
   }
+  return true;
 }
 // Calls `read` with every key and value, one after the other, because files that are stored as bytes can be large.
 async function readDatabase(read) {
@@ -480,7 +486,7 @@ async function checkReadable(file) {
   try { await file.slice(0, 1).arrayBuffer(); return file; } catch { throw new UnreadableFile('The content of this file is gone.'); }
 }
 const canWriteFiles = () => typeof FileSystemFileHandle !== 'undefined' && 'createWritable' in FileSystemFileHandle.prototype;
-async function putFile(id, file) {
+async function putFile(id, file, action = 'put') {
   const directory = await openDirectory(), name = encodeURIComponent(id);
   let handle, writable;
   if (directory && canWriteFiles()) {
@@ -497,9 +503,9 @@ async function putFile(id, file) {
   try {
     // IndexedDB would take a file without its content, and the file that is stored under this name would be lost.
     await checkReadable(file);
-    await putInDatabase(id, file);
+    const isStored = await putInDatabase(id, file, action);
     if (await hasChanged(file)) {
-      await cachedFileIdb('delete', id).catch(() => {});
+      if (isStored) await cachedFileIdb('delete', id).catch(() => {});
       throw new UnreadableFile('The content of this file is gone.');
     }
   } catch (error) {
@@ -510,8 +516,65 @@ async function putFile(id, file) {
   // An older file of the same name would be found first.
   await directory?.removeEntry(name).catch(() => {});
 }
+// ---- Files that another tab still needs
+// A file from private file storage, and in Firefox and older Safari one from the database, cannot be read any more once its entry
+// is deleted or written again, also not by a tab that has it open. So a file of a Studio project is never written twice, and
+// src/autosave.js notes under 'localkit-held:<profile>:<slot>:<id of the Studio>' when that Studio had the project last. The files
+// that the project had by then are not deleted by anyone else. A record '<name>~deleted' hides them instead, and deleteUnheld()
+// deletes both as soon as nobody holds the project any more.
+const HELD = 'localkit-held:', DELETED = '~deleted';
+// There is a record of that kind. For a page that would not open the database otherwise.
+export const DELETED_NOTE = 'localkit-deleted';
+export const heldKey = (slot, holder, profile = profileName) => `${HELD}${profile}:${slot}:${holder}`;
+// All such notes: [{ key, holder, until }]
+export function heldNotes(start = HELD) {
+  try { return Object.keys(localStorage).filter(key => key.startsWith(start)).map(key => ({ key, holder: key.split(':').at(-1), until: Number(localStorage.getItem(key)) || 0 })); } catch { return []; }
+}
+// The id of a file ends with the time when it was made. Those of version 1.1.0 have none.
+const madeAt = id => parseInt(/-([a-z0-9]{8})[a-z0-9]*$/.exec(id)?.[1], 36) || 0;
+// Whether anyone but the Studio `except` holds the file. Descriptions are read at once, so nobody holds them.
+function isHeld(name, except) {
+  const { profile, kind, id } = fileInfo(name), slot = id.split('-')[0];
+  if (kind !== 'autosave' || id.endsWith(DELETED) || /^[^-]*-(leaving|state)(-|$)/.test(id)) return false;
+  return heldNotes(heldKey(slot, '', profile)).some(({ holder, until }) => holder !== except && madeAt(id) <= until);
+}
+async function deleteForGood(name) {
+  await (await openDirectory())?.removeEntry(encodeURIComponent(name)).catch(() => {});
+  await cachedFileIdb('delete', name);
+}
+async function deleteFile(name, except) {
+  if (!isHeld(name, except)) { await deleteForGood(name); return; }
+  // Without room for the record the file stays as it is, and the next visit to its project deletes it.
+  await cachedFileIdb('add', name + DELETED, { by: except }).catch(() => {});
+  try { localStorage.setItem(DELETED_NOTE, '1'); } catch { /* no room: every visit to a Studio looks as well */ }
+}
+export const waitsForTab = () => { try { return Boolean(localStorage.getItem(DELETED_NOTE)); } catch { return false; } };
+export async function deleteUnheld() {
+  try {
+    const marked = (await cachedFileIdb('getAllKeys')).map(String).filter(name => name.endsWith(DELETED));
+    let left = marked.length;
+    for (const mark of marked) {
+      const name = mark.slice(0, -DELETED.length), record = await cachedFileIdb('get', mark);
+      if (record && isHeld(name, record.by)) continue;
+      // Not when another tab has just stored the file again.
+      if (record) await deleteForGood(name);
+      await cachedFileIdb('delete', mark);
+      left--;
+    }
+    if (!left) localStorage.removeItem(DELETED_NOTE);
+  } catch { /* the next visit tries again */ }
+}
+const isHidden = async name => fileInfo(name).kind === 'autosave' && Boolean(await cachedFileIdb('get', name + DELETED).catch(() => null));
+// The names of these files are never used again for another content. A file that is there already stays as it is, because
+// another tab can have it open.
+async function putProjectFile(name, file) {
+  const there = await readFile(name).catch(() => null);
+  if (!there || (!there.size && file.size)) await putFile(name, file, there === undefined ? 'add' : 'put');
+  await cachedFileIdb('delete', name + DELETED).catch(() => {});
+}
 // Throws when the content of the file is gone.
-async function getFile(id, copy = file => file) {
+const getFile = async (id, copy) => await isHidden(id) ? undefined : readFile(id, copy);
+async function readFile(id, copy = file => file) {
   const directory = await openDirectory();
   const file = await directory?.getFileHandle(encodeURIComponent(id)).then(handle => handle.getFile()).catch(() => undefined);
   // Version 1.1.0 left an empty file here and the content in IndexedDB when the browser could not write.
@@ -541,25 +604,26 @@ async function copyOf(file) {
   return new Blob(parts, { type: file.type });
 }
 // The stored file for a tool that keeps it. A File from private file storage cannot be read any more once that file is
-// written again or deleted, and neither can one from the database in Firefox and Safari. So this returns a copy, or the
+// written again or deleted, and neither can one from the database in Firefox and older Safari. So this returns a copy, or the
 // file itself when there is no room for one.
 export const fileCopy = id => getFile(id, stored => copyOf(stored).catch(() => stored));
 // 'get' is for reading a file at once, fileCopy() for keeping it. Both return undefined when there is none.
 // 'put' throws when the file cannot be stored. It tells the user why, unless `quiet` is set. For the copy of a recent file,
 // which is on the user's disk as well, the caller says when the browser takes no files.
+// 'delete' takes the id of the Studio that deletes a file of its own project in place of the file.
 export async function cachedFile(action, id, file, quiet = false) {
   if (action === 'put') {
-    try { await putFile(id, file); worked('files'); }
+    const { kind, id: own } = fileInfo(id);
+    try { await (kind === 'autosave' && isOwnName(own) ? putProjectFile : putFile)(id, file); worked('files'); }
     catch (error) { if (!quiet && !(error instanceof NoFileStorage && fileInfo(id).kind === 'recent')) failed('files', error); throw error; }
     return undefined;
   }
   if (action === 'get') return getFile(id);
   if (action === 'clear') { await deleteFiles(); return undefined; }
-  await (await openDirectory())?.removeEntry(encodeURIComponent(id)).catch(() => {});
-  return cachedFileIdb('delete', id);
+  return deleteFile(id, file);
 }
 // All stored files, or those of one profile and kind: [{ name, profile, kind, id, size }]. With `records` also what
-// src/autosave.js notes in the database under names of the same form.
+// src/autosave.js notes in the database under names of the same form. Files that only wait for another tab are left out.
 export async function storedFiles({ profile, kind, records = false } = {}) {
   const found = new Map();
   const add = (name, size) => { if (!(found.get(name) > size)) found.set(name, size); };
@@ -569,7 +633,12 @@ export async function storedFiles({ profile, kind, records = false } = {}) {
       if (handle.kind === 'file') add(decodeName(name), (await handle.getFile().catch(() => null))?.size || 0);
     }
   }
-  await readDatabase((name, value) => { if (records || isFile(value)) add(name, value?.bytes?.byteLength ?? value?.size ?? 0); }).catch(() => {});
+  const hidden = new Set();
+  await readDatabase((name, value) => {
+    if (name.endsWith(DELETED)) hidden.add(name).add(name.slice(0, -DELETED.length));
+    if (records || isFile(value)) add(name, value?.bytes?.byteLength ?? value?.size ?? 0);
+  }).catch(() => {});
+  hidden.forEach(name => found.delete(name));
   return [...found].map(([name, size]) => ({ name, ...fileInfo(name), size }))
     .filter(file => (!profile || file.profile === profile) && (!kind || file.kind === kind));
 }
@@ -594,9 +663,14 @@ export async function leftoverFiles() {
 export async function deleteFiles({ profile, kind, start = '' } = {}) {
   const profiles = listProfiles();
   const inUse = new Set(profile ? profiles.filter(name => name !== profile).flatMap(name => [...recentCopies(name), ...libraryNames(name)]) : []);
+  if (!kind || kind === 'autosave') for (const key of leftKeys(LEAVING)) {
+    const [, owner, slot] = key.split(':');
+    if ((!profile || owner === profile) && `${slot}-leaving`.startsWith(start)) localStorage.removeItem(key);
+  }
   const chosen = (await storedFiles({ records: true })).filter(file => file.id.startsWith(start) && (!kind || file.kind === kind)
     && !inUse.has(file.name) && (!profile || file.profile === profile || !profiles.includes(file.profile)));
   await Promise.all(chosen.map(file => cachedFile('delete', file.name).catch(() => {})));
+  await deleteUnheld();
   if (!chosen.length) return [];
   const left = new Set((await storedFiles({ records: true })).map(file => file.name));
   return chosen.map(file => file.name).filter(name => left.has(name));

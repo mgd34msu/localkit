@@ -214,7 +214,6 @@ export const checks = [
       await press(page, '[data-menu-action="add-fill"]');
       await page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 2);
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:autosave-image')).savedAt), undefined);
-      if (process.env.ENGINE === 'webkit') await wait(700); // src/autosave.js: Safari takes nothing while the page closes, only a moment after the edit
       await session.openTool('image-editor');
       await says(page, /^Restored/);
       assert.equal((await layerNames(page)).length, 2);
@@ -301,12 +300,12 @@ export const checks = [
     async run({ open }) {
       // As WebKit does it in a private window: a Blob is refused, and with another request before it the transaction never ends.
       const session = await open({ plainHttp: true, init: () => {
-        const own = { ...Object.fromEntries(['put', 'delete', 'get'].map((name) => [name, IDBObjectStore.prototype[name]])) }, { commit } = IDBTransaction.prototype, used = new WeakSet(), held = new WeakSet();
+        const own = { ...Object.fromEntries(['put', 'add', 'delete', 'get'].map((name) => [name, IDBObjectStore.prototype[name]])) }, { commit } = IDBTransaction.prototype, used = new WeakSet(), held = new WeakSet();
         IDBTransaction.prototype.commit = function () { if (!held.has(this)) commit.call(this); };
         for (const name of ['delete', 'get']) IDBObjectStore.prototype[name] = function (...values) { used.add(this.transaction); return own[name].apply(this, values); };
-        IDBObjectStore.prototype.put = function (value, key) {
+        for (const name of ['put', 'add']) IDBObjectStore.prototype[name] = function (value, key) {
           const { transaction } = this;
-          if (!(value instanceof Blob) && !value.files?.some((file) => file.data instanceof Blob)) { used.add(transaction); return own.put.call(this, value, key); }
+          if (!(value instanceof Blob) && !value.files?.some((file) => file.data instanceof Blob)) { used.add(transaction); return own[name].call(this, value, key); }
           const again = () => { own.get.call(this, 'nothing').onsuccess = again; }, request = own.put.call(this, 'refused', key);
           held.add(transaction);
           if (used.has(transaction)) again(); else request.addEventListener('success', () => transaction.abort());
