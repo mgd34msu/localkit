@@ -461,6 +461,8 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .recipe-field-kind { flex: 1 1 130px; }
 .recipe-field input, .recipe-field select, .recipe-step-fields textarea { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; width: 100%; min-width: 0; }
 .settings-list .widget-controls input, .settings-list .widget-controls select { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
+/* Safari gives a list that it draws itself a height and corners of its own. So the lists with a frame get their arrow here. */
+:is(.form-field, .preset-bar, .encoding-choice, .settings-list, .recipe-field, .recipe-step-row) select:not([multiple], [size]) { appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23808a80' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E"); background-position: right 10px center; background-size: 12px; background-repeat: no-repeat; }
 .section .widget-controls > input { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; flex: 0 1 220px; min-width: 0; }
 .recipe-arrow { color: var(--muted); padding-bottom: 10px; }
 .settings-list section.watch-section { align-items: stretch; }
