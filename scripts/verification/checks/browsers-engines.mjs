@@ -24,6 +24,7 @@ const lateCamera = () => {
 // A film that the browser refuses twice and then opens, as WebKit on Linux does while the computer is busy.
 const refusedTwice = () => {
   globalThis.GestureEvent ??= class {};
+  Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Linux x86_64' });
   const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src'), { load } = HTMLMediaElement.prototype, waiting = new WeakMap();
   const next = (video) => {
     const film = waiting.get(video);

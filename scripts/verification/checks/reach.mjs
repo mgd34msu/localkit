@@ -5,6 +5,8 @@ const phone = { viewport: { width: 390, height: 844 }, context: { hasTouch: true
 const store = (values) => ({ init: `if (location.protocol !== 'about:') for (const [key, value] of Object.entries(${JSON.stringify(values)})) if (!localStorage.getItem('localkit:' + key)) localStorage.setItem('localkit:' + key, JSON.stringify(value));` });
 const go = async (page, hash) => { await page.evaluate((next) => { location.hash = next; }, hash); await page.waitForTimeout(250); };
 const scrolled = (page) => page.evaluate(() => Math.round(scrollY));
+// Ends when the page has heard of it, which takes a frame, and on a busy computer that can be long.
+const scrollTo = (page, top) => page.evaluate((to) => new Promise((resolve) => { addEventListener('scroll', () => resolve(), { once: true }); window.scrollTo(0, to); }), top);
 const top = (page, selector) => page.locator(selector).first().evaluate((node) => Math.round(node.getBoundingClientRect().top));
 const css = (page, selector, name, pseudo) => page.locator(selector).first().evaluate((node, [name, pseudo]) => getComputedStyle(node, pseudo)[name], [name, pseudo]);
 const names = (page, selector) => page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') ?? node.closest('label')?.firstChild.textContent.trim() ?? node.textContent.trim()));
@@ -56,16 +58,13 @@ export const checks = [
       const { page } = await open(phone);
       await page.goto(`${origin}/#/browse`);
       await page.waitForSelector('#main .card-link');
-      await page.evaluate(() => window.scrollTo(0, 2675));
-      await page.waitForTimeout(200);
+      await scrollTo(page, 2675);
       await go(page, '#/tool/word-counter');
       assert.equal(await scrolled(page), 0);
-      await page.evaluate(() => window.scrollTo(0, 250));
-      await page.waitForTimeout(200);
+      await scrollTo(page, 250);
       await go(page, '#/category/images');
       assert.equal(await scrolled(page), 0);
-      await page.evaluate(() => window.scrollTo(0, 1200));
-      await page.waitForTimeout(200);
+      await scrollTo(page, 1200);
       await page.goBack();
       await page.waitForSelector('#tool-form');
       assert.equal(await scrolled(page), 0);
