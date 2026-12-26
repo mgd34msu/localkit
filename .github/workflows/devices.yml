@@ -1,0 +1,88 @@
+name: Devices
+
+on:
+  push:
+    branches: [machines-3]
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  DIST_RUN: 51864986233
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mac:
+    name: Mac that runs scripts, ${{ matrix.name }}
+    runs-on: macos-15
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [macf]
+    env:
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: ./.github/actions/mac
+      - run: |
+          for kind in Internal Debug Experimental ''; do for place in com.apple.Safari -g; do defaults write "$place" "WebKit${kind}UseGPUProcessForCanvasRenderingEnabled" -bool false; done; done
+          sudo safaridriver --enable
+          bash .github/shell.sh "${{ matrix.name }}" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+
+  phone:
+    name: Linux with an Android phone that runs scripts
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24-trixie
+      options: --device /dev/kvm --init
+      volumes: [/usr/local/lib/android:/usr/local/lib/android]
+    timeout-minutes: 350
+    env:
+      LANG: C.UTF-8
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: ./.github/actions/prepare
+        with:
+          server: true
+      - run: |
+          git config --global --add safe.directory '*'
+          bash .github/shell.sh linuxb "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+
+  windows:
+    name: Windows with NVDA that runs scripts
+    runs-on: windows-2025
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund @guidepup/guidepup@0.41.1 @guidepup/playwright@0.22.0 @playwright/test@1.65.2
+          npx @guidepup/setup@0.30.0 setup --ci
+          npx @guidepup/setup@0.30.0 install
+          npx playwright install chromium firefox
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          run-id: ${{ env.DIST_RUN }}
+          github-token: ${{ github.token }}
+      - run: |
+          tar -xf dist.tar && rm dist.tar
+          (node server.mjs > /tmp/localkit.log 2>&1 &)
+          curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8318/healthz
+          bash .github/shell.sh win "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
