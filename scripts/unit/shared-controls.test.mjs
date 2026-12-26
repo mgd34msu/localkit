@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import utif from 'utif';
 import { COPY_FAILED, NEEDS_SECURE, SOUNDS, VIDEOS, createHistory, esc, fileLinks, fileOpener, matchesKeys, sameState, undoKeys, whyUnavailable } from '../../src/shared/studio.js';
-import { PICTURES, contentFormat, drawingSize, formatOfBytes, isPicture, pictureFormat, tiffPixels } from '../../src/shared/pictures.js';
+import { PICTURES, beginsWithPreview, contentFormat, drawingSize, formatOfBytes, isPicture, pictureFormat, tiffPixels } from '../../src/shared/pictures.js';
 
 test('LK-091 LK-292: esc keeps names and typed text as text in markup and in quoted attributes', () => {
   assert.equal(esc('a&amp;b'), 'a&amp;amp;b');
@@ -175,6 +175,20 @@ test('LK-724: a small preview in a TIFF file is not taken for the picture', () =
   assert.deepEqual([both.width, ...both.data], [1, 1, 2, 3, 255], 'the full page is shown');
   assert.equal(tiffPixels(pages(page => [{ ...page, t254: [1] }]), file).width, 1, 'the only page is shown');
   assert.throws(() => tiffPixels(pages(page => [{ ...page, ...preview, t330: [8] }]), file), /This kind of TIFF file cannot be opened here/, 'the picture is in a part that cannot be read');
+  // Safari on a Mac opens the first picture of a file, so it is not asked when that is only a preview.
+  for (const big of [false, true]) {
+    const begins = tags => beginsWithPreview(tiffFile({ width: 1, height: 1, pixels: [1, 2, 3], big, ...tags }));
+    assert.deepEqual([begins({}), begins({ 254: [1] }), begins({ 330: [8] }), begins({ 254: [4], 330: [8] }), begins({ 254: [1], 330: [8] })], [false, false, false, false, true]);
+    const two = tiffFile({ width: 1, height: 1, pixels: [1, 2, 3], big, 254: [1] });
+    new DataView(two).setUint32(two.byteLength - 10, 8, !big); // behind the list, before the three depths
+    assert.equal(beginsWithPreview(two), true, 'another page follows');
+    assert.equal(beginsWithPreview(two.slice(0, 40)), false, 'cut off');
+  }
+  const bigTiff = new DataView(new ArrayBuffer(72));
+  [0x4949, 0x2b00, 0x0800].forEach((value, i) => bigTiff.setUint16(i * 2, value));
+  for (const [at, value] of [[8, 16], [16, 2], [28, 1], [36, 1], [48, 1], [56, 64]]) bigTiff.setUint32(at, value, true);
+  for (const [at, tag] of [[24, 254], [44, 330]]) { bigTiff.setUint16(at, tag, true); bigTiff.setUint16(at + 2, 4, true); }
+  assert.equal(beginsWithPreview(bigTiff.buffer), true, 'BigTIFF');
 });
 
 test('LK-724: the size of a drawing comes from its width, height and viewBox', () => {

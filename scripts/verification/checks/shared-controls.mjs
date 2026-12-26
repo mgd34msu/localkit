@@ -130,6 +130,32 @@ const oneKey = [
   ['social-suite', 't', '[data-social-tool="text"]'],
 ];
 
+// A TIFF file with these gray pages. `inner` is a picture that only the first page names, as in camera files.
+function grayTiff(pages, inner) {
+  const chunks = [Buffer.from('II*\0\0\0\0\0', 'latin1')];
+  let at = 8, next = 0;
+  const add = (bytes) => { chunks.push(bytes); at += bytes.length; return at - bytes.length; };
+  const page = ({ width, height, pixel = [128], tags }, following, more) => {
+    const place = add(Buffer.concat(Array(width * height).fill(Buffer.from(pixel))));
+    const list = Object.entries({ 256: width, 257: height, 258: pixel.length * 8, 259: 1, 262: 1, 273: place, 277: 1, 278: height, 279: width * height * pixel.length, ...tags, ...more });
+    const bytes = Buffer.alloc(6 + list.length * 12);
+    bytes.writeUInt16LE(list.length);
+    list.forEach(([tag, value], i) => {
+      const from = 2 + i * 12;
+      bytes.writeUInt16LE(Number(tag), from);
+      bytes.writeUInt16LE(4, from + 2);
+      bytes.writeUInt32LE(1, from + 4);
+      bytes.writeUInt32LE(value, from + 8);
+    });
+    bytes.writeUInt32LE(following, bytes.length - 4);
+    return add(bytes);
+  };
+  const more = inner && { 330: page(inner, 0) };
+  for (let i = pages.length - 1; i >= 0; i--) next = page(pages[i], next, i ? undefined : more);
+  chunks[0].writeUInt32LE(next, 4);
+  return Buffer.concat(chunks);
+}
+
 export const checks = [
   {
     tool: 'vector-suite',
@@ -1078,6 +1104,13 @@ export const checks = [
       else assert.match(answer, /This kind of TIFF file cannot be opened here\. Save the picture as PNG/);
       // Camera files hold a small preview first. Opening that as the photo would be wrong.
       assert.match(await openPicture('photo.nef', make(['-resize', '160x'])), /^NEF files cannot be opened here\. Use PNG/);
+      const refused = /^This kind of TIFF file cannot be opened here\./, preview = { width: 160, height: 107, tags: { 254: 1 } };
+      const photo = { width: 384, height: 256, tags: { 259: 34713, 262: 32803 } }; // as cameras of Nikon store it
+      assert.match(await openPicture('photo.tif', grayTiff([preview], photo)), refused);
+      // Only macOS reads pixels of 32 bits, and it takes the first picture of a file.
+      const wide = { width: 384, height: 256, pixel: [0, 0, 0, 63], tags: { 339: 3 } };
+      assert.match(await openPicture('wide.tif', grayTiff([wide])), onMac ? /^Loaded 384×256/ : refused);
+      assert.match(await openPicture('second.tif', grayTiff([preview, wide])), refused);
     },
   },
   {

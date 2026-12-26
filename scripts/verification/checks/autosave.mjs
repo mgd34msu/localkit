@@ -121,7 +121,7 @@ const wavFile = (name, seconds, level = 0.5, rate = 44100) => {
 const looks = async (shown, page, expected, what) => {
   let now = await shown(page);
   for (let i = 0; i < 600 && !expected.test(now); i++) { await wait(100); now = await shown(page); }
-  assert.match(now, expected, what);
+  assert.match(now, expected, `${what}: ${now}`);
 };
 const pixel = (page, x, y) =>
   page.evaluate(([left, top]) => [...document.querySelector('#tool-widget canvas[data-stage]').getContext('2d').getImageData(left, top, 1, 1).data.slice(0, 3)].join(), [x, y]);

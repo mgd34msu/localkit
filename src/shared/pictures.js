@@ -18,7 +18,7 @@ const NAMES = {
   tif: 'TIFF', heif: 'HEIC', heics: 'HEIC', heifs: 'HEIC', hif: 'HEIC', icon: 'ICO', cur: 'ICO', 'win-bitmap': 'ICO', psb: 'PSD',
 };
 // Camera files that are built like a TIFF. Their first picture is only a small preview.
-const RAW = /^(?:DNG|NEF|NRW|CR2|ARW|SR2|SRF|SRW|PEF|ERF|KDC|DCR|MEF|MOS|IIQ|3FR|FFF|RWL)$/;
+const RAW = /^(?:DNG|NEF|NRW|CR2|ARW|SR2|SRF|SRW|PEF|ERF|KDC|DCR|MEF|MOS|IIQ|3FR|FFF|RWL|GPR)$/;
 
 // The file's ending in small letters, or ''.
 const endingOf = file => /\.([a-z0-9]{2,5})$/i.exec(file?.name || '')?.[1].toLowerCase() || '';
@@ -417,10 +417,25 @@ export function tiffPixels(UTIF, buffer) {
   const full = pages.filter(({ t254 }) => !(t254?.[0] & 5)); // no previews and no masks of transparency
   return { ...tiffPage(UTIF, buffer, full[0] || pages[0]), pages: full.length || 1 };
 }
+// Whether the first picture of a TIFF file, BigTIFF included, is only a preview of another one that is in the file, too.
+export function beginsWithPreview(buffer) {
+  const view = new DataView(buffer);
+  try {
+    const little = view.getUint16(0) === 0x4949, isBig = view.getUint16(2, little) === 43;
+    const wide = at => isBig ? Number(view.getBigUint64(at, little)) : view.getUint32(at, little);
+    const list = wide(isBig ? 8 : 4), count = isBig ? wide(list) : view.getUint16(list, little), first = list + (isBig ? 8 : 2), step = isBig ? 20 : 12;
+    const find = tag => { for (let i = 0; i < Math.min(count, 65535); i++) if (view.getUint16(first + i * step, little) === tag) return first + i * step; };
+    const kind = find(254), at = kind + (isBig ? 12 : 8);
+    if (!kind || !((view.getUint16(kind + 2, little) === 3 ? view.getUint16(at, little) : view.getUint32(at, little)) & 1)) return false;
+    return Boolean(find(330) || wide(first + count * step)); // Cameras name their picture in the list of the preview.
+  } catch { return false; } // The file is cut off.
+}
 
 async function tiff(file) {
-  const module = await import('utif');
-  const { data, width, height, incomplete, pages } = tiffPixels(module.default || module, await file.arrayBuffer());
+  const module = await import('utif'), buffer = await file.arrayBuffer();
+  let found;
+  try { found = tiffPixels(module.default || module, buffer); } catch (error) { throw Object.assign(error, { hasPreview: beginsWithPreview(buffer) }); }
+  const { data, width, height, incomplete, pages } = found;
   return Object.assign(await createImageBitmap(new ImageData(data, width, height)), { incomplete: Boolean(incomplete), pages });
 }
 
@@ -501,6 +516,9 @@ async function opened(file, side, content) {
   const named = pictureFormat(file);
   const format = !content || (content === 'TIFF' && RAW.test(named)) ? named : content;
   const read = { SVG: drawing, TIFF: tiff, HEIC: heic }[format], damaged = `This ${format} file could not be read. It may be damaged.`;
+  const unknown = `${format || 'This kind of'} files cannot be opened here. Use ${OPENED.slice(0, -1).join(', ')} or ${OPENED.at(-1)}.`;
+  // On a Mac, Safari would take the small preview that some of these files begin with for the photo.
+  if (content === 'TIFF' && format !== content) throw new Error(unknown);
   let refusal = '';
   if (format === 'HEIC') {
     try { return await bitmapOf(file); } catch { /* Only Safari reads it itself, which is much quicker. */ }
@@ -510,6 +528,7 @@ async function opened(file, side, content) {
       if (isMissingPart(error)) throw error;
       if (error?.empty) throw new Error(damaged); // Safari reads TIFF files itself and would open an empty picture.
       if (error?.refused) refusal = error.message;
+      if (error?.hasPreview) throw new Error(refusal || damaged);
     }
   }
   try { return await bitmapOf(file); } catch { /* Tried in another way below. */ }
@@ -518,6 +537,5 @@ async function opened(file, side, content) {
   if (drawn) return drawn;
   // Safari refuses a GIF that is cut off or has no table of colors.
   if (format === 'GIF') try { return await gif(file); } catch (error) { if (isMissingPart(error)) throw error; }
-  throw new Error(refusal || (OPENED.includes(format) ? damaged
-    : `${format || 'This kind of'} files cannot be opened here. Use ${OPENED.slice(0, -1).join(', ')} or ${OPENED.at(-1)}.`));
+  throw new Error(refusal || (OPENED.includes(format) ? damaged : unknown));
 }
