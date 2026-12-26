@@ -59,6 +59,10 @@ export const checks = [
     const more = await run({ input: `K=${'aB3d'.repeat(16)}\\\nfyZJeUeVLudcomAq5Lnnww==\n# old value wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\nZ=1\n` });
     assert.equal(more.text, 'K=\n# old value\nZ=\n');
     assert.doesNotMatch(more.content, /aB3daB3d|fyZJeUeV|wJalrX/);
+    // Key text of any kind in comments: wrapped hex digits, a token that Secret Scanner knows, and a password in a command.
+    const hex = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'.repeat(2);
+    const comments = await run({ input: `# KEY=${hex.slice(0, 60)}\n# ${hex.slice(60, 120)}\n# ${hex.slice(120)}\n# DATABASE\n# old ghp_${hex.slice(0, 36)}\n# curl -u ada:Winter2024x https://api.example.com\nZ=1\n` });
+    assert.equal(comments.text, '# KEY=\n# DATABASE\n# old\n# curl -u ada: https://api.example.com\nZ=\n');
     // Empty settings after a long secret are not the end of it.
     const empty = await run({ input: 'SECRET=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\nDSN=\nAWS=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12\nBASEURL=\n' });
     assert.equal(empty.text, 'SECRET=\nDSN=\nAWS=\nBASEURL=\n');

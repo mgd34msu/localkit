@@ -65,6 +65,9 @@ test('the chosen reading counts behind several full lines and behind other lengt
   assert.equal((await example(lines + 'IRE=\n', END)).text, 'KEY=\n');
   assert.equal((await example(lines + 'x2Y=\n')).text, 'KEY=\n');
   assert.equal((await example(lines + 'x2Y=\n', SETTING)).text, 'KEY=\nx2Y=\n');
-  assert.equal((await example(`KEY=${secret.slice(0, 48)}\nx2Y=\n`)).text, 'KEY=\nx2Y=\n');
+  const other = await example(`KEY=${secret.slice(0, 48)}\nx2Y=\n`);
+  assert.equal(other.text, 'KEY=\n');
+  assert.match(other.note, /can be the end of a secret: line 2/);
+  assert.equal((await example(`KEY=${secret.slice(0, 48)}\nx2Y=\n`, SETTING)).text, 'KEY=\nx2Y=\n');
   assert.equal((await example(`KEY=${secret.slice(0, 48)}\nx2Y=\n`, END)).text, 'KEY=\n');
 });

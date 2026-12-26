@@ -140,7 +140,7 @@ test('LK-570 a value wrapped over lines without quotes or BEGIN leaves nothing b
   assert.deepEqual(JSON.parse((await env('To JSON', 'ROOT=/home/ada/projects/application/cache/filesxx\nTMP=\n')).text), { ROOT: '/home/ada/projects/application/cache/filesxx', TMP: '' });
 });
 test('LK-570 an empty setting after a long secret stays a setting', async () => {
-  const secrets = ['9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', 'wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12', 'aB3d'.repeat(16)];
+  const secrets = ['9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', 'aB3dE5fG7hJ9kL2mN4pQ6rS8tV1wX3yZ5bC7dF9g', 'aB3d'.repeat(16)];
   for (const secret of secrets) {
     for (const name of ['ENV', 'DSN', 'URL', 'API', 'BASEURL', 'APPNAME', 'LOGFILE', 'DATADIR', 'S3', 'OAUTH2', 'debug', 'dsn', 'tag', 'baseUrl', 'logFile', 'appName', 'dataDir']) {
       const input = `SECRET=${secret}\n${name}=\nPORT=80\n`;
@@ -181,6 +181,40 @@ test('LK-570 key text after words in a comment is cut out of the line', async ()
     const body = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64').match(new RegExp(`.{1,${width}}`, 'g'));
     const result = await run('env-example-generator', { input: `#K: ${body[0]}\n#${body.slice(1).join('\n#')}\nX=1\n` });
     assert.equal(result.text, '#K:\nX=\n');
+  }
+});
+test('LK-570 key text in a comment leaves nothing behind, whatever its alphabet and the length of its lines', async () => {
+  const bytes = createHash('sha512').update('one').digest(), more = Buffer.concat([bytes, createHash('sha512').update('two').digest()]);
+  const base32 = data => [...data].map(byte => byte.toString(2).padStart(8, '0')).join('').match(/.{1,5}/g).map(bits => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[parseInt(bits.padEnd(5, '0'), 2)]).join('');
+  const texts = [more.toString('hex'), more.toString('hex').toUpperCase(), base32(more), more.toString('base64'), more.toString('base64url'), bytes.subarray(0, 33).toString('hex')];
+  for (const text of texts) for (const width of [32, 48, 60, 64, 65, 70, 72, 76]) {
+    const parts = text.match(new RegExp(`.{1,${width}}`, 'g'));
+    for (const [first, next] of [['# KEY=', '# '], ['#KEY=', '#'], ['# api_key: ', '# '], ['# ', '# ']]) {
+      const result = (await run('env-example-generator', { input: `A=1\n${first}${parts.join('\n' + next)}\n# DATABASE\nZ=1\n` })).text;
+      for (const part of parts) if (part.length > 9) assert.ok(!result.includes(part.slice(0, 10)) && !result.includes(part.slice(-10)), `${width}: ${result}`);
+      assert.ok(result.endsWith('\n# DATABASE\nZ=\n'), result);
+    }
+    // The same without #: the lines are left out, and the setting behind them stays.
+    if (/^[A-Za-z0-9+/=]+$/.test(text) && /[a-z]/.test(text) && /[A-Z]/.test(text)) assert.equal((await run('env-example-generator', { input: `KEY=${parts.join('\n')}\nZ=1\n` })).text, 'KEY=\nZ=\n', String(width));
+  }
+});
+test('LK-570 a token or a password that Secret Scanner knows is cut out of a comment', async () => {
+  const token = createHash('sha256').update('token').digest('hex');
+  const comments = [
+    [`# old ghp_${token.slice(0, 36)}`, '# old'], [`# sk_live_${token.slice(0, 24)}`, null], ['# AKIAIOSFODNN7EXAMPLE in eu-central-1', '#  in eu-central-1'],
+    ['# curl -u ada:Winter2024x https://api.example.com', '# curl -u ada: https://api.example.com'], ['# hRGjBhevoB1L9RIvNEVUxTveLruM0rfj', null], ['# kHFSZTto9nLEJPH2GuD7Sw==', null], ['# was HNMPW4XIHSHUI63D6ZAZMT2WLI======', '# was'], [`# rotated: ${token}`, '# rotated:'],
+  ];
+  for (const [comment, kept] of comments) {
+    const { text, note } = await run('env-example-generator', { input: `X=1\n${comment}\nY=2\n` });
+    assert.equal(text, `X=\n${kept === null ? '' : kept + '\n'}Y=\n`, comment);
+    if (kept) assert.match(note, /without the values and keys that were found in them/);
+  }
+});
+test('LK-570 ordinary comments stay as they are, also behind a commented key', async () => {
+  const comments = `===== Database =====|See https://supabase.com/docs/guides/self-hosting/docker#securing-your-services for details|/etc/letsencrypt/live/example.com/fullchain.pem|config/environments/production/database_settings2|DATABASE|Database2Settings|PostgreSQL16ReplicationUser|docker-compose.override.yml|node-exporter-v2-config|2024-12-26|v1.2.3-beta.4+build.5678|image: nginx:1.27.3-alpine|Generate one with: openssl rand -hex 32|e.g. sk-... or your own key|The password must have at least 12 characters|arn:aws:iam::123456789012:role/MyRole|redis://localhost:6379/0|LOG_LEVEL|LOG_LEVEL=|DEBUG=|Timezone, such as America/Argentina/Buenos_Aires|550e8400-e29b-41d4-a716-446655440000|S3_BUCKET_NAME_FOR_PRODUCTION_BACKUPS_2|REACT_APP_FEATURE_FLAG_NEW_CHECKOUT_V2|application_configuration_directory_2|registry.gitlab.com/group/subgroup/project/image:main-20241226|1234567890123456789012345678901234567890`.split('|');
+  const key = createHash('sha512').update('key').digest();
+  for (const before of ['', '# MODE=production\n', `# KEY=${key.toString('hex')}\n`, `# KEY=${key.subarray(0, 24).toString('base64')}\n`, `# KEY=${key.toString('base64url')}\n`, '# BUCKET=backups_of_production2\n']) {
+    for (const comment of comments) assert.equal((await run('env-example-generator', { input: `${before}# ${comment}\nX=1\n` })).text, `${before.replace(/=.*/, '=')}# ${comment}\nX=\n`, before + comment);
   }
 });
 test('LK-184 LK-570 a setting written anywhere in a comment loses its value', async () => {
