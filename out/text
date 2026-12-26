@@ -1,17 +1,27 @@
-17:35  up  2:23, 1 user, load averages: 31.46 107.54 114.50
-     144 /tmp/answers/out/white.txt
+17:40  up  2:29, 1 user, load averages: 10.53 43.80 81.84
+{"ok":true,"version":"77884ba5196b0cc8","appVersion":"1.2.0","profile":"full","host":"0.0.0.0","port":8318,"httpsPort":4
+
+{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.0.0","port":8319,"httpsPort":4
+
+== port 8318
 FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
      The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
      The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
 0 of 1 checks passed
-17:36  up  2:24, 1 user, load averages: 14.69 85.46 105.52
+== port 8319
 FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
      The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
      The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
 0 of 1 checks passed
-17:37  up  2:26, 1 user, load averages: 13.90 70.76 98.40
+== port 8318
 FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
      The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
      The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
 0 of 1 checks passed
-17:38  up  2:27, 1 user, load averages: 12.49 58.99 91.80
+== tools, port 8318
+2 tools checked: 2 gave the exact result, 0 load only, 0 with a known fault, 0 failed
+== tools, port 8319
+FAIL color-extractor The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
+FAIL image-palette The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
+2 tools checked: 0 gave the exact result, 0 load only, 0 with a known fault, 2 failed
+17:44  up  2:33, 1 user, load averages: 26.12 29.70 65.99
