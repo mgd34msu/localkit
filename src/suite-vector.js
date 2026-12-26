@@ -54,7 +54,7 @@ export function mountVectorStudio(host) {
       <button type="button" class="button primary-button" data-export-svg>Export SVG</button>
     </div>
     <div class="editor-contextbar" data-contextbar>
-      <span class="muted" data-selection-readout>Nothing selected</span>
+      <span class="muted" data-selection-readout><span>Nothing selected</span><span></span></span>
       <label style="margin:0">Zoom <input type="range" min="10" max="400" value="100" data-zoom-slider aria-label="Zoom level"> <span data-zoom-pct>Fit</span></label>
       <button type="button" class="button secondary-button" data-zoom-fit>Fit</button>
     </div>
@@ -570,10 +570,9 @@ export function mountVectorStudio(host) {
   };
   const syncSelectionReadout = () => {
     const el = selected();
-    const out = $('[data-selection-readout]');
-    if (!el) { out.textContent = 'Nothing selected'; return; }
-    const bb = bboxOf(el);
-    out.textContent = `${el.name} · ${el.hidden ? 'hidden' : bb ? `${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}` : ''}`;
+    const [name, place] = $('[data-selection-readout]').children, bb = el && bboxOf(el);
+    name.textContent = el ? el.name : 'Nothing selected';
+    place.textContent = el ? ` · ${el.hidden ? 'hidden' : bb ? `${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}` : ''}` : '';
   };
   const syncZoomReadout = viewScale => {
     const percent = Math.round((zoomFit ? viewScale : zoomScale) * 100), slider = $('[data-zoom-slider]');
