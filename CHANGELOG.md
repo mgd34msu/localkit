@@ -10,6 +10,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - Copies without values from Env Studio and Env Example Generator: comments can still hold lines of a wrapped key, tokens of GitHub, Stripe, or AWS, and passwords in a curl command.
 - Files that image tools made from camera files or TIFF files in Safari on a Mac: they can show the small preview in the file instead of the photo.
 - Files that image tools made from photos in Firefox on a screen with a color profile: their colors are slightly wrong.
+- Pictures with fine patterns, such as fabric or a photographed screen, that LocalKit made smaller in Safari: they can have stripes that the original does not have.
 
 ### Studios and saved work
 
