@@ -533,6 +533,12 @@ export function showFiles(input, files) {
 
 export { goneNote, isGone };
 
+// Lets a finger scroll the page on a `surface` that takes up most of a phone, except where a drag begins there: takes(touch).
+export function scrollsExcept(surface, takes) {
+  surface.style.touchAction = 'manipulation';
+  surface.addEventListener('touchstart', event => { if (event.touches.length === 1 && takes(event.touches[0])) event.preventDefault(); }, { passive: false });
+}
+
 // Calls `use(files)` for every choice in a file input, also when the same file is chosen again.
 export function onFiles(input, use, options) {
   input.addEventListener('change', () => {

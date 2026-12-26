@@ -162,7 +162,6 @@ export const checks = [
     }
   }),
   vector('LK-427 a finger draws, curves and moves points, and the page stays where it is', async s => {
-    assert.equal(await s.page.locator('[data-stage]').evaluate(node => getComputedStyle(node).touchAction), 'none');
     await s.pick('rect');
     await s.at([0, 0]);
     const before = await s.page.evaluate(() => scrollY);

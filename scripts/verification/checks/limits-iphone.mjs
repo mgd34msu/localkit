@@ -118,6 +118,33 @@ export const checks = [
       assert.deepEqual(errors(session), []);
     },
   },
+  ...[
+    ['social-suite', 'a headline', async () => {}, [0.5, 0.82], [0.5, 0.2], (page) => page.locator('[data-text-y="0"]').inputValue()],
+    ['vector-suite', 'a shape', async (page) => {
+      await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><rect x="100" y="200" width="100" height="80"/></svg>') });
+      await page.locator('#tool-widget [role=status]').filter({ hasText: 'Imported a.svg' }).first().waitFor();
+    }, [0.5, 0.8], [0.5, 0.2], (page) => page.locator('[data-stage]').evaluate((node) => node.getContext('2d').getImageData(node.width * 0.5, node.height * 0.9, 1, 1).data.join())],
+  ].map(([tool, what, prepare, on, beside, where]) => ({
+    tool,
+    name: `on a phone a finger moves ${what} that it touches, and scrolls the page beside it`,
+    async run({ open }) {
+      const session = await open({ viewport: { width: 390, height: 740 }, context: { hasTouch: true, isMobile: true } }), page = await session.openTool(tool), client = await page.context().newCDPSession(page);
+      await prepare(page);
+      const swipe = async (from, by) => {
+        const box = await page.locator('[data-stage]').evaluate((node) => { node.scrollIntoView({ block: 'center', behavior: 'instant' }); const { left, top, width, height } = node.getBoundingClientRect(); return { left, top, width, height }; });
+        await page.waitForTimeout(200);
+        const points = (far) => [{ x: box.left + box.width * from[0], y: box.top + box.height * from[1] + far }], before = [await page.evaluate(() => scrollY), await where(page)];
+        await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(0) });
+        for (let i = 1; i <= 8; i++) { await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(by * i / 8) }); await page.waitForTimeout(16); }
+        await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.waitForTimeout(400);
+        return [await page.evaluate(() => scrollY) !== before[0], await where(page) !== before[1]];
+      };
+      assert.deepEqual(await swipe(beside, -60), [true, false], 'Beside it');
+      assert.deepEqual(await swipe(on, -60), [false, true], 'On it');
+      assert.deepEqual(errors(session), []);
+    },
+  })),
   {
     tool: 'webcam-photo',
     name: 'a recorder that does not start says why in plain words, whatever the browser calls it',

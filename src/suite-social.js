@@ -12,7 +12,7 @@ import { limitsUsed } from './shared/social-text.js';
 import { countCharacters, slug } from './shared/words.js';
 import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, scrollsExcept, showUndoButtons, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
@@ -161,7 +161,7 @@ export function mountSocialStudio(host) {
     .social-editor .social-center-col { min-width: 0; grid-column: 3; grid-row: 1; }
     .social-editor .social-inspector { grid-column: 2; grid-row: 1; }
     .social-editor .stage-scroll { overflow: auto; max-height: clamp(260px, 74 * var(--vh), 760px); background: var(--rail); border-radius: 8px; padding: 10px; display: grid; place-items: safe center; }
-    .social-editor [data-stage] { max-width: none; border-radius: 6px; box-shadow: 0 2px 14px rgba(0,0,0,.35); cursor: grab; touch-action: none; }
+    .social-editor [data-stage] { max-width: none; border-radius: 6px; box-shadow: 0 2px 14px rgba(0,0,0,.35); cursor: grab; }
     .social-editor [data-stage].panning { cursor: grabbing; }
     .social-editor .social-inspector { display: flex; flex-direction: column; gap: 12px; }
     .social-editor .create-backdrop { position: fixed; inset: 0; background: rgba(8,10,16,.72); display: grid; place-items: center; z-index: 120; }
@@ -424,6 +424,7 @@ export function mountSocialStudio(host) {
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   }
   function onStageDown(e) {
+    if (tool === 'hand' && e.pointerType === 'touch') return; // It scrolls as everywhere else.
     if (tool === 'hand') { pan = { x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }; stage.classList.add('panning'); try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ } return; }
     const p = stagePos(e);
     if (tool === 'text') {
@@ -435,20 +436,25 @@ export function mountSocialStudio(host) {
       setStatus('Headline placed.');
       return;
     }
-    // Select tool: the nearest headline, the top one of several below the pointer.
+    const best = headlineAt(p, e.pointerType === 'touch');
+    if (best < 0) return;
     const [, pw, ph] = presetNow();
-    let best = -1, nearest = 0.35;
+    select(best);
+    renderPreview();
+    drag = { dx: p.x - placed[best].x / pw, dy: p.y - placed[best].y / ph };
+    try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ }
+  }
+  // For the Select tool: the nearest headline, the top one of several below the pointer. A finger has to be close to it.
+  function headlineAt(p, isFinger) {
+    const [, pw, ph] = presetNow();
+    let best = -1, nearest = isFinger ? 24 / stage.getBoundingClientRect().width : 0.35;
     placed.forEach((at, i) => {
       if (!at) return;
       const away = (value, from, length) => Math.max(from - value, value - from - length, 0);
       const d = Math.hypot(away(p.x * pw, at.left, at.width) / pw, away(p.y * ph, at.top, at.height) / ph);
       if (d < nearest || (d === 0 && nearest === 0)) { nearest = d; best = i; }
     });
-    if (best < 0) return;
-    select(best);
-    renderPreview();
-    drag = { dx: p.x - placed[best].x / pw, dy: p.y - placed[best].y / ph };
-    try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ }
+    return best;
   }
   // Puts the selected headline at a place of the picture. It stops where it would leave the safe area.
   function moveText(x, y) {
@@ -472,6 +478,7 @@ export function mountSocialStudio(host) {
     moveText(p.x - drag.dx, p.y - drag.dy);
   }
   function onStageUp() { if (drag) { drag = null; renderPreview(); renderTextList(); history.commit('Move headline'); } pan = null; stage.classList.remove('panning'); }
+  scrollsExcept(stage, touch => tool === 'text' || (tool !== 'hand' && headlineAt(stagePos(touch), true) >= 0));
   stage.addEventListener('pointerdown', onStageDown);
   stage.addEventListener('pointermove', onStageMove);
   stage.addEventListener('pointerup', onStageUp);

@@ -451,7 +451,8 @@ function frameScript({ createConsole, createLines, withoutContacts, closeContact
   const { submit } = HTMLFormElement.prototype;
   HTMLFormElement.prototype.submit = function () { const message = asks.submit({ target: this }); if (message) print(message); else submit.call(this); };
   // What is left are addresses that none of this sees. Then the app shows a message in place of the page.
-  on('beforeunload', () => send({ left: true }));
+  // An iPhone sends no 'beforeunload'.
+  on('GestureEvent' in window && navigator.maxTouchPoints > 1 ? 'pagehide' : 'beforeunload', () => send({ left: true }));
 
   // A page without an origin has no storage. These forget everything when the preview is run again.
   const { prototype } = Storage, stored = new WeakMap();

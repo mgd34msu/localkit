@@ -1,6 +1,6 @@
 /* Vector Studio. */
 .vector-editor { position: relative; }
-.vector-editor [data-stage] { touch-action: none; border: 0; border-radius: 0; outline: 1px solid var(--border); } /* A border would lie on the artboard. */
+.vector-editor [data-stage] { border: 0; border-radius: 0; outline: 1px solid var(--border); } /* A border would lie on the artboard. */
 /* On the box, because it cuts off what lies around a zoomed artboard, and inside of it, because the message lies above it. */
 .vector-editor .stage-scroll:has(> [data-stage]:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .vector-studio-layout { display: grid; grid-template-columns: 84px minmax(0, 1fr) 340px; gap: 12px; align-items: start; }

@@ -3,7 +3,7 @@ import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, scrollsExcept, undoKeys } from './shared/studio.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { innerPictures } from './shared/ready-image.js';
@@ -948,8 +948,6 @@ export function mountVectorStudio(host) {
       text: 'Click the artboard to place text.',
     };
     $('[data-tool-hint]').textContent = hints[tool] + (DRAWS[tool] ? ' Add to artboard, or Enter in the artboard, puts one in the middle.' : '');
-    // With the Hand tool, a finger scrolls the artboard and the page as everywhere else. With all others it draws.
-    stage.style.touchAction = tool === 'hand' ? 'auto' : 'none';
     stage.style.cursor = tool === 'hand' ? 'grab' : tool === 'select' ? 'move' : 'crosshair';
     render();
   };
@@ -1271,6 +1269,8 @@ export function mountVectorStudio(host) {
     if (mode === 'close') setTool('select');
     render();
   };
+  // With the Hand tool, and beside the elements with the Select tool, a finger scrolls the artboard and the page as everywhere else.
+  scrollsExcept(stage, touch => tool === 'select' ? Boolean(hitTest(toBoard(touch))) : tool !== 'hand');
   stage.addEventListener('pointerdown', event => {
     if (event.button || ((drag || panDrag) && (drag || panDrag).pointer !== event.pointerId)) return; // another button or finger
     endDrag();
