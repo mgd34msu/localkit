@@ -253,3 +253,201 @@
 15:14:57 begins 90551 media.mjs / LK-688 LK-689 further video tracks and the cover picture are kept
 15:15:28 begins 90553 media.mjs / LK-122 LK-470 the cover picture and further video tracks are kept: deinterlace-tool
 15:15:34 begins 90552 media.mjs / LK-119 a conversion has no time limit
+15:15:47 begins 90552 media.mjs / LK-120 WebM output of a moving clip with stereo sound: video-converter
+15:15:59 begins 90552 media.mjs / LK-120 Video Studio exports WebM
+15:16:01 begins 90551 media.mjs / LK-467 Opus output of ordinary sound: extract-audio clip.mp4
+15:16:09 begins 90553 media.mjs / LK-470 odd picture sizes: deshake
+15:16:13 begins 90551 media.mjs / LK-612 subtitles that are already in the video stay
+15:16:21 begins 90552 media.mjs / a video in AV1 is not called damaged
+15:16:33 begins 90553 media.mjs / an upright video is shown whole
+15:16:43 begins 90553 media.mjs / parts of 16-bit sound are exact copies, also with six channels and where the browser reads it as Safari does
+15:16:52 begins 90551 media.mjs / WAV files keep the depth of a lossless recording
+15:17:06 begins 90553 media.mjs / chapters are called left out only when some lie in the chosen part
+15:17:19 begins 90552 music-games.mjs / LK-694 clicks at known speeds read the right tempo
+15:17:51 begins 90553 music-games.mjs / LK-972 an unreadable image leaves the picture in place
+15:17:53 begins 90552 navigation.mjs / LK-751 screen text, camera, notifications and screen lock name the reason over plain HTTP
+15:17:59 begins 90553 navigation.mjs / a switch in Settings keeps the focus, and what is typed and chosen there stays
+15:18:08 begins 90552 navigation.mjs / the open menu of a phone stays with its focus when another tab stores something
+15:18:11 begins 90553 navigation.mjs / clearing Your Files with the keyboard goes on from the page, and does not touch a page that was opened meanwhile
+15:18:16 begins 90551 numbers.mjs / LK-110 json-minifier shows and saves a whole number above 2^53 unchanged
+15:18:19 begins 90552 numbers.mjs / LK-110 yaml-studio shows and saves a whole number above 2^53 unchanged
+15:18:22 begins 90551 numbers.mjs / LK-110 avro-inspector reads 64-bit whole numbers exactly
+15:18:25 begins 90552 numbers.mjs / LK-110 sums keep every digit of long whole numbers and stay short for 6.02e23
+15:18:27 begins 90551 numbers.mjs / LK-145 null becomes NULL
+15:18:28 begins 90553 numbers.mjs / LK-149 LK-498 ZIP codes stay text and the statements run in SQLite
+15:18:30 begins 90552 numbers.mjs / LK-832 dotted keys are added to values that are nested already
+15:18:31 begins 90551 odt-rtf-epub.mjs / LK-129 LK-476 RTF to PDF keeps every letter and stays on the page
+15:18:34 begins 90553 odt-rtf-epub.mjs / LK-627 LK-628 LK-629 a book with an empty title, a picture and special characters
+15:18:38 begins 90552 offline.mjs / LK-314 LK-737 after one visit, all Studios open without the server
+15:18:42 begins 90551 offline.mjs / LK-550 LK-320 7z Browser and Archive Converter end with a message when their engine is missing
+15:18:42 begins 90553 offline.mjs / on a slow connection, the first page and a Studio say that they are loading
+15:18:47 begins 90553 older-browsers.mjs / emoji are broken into lines without Intl.Segmenter
+15:18:48 begins 90551 pdf-pages.mjs / LK-015 LK-123 every part of a split holds only its own pages
+15:18:56 begins 90551 pdf-pages.mjs / LK-124 pdf-sign marks rotated, cropped and shifted pages where the reader sees them
+15:19:00 begins 90552 pdf-pages.mjs / LK-124 a click on the preview of a rotated page signs that place
+15:19:02 begins 90553 pdf-pages.mjs / LK-128 pdf-n-up keeps the answers of a form that leaves the drawing to the reader
+15:19:06 begins 90551 pdf-pages.mjs / LK-128 pdf-n-up keeps amounts, dates and fonts of a form, and draws only values that the file does not show
+15:19:07 begins 90553 pdf-pages.mjs / LK-128 the note speaks of the changed pages when others keep their form fields
+15:19:12 begins 90551 pdf-pages.mjs / LK-124 new bookmarks open the visible top of their page
+15:19:16 begins 90552 pdf-pages.mjs / LK-076 a note that reaches below the page is shown where the file will have it
+15:19:17 begins 90551 pdf-studio-export.mjs / LK-396 text in any script and with any sign is exported as it is shown, and can be found
+15:19:25 begins 90552 pdf-studio-export.mjs / LK-798 thin upright shapes are kept
+15:19:26 begins 90551 pdf-studio.mjs / LK-387 a PDF dropped on the rail is added at the end and moves no page, and thumbnails can still be dragged
+15:19:33 begins 90553 pdf-studio.mjs / LK-392 JPEG 2000 pictures and Asian text without embedded fonts are shown as in other viewers
+15:19:36 begins 90552 pdf-studio.mjs / no part of a Studio slides over another while a narrow page scrolls
+15:19:38 begins 90551 pdf-studio.mjs / a press on the page while a page number is being typed turns the page and changes nothing
+15:19:42 begins 90553 pdf-studio.mjs / the message about a moved mark does not replace a newer message
+15:19:46 begins 90551 pdf-studio.mjs / dark text stays dark under a highlight, on the page and in the file
+15:19:48 begins 90553 pdf-studio.mjs / the buttons above the page list stand 8 pixels apart in one row, on a phone, a tablet and a wide screen
+15:19:53 begins 90551 pdf-text.mjs / LK-106 keeps amounts whole whose parts are joined by no-break spaces, and breaks long phrases between the words
+15:19:56 begins 90552 pdf-text.mjs / LK-108 follows cells that span rows and columns
+15:20:00 begins 90553 pdf-text.mjs / LK-449 converts 40,000 characters without spaces while the page stays usable
+15:20:01 begins 90552 pdf-text.mjs / LK-453 keeps small pictures small and follows their width and height
+15:20:03 begins 90553 pdf-text.mjs / LK-457 LK-861 keeps line breaks in titles and the slide order of the presentation
+15:20:12 begins 90553 pdf-tools.mjs / LK-126 replaced text is gone from the file, in the editor and in PDF Studio
+15:20:17 begins 90552 pdf-tools.mjs / LK-471 phrases across bold words are found, and words are not split
+15:20:20 begins 90551 pdf-tools.mjs / LK-619 empty attachments, and attachments of damaged files
+15:20:21 begins 90553 pdf-tools.mjs / LK-630 encrypted files are valid, and damaged pages are reported
+15:20:34 begins 90551 pdf-tools.mjs / The date of today is the one on the clock of this device (found while fixing LK-125)
+15:20:35 begins 90552 pdf.mjs / a page with one changed digit counts as different and shows where
+15:20:40 begins 90551 pdf.mjs / the title and the authors of a book stand above its chapters
+15:20:44 begins 90553 pdf.mjs / an overlay or annotation outside of the picture is named, in the preview too
+15:20:54 begins 90552 personal.mjs / hides whole lists, numbers behind phone words, cards in other digits and links to WhatsApp
+15:20:56 begins 90551 phones.mjs / numbers behind a phone word, between amounts, in front of 24/7 and in other scripts are hidden whole
+15:21:02 begins 90551 phones.mjs / a country or area code before a spaced hyphen does not leave the phone number readable
+15:21:02 begins 90552 phones.mjs / towns with five digits, row numbers, dates, amounts and cells leave no digit of a phone number open
+15:21:07 begins 90552 phones.mjs / a postcode behind the number of a room and a phone number is not listed with it, and no half of a number is listed
+15:21:07 begins 90551 playgrounds.mjs / LK-225 await in front of a bracket, async functions as typed, and failures in computed methods, generators and subclasses
+15:21:11 begins 90552 playgrounds.mjs / LK-219 a page made only by a script has a body
+15:21:12 begins 90553 playgrounds.mjs / LK-219 mistakes are named with their line wherever they happen, in the words of any browser
+15:21:15 begins 90551 playgrounds.mjs / LK-631 queries of version 1.1.0 work when several files have a column with a changed name
+15:21:19 begins 90551 playgrounds.mjs / LK-635 the docs name the parameters of the path and those behind references
+15:21:19 begins 90552 psd.mjs / LK-034 LK-036 writes the layers and the merged picture as other programs expect them
+15:21:24 begins 90551 psd.mjs / LK-300 draws artboards and names groups with effects and text without a picture
+15:21:25 begins 90552 psd.mjs / LK-603 draws the visible layers when the file holds no merged picture
+15:21:30 begins 90551 quoting.mjs / LK-160 joins repeated data and headers and adds the form Content-Type
+15:21:33 begins 90552 quoting.mjs / LK-252 keeps the backslash at the end of a Windows path
+15:21:37 begins 90551 quoting.mjs / LK-568 keeps $ in values
+15:21:38 begins 90553 reach.mjs / Back returns to the same place of a list, and tools open at their top
+15:21:44 begins 90553 recipes.mjs / LK-041 every text setting of a file tool can be entered in a recipe step
+15:21:44 begins 90551 recipes.mjs / LK-053 a star keeps the filter of All tools
+15:21:47 begins 90552 recipes.mjs / LK-741 resuming a watched folder leaves the open tool and its file alone
+15:21:51 begins 90553 recipes.mjs / CSV to SQL query charts all rows of the file
+15:21:52 begins 90551 recipes.mjs / an own recipe is deleted only after a question, and the page says that it is gone
+15:21:54 begins 90552 recipes.mjs / an optional password that is emptied after a reload is no longer asked for
+15:21:59 begins 90553 recorders-trackers.mjs / LK-259 still images of bar codes and QR codes are read without a detector of the browser, also over plain HTTP
+15:22:00 begins 90552 recorders-trackers.mjs / LK-137 two tabs of Calendar Planner keep each other's notes
+15:22:01 begins 90551 recorders-trackers.mjs / LK-947 a single click draws a dot of the chosen width
+15:22:05 begins 90552 recorders-trackers.mjs / LK-844 LK-845 wrongly shaped values and markup in stored data leave the tools usable
+15:22:06 begins 90551 render.mjs / LK-239 separates paragraphs, list items and cells and leaves out code
+15:22:07 begins 90553 render.mjs / LK-249 keeps asterisks, underscores, code, pictures and links
+15:22:12 begins 90553 render.mjs / LK-483 an opened file fills the text box, and typing changes the result
+15:22:15 begins 90552 render.mjs / LK-934 writes the date of the user's own time zone
+15:22:17 begins 90551 results.mjs / LK-316 filter, sorting and count cover all rows, not only the first 500
+15:22:17 begins 90553 results.mjs / an edited result has the line breaks that are seen, and its last one stays
+15:22:24 begins 90552 results.mjs / LK-745 a pinned result is compared only with the same tool and can be unpinned
+15:22:26 begins 90551 results.mjs / the columns of a Markdown table are aligned as written, and the count of its rows is not printed
+15:22:29 begins 90553 running-tools.mjs / LK-048 an answer for earlier input disappears when the new input is rejected
+15:22:29 begins 90552 running-tools.mjs / LK-305 the Privacy page names what Settings can switch off
+15:22:30 begins 90551 running-tools.mjs / LK-319 a chained Studio opens the file that the first tool makes
+15:22:32 begins 90553 running-tools.mjs / LK-324 live updates travel through the whole chain
+15:22:32 begins 90552 running-tools.mjs / LK-313 a result without text does not show or copy the word undefined
+15:22:36 begins 90553 scanners-ciphers.mjs / LK-232 hides phone numbers with their country code, also dialled with 00 and next to amounts
+15:22:36 begins 90552 scanners-ciphers.mjs / LK-231 LK-232 hides whole addresses, cards and accounts next to other numbers, and ends a phone number in front of a version
+15:22:37 begins 90551 scanners-ciphers.mjs / LK-233 rates guessable passwords low and random ones high
+15:22:42 begins 90552 scanners-ciphers.mjs / LK-648 takes keys of 24 bytes over plain HTTP
+15:22:42 begins 90553 search.mjs / makers and converters, joined file types, commands, questions and numbers find what is meant, in the dialog and in the list of all tools
+15:22:45 begins 90552 security.mjs / the lines of a key in Base64 are hidden with every usual sign between them
+15:22:46 begins 90551 security.mjs / a JPEG with a damaged EXIF part is named and counted as not readable
+15:22:51 begins 90553 server.mjs / LK-020 URL Status Batch reaches other addresses and names unusable ones
+15:22:54 begins 90551 server.mjs / LK-283 an invalid port is refused in the page
+15:22:56 begins 90553 server.mjs / LK-732 the empty Service URL box has no tooltip
+15:22:58 begins 90552 shared-controls.mjs / LK-096 Ctrl+Z works after a brush stroke in the Image Editor
+15:23:00 begins 90551 shared-controls.mjs / LK-096 Ctrl+Z undoes in Data and Document Studio while the page itself has the focus
+15:23:00 begins 90553 shared-controls.mjs / LK-296 dialogs and menus of pdf-suite close with Escape and keep the Tab key inside
+15:23:07 begins 90551 shared-controls.mjs / LK-296 dialogs and menus of vault-suite close with Escape and keep the Tab key inside
+15:23:07 begins 90552 shared-controls.mjs / LK-135 a file from Your Files stays in video-suite when the last session takes long to come back
+15:23:11 begins 90553 shared-controls.mjs / LK-292 text and names with & and < appear as typed in Vector Studio, and the export keeps them
+15:23:12 begins 90551 shared-controls.mjs / LK-334 vector-suite opens the same file again after it was changed on disk
+15:23:16 begins 90551 shared-controls.mjs / LK-724 a picture opens by its content when its name has the wrong ending
+15:23:17 begins 90553 shared-controls.mjs / a document that opens late does not replace what was changed in the meantime in PDF Studio, and is added as a sheet in Data Studio
+15:23:22 begins 90552 shared-controls.mjs / LK-778 no audio engine and no file link is left after leaving a Studio
+15:23:24 begins 90551 social-studio.mjs / LK-402 LK-403 stripes reach every corner and the grid has the chosen color
+15:23:32 begins 90551 social-studio.mjs / LK-805 the frame surrounds the selected headline
+15:23:34 begins 90553 spreadsheets-maps.mjs / LK-072 the JSON export is valid with decimals such as .333, and formulas beyond an Excel sheet become values
+15:23:37 begins 90551 spreadsheets-maps.mjs / LK-373 a CSV file with 130,000 rows opens
+15:23:39 begins 90553 spreadsheets-maps.mjs / LK-461 files with the same name are numbered when they are saved to a folder
+15:23:39 begins 90552 spreadsheets-maps.mjs / LK-515 word counts with thousands separators
+15:23:42 begins 90551 start-size.mjs / 001 results while typing come in the right order and do not flicker
+15:23:45 begins 90552 storage.mjs / LK-039 importing a backup without files keeps the copies that are in this browser
+15:23:45 begins 90553 storage.mjs / LK-008 the Vault stores a file of 1.5 MB and gives it back after a reload
+15:23:48 begins 90551 storage.mjs / LK-054 presets, favorites and settings are not claimed as saved when browser storage is full
+15:23:51 begins 90553 storage.mjs / LK-054 words typed just before closing the tab stay in a document of 400,000 characters, with localStorage nearly full
+15:23:52 begins 90551 storage.mjs / LK-054 a source file that changes on disk before it is stored is reported, and the stored timeline stays
+15:23:59 begins 90553 storage.mjs / LK-056 deleting one key keeps what is typed in Settings, and the focus stays in the list
+15:23:59 begins 90552 storage.mjs / LK-648 LK-649 24-byte keys and key wrap work, and a wrong key is explained
+15:24:02 begins 90551 storage.mjs / LK-756 pages open with damaged data that version 1.1.0 has stored, and use the part that is left
+15:24:08 begins 90553 storage.mjs / the open Vault stays open when an import in another tab has put the stored vault back
+15:24:08 begins 90552 studio-audio.mjs / mixes two tracks, trims, moves, undoes, exports WAV and MP3 and restores the tracks after a reload
+15:24:15 begins 90551 studio-vault.mjs / creates a vault, keeps and undoes entries, refuses a wrong password, exports a backup and opens after a reload
+15:24:20 begins 90553 test-programs.mjs / a check that cannot work in WebKit is left out there and counted, and runs in Chromium
+15:24:21 begins 90551 text-studio.mjs / LK-087 undo steps: pasting, deleting words, long pauses, and the browser’s own undo
+15:24:24 begins 90552 text-studio.mjs / LK-410 a key press in a text of 5 MB costs the page little
+15:24:26 begins 90551 text-studio.mjs / LK-810 the second Enter ends a task list
+15:24:30 begins 90551 text-studios.mjs / a picture whose reader could not be loaded once goes into the PDF at the next try
+15:24:34 begins 90552 text-studios.mjs / in a window of 1440 x 900 the result of Analyze comes into view, and stays where it is when it can be seen
+15:24:38 begins 90551 text-studios.mjs / Bullet and Numbered list exchange the marks and keep nested points nested
+15:24:38 begins 90552 text-studios.mjs / fields for words and passwords in a row of controls have more room than fields for numbers
+15:24:41 begins 90552 text-tools.mjs / LK-650 a mail address between Japanese text stays whole
+15:24:42 begins 90551 text-tools.mjs / LK-246 digits read back as written
+15:24:44 begins 90552 text-tools.mjs / LK-250 mixed numbers, ranges and joined units are scaled whole
+15:24:48 begins 90551 text-tools.mjs / LK-484 an unchanged last line of two PDFs stays unmarked
+15:24:54 begins 90551 text.mjs / words with hyphens count as one
+15:24:55 begins 90552 text.mjs / the line break at the end is no line
+15:24:58 begins 90551 text.mjs / the title of a page is the text of its main heading
+15:25:00 begins 90552 timers-planners.mjs / LK-262 a phone that lies flat is level, and an upright one shows how far it is rolled
+15:25:01 begins 90553 timers-planners.mjs / LK-950 line breaks typed in the preview are in the PNG
+15:25:04 begins 90552 timers-planners.mjs / LK-964 Next and automatic play pass over missing tracks, and the button follows the sound
+15:25:09 begins 90553 timers-planners.mjs / LK-971 ten days are ten days over a clock change, and the name is stored while it is typed
+15:25:12 begins 90552 utilities.mjs / the digits have their usual places, those of an extra code too
+15:25:19 begins 90552 utilities.mjs / a picked color that is not used is not passed over in silence
+15:25:21 begins 90553 utilities.mjs / a sign such as ≠ or an icon is not drawn as another sign or left out
+15:25:23 begins 90552 values.mjs / reads thousands of any length and cuts rows only at their signs
+15:25:25 begins 90553 values.mjs / lists the links that Markdown Preview shows, and none from code
+15:25:28 begins 90552 values.mjs / the calendar button reads times as they are written in other languages
+15:25:31 begins 90553 values.mjs / finds the dates of Italian and Portuguese statements
+15:25:32 begins 90552 vault-studio.mjs / LK-089 a backup imported in another tab takes the place of the open vault, also with the same master password
+15:25:33 begins 90551 vault-studio.mjs / LK-422 after locking no text, password, code or name of the vault is left in the page
+15:25:38 begins 90553 vault-studio.mjs / importing a profile asks before it replaces a vault, and No keeps it
+15:25:38 begins 90552 vector-studio-drawing.mjs / LK-430 distances count in pixels of the screen, for icons and for posters
+15:25:40 begins 90551 vector-studio-drawing.mjs / LK-816 Redo brings a shape back that was undone to its first point before the tool changed
+15:25:45 begins 90553 vector-studio-files.mjs / LK-094 shapes without a fill or an outline stay so on the artboard and in PNG files
+15:25:46 begins 90552 vector-studio-files.mjs / LK-101 lines keep their color and their ends
+15:25:48 begins 90553 vector-studio-files.mjs / LK-102 artwork that version 1.1.0 stored looks the same, and its turned shapes are back
+15:25:49 begins 90551 vector-studio-files.mjs / LK-114 a rule for links with a prefix applies only to these, and unclosed brackets do not hold up the page
+15:25:50 begins 90552 vector.mjs / shapes in a row stay on the artboard and in its visible part, each in a place of its own
+15:25:53 begins 90553 vector.mjs / reused lines that cross in a transparent group stay together, and those apart can be edited
+15:25:57 begins 90551 vector.mjs / style rules of a file that move groups do not move inner pictures, and those that move the drawing count once
+15:25:58 begins 90552 vector.mjs / groups inside each other are merged before Safari leaves them out, and what stays too deep is refused
+15:26:01 begins 90553 verifier.mjs / LK-273 a Studio that saves no picture or refuses the right password and a widget that does not react fail
+15:26:03 begins 90551 verifier.mjs / LK-703 a tool that freezes while its form is filled fails alone
+15:26:09 begins 90552 video-studio.mjs / LK-438 a clip that Undo and Redo brought back is shown and plays
+15:26:15 begins 90552 video-studio.mjs / LK-445 changes of the timeline after Export do not reach the running export
+15:26:26 begins 90552 video-studio.mjs / LK-827 every picture of a slowed-down 60 fps clip is exported
+15:26:32 begins 90552 widgets-use.mjs / a timer that is started again right after its end goes on in another page
+15:26:40 begins 90552 widgets-use.mjs / an answer stands on its own line below what was sent, and Enter without a port says what is missing
+15:26:43 begins 90552 widgets-use.mjs / an easy board fits on a phone, and larger ones can be scrolled
+15:26:44 begins 90552 widgets.mjs / zones have their present names, also those of the device and those that version 1.1.0 stored
+15:26:47 begins 90552 widgets.mjs / a number that is being typed counts when the page is turned, and its field stays in the page
+15:26:59 begins 90552 words.mjs / LK-019 redactor finds names inside Chinese and Japanese text, whole addresses and any letter case
+15:27:02 begins 90552 words.mjs / LK-240 numbers with separators and dates
+15:27:05 begins 90552 words.mjs / LK-244 summarizer keeps footnote marks
+15:27:07 begins 90552 words.mjs / LK-654 slugs keep Japanese and Russian letters
+15:27:09 begins 90552 words.mjs / LK-658 redactor leaves dates, IP addresses and order numbers
+15:27:14 begins 90552 words.mjs / LK-658 an amount of money stays
+15:27:17 begins 90552 words.mjs / LK-662 two time stamps in one row of a table
+15:27:19 begins 90553 words.mjs / LK-933 double-struck and bracketed letters next to a superscript
+15:27:20 begins 90552 your-files.mjs / a table that is made as CSV and as JSON can be sent to Data Studio
+15:28:01 begins 37042 leftovers-widgets.mjs / a new line takes the same time however long the log is, and old lines are left out at some point
+15:28:02 446 of 456 checks passed, 10 cannot work in webkit and were left out
+15:28:02 exit 0

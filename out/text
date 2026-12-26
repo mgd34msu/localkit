@@ -1,6 +1,6 @@
-Sat Dec 26 15:15:42 UTC 2026
-== part 6: 255 begun
-15:15:28 begins 90553 media.mjs / LK-122 LK-470 the cover picture and further video tracks are kept: deinterlace-tool
-15:15:34 begins 90552 media.mjs / LK-119 a conversion has no time limit
-15:14:05 frames in 3 s: 138 37.82 26.20 16.62
-15:15:20 frames in 3 s: 175 52.16 33.42 20.28
+Sat Dec 26 15:28:26 UTC 2026
+== part 6: 451 begun
+15:28:02 446 of 456 checks passed, 10 cannot work in webkit and were left out
+15:28:02 exit 0
+15:26:15 frames in 3 s: 161 38.78 37.58 29.79
+15:27:25 frames in 3 s: 178 18.87 32.02 28.27
