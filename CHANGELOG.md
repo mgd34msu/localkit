@@ -35,6 +35,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - PNG files with a wrong checksum show all of their rows in every browser, and in PDFs, when the pixels are all there.
 - Safari on a Mac no longer opens camera files and TIFF files as the small preview that they contain.
 - Pictures with fine patterns no longer get false stripes when they are made smaller in Safari.
+- Gray pictures no longer get a faint noise when an iPhone or iPad opens them.
 - Cut-off GIF, AVIF, and HEIC files open in Safari as far as they go, or get a message. Before, they were black or refused without a reason.
 - In Firefox on a screen with a color profile, such as the screen of every Mac, files made from photos, scans, AVIF, and BMP files have the right colors.
 - Brackets in lines that mix Hebrew or Arabic with English stand at the right place in pictures made in Safari.
