@@ -78,8 +78,8 @@ export function focusableIn(element) {
     && !(node.type === 'radio' && !node.checked && nodes.some(other => other.type === 'radio' && other.name === node.name && other.form === node.form && other.checked)));
 }
 // On Apple systems, Safari and Firefox go with Tab only to text fields and lists, unless the user has changed that in the settings.
-// From the last field of a dialog they would go on to a field behind it, or to the address bar.
-const passesOver = () => onMac() && !/Chrome\//.test(navigator.userAgent);
+// From the last field of a dialog they would go on to a field behind it, or to the address bar. WebKit on Linux passes over colors.
+const passesOver = () => (onMac() || navigator.vendor.startsWith('Apple')) && !/Chrome\//.test(navigator.userAgent);
 const isField = node => node.matches('select, textarea, [contenteditable]') || node.matches('input') && TEXT_INPUTS.test(node.type);
 // In these, Tab has steps of its own, such as the day, the month and the year.
 const hasSteps = node => node.matches('audio, video, input:is([type=date], [type=month], [type=week], [type=time], [type=datetime-local])');
