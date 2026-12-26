@@ -1,2 +1,13 @@
-     144 /tmp/answers/out/white-false.txt
-     144 /tmp/answers/out/white-true.txt
+"#ffffff\n#000000\n#7f7f7f\n#bfbfbf"
+ImageBitmap 384x256 -> 384x1 [0 255 384 1 0 0 384 1] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:384
+ImageBitmap 384x256 -> 384x1 [0 255 384 1 0 0 384 1] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:384
+ImageBitmap 384x256 -> 384x256 [0 0] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:69288 0:29016
+HTMLCanvasElement 384x256 -> 192x128 [0 0 384 256 0 0 192 128] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:17244 0:7176 127:156
+HTMLCanvasElement 192x128 -> 96x64 [0 0 192 128 0 0 96 64] low {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:4224 0:1748 127:92 191:76 223:4
+HTMLCanvasElement 96x64 -> 96x64 [0 0 96 64 0 0 96 64] high {"colorSpace":"srgb","desynchronized":false,"willReadFrequently":true}
+    255:4224 0:1748 127:92 191:76 223:4
