@@ -171,11 +171,11 @@ test('each check that cannot work in another browser or on a phone is there, and
 
 test('on GitHub every part of the tools and checks runs, results go up as one file, and no run on main is dropped', async () => {
   const { jobs, concurrency } = parse(await readFile(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-  for (const [name, command] of [['tools', 'npm run verify --'], ['checks', 'npm run verify:checks --']]) {
+  for (const [name, command, more = ''] of [['tools', 'npm run verify --'], ['checks', 'npm run verify:checks --', ' --again'], ['engines', 'npm run verify:checks --', ' --again']]) {
     const { name: title, strategy, steps } = jobs[name], { part } = strategy.matrix;
     assert.deepEqual(part, part.map((_, i) => i + 1));
     assert.ok(title.includes(`(\${{ matrix.part }} of ${part.length})`), title);
-    assert.ok(steps.some(({ run }) => run === `${command} --part \${{ matrix.part }}/${part.length}`), name);
+    assert.ok(steps.some(({ run }) => run === `${command} --part \${{ matrix.part }}/${part.length}${more}`), name);
   }
   // The samples have a file "a name: with "marks"?.txt", and upload-artifact refuses a folder with such a name in it.
   const uploads = Object.values(jobs).flatMap(({ steps }) => steps.filter(({ uses }) => uses?.startsWith('actions/upload-artifact@')).map((step) => [step, steps]));
