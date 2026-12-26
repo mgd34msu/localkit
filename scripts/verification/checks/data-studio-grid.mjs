@@ -50,12 +50,14 @@ export function driver(page) {
     text: async kind => (await self.bytes(kind)).toString(),
     async sheet(template) { await page.click('[data-sheet-add]'); await page.click(`[data-template-preset="${template}"]`); await page.click('[data-create-go]'); },
     async filter(text) { await page.click('[data-data-tool="filter"]'); await page.fill('[data-filter-text]', text); await page.click('[data-filter]'); },
-    scrollTo: share => page.evaluate(share => { const box = document.querySelector('[data-grid-scroll]'); box.scrollTop = box.scrollHeight * share; }, share),
+    // Firefox brings the text cursor into view a frame after a key, and whoever scrolls in the same frame is taken back.
+    drawn: () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))),
+    scrollTo: async share => { await self.drawn(); return page.evaluate(share => { const box = document.querySelector('[data-grid-scroll]'); box.scrollTop = box.scrollHeight * share; }, share); },
     // Whether a cell is completely visible in the grid, below its header.
-    inView: name => page.evaluate(selector => {
+    inView: async name => (await self.drawn(), page.evaluate(selector => {
       const cell = document.querySelector(selector)?.getBoundingClientRect(), box = document.querySelector('[data-grid-scroll]').getBoundingClientRect(), head = document.querySelector('[data-grid-head]').getBoundingClientRect();
       return Boolean(cell) && cell.top >= head.bottom - 1 && cell.bottom <= box.bottom + 1;
-    }, place(name)),
+    }, place(name))),
   };
   return self;
 }
@@ -385,6 +387,7 @@ check('LK-365 every row of a table with 1,040,000 rows can be reached', null, as
   await page.keyboard.press('Control+End');
   assert.deepEqual([await studio.focused(), await studio.shown('A1040000'), await studio.inView('A1040000')], ['Cell A1040000', '1040000', true]);
   for (const start of [1040000, 600000, 340, 160]) {
+    await studio.drawn();
     if (start < 1040000) { await page.evaluate(share => { const box = document.querySelector('[data-grid-scroll]'); box.scrollTop = box.scrollHeight * share; }, start / 1040000); await page.waitForTimeout(100); }
     const box = await page.locator('[data-grid-scroll]').boundingBox();
     const row = await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('tr').cells[0].textContent, [box.x + 90, box.y + 300]);

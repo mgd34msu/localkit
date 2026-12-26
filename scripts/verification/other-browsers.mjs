@@ -181,6 +181,17 @@ export async function prepareOther(context, { serviceWorkers, plainTab: plain = 
       if (Made) window.ClipboardEvent = class extends Made {
         constructor(type, options) { super(type, options); if (options?.clipboardData) Object.defineProperty(this, 'clipboardData', { value: options.clipboardData }); }
       };
+      // Without a window it also keeps only the text that a page copies, and drops what the page adds in a format of its own.
+      // With one it keeps both, so here the page itself remembers the rest for as long as the text is the same.
+      const { getData, setData } = DataTransfer.prototype;
+      let own = {};
+      DataTransfer.prototype.setData = function (type, value) {
+        if (type === 'text/plain') own = { text: value }; else if (!/^(?:text|url$)/i.test(type)) own[type] = value;
+        return setData.call(this, type, value);
+      };
+      DataTransfer.prototype.getData = function (type) {
+        return getData.call(this, type) || (Object.hasOwn(own, type) && getData.call(this, 'text/plain') === own.text ? own[type] : '');
+      };
     });
   }
   // A download from a Playwright server has no path here. A copy has one.

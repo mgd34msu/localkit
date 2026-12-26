@@ -176,10 +176,15 @@ export const checks = [
       box.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await page.click('#run');
-    await page.waitForTimeout(1500);
-    const from = Date.now();
-    await page.getByRole('button', { name: 'Stop', exact: true }).click();
-    await page.waitForFunction(() => /Stopped/.test(document.querySelector('#result').textContent) && !document.querySelector('#tool-form').hasAttribute('aria-busy'));
-    assert.ok(Date.now() - from < 1500);
+    // The run gives the page a turn now and then. Stop is pressed in one, and ends the run before many more.
+    const turns = await page.evaluate(async () => {
+      const result = document.querySelector('#result'), form = document.querySelector('#tool-form'), turn = () => new Promise(done => setTimeout(done));
+      for (let i = 0; i < 20; i++) await turn();
+      if (!form.hasAttribute('aria-busy')) return 'the run has ended too early';
+      document.querySelector('#stop-run').click();
+      for (let i = 1; i <= 1000; i++) { await turn(); if (/Stopped/.test(result.textContent) && !form.hasAttribute('aria-busy')) return i; }
+      return 'the run goes on';
+    });
+    assert.ok(turns < 10, String(turns));
   }),
 ];
