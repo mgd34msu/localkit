@@ -10,7 +10,7 @@ import { chromium } from 'playwright';
 import { launchBrowser, openSession } from '../browser.mjs';
 import { toolCommand } from '../fixtures.mjs';
 import { pixelData } from '../images.mjs';
-import { DISPLAY_P3, SRGB, colourProfile, withPngChunk, withProfile } from '../colour-profiles.mjs';
+import { DISPLAY_P3, SRGB, colourProfile, tableProfile, withPngChunk, withProfile } from '../colour-profiles.mjs';
 import { pictures, probe } from '../media.mjs';
 import { engine } from '../other-browsers.mjs';
 import { render } from '../pdf-read.mjs';
@@ -107,10 +107,12 @@ export const checks = [
     name: 'files with pictures are the same on a screen with another colour profile',
     async run({ open, origin, fixtures }) {
       const folder = await mkdtemp(join(tmpdir(), 'localkit-screen-')), profile = join(folder, 'p3.icc'), plain = {};
-      for (const kind of ['png', 'jpg']) plain[kind] = toolCommand('magick', ['-size', '120x80', 'gradient:#d43d34-#3479c0', '-type', 'TrueColor', kind + ':-']);
+      for (const kind of ['png', 'jpg', 'bmp']) plain[kind] = toolCommand('magick', ['-size', '120x80', 'gradient:#d43d34-#3479c0', '-type', 'TrueColor', kind + ':-']);
+      const cmyk = toolCommand('magick', ['-size', '120x80', 'gradient:#d43d34-#3479c0', '-colorspace', 'CMYK', 'jpg:-']), scanner = tableProfile(DISPLAY_P3, (x) => x ** 1.2, 'mft2', true);
       const marked = withPngChunk(toolCommand('magick', ['-size', '40x40', 'xc:#f00', '-type', 'TrueColor', 'png:-']), 'sRGB', Buffer.from([0]));
-      for (const [name, bytes] of [['p3.icc', colourProfile(DISPLAY_P3)], ['p3.png', withProfile(plain.png, colourProfile(DISPLAY_P3))], ['p3.jpg', withProfile(plain.jpg, colourProfile(DISPLAY_P3))], ['srgb.jpg', withProfile(plain.jpg, colourProfile(SRGB))]]) await writeFile(join(folder, name), bytes);
-      await writeFile(join(folder, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><image width="120" height="80" href="data:image/jpeg;base64,${withProfile(plain.jpg, colourProfile(DISPLAY_P3)).toString('base64')}"/></svg>`);
+      for (const [name, bytes] of [['p3.icc', colourProfile(DISPLAY_P3)], ['p3.png', withProfile(plain.png, colourProfile(DISPLAY_P3))], ['p3.jpg', withProfile(plain.jpg, colourProfile(DISPLAY_P3))], ['srgb.jpg', withProfile(plain.jpg, colourProfile(SRGB))],
+        ['scan.jpg', withProfile(plain.jpg, scanner)], ['scan.png', withProfile(plain.png, scanner)], ['numbers.png', withPngChunk(plain.png, 'cICP', Buffer.from([9, 14, 0, 1]))], ['plain.bmp', plain.bmp], ['cmyk.jpg', cmyk]]) await writeFile(join(folder, name), bytes);
+      await writeFile(join(folder, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><image width="120" height="80" href="data:image/jpeg;base64,${withProfile(plain.jpg, colourProfile(DISPLAY_P3)).toString('base64').replace(/.{76}/g, '$&&#10;')}"/></svg>`);
       const sample = (name) => fixtures().then((folder) => join(folder, name));
       const tools = [
         ['gradient-generator', {}],
@@ -123,6 +125,12 @@ export const checks = [
         ['jpg-to-png', { files: join(folder, 'srgb.jpg') }],
         ['svg-to-png', { files: join(folder, 'photo.svg') }],
         ['images-to-pdf', { files: join(folder, 'p3.png') }],
+        // Scanners write tables into their profiles, and newer programs name the colors by numbers. Firefox takes a BMP that says nothing for sRGB, and a CMYK photo is the same on every screen.
+        ['jpg-to-png', { files: join(folder, 'scan.jpg') }],
+        ['images-to-pdf', { files: join(folder, 'scan.png') }],
+        ['image-resize', { files: join(folder, 'numbers.png'), width: 60, height: 40, keep: false }],
+        ['bmp-to-png', { files: join(folder, 'plain.bmp') }],
+        ['jpg-to-png', { files: join(folder, 'cmyk.jpg') }],
       ];
       // Firefox packs the same pixels in another way each time, and a PDF has its date.
       const made = async ({ runTool }) => {
@@ -142,12 +150,13 @@ export const checks = [
         assert.ok(r < 245 && g > 30 && b > 20, `The profile has no effect: ${r}, ${g}, ${b}`);
         const [here, there] = await Promise.all([made(await open()), made(other)]);
         // LocalKit rounds a color in another way than Firefox.
-        const apart = engine ? 2 : 0;
+        const apart = engine ? 2 : 0, different = [];
         for (const id in here) {
           assert.ok(here[id].length, id);
           assert.deepEqual(there[id].map(([name]) => name), here[id].map(([name]) => name));
-          here[id].forEach(([name, pixels], i) => assert.ok(pixels.every((value, at) => Math.abs(value - there[id][i][1][at]) <= apart), `${id} makes another ${name} on this screen: ${there[id][i][1].subarray(0, 3).join()} instead of ${pixels.subarray(0, 3).join()}`));
+          here[id].forEach(([name, pixels], i) => { const found = there[id][i][1]; if (!pixels.every((value, at) => Math.abs(value - found[at]) <= apart)) different.push(`${id} makes another ${name}: ${found.subarray(0, 3).join()} instead of ${pixels.subarray(0, 3).join()}`); });
         }
+        assert.ok(!different.length, 'On this screen ' + different.join('\n'));
       } finally {
         await browser.close();
         await rm(folder, { recursive: true, force: true });
