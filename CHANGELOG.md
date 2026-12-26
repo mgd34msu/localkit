@@ -59,6 +59,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - PDFs show Hebrew, Arabic, Persian, Urdu, and Yiddish with joined letters, vowel marks, and the right order of words, numbers, and brackets. Lines begin at the right side of the page, and the text can be searched and copied. This also counts for form values and text from PDF Studio.
 - Letters for which LocalKit has no font, such as Thai, Georgian, Chinese, Japanese, Korean, and emoji, are in PDFs as pictures that can be searched and copied. Only letters that your device lacks as well become ? and are named.
 - Hebrew and Arabic paragraphs and tables from Word, OpenDocument, RTF, and PowerPoint files keep the direction that the file states.
+- A long form value or typed signature with letter pairs such as AV is no longer cut off at its end when the form is flattened or signed.
 - Fixed-width PDF text with Arabic, Hebrew, or Thai lines up, Burmese vowel signs stay with their letters, and PDF to Text reads Adlam in the right order.
 - Markdown with pictures of any size in the text, or with paragraphs of millions of characters, is read in the Markdown tools, Text Studio, and all exports. Before, it was refused.
 - EPUB Builder no longer guesses the language of a book from pictures written into its text.
