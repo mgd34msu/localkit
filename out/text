@@ -1,10 +1,12 @@
-Sat Dec 26 15:39:36 UTC 2026
-== part 1: 290 begun
-15:39:30 begins 10649 pdf-studio.mjs / the page list works with the keyboard and says which pages are selected
-15:39:33 begins 10649 pdf-text.mjs / LK-106 prints rupee signs and names of many scripts
+Sat Dec 26 15:51:11 UTC 2026
+== part 1: 436 begun
+15:47:14 428 of 455 checks passed, 26 cannot work in webkit and were left out
+15:47:14 exit 1
 15:31:31 FAIL leftovers-media / filmstrip-sheet / fine patterns get smaller evenly in sheets of video pictures and in timelapses
 15:31:31      gray levels 163 apart
 15:31:31      At leftovers-media.mjs:257
 15:31:31      The page shows: #/tool/timelapse; message "Result: Frames 2, FPS 1. File timelapse.mp4, 1.8 KB."; focus in <button class="button primary-button" id="run" type="submit"></button>
-15:37:54 frames in 3 s: 172 24.07 19.51 15.67
-15:39:01 frames in 3 s: 145 15.27 17.87 15.34
+15:47:14 428 of 455 checks passed, 26 cannot work in webkit and were left out
+15:47:14 exit 1
+15:49:58 frames in 3 s: 174 4.91 9.32 12.27
+15:51:02 frames in 3 s: 173 3.82 8.08 11.59
