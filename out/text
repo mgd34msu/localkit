@@ -1,60 +1,108 @@
-dd67cfd For the test machines [skip ci]
-{"ok":true,"version":"58b62a10d453da56","appVersion":"1.2.0","profile":"full","host":"0.0.
-
-webcam-recorder 300 {"said":"Ready to download.","after":1980,"film":1252,"pictureAt":34}
-webcam-recorder 300 {"said":"Ready to download.","after":1326,"film":1229,"pictureAt":39}
-voice-recorder 1950 {"said":"Ready to download.","after":579,"film":2018}
-audio-suite 1950 {"said":"Added Recording 1 (0:01.5).","after":408,"film":null}
-webcam-recorder 2050 {"said":"Ready to download.","after":554,"film":2181,"pictureAt":14}
-webcam-recorder 2050 {"said":"Ready to download.","after":499,"film":2181,"pictureAt":31}
-voice-recorder 2000 {"said":"Ready to download.","after":499,"film":1600}
-audio-suite 2000 {"said":"Added Recording 2 (0:02.0).","after":355,"film":null}
-webcam-recorder 1100 {"said":"Ready to download.","after":575,"film":1276,"pictureAt":59}
-webcam-recorder 1100 {"said":"Ready to download.","after":541,"film":1229,"pictureAt":36}
-voice-recorder 2150 {"said":"Ready to download.","after":531,"film":2273}
-audio-suite 2150 {"said":"Added Recording 3 (0:01.6).","after":336,"film":null}
-webcam-recorder 700 {"said":"Ready to download.","after":943,"film":1252,"pictureAt":59}
-webcam-recorder 700 {"said":"Ready to download.","after":853,"film":1183,"pictureAt":41}
-voice-recorder 3150 {"said":"Ready to download.","after":547,"film":3295}
-audio-suite 3150 {"said":"Added Recording 4 (0:03.2).","after":355,"film":null}
-webcam-recorder 300 {"said":"Ready to download.","after":1330,"film":1229,"pictureAt":45}
-webcam-recorder 300 {"said":"Ready to download.","after":1325,"film":1229,"pictureAt":33}
-voice-recorder 1950 {"said":"Ready to download.","after":546,"film":2065}
-audio-suite 1950 {"said":"Added Recording 5 (0:01.5).","after":338,"film":null}
-webcam-recorder 2050 {"said":"Ready to download.","after":520,"film":2181,"pictureAt":30}
-webcam-recorder 2050 {"said":"Ready to download.","after":475,"film":2181,"pictureAt":49}
-webcam-recorder 300 {"said":"Ready to download.","after":1799,"film":1183,"pictureAt":43}
-webcam-recorder 300 {"said":"Ready to download.","after":1251,"film":1183,"pictureAt":34}
-voice-recorder 1950 {"said":"Ready to download.","after":480,"film":2065}
-audio-suite 1950 {"said":"Added Recording 1 (0:01.5).","after":381,"film":null}
-webcam-recorder 2050 {"said":"Ready to download.","after":504,"film":2181,"pictureAt":30}
-webcam-recorder 2050 {"said":"Ready to download.","after":477,"film":2181,"pictureAt":40}
-voice-recorder 2000 {"said":"Ready to download.","after":496,"film":1600}
-audio-suite 2000 {"said":"Added Recording 2 (0:02.0).","after":355,"film":null}
-webcam-recorder 1100 {"said":"Ready to download.","after":518,"film":1229,"pictureAt":42}
-webcam-recorder 1100 {"said":"Ready to download.","after":527,"film":1229,"pictureAt":52}
-voice-recorder 2150 {"said":"Ready to download.","after":458,"film":2273}
-/tmp/scripts/run.sh: line 5: 45211 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' 90 node app.mjs 70
-webcam-recorder 300 {"said":"Ready to download.","after":1923,"film":1276,"pictureAt":48}
-webcam-recorder 300 {"said":"Ready to download.","after":1336,"film":1252,"pictureAt":31}
-voice-recorder 1950 {"said":"Ready to download.","after":561,"film":2065}
-audio-suite 1950 {"said":"Added Recording 1 (0:01.5).","after":386,"film":null}
-webcam-recorder 2050 {"said":"Ready to download.","after":498,"film":2181,"pictureAt":42}
-webcam-recorder 2050 {"said":"Ready to download.","after":491,"film":2181,"pictureAt":40}
-voice-recorder 2000 {"said":"Ready to download.","after":521,"film":1553}
-audio-suite 2000 {"said":"Added Recording 2 (0:02.0).","after":342,"film":null}
-webcam-recorder 1100 {"said":"Ready to download.","after":549,"film":1276,"pictureAt":40}
-webcam-recorder 1100 {"said":"Ready to download.","after":516,"film":1229,"pictureAt":35}
-voice-recorder 2150 {"said":"Ready to download.","after":478,"film":2273}
-audio-suite 2150 {"said":"Added Recording 3 (0:01.7).","after":348,"film":null}
-webcam-recorder 700 {"said":"Ready to download.","after":940,"film":1252,"pictureAt":39}
-webcam-recorder 700 {"said":"Ready to download.","after":865,"film":1183,"pictureAt":50}
-voice-recorder 3150 {"said":"Ready to download.","after":562,"film":3295}
-audio-suite 3150 {"said":"Added Recording 4 (0:03.2).","after":367,"film":null}
-webcam-recorder 300 {"said":"Ready to download.","after":1299,"film":1229,"pictureAt":44}
-webcam-recorder 300 {"said":"Ready to download.","after":1284,"film":1183,"pictureAt":43}
-voice-recorder 1950 {"said":"Ready to download.","after":496,"film":2065}
-audio-suite 1950 {"said":"Added Recording 5 (0:01.5).","after":348,"film":null}
-webcam-recorder 2050 {"said":"Ready to download.","after":507,"film":2181,"pictureAt":39}
-webcam-recorder 2050 {"said":"Ready to download.","after":485,"film":2181,"pictureAt":32}
-voice-recorder 2000 {"said":"Ready to download.","after":478,"film":1577}
+audio-suite 300 {"said":"Added Recording 1 (0:00.1).","after":667,"film":null} 6082
+voice-recorder 300 {"said":"Ready to download.","after":603,"film":415} 1544
+audio-suite 1950 {"said":"Added Recording 2 (0:02.0).","after":352,"film":null} 3004
+webcam-recorder 1950 {"said":"Ready to download.","after":476,"film":2065,"pictureAt":56} 3004
+audio-suite 2050 {"said":"Added Recording 3 (0:01.6).","after":333,"film":null} 3090
+voice-recorder 2050 {"said":"Ready to download.","after":447,"film":2180} 3069
+audio-suite 2000 {"said":"Added Recording 4 (0:02.0).","after":334,"film":null} 2902
+webcam-recorder 2000 {"said":"Ready to download.","after":418,"film":1647,"pictureAt":39} 3092
+audio-suite 1100 {"said":"Added Recording 5 (0:01.1).","after":346,"film":null} 2038
+voice-recorder 1100 {"said":"Ready to download.","after":503,"film":1228} 2191
+audio-suite 2150 {"said":"Added Recording 6 (0:02.2).","after":357,"film":null} 3118
+webcam-recorder 2150 {"said":"Ready to download.","after":568,"film":2274,"pictureAt":47} 3326
+audio-suite 700 {"said":"Added Recording 7 (0:00.2).","after":339,"film":null} 1822
+voice-recorder 700 {"said":"Ready to download.","after":506,"film":810} 1945
+audio-suite 3150 {"said":"Added Recording 8 (0:02.6).","after":399,"film":null} 4384
+webcam-recorder 3150 {"said":"Ready to download.","after":613,"film":2739,"pictureAt":47} 4473
+audio-suite 300 {"said":"Added Recording 9 (0:00.1).","after":653,"film":null} 1642
+voice-recorder 300 {"said":"Ready to download.","after":474,"film":415} 1429
+audio-suite 1950 {"said":"Added Recording 10 (0:02.0).","after":373,"film":null} 2990
+webcam-recorder 1950 {"said":"Ready to download.","after":502,"film":2065,"pictureAt":49} 3073
+audio-suite 2050 {"said":"Added Recording 11 (0:01.6).","after":335,"film":null} 3078
+voice-recorder 2050 {"said":"Ready to download.","after":518,"film":2180} 3186
+audio-suite 2000 {"said":"Added Recording 12 (0:02.0).","after":359,"film":null} 2999
+webcam-recorder 2000 {"said":"Ready to download.","after":469,"film":1624,"pictureAt":46} 3074
+audio-suite 1100 {"said":"Added Recording 13 (0:01.1).","after":352,"film":null} 2017
+voice-recorder 1100 {"said":"Ready to download.","after":565,"film":1228} 2276
+audio-suite 2150 {"said":"Added Recording 14 (0:02.2).","after":359,"film":null} 3153
+audio-suite 300 {"said":"Added Recording 1 (0:00.1).","after":690,"film":null} 5686
+voice-recorder 300 {"said":"Ready to download.","after":494,"film":415} 1491
+audio-suite 1950 {"said":"Added Recording 2 (0:02.0).","after":357,"film":null} 2952
+webcam-recorder 1950 {"said":"Ready to download.","after":529,"film":2065,"pictureAt":57} 3183
+audio-suite 2050 {"said":"Added Recording 3 (0:01.6).","after":335,"film":null} 3093
+voice-recorder 2050 {"said":"Ready to download.","after":536,"film":2180} 3192
+audio-suite 2000 {"said":"Added Recording 4 (0:02.0).","after":339,"film":null} 2949
+webcam-recorder 2000 {"said":"Ready to download.","after":494,"film":1624,"pictureAt":34} 3122
+audio-suite 1100 {"said":"Added Recording 5 (0:01.1).","after":355,"film":null} 2086
+voice-recorder 1100 {"said":"Ready to download.","after":482,"film":1228} 2172
+audio-suite 2150 {"said":"Added Recording 6 (0:02.2).","after":349,"film":null} 3105
+webcam-recorder 2150 {"said":"Ready to download.","after":494,"film":2274,"pictureAt":39} 3242
+audio-suite 700 {"said":"Added Recording 7 (0:00.2).","after":356,"film":null} 1685
+voice-recorder 700 {"said":"Ready to download.","after":464,"film":810} 2150
+audio-suite 3150 {"said":"Added Recording 8 (0:02.7).","after":354,"film":null} 4123
+webcam-recorder 3150 {"said":"Ready to download.","after":695,"film":2808,"pictureAt":33} 4532
+audio-suite 300 {"said":"Added Recording 9 (0:00.3).","after":843,"film":null} 1770
+voice-recorder 300 {"said":"Ready to download.","after":460,"film":415} 1435
+audio-suite 1950 {"said":"Added Recording 10 (0:02.0).","after":381,"film":null} 2931
+webcam-recorder 1950 {"said":"Ready to download.","after":499,"film":2065,"pictureAt":42} 3148
+audio-suite 2050 {"said":"Added Recording 11 (0:01.6).","after":348,"film":null} 2998
+voice-recorder 2050 {"said":"Ready to download.","after":509,"film":2180} 3194
+audio-suite 2000 {"said":"Added Recording 12 (0:02.0).","after":351,"film":null} 2953
+webcam-recorder 2000 {"said":"Ready to download.","after":486,"film":1601,"pictureAt":54} 3104
+audio-suite 1100 {"said":"Added Recording 13 (0:01.1).","after":355,"film":null} 2084
+voice-recorder 1100 {"said":"Ready to download.","after":482,"film":1228} 2204
+audio-suite 2150 {"said":"Added Recording 14 (0:02.2).","after":398,"film":null} 3184
+audio-suite 300 {"said":"Added Recording 1 (0:00.1).","after":669,"film":null} 6296
+voice-recorder 300 {"said":"Ready to download.","after":504,"film":415} 1499
+audio-suite 1950 {"said":"Added Recording 2 (0:02.0).","after":354,"film":null} 2932
+webcam-recorder 1950 {"said":"Ready to download.","after":530,"film":2065,"pictureAt":60} 3069
+audio-suite 2050 {"said":"Added Recording 3 (0:01.6).","after":345,"film":null} 3061
+voice-recorder 2050 {"said":"Ready to download.","after":490,"film":2180} 3200
+audio-suite 2000 {"said":"Added Recording 4 (0:02.0).","after":349,"film":null} 2942
+webcam-recorder 2000 {"said":"Ready to download.","after":496,"film":1624,"pictureAt":45} 3129
+audio-suite 1100 {"said":"Added Recording 5 (0:01.1).","after":340,"film":null} 2044
+voice-recorder 1100 {"said":"Ready to download.","after":404,"film":1228} 2078
+audio-suite 2150 {"said":"Added Recording 6 (0:02.2).","after":356,"film":null} 3101
+webcam-recorder 2150 {"said":"Ready to download.","after":487,"film":2274,"pictureAt":42} 3236
+audio-suite 700 {"said":"Added Recording 7 (0:00.2).","after":346,"film":null} 1653
+voice-recorder 700 {"said":"Ready to download.","after":460,"film":810} 1836
+audio-suite 3150 {"said":"Added Recording 8 (0:03.2).","after":354,"film":null} 4100
+webcam-recorder 3150 {"said":"Ready to download.","after":519,"film":3296,"pictureAt":38} 4265
+audio-suite 300 {"said":"Added Recording 9 (0:00.3).","after":353,"film":null} 1243
+voice-recorder 300 {"said":"Ready to download.","after":449,"film":415} 1461
+audio-suite 1950 {"said":"Added Recording 10 (0:02.0).","after":363,"film":null} 2938
+webcam-recorder 1950 {"said":"Ready to download.","after":517,"film":2065,"pictureAt":35} 3098
+audio-suite 2050 {"said":"Added Recording 11 (0:01.6).","after":357,"film":null} 3046
+voice-recorder 2050 {"said":"Ready to download.","after":489,"film":2180} 3226
+audio-suite 2000 {"said":"Added Recording 12 (0:02.0).","after":345,"film":null} 2986
+webcam-recorder 2000 {"said":"Ready to download.","after":496,"film":1601,"pictureAt":32} 3132
+audio-suite 1100 {"said":"Added Recording 13 (0:01.1).","after":336,"film":null} 2064
+voice-recorder 1100 {"said":"Ready to download.","after":507,"film":1205} 2206
+audio-suite 2150 {"said":"Added Recording 14 (0:02.2).","after":347,"film":null} 3088
+audio-suite 300 {"said":"Added Recording 1 (0:00.1).","after":688,"film":null} 6067
+voice-recorder 300 {"said":"Ready to download.","after":518,"film":415} 1448
+audio-suite 1950 {"said":"Added Recording 2 (0:02.0).","after":351,"film":null} 2911
+webcam-recorder 1950 {"said":"Ready to download.","after":546,"film":2065,"pictureAt":56} 3105
+audio-suite 2050 {"said":"Added Recording 3 (0:01.6).","after":328,"film":null} 3023
+voice-recorder 2050 {"said":"Ready to download.","after":501,"film":2180} 3137
+audio-suite 2000 {"said":"Added Recording 4 (0:02.0).","after":337,"film":null} 2928
+webcam-recorder 2000 {"said":"Ready to download.","after":496,"film":1624,"pictureAt":30} 3155
+audio-suite 1100 {"said":"Added Recording 5 (0:01.1).","after":334,"film":null} 2050
+voice-recorder 1100 {"said":"Ready to download.","after":439,"film":1228} 2124
+audio-suite 2150 {"said":"Added Recording 6 (0:02.2).","after":351,"film":null} 3085
+webcam-recorder 2150 {"said":"Ready to download.","after":493,"film":2274,"pictureAt":46} 3246
+audio-suite 700 {"said":"Added Recording 7 (0:00.2).","after":336,"film":null} 1621
+voice-recorder 700 {"said":"Ready to download.","after":438,"film":810} 1733
+audio-suite 3150 {"said":"Added Recording 8 (0:03.2).","after":364,"film":null} 4113
+webcam-recorder 3150 {"said":"Ready to download.","after":504,"film":3296,"pictureAt":40} 4298
+audio-suite 300 {"said":"Added Recording 9 (0:00.3).","after":333,"film":null} 1247
+voice-recorder 300 {"said":"Ready to download.","after":452,"film":415} 1458
+audio-suite 1950 {"said":"Added Recording 10 (0:02.0).","after":375,"film":null} 2904
+webcam-recorder 1950 {"said":"Ready to download.","after":461,"film":2065,"pictureAt":42} 3003
+audio-suite 2050 {"said":"Added Recording 11 (0:01.6).","after":346,"film":null} 3115
+voice-recorder 2050 {"said":"Ready to download.","after":465,"film":2180} 3214
+audio-suite 2000 {"said":"Added Recording 12 (0:02.0).","after":332,"film":null} 2905
+webcam-recorder 2000 {"said":"Ready to download.","after":443,"film":1624,"pictureAt":40} 3123
+audio-suite 1100 {"said":"Added Recording 13 (0:01.1).","after":354,"film":null} 2067
+voice-recorder 1100 {"said":"Ready to download.","after":482,"film":1228} 2181
+audio-suite 2150 {"said":"Added Recording 14 (0:02.2).","after":342,"film":null} 3073
