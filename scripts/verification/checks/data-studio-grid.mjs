@@ -53,11 +53,11 @@ export function driver(page) {
     // Firefox brings the text cursor into view a frame after a key, and whoever scrolls in the same frame is taken back.
     drawn: () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))),
     scrollTo: async share => { await self.drawn(); return page.evaluate(share => { const box = document.querySelector('[data-grid-scroll]'); box.scrollTop = box.scrollHeight * share; }, share); },
-    // Whether a cell is completely visible in the grid, below its header.
-    inView: async name => (await self.drawn(), page.evaluate(selector => {
+    // Whether a cell is completely visible in the grid, below its header. On a slow computer Firefox brings it there a moment later.
+    inView: async name => (await self.drawn(), page.waitForFunction(selector => {
       const cell = document.querySelector(selector)?.getBoundingClientRect(), box = document.querySelector('[data-grid-scroll]').getBoundingClientRect(), head = document.querySelector('[data-grid-head]').getBoundingClientRect();
       return Boolean(cell) && cell.top >= head.bottom - 1 && cell.bottom <= box.bottom + 1;
-    }, place(name))),
+    }, place(name), { timeout: 5000 }).then(() => true, () => false)),
   };
   return self;
 }

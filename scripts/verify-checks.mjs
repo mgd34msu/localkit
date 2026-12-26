@@ -75,6 +75,12 @@ else
     process.exitCode = 2;
   }
 
+// The lines of the check, and of what it called, at which it ended
+const placesOf = (error) => {
+  const places = new Set([...String(error?.stack).matchAll(/\/verification\/(?!schedule)(?:checks\/)?([\w-]+\.mjs:\d+)/g)].map(([, place]) => place));
+  return places.size ? '\n     At ' + [...places].slice(0, 5).join(', ') : '';
+};
+
 async function checkRunner() {
   const { origin, samples } = job;
   const browser = await launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
@@ -102,7 +108,7 @@ async function checkRunner() {
     try {
       await Promise.race([check.run({ open, fixtures, origin }), limit]);
     } catch (error) {
-      failure = stripVTControlCharacters(String(error?.message || error)).slice(0, 600);
+      failure = stripVTControlCharacters(String(error?.message || error)).slice(0, 600) + placesOf(error);
     }
     clearTimeout(timer);
     const leftOut = Boolean(failure && engine && needsChromium(failure));

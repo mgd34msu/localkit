@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { engine } from '../other-browsers.mjs';
 
 const widget = '#tool-widget';
 const goTo = (page, hash) => page.evaluate((value) => { location.hash = value; }, hash);
@@ -261,7 +262,8 @@ export const checks = [
       const media = page.locator(widget + ' :is(audio, video)[controls]');
       await media.evaluate((node) => new Promise((done) => { if (node.readyState) done(); else node.onloadedmetadata = done; }));
       const seen = await media.evaluate((node) => [node.duration, node.seekable.end(0)]);
-      for (const seconds of seen) assert.ok(seconds > 1.5 && seconds < longest, `The player shows ${seen}`);
+      // Firefox can take a second until the first sound comes.
+      for (const seconds of seen) assert.ok(seconds > (engine === 'firefox' ? 1 : 1.5) && seconds < longest, `The player shows ${seen}`);
       assert.equal(await media.evaluate((node) => new Promise((done) => { node.onseeked = () => done(node.currentTime); node.currentTime = 1; })), 1);
       const download = page.waitForEvent('download');
       await page.click(widget + ' a[download]');

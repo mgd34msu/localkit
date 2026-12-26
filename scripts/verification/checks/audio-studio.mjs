@@ -607,10 +607,10 @@ export const checks = [
       await slide(page, 'end', 0.7);
       await slide(page, 'start', 0.5);
       await page.click('[data-seek-start]');
-      await wait(1000);
+      await page.waitForFunction(() => document.querySelector('[data-preview]').currentTime > 5.3);
       const { currentTime, paused } = await player();
       assert.equal(paused, false);
-      assert.ok(currentTime > 5.3 && currentTime < 7, String(currentTime));
+      assert.ok(currentTime < 7, String(currentTime));
       await page.waitForFunction(() => document.querySelector('[data-preview]').paused);
       near((await player()).currentTime, 7, 0.15, 'stops at the end');
     },

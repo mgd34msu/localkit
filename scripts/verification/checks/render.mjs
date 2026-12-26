@@ -142,7 +142,7 @@ export const checks = [
         assert.deepEqual(await shown.locator('img').evaluateAll((nodes) => nodes.map((node) => node.src)), [picture]);
         assert.match(await shown.innerText(), /logo[\s\S]*web[\s\S]*both/);
       }
-      assert.deepEqual(session.log.filter((line) => /Content Security|404|requestfailed/.test(line)), []);
+      assert.deepEqual(session.log.filter((line) => /Content[- ]Security|404|requestfailed/.test(line)), []);
     },
   },
   {

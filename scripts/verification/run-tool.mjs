@@ -58,8 +58,8 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     });
     session.page.on('pageerror', (error) => { if (!isHarmless(error.message, origin)) errors.push(error.message + (onDevice && error.stack ? ' ' + error.stack.slice(0, 500) : '')); });
     session.page.on('console', (message) => {
-      // Chromium reports a request that the page policy stops only here.
-      if (message.type() === 'error' && /Content Security Policy/i.test(message.text()))
+      // Chromium reports a request that the page policy stops only here. Firefox writes the words with hyphens.
+      if (message.type() === 'error' && /Content[- ]Security[- ]Policy/i.test(message.text()))
         errors.push('Stopped by the page policy: ' + message.text().split('\n')[0]);
     });
     return session;

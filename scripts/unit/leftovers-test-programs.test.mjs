@@ -257,7 +257,7 @@ test('npm run verify:checks names the real reason of a failure, and finds what a
     '/checks/*': 'export const checks = [];',
   });
   assert.deepEqual(lines, [
-    'FAIL text-tools /  / planted reason', '     The button is missing',
+    'FAIL text-tools /  / planted reason', '     The button is missing', '     At text-tools.mjs:4',
     'FAIL text-tools /  / planted forgotten', '     Something failed that the check did not wait for: forgotten one',
     'FAIL text-tools /  / planted end', '     Its process stopped (exit code 5).',
     'FAIL text-tools /  / planted throw', '     thrown in a timer',
