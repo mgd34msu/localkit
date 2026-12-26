@@ -1,12 +1,5 @@
-e7edade For the test machines [skip ci]
-=== the new check on the old build
-- 'true,true,true'
-
-     At browsers-safari.mjs:323
-0 of 1 checks passed
 10fcb2e For the test machines [skip ci]
-{"ok":true,"version":"f0760a1be7d7828b","appVersion":"1.2.0","profile":"full","host":"0.0.
+{"ok":true,"version":"f0760a1be7d7828b","appVersion":"1.2.0"
 
-=== on the new build
-1 of 1 checks passed
-safari done Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15
+safari first Safari's own fillText
+safari later fillText with marks
