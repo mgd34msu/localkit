@@ -37,7 +37,7 @@ import { pngOf } from './shared/png.js';
 import { usablePart } from './shared/stored.js';
 import { changeBetween, describeAs, restOf, studioFiles, wholeText } from './shared/studio-files.js';
 import { characters } from './shared/words.js';
-import { cachedFile, currentProfile, deleteFiles, deleteUnheld, fileInfo, fileName, fingerprint, fullKey, heldKey, heldNotes, isStorageFull, LEAVING, leftKeys, listProfiles, openFiles, profileKeys, saveText, splitKey, storedFiles, takesBlobs, waitsForTab } from './storage.js';
+import { cachedFile, currentProfile, DELETED_NOTE, deleteFiles, deleteUnheld, fileInfo, fileName, fingerprint, fullKey, heldKey, heldNotes, isStorageFull, LEAVING, leftKeys, listProfiles, openFiles, profileKeys, saveText, splitKey, storedFiles, takesBlobs, waitsForTab } from './storage.js';
 
 const DELAY = 1200, FIRST_DELAY = 300, LONGEST_DELAY = 5000;
 // localStorage holds about 5 million characters for all of LocalKit, so a longer description goes into a file, and
@@ -54,8 +54,9 @@ const BEGUN_BYTES = 16 * 1024 ** 2;
 // The browser that needs a change early (see above), and the least time between two of them. More than BEGUN_BYTES take about
 // 0.1 seconds, so they wait until the user has rested for longer, and the next brush stroke is not held up.
 const NEEDS_EARLY = 'GestureEvent' in globalThis, EARLY_DELAY = 100, EARLY_REST = 500;
+const IS_FIREFOX = 'mozInnerScreenX' in globalThis;
 // Browsers whose database does not get much from a closing page.
-const KEEPS_LITTLE = NEEDS_EARLY || 'mozInnerScreenX' in globalThis;
+const KEEPS_LITTLE = NEEDS_EARLY || IS_FIREFOX;
 // Bytes of files that a closing page leaves in localStorage, which counts one for each character up to U+00FF, and what stays
 // free there for the texts that other parts of the page store at the same moment. Packing a picture takes about 0.1 seconds
 // for a million pixels, and in Safari three times as long.
@@ -182,6 +183,25 @@ async function putFile(id, file, quiet, profile) {
   if (waitsForTab()) try { return await cachedFile('put', name, file, true); } catch (error) { if (isStorageFull(error)) await releaseFiles(true); }
   return cachedFile('put', name, file, quiet);
 }
+// Call it when the user has deleted files. Those that another tab has open go when it closes. About one of a hundred closing tabs in
+// Firefox cannot take back its note any more, so there the tabs are asked again and again.
+const ASK_AGAIN = 4000;
+let isAsking = false;
+export function deleteWhenClosed() {
+  if (!IS_FIREFOX || !waitsForTab()) return;
+  try { localStorage.setItem(DELETED_NOTE, 'now'); } catch { return; }
+  askAgain();
+}
+function askAgain() {
+  if (isAsking) return;
+  isAsking = true;
+  setTimeout(async () => {
+    await releaseFiles(true);
+    isAsking = false;
+    if (waitsForTab()) askAgain();
+  }, ASK_AGAIN);
+}
+try { if (localStorage.getItem(DELETED_NOTE) === 'now') askAgain(); } catch { /* storage is blocked */ }
 // At the start of a page, where most have nothing to delete.
 if (waitsForTab()) setTimeout(releaseFiles, 2000);
 globalThis.addEventListener?.('storage', ({ key, newValue }) => { if (key?.startsWith('localkit-held:') && newValue === null && waitsForTab()) void deleteUnheld(); });
@@ -784,9 +804,11 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       if (isTaken(of)) moveAway(job);
       const missing = job.files.find(entry => !entry.stored && (!fromDisk || entry.how.onDisk));
       if (!missing) return true;
-      const blob = await missing.how.blob();
+      const blob = await missing.how.blob(), read = readAhead.get(missing.how.file);
       if (!blob) return false;
-      await putFile(missing.id, blob);
+      // The file can have changed on the disk after its content was read.
+      const isStored = read && await putFile(missing.id, blob, true).then(() => true, () => false);
+      if (!isStored) await putFile(missing.id, read ? new Blob([bytesIn(read)], { type: blob.type }) : blob);
       missing.stored = true;
       readAhead.delete(missing.how.file);
       hold(of.slot);
@@ -1087,7 +1109,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       remove.innerHTML = icon('trash', 14);
       remove.addEventListener('click', async () => {
         if (!confirm(`Delete the earlier project “${name}”? This cannot be undone.`)) return;
-        if (!await inUse(slot)) { await releaseFiles(true); await removeProject(slot); }
+        if (!await inUse(slot)) { await releaseFiles(true); await removeProject(slot); deleteWhenClosed(); }
         await showEarlier();
         (bar.querySelector('button') || host.querySelector('button'))?.focus();
       });

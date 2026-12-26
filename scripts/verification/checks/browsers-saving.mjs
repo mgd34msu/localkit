@@ -241,15 +241,15 @@ export const checks = [
       await second.goto(session.origin + '/#/settings');
       await second.locator('[data-action="erase"]').first().click();
       await second.waitForFunction(() => /The files that another tab still has open go when you close it/.test(document.body.textContent));
-      const count = () => second.evaluate(async () => {
+      const names = () => second.evaluate(async () => {
         const database = await new Promise((resolve) => { const request = indexedDB.open('localkit-files', 1); request.onsuccess = () => resolve(request.result); });
         const keys = await new Promise((resolve) => { const request = database.transaction('files').objectStore('files').getAllKeys(); request.onsuccess = () => resolve(request.result); });
         database.close();
-        return keys.length;
+        return [...keys, ...Object.keys(localStorage).filter((key) => /^localkit-(held|open|leaving|deleted)/.test(key))];
       });
       await second.waitForSelector('[data-action="erase"]');
       await first.close();
-      await until(async () => await count() === 0, 'nothing should be stored any more');
+      await until(async () => !(await names()).length, 'nothing should be stored any more').catch(async (error) => assert.fail(`${error.message}: ${await names()}`));
     },
   },
   ...[true, false].map((plainHttp) => ({

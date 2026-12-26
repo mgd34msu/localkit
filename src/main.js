@@ -20,7 +20,7 @@ import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
 import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, dropLast, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, waitsForTab, encryptText, decryptText } from './storage.js';
 import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
-import { discardAutosaves, finishAutosaves, releaseFiles } from './autosave.js';
+import { deleteWhenClosed, discardAutosaves, finishAutosaves, releaseFiles } from './autosave.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { filesFor, fitText, shareFiles } from './shared/file-routing.js';
 import { watchFolder } from './shared/folder-watch.js';
@@ -2459,6 +2459,7 @@ async function eraseData(everything) {
   await releaseFiles(true);
   clearPreferences(everything ? null : profile);
   const left = await deleteFiles(everything ? {} : { profile }).catch(() => [null]);
+  deleteWhenClosed();
   discardAutosaves();
   announceChange();
   const message = (left.length ? 'Settings and texts were erased, but some stored files could not be deleted. Close other LocalKit tabs and erase again.' : everything ? 'All profiles erased.' : profiles.length > 1 ? `Profile “${profile}” erased.` : 'Local data erased.') + (waitsForTab() ? ' The files that another tab still has open go when you close it.' : '');
@@ -2919,6 +2920,7 @@ app.addEventListener('click', async event => {
       if (name === 'recipe-draft') draftErased();
       takeStored(name);
       const left = files ? await deleteFiles({ profile: currentProfile(), ...files }).catch(() => [null]) : [];
+      if (files) deleteWhenClosed();
       discardAutosaves(name);
       announceChange();
       // There may be room now for a setting that could not be stored before.

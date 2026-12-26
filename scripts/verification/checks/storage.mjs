@@ -923,12 +923,18 @@ export const checks = [
         await page.locator('.clip-card').nth(1).waitFor();
         writeFileSync(clip, 'changed');
         await page.evaluate(() => window.fileChanged());
-        await page.waitForSelector('#storage-notice');
-        assert.match(await page.locator('#storage-notice').textContent(), /^A file can no longer be read, because it was changed, moved or deleted\. Open it again\./);
+        // For Safari a small file is read as soon as it is chosen, so nothing is lost there.
+        const isRead = await page.evaluate(() => 'GestureEvent' in window), { length } = readFileSync(join(folder, 'video.mp4'));
+        if (isRead) await clipsStored(page, ['video.mp4', 'mine.mp4']);
+        else {
+          await page.waitForSelector('#storage-notice');
+          assert.match(await page.locator('#storage-notice').textContent(), /^A file can no longer be read, because it was changed, moved or deleted\. Open it again\./);
+        }
         await page.reload();
         await widgetStatus(page, /Restored your autosaved timeline\.$/);
-        assert.deepEqual(await clipSizes(page), [readFileSync(join(folder, 'video.mp4')).length]);
-        assert.equal((await names(page)).length, 1);
+        assert.deepEqual(await clipSizes(page), isRead ? [length, length] : [length]);
+        assert.equal(await page.locator('#storage-notice').count(), 0);
+        if (!isRead) assert.equal((await names(page)).length, 1);
       } finally {
         rmSync(own, { recursive: true, force: true });
       }

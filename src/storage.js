@@ -543,7 +543,7 @@ async function putFile(id, file, action = 'put') {
 // that the project had by then are not deleted by anyone else. A record '<name>~deleted' hides them instead, and deleteUnheld()
 // deletes both as soon as nobody holds the project any more.
 const HELD = 'localkit-held:', DELETED = '~deleted';
-// There is a record of that kind. For a page that would not open the database otherwise.
+// There is a record of that kind. For a page that would not open the database otherwise. 'now' when the user has deleted the files.
 export const DELETED_NOTE = 'localkit-deleted';
 export const heldKey = (slot, holder, profile = profileName) => `${HELD}${profile}:${slot}:${holder}`;
 // All such notes: [{ key, holder, until }]
@@ -566,7 +566,7 @@ async function deleteFile(name, except) {
   if (!isHeld(name, except)) { await deleteForGood(name); return; }
   // Without room for the record the file stays as it is, and the next visit to its project deletes it.
   await cachedFileIdb('add', name + DELETED, { by: except }).catch(() => {});
-  try { localStorage.setItem(DELETED_NOTE, '1'); } catch { /* no room: every visit to a Studio looks as well */ }
+  try { if (!waitsForTab()) localStorage.setItem(DELETED_NOTE, '1'); } catch { /* no room: every visit to a Studio looks as well */ }
 }
 export const waitsForTab = () => { try { return Boolean(localStorage.getItem(DELETED_NOTE)); } catch { return false; } };
 export async function deleteUnheld() {
