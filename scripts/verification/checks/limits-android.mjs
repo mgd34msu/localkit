@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { launchBrowser, openSession } from '../browser.mjs';
 import { areas } from '../compare.mjs';
 import { imageDimensions } from '../images.mjs';
+import { letter } from './pdf-studio.mjs';
 
 const phone = { viewport: { width: 412, height: 783 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true };
 const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
@@ -158,6 +159,55 @@ export const checks = [
       } finally {
         await browser.close();
       }
+    },
+  },
+  {
+    tool: 'pdf-suite',
+    name: 'the second tap of a double tap does not press what has moved under the finger',
+    async run({ open }) {
+      const session = await open({ viewport: { width: 412, height: 783 }, context: { hasTouch: true, isMobile: true } });
+      const twice = async (page, button) => {
+        await button.scrollIntoViewIfNeeded();
+        const { x, y, width, height } = await button.boundingBox(), place = [x + width / 2, y + height / 2];
+        const under = () => page.evaluate(([left, top]) => document.elementFromPoint(left, top)?.closest('button')?.outerHTML, place), first = await under();
+        await page.touchscreen.tap(...place);
+        await page.waitForTimeout(120);
+        const second = await under();
+        await page.touchscreen.tap(...place);
+        await page.waitForTimeout(400);
+        return [first, second];
+      };
+      const pressed = (page) => page.locator('[data-pdf-tool][aria-pressed=true]').getAttribute('data-pdf-tool');
+      let page = await session.openTool('pdf-suite');
+      await page.locator('[data-open]').setInputFiles({ name: 'one.pdf', mimeType: 'application/pdf', buffer: Buffer.from(letter(1)) });
+      await page.waitForFunction(() => /^Loaded/.test(document.querySelector('#tool-widget [role=status]').textContent));
+      await page.locator('[data-pdf-tool=highlight]').click();
+      const [add, other] = await twice(page, page.locator('[data-opt-pdf]:not([hidden]) [data-add-mark]'));
+      assert.notEqual(other, add, 'the page has moved to the new mark');
+      assert.equal(await page.locator('[data-annotations] > *').count(), 1);
+      assert.equal(await pressed(page), 'highlight', 'the tool after the second tap');
+      // A press after a pause counts, and so does a quick one on a button that has not moved.
+      await page.waitForTimeout(300);
+      await page.locator('[data-pdf-tool=hand]').tap();
+      assert.equal(await pressed(page), 'hand');
+      await page.locator('[data-pdf-tool=select]').tap();
+      assert.equal(await pressed(page), 'select');
+      // A button that takes the place of another one can be pressed at once.
+      await page.evaluate(() => {
+        window.presses = [];
+        const [start, stop] = ['Start', 'Stop'].map((name) => {
+          const button = document.body.appendChild(Object.assign(document.createElement('button'), { textContent: name }));
+          button.style.cssText = 'position: fixed; left: 40px; top: 200px; width: 120px; height: 60px; z-index: 9999';
+          return button;
+        });
+        stop.style.display = 'none';
+        start.onclick = () => { window.presses.push('Start'); start.style.display = 'none'; stop.style.display = ''; };
+        stop.onclick = () => window.presses.push('Stop');
+      });
+      await page.touchscreen.tap(100, 230);
+      await page.touchscreen.tap(100, 230);
+      assert.deepEqual(await page.evaluate(() => window.presses), ['Start', 'Stop']);
+      assert.deepEqual(errors(session), []);
     },
   },
 ];

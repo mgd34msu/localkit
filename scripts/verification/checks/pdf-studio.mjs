@@ -878,7 +878,7 @@ export const checks = [
   check('a text that is longer than the page begins on it at every turn, and the arrow keys move it in their direction only', async ({ open }) => {
     const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
     // Where the focused mark is on the page as it is seen, in points of the page
-    const place = () => page.evaluate(() => { const [mark, sheet] = [document.activeElement, document.querySelector('[data-rotor]')].map((node) => node.getBoundingClientRect()), scale = document.querySelector('[data-preview]').width / 612; return [mark.x - sheet.x, mark.y - sheet.y, mark.width, mark.height].map((value) => value / scale); });
+    const place = () => page.evaluate(() => { const [mark, sheet] = [document.activeElement, document.querySelector('[data-rotor]')].map((node) => node.getBoundingClientRect()), scale = document.querySelector('[data-preview]').clientWidth / 612; return [mark.x - sheet.x, mark.y - sheet.y, mark.width, mark.height].map((value) => value / scale); });
     const add = async (tool, kind) => { await page.locator('[data-opt-pdf]:not([hidden]) [data-add-mark]').click(); await app.until(new RegExp(`^${tool}.* added to page 1`)); await page.waitForFunction((name) => document.activeElement.dataset.kind === name, kind); };
     const step = async (key, [x, y], what) => {
       const [left, top] = await place();

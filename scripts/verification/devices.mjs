@@ -275,6 +275,12 @@ function lasting(session, steps) {
         if ([given].flat().some((file) => typeof file === 'string' && statSync(file).isDirectory())) await field.evaluate(putFiles, filesFor(given));
         else await field.setInputFiles(given, options);
       };
+      if (key === 'tap' && session.connect === connectAndroid) return async (options) => {
+        const { page } = await session.hold(), field = follow(page, steps);
+        await field.click({ ...options, trial: true });
+        const { x, y, width, height } = await field.boundingBox();
+        await touch(page, x + width / 2, y + height / 2);
+      };
       if (key === 'press' && session.connect !== connectAndroid) return async (name, options) => {
         const { page } = await session.hold(), field = follow(page, steps);
         if (movesCaret(name)) {
@@ -293,6 +299,14 @@ function lasting(session, steps) {
       return async (...given) => follow((await session.hold()).page, [...steps, [key, given]]);
     },
   });
+}
+// Playwright touches only pages that it has opened itself with a touch screen.
+async function touch(page, x, y) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally { await session.detach(); }
 }
 // Not for a field that a person types in: `change` comes when such a field is left, and would be one more step for Undo here.
 function fillDirectly(node, value) {
@@ -355,6 +369,7 @@ class PhoneSession {
         if (inputs.has(key)) return new Proxy({}, {
           get: (_, name) => async (...given) => {
             const { page } = await this.hold();
+            if (key === 'touchscreen' && this.connect === connectAndroid) return touch(page, ...given);
             if (name === 'press' && this.connect !== connectAndroid && movesCaret(given[0]) && await page.evaluate(moveCaret, [given[0], await page.evaluate(placeOfKeys)])) return;
             return page[key][name](...given);
           },
