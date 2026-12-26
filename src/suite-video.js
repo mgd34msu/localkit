@@ -9,7 +9,7 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { drawSmooth, imageBlob } from './shared/canvas.js';
-import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
+import { audioArgs, av1Problem, engineTask, isPicture, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
 import { correction, FULL_COLORS_FROM, pictureColors, trackIn } from './shared/film-colors.js';
 import { filmToShow, webmTrack } from './shared/stated-film.js';
 import { pictureAt, pictureTimes } from './shared/picture-times.js';
@@ -443,8 +443,7 @@ export function mountVideoStudio(host) {
       const { videoWidth: w, videoHeight: h } = v;
       v.onerror = null; // Safari without AV1 reports the missing decoder only now.
       try {
-        // WebKit on Linux opens pictures as films without a length.
-        if (w && v.duration === 0 && !await listOf(file)) throw new Error('probe');
+        if (await isPicture(v, file)) throw new Error('probe');
         // Most files begin at 0, and then there is nothing to ask. Browsers report no pictures while the tab is hidden, and
         // one that cannot be decoded is no reason to refuse the file.
         let list = w ? await beginningOf(file) : null;

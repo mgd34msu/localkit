@@ -1,5 +1,6 @@
 // What Firefox and WebKit do in another way than Chromium. GitHub runs these in all three browsers.
 import assert from 'node:assert/strict';
+import { toolCommand } from '../fixtures.mjs';
 
 // A camera whose picture comes only when the video element gets the stream a second time, as it happens in WebKit.
 const lateCamera = () => {
@@ -20,6 +21,17 @@ const lateCamera = () => {
 };
 
 export const checks = [
+  ...['video-trim-widget', 'video-suite'].map((tool) => ({
+    tool,
+    name: `a picture with the name of a film is refused in ${tool}`,
+    async run({ open }) {
+      const page = await (await open()).openTool(tool);
+      await page.locator('#tool-widget input[type=file]').first().setInputFiles({ name: 'picture.mp4', mimeType: 'video/mp4', buffer: toolCommand('magick', ['-size', '64x48', 'xc:red', 'png:-']) });
+      await page.waitForFunction(() => /picture\.mp4/.test(document.querySelector('#tool-widget [role=status]').textContent) && !/^(Reading|Opening|Loading|Adding)/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 20000 });
+      assert.match(await page.locator('#tool-widget [role=status]').first().textContent(), /cannot|could not/);
+      assert.equal(await page.locator('[data-clip]').count(), 0);
+    },
+  })),
   ...['webcam-photo', 'barcode-scanner', 'camera-filters'].map((tool) => ({
     tool,
     name: `the picture of a camera that does not begin at once in ${tool} comes with the next try`,
