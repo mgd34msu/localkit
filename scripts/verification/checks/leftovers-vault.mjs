@@ -400,7 +400,8 @@ export const checks = [
       assert.ok(await item.evaluate((node) => { const box = node.getBoundingClientRect(); return document.elementFromPoint(box.left + 20, box.top + box.height / 2) === node; }), `the menu, ${width}`);
       await page.keyboard.press('Escape');
     }
-    const live = await page.evaluate(() => [...document.querySelectorAll('[role=status], [role=alert], [aria-live]')].filter((node) => /over 2 MB/.test(node.textContent)).length);
+    // The dialogs have lines with the same words. While they are closed, nobody hears those.
+    const live = await page.evaluate(() => [...document.querySelectorAll('[role=status], [role=alert], [aria-live]')].filter((node) => node.checkVisibility() && /over 2 MB/.test(node.textContent)).length);
     assert.equal(live, 1);
   }),
   {
