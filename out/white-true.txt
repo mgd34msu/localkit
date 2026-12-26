@@ -1,0 +1,10 @@
+file:///Users/runner/work/localkit/new/scripts/verification/devices.mjs:840
+    if (result.length > 1) throw new Error(result[1]);
+                                 ^
+
+Error: The object is in an invalid state.
+    at SafariPage.run_ (file:///Users/runner/work/localkit/new/scripts/verification/devices.mjs:840:34)
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async file:///Users/runner/work/localkit/new/zz-white.mjs:5:15
+
+Node.js v22.24.0

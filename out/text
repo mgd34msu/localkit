@@ -1,14 +1,2 @@
-4dc1014 For the test machines [skip ci]
-{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
-
-== the check
-2 of 2 checks passed
-== tools
-Progress 50 / 131, 0 failed
-Progress 100 / 131, 0 failed
-131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
-Progress 50 / 131, 0 failed
-Progress 100 / 131, 0 failed
-131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
-Report: /tmp/even/results.json
-17:23  up  4:13, 1 user, load averages: 7.05 4.81 3.25
+     144 /tmp/answers/out/white-false.txt
+      10 /tmp/answers/out/white-true.txt
