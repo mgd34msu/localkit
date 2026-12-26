@@ -1414,7 +1414,7 @@ export function mountVideoStudio(host) {
         const out = 'video-studio-out.' + format;
         let shown = 'picture';
         if (subtitles) {
-          filters.push(`[picture]${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h })}[titled]`);
+          filters.push(`[picture]${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h, colors })}[titled]`);
           shown = 'titled';
         }
         if (format === 'gif') {
@@ -1474,7 +1474,7 @@ export function mountVideoStudio(host) {
         const { inputs, filters, colors } = timelineGraph(parts, frame, { sound: false });
         let shown = 'picture';
         if (subtitles) {
-          filters.push(`[picture]setpts=PTS+${passed.toFixed(3)}/TB,${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h })}[titled]`);
+          filters.push(`[picture]setpts=PTS+${passed.toFixed(3)}/TB,${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h, colors })}[titled]`);
           shown = 'titled';
         }
         filters.push(`[${shown}]${pictureColors(trackIn(colors))}[colored]`);

@@ -8,8 +8,8 @@ import { nextTurn } from '../shared/turns.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec;
-const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); ({ colorsFor, intoColors, keepColors, pictureColors, sharedColors, statement } = await import('../shared/film-colors.js')); };
-let colorsFor, intoColors, keepColors, pictureColors, sharedColors, statement;
+const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); ({ colorsFor, colorsOf, intoColors, keepColors, pictureColors, sharedColors, statement } = await import('../shared/film-colors.js')); };
+let colorsFor, colorsOf, intoColors, keepColors, pictureColors, sharedColors, statement;
 let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
 const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
 let flattenLayers, psdNotes, readPsdFile;
@@ -737,7 +737,7 @@ tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes
   const info = await job.probe();
   needTrack(info, 'video');
   const filters = [];
-  for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), name: 'cue' + i, encoding: values.encoding }));
+  for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), colors: colorsFor(values.format, colorsOf(picture)), name: 'cue' + i, encoding: values.encoding }));
   const { bytes, left, notes } = await filterVideo(job, (_, i) => filters[i], values.format, 'output.' + values.format.toLowerCase(), { subtitles: false });
   return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, left, [...notes, encodingHint(read), ...subtitleNotes(source, subtitle.name)]) };
 }, context); });

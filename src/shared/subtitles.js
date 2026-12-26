@@ -2,6 +2,7 @@
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
 // fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
 import { decodeChosen, decodeText, isUtf8, subtitleEncodings } from './decode.js';
+import { letteringColors, statement } from './film-colors.js';
 import { cannotLoad } from './loading.js';
 import { UNSPACED } from './words.js';
 
@@ -159,11 +160,47 @@ export function withOwnFont({ lines, styles }) {
   return out;
 }
 
+// ---- Colors of the letters
+// The filter of the engine that draws subtitles gives letters the numbers of old small films, whatever film they go into, and takes no
+// notice of wide colors. Black and white are the same everywhere. For a file with other colors, each of them is written as the numbers that
+// it has in this film: the difference to red, the brightness and the difference to blue stand where red, green and blue should be. The
+// parts of the picture get the names of red, green and blue in the same way while the letters are drawn.
+// changeColors() calls change() with the digits for blue, green and red of every color in the lines of withOwnFont(), and writes what it
+// returns. Gives null when a style leaves a color out.
+export function changeColors(lines, styles, change) {
+  const out = lines.map(line => /^\s*Dialogue\s*:/.test(line) ? line.replace(/(\\[1-4]?c\(?)(?:[&H]+([\da-f]*)|([\da-f]+))&?/gi, (_, tag, digits, bare) => `${tag}&H${change((digits ?? bare).padStart(6, '0').slice(-6).toLowerCase())}&`) : line);
+  for (const { at, columns } of styles.values()) {
+    const values = out[at].replace(/^Style: /, '').split(','), places = columns.flatMap((name, i) => /Colour$/.test(name) ? [i] : []);
+    if (places.length !== 4 || !places.every(i => hexOf(values[i]))) return null;
+    for (const i of places) { const hex = hexOf(values[i]).toLowerCase(); values[i] = '&H' + hex.slice(0, 2) + change(hex.slice(2)); }
+    out[at] = 'Style: ' + values.join(',');
+  }
+  return out;
+}
+// Lets the engine work the numbers out, from a picture with a square for each color. Returns a map from digits to digits.
+async function numbersInFilm(job, list, colors) {
+  const side = 16, across = 64, width = side * across, height = side * Math.ceil(list.length / across), given = new Uint8Array(width * height * 4).fill(255);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const hex = list[Math.floor(y / side) * across + Math.floor(x / side)];
+    if (hex) given.set([4, 2, 0].map(i => Number.parseInt(hex.slice(i, i + 2), 16)), (y * width + x) * 4);
+  }
+  await job.ffmpeg.writeFile('letters.rgba', given, { signal: job.signal });
+  await job.exec(['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-i', 'letters.rgba', '-vf', letteringColors(colors), '-pix_fmt', 'yuv444p', '-f', 'rawvideo', 'letters.yuv']);
+  const made = await job.ffmpeg.readFile('letters.yuv', undefined, { signal: job.signal }), plane = width * height;
+  return new Map(list.map((hex, i) => {
+    const at = (Math.floor(i / across) + .5) * side * width + (i % across + .5) * side;
+    return [hex, [1, 0, 2].map(k => made[k * plane + at].toString(16).padStart(2, '0')).join('')];
+  }));
+}
+
 const legacyAlignment = { 1: 1, 2: 2, 3: 3, 5: 7, 6: 8, 7: 9, 9: 4, 10: 5, 11: 6 };
-const color = (value, fallback) => {
-  // SSA files write colours as decimal numbers.
+// The eight digits of a color, for how clear it is, blue, green and red. SSA files write colors as decimal numbers.
+const hexOf = value => {
   const [, digits, decimal] = String(value ?? '').match(/&H([\da-f]+)|^\s*(-?\d+)\s*$/i) || [];
-  const hex = (digits ?? (decimal && (Number(decimal) >>> 0).toString(16)))?.padStart(8, '0').slice(-8);
+  return (digits ?? (decimal && (Number(decimal) >>> 0).toString(16)))?.padStart(8, '0').slice(-8);
+};
+const color = (value, fallback) => {
+  const hex = hexOf(value);
   return hex ? `rgba(${[6, 4, 2].map(i => Number.parseInt(hex.slice(i, i + 2), 16)).join(',')},${(255 - Number.parseInt(hex.slice(0, 2), 16)) / 255})` : fallback;
 };
 // The texts of a cue between its style blocks, without drawings, as { text, at, look }. `at` is the place in the result of
@@ -296,7 +333,7 @@ function roomOf(cue, style, width, scaleX) {
   const most = width - left - right, beside = [width - right - x, 2 * Math.min(x - left, width - right - x), x - left][(alignOf(cue, style) - 1) % 3];
   return beside > most / 3 ? Math.min(most, beside) : most;
 }
-async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) {
+async function drawCues(job, ass, cues, fonts, { width, height, colors, name: prefix }) {
   const faces = fonts.map((font, i) => new FontFace(`LocalKit subtitle ${i >> 1}`, font.bytes.slice().buffer, { weight: font.weight }));
   await Promise.all(faces.map(face => face.load()));
   for (const face of faces) document.fonts.add(face);
@@ -401,7 +438,7 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
       list += `file ${name}\nduration ${(span.to - span.from).toFixed(3)}\n`;
     }
     await job.ffmpeg.writeFile(prefix + '.txt', list + `file ${prefix}-none.png\nduration 0.04\n`, { signal: job.signal });
-    return `null[lkpicture];movie=${prefix}.txt:f=concat,setpts=PTS-STARTPTS[lkcues];[lkpicture][lkcues]overlay=0:${top}:eof_action=pass`;
+    return `null[lkpicture];movie=${prefix}.txt:f=concat,setpts=PTS-STARTPTS,${letteringColors(colors, { name: prefix })}[lkcues];[lkpicture][lkcues]overlay=0:${top}:eof_action=pass`;
   } finally { for (const face of faces) document.fonts.delete(face); }
 }
 
@@ -471,8 +508,9 @@ export function vttPlaces(cues) {
 
 // Prepares a subtitle file inside an engineTask job for a picture of the given size and returns the video filter
 // that draws it. The filter takes one picture stream and gives one, so other filters and labels can surround it.
-// When one job draws on several pictures, each needs its own `name` for the files it writes.
-export async function burnSubtitles(job, file, { width, height, name = 'cue', encoding }) {
+// `colors` are those of the film, as { matrix, primaries, curve }. When one job draws on several pictures, each needs its own `name`
+// for the files it writes.
+export async function burnSubtitles(job, file, { width, height, colors, name = 'cue', encoding }) {
   const { text } = await readSubtitleFile(file, encoding);
   const { bareVtt, readSubtitles } = await import('./subtitle-files.js');
   const { format, cues: listed } = readSubtitles(text, file.name), styled = format === 'ASS';
@@ -530,13 +568,20 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
     const style = styleOf(ass, cue), broken = breakLongWords(cue.raw, { style, styles: ass.styles, most: roomOf(cue, style, width, scaleX), widthOf });
     if (broken !== cue.raw) ass.lines[cue.at] = ass.lines[cue.at].slice(0, -cue.raw.length) + broken;
   }
-  const lines = withOwnFont(ass);
+  let lines = withOwnFont(ass), draw = 'subtitles=burn.ass:fontsdir=/subtitle-fonts';
   for (const cue of drawn) lines[cue.at] = '';
+  const used = new Set(), isWhole = changeColors(lines, ass.styles, hex => { used.add(hex); return hex; });
+  if (drawn.length < cues.length && isWhole && [...used].some(hex => !/^(?:0{6}|f{6})$/.test(hex))) {
+    const numbers = await numbersInFilm(job, [...used], colors);
+    lines = changeColors(lines, ass.styles, hex => numbers.get(hex));
+    // The parts for color are half as large as the picture. Doubled and brought back like this, they stay as they are beside the letters.
+    draw = `scale=flags=neighbor,format=yuv444p,mergeplanes=0x000102:gbrp,${draw},mergeplanes=0x000102:yuv444p,${statement(colors)},scale=flags=area,format=yuv420p`;
+  }
   await job.ffmpeg.writeFile('burn.ass', new TextEncoder().encode(lines.join('\n')), { signal: job.signal });
   await job.ffmpeg.createDir('/subtitle-fonts', { signal: job.signal }).catch(() => {});
   for (const font of fonts) await job.ffmpeg.writeFile('/subtitle-fonts/' + font.name, font.bytes.slice(), { signal: job.signal });
   const filters = [];
-  if (drawn.length < cues.length) filters.push('subtitles=burn.ass:fontsdir=/subtitle-fonts');
-  if (drawn.length) filters.push(await drawCues(job, ass, drawn, fonts, { width, height, name }));
+  if (drawn.length < cues.length) filters.push(draw);
+  if (drawn.length) filters.push(await drawCues(job, ass, drawn, fonts, { width, height, colors, name }));
   return filters.join(',');
 }

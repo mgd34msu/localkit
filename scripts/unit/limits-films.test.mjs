@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { BT709, colorsFor, colorsOf, correction, intoColors, keepColors, letteringColors, pictureColors, sharedColors, trackIn } from '../../src/shared/film-colors.js';
 import { pictureTimes } from '../../src/shared/picture-times.js';
 import { filmToShow, stateMatrix, webmTrack } from '../../src/shared/stated-film.js';
+import { changeColors, readAss, withOwnFont } from '../../src/shared/subtitles.js';
 import { timelineGraph } from '../../src/shared/timeline.js';
 
 const folder = mkdtempSync(join(tmpdir(), 'localkit-limits-films-'));
@@ -157,6 +158,19 @@ test('letters over a film with wide colors have the chosen colors, also those of
     // The middle row of the letters of the first and of the second one.
     for (const twice of [45, 225]) within(middles([...given, ...given, '-filter_complex', `${graph};[v0][v1]vstack,${pictureColors(track(trackIn(colors)), '', { player })}[out]`, '-map', '[out]'], 160, twice), RGB, 7, `${player} ${colors.primaries} ${colors.curve} ${twice}`);
   }
+});
+
+test('every color of a subtitle file is found, however it is written', () => {
+  const file = (names, values, text) => readAss(`[Script Info]\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, ${names}, Bold\nStyle: Default,Arial,20,${values},0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,${text}`);
+  const colors = (ass) => { const found = [], lines = changeColors(withOwnFont(ass), ass.styles, (hex) => { found.push(hex); return '123456'; }); return { found, lines }; };
+  const all = 'PrimaryColour, SecondaryColour, OutlineColour, BackColour';
+  const { found, lines } = colors(file(all, '&H00A0C020,255,&HFF,&H80000000', 'a{\\c&HFF00FF&\\clip(0,0,9,9)\\1c&hAB&}b{\\t(0,9,\\3c&H00C0FFEE&)\\4c0000ff}c{\\c}d{\\c&H&}\\c&H1'));
+  assert.deepEqual(found, ['ff00ff', '0000ab', 'c0ffee', '0000ff', '000000', '000001', 'a0c020', '0000ff', '0000ff', '000000']);
+  assert.match(lines[3], /^Style: Default,.+,&H00123456,&H00123456,&H00123456,&H80123456,0$/);
+  assert.match(lines[6], /\{\\c&H123456&\\clip\(0,0,9,9\)\\1c&H123456&\}b\{\\t\(0,9,\\3c&H123456&\)\\4c&H123456&\}c\{\\c\}d\{\\c&H123456&\}/);
+  // The engine would take a color that a style leaves out for black, and that has other numbers in a film.
+  assert.equal(colors(file('PrimaryColour', '&H00A0C020', 'a')).lines, null);
+  assert.equal(colors(file(all, '&H00A0C020,,&HFF,&H80000000', 'a')).lines, null);
 });
 
 test('the graph of a timeline tells its colors', () => {

@@ -182,6 +182,24 @@ const list = [
     },
   },
   {
+    tool: 'subtitle-burner',
+    name: 'burned subtitles have the colors that the file gives them, in films with usual and with wide colors',
+    async run({ open }) {
+      const films = [colored('stated', LARGE, 'bt709', 'bt709'), colored('wide', LARGE, 'bt2020', ['bt2020nc', 'bt2020', 'bt2020-10']), colored('pal', LARGE, 'bt709', ['bt709', 'bt470bg', 'bt709'])], session = await open(), faults = [];
+      // Safari puts the numbers of the last two on a canvas as they are, but not on the screen. WebKit on a Mac converts them on both.
+      if (engine === 'safari') films.length = 1;
+      // The engine draws the first one, and the browser the second one, because the font of the engine lacks its sign.
+      const cues = { engine: '{\\an5\\1c&HA0C020&\\p1}m 0 0 l 400 0 400 300 0 300', browser: '{\\an5\\fs500\\1c&HA0C020&}█', style: '{\\an5\\p1}m 0 0 l 400 0 400 300 0 300' };
+      const styled = (cue) => `[Script Info]\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,40,&H00A0C020,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,${cue}\n`;
+      for (const film of films) for (const [kind, cue] of Object.entries(cues)) {
+        const made = await run(session, 'subtitle-burner', { files: [film], subs: { name: kind + '.ass', mimeType: 'text/plain', buffer: Buffer.from(styled(cue)) }, format: 'MP4' });
+        const [middle] = await seen(await session.openTool('word-counter'), made, 'middle');
+        try { alike([middle], [[32, 192, 160]], 12, `${kind} in ${film.split('/').at(-1)}`); } catch (error) { faults.push(error.message); }
+      }
+      assert.equal(faults.join('\n'), '');
+    },
+  },
+  {
     tool: 'video-suite',
     name: 'a film that was cut off, and one with longer subtitles, are named with the place at which the picture ends',
     async run({ open }) {
