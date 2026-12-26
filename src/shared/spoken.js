@@ -7,10 +7,11 @@ const UNHEARD = 200;
 let closedAt = -Infinity;
 const isApple = () => /^(?:Mac|iP)/.test(navigator.platform);
 // The lines for it stand in index.html beside the pages, because only a line that was there before its text changes is read
-// out. Safari does not notice when a line gets the words back that it has just had, so two lines take turns. After half a
-// minute the words are gone, so that nobody finds them at the end of the page.
+// out. Safari does not notice when a line gets the words back that it has just had, so two lines take turns. VoiceOver with
+// Chrome does not read the same words again in either of them, unless a no-break space, which nobody hears, makes them others.
+// After half a minute the words are gone, so that nobody finds them at the end of the page.
 function speaker(id) {
-  let timer, turn = 0;
+  let timer, turn = 0, heard = [];
   return (words, wait = 100) => {
     const clear = () => { for (const line of document.querySelectorAll(`[data-says="${id}"] > p`)) line.textContent = ''; };
     clearTimeout(timer);
@@ -23,6 +24,8 @@ function speaker(id) {
       lines = linesFor(id);
       if (left > 0 || lines !== known) { timer = setTimeout(speak, Math.max(left, 100)); return; }
       turn = 1 - turn;
+      while (heard.includes(words)) words += '\u00a0';
+      heard = [heard.at(-1), words];
       lines.children[turn].textContent = words;
       timer = setTimeout(clear, 30000);
     };

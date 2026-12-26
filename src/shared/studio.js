@@ -279,34 +279,28 @@ export function bindMenus(bar, choose) {
   const listOf = head => head.parentElement.querySelector('.menu-list');
   let current = null;
   let leave = null;
-  // VoiceOver says at once that the button which had the focus has changed, and breaks off the entry which has it now. A moment
-  // later it has left the button and says nothing about it.
-  const later = new Map();
-  const tell = (head, isOpen, wait) => {
-    const write = () => head.setAttribute('aria-expanded', String(isOpen));
-    clearTimeout(later.get(head));
-    if (wait) later.set(head, setTimeout(write, 300)); else write();
-  };
   const outside = event => { if (!listOf(current).contains(event.target) && !current.contains(event.target)) close(); };
-  function close(isOnNext) {
+  function close() {
     if (!current) return;
     document.removeEventListener('pointerdown', outside, true);
     const head = current, done = leave;
     current = leave = null;
-    tell(head, false, isOnNext === true);
+    head.setAttribute('aria-expanded', 'false');
     done();
   }
+  // VoiceOver reads out at once that a button of the bar has changed, and breaks off the entry that has the focus by then. So a
+  // button says that its menu is open only while the focus is not in the menu.
+  const tellOpen = () => current.setAttribute('aria-expanded', 'true');
   // `at` is the place of the entry that gets the focus. It has it before another menu closes. The button of that one would
   // have it for a moment otherwise, and VoiceOver would read out the button and not the entry.
   function open(head, at) {
     const list = listOf(head);
     list.hidden = false;
     if (at !== undefined) focusableIn(list).at(at)?.focus();
-    const isInside = list.contains(document.activeElement);
-    close(isInside);
+    close();
     rested = null;
     current = head;
-    tell(head, true, isInside);
+    if (!list.contains(document.activeElement)) tellOpen();
     leave = addLayer({ element: list, close, opener: head, extra: [head] });
     document.addEventListener('pointerdown', outside, true);
   }
@@ -327,6 +321,7 @@ export function bindMenus(bar, choose) {
     if (item) { const opened = current; close(); rested = event.detail && document.activeElement === opened ? opened : null; choose(item.dataset.menuAction, item); }
   });
   bar.addEventListener('focusout', () => { rested = null; });
+  bar.addEventListener('focusin', event => { if (current && event.target === current) tellOpen(); });
   bar.addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     const head = event.target.closest('[data-menu]') || (current && listOf(current).contains(event.target) ? current : null);

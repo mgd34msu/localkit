@@ -8,10 +8,11 @@ import { settled, wavFile } from './autosave.mjs';
 import { create, open as openStudio, PASSWORD } from './limits-vault.mjs';
 
 // Notes from the start of the page on what the lines for spoken words say: `heard` the results, `messages` the short messages.
-// A screen reader reads out only a line that was there before, and most of them no words that the same line has just said.
+// A screen reader reads out only a line that was there before. Most of them read no words that the same line has just said, and
+// VoiceOver with Chrome none that either line of a pair has just said. A no-break space at the end makes them others.
 const listener = () => {
   Object.assign(window, { heard: [], messages: [], silent: [] });
-  const last = new WeakMap(), there = new WeakSet(); // `last` holds the line of each pair that spoke last, and its words
+  const last = new WeakMap(), there = new WeakSet(); // `last` holds what each pair of lines has said, the last two times
   const start = () => {
     if (!document.body) { setTimeout(start, 5); return; }
     setInterval(() => { for (const line of document.querySelectorAll('[data-says] > p')) there.add(line); }, 5);
@@ -19,10 +20,10 @@ const listener = () => {
       for (const line of new Set(records.map(({ target }) => target).filter((node) => node.matches?.('[data-says] > p')))) {
         const words = line.textContent;
         if (!words) continue;
-        window[line.parentElement.dataset.says === 'result' ? 'heard' : 'messages'].push(words);
-        const before = last.get(line.parentElement);
-        if (!there.has(line) || before?.line === line && before.words === words) window.silent.push(words);
-        last.set(line.parentElement, { line, words });
+        window[line.parentElement.dataset.says === 'result' ? 'heard' : 'messages'].push(words.trimEnd());
+        const before = last.get(line.parentElement) ?? [];
+        if (!there.has(line) || before.includes(words)) window.silent.push(words);
+        last.set(line.parentElement, [before.at(-1), words]);
       }
     }).observe(document.body, { childList: true, subtree: true });
   };
@@ -253,7 +254,6 @@ export const checks = [
         await page.keyboard.press('ArrowDown');
         const list = page.getByRole('menu', { name, exact: true });
         await list.waitFor();
-        await page.waitForFunction((name) => document.querySelector(`#tool-widget [data-menu="${name}"]`).getAttribute('aria-expanded') === 'true', name);
         assert.deepEqual(await list.evaluate((node) => [...node.children].filter((child) => child.getAttribute('role') !== 'menuitem' || !child.textContent.trim()).map((child) => child.outerHTML)), []);
         assert.equal(await list.getByRole('menuitem').first().evaluate((node) => node === document.activeElement), true);
         await page.keyboard.press('Escape');
@@ -271,36 +271,30 @@ export const checks = [
   })),
   {
     tool: 'text-suite',
-    name: 'VoiceOver is not interrupted by the state of a menu button while it reads the entry that has the focus',
+    name: 'a menu button changes its state only while the focus is not in its menu, because VoiceOver breaks off the entry otherwise',
     async run({ open }) {
       const session = await open(), page = await session.openTool('text-suite');
-      await page.evaluate(() => {
-        window.told = [];
-        const add = (text) => window.told.push([performance.now(), text]);
-        document.addEventListener('focusin', ({ target }) => add(target.textContent.trim()));
-        new MutationObserver((list) => { for (const { target } of list) add(`${target.dataset.menu} ${target.getAttribute('aria-expanded')}`); }).observe(document.querySelector('[role=menubar]'), { subtree: true, attributeFilter: ['aria-expanded'] });
+      const state = (name) => page.locator(`#tool-widget [data-menu=${name}]`).getAttribute('aria-expanded');
+      const watch = () => page.evaluate(() => {
+        window.changes = [];
+        new MutationObserver((list) => { for (const { target, oldValue } of list) if (target.getAttribute('aria-expanded') !== oldValue) window.changes.push(target.dataset.menu); }).observe(document.querySelector('[role=menubar]'), { subtree: true, attributeFilter: ['aria-expanded'], attributeOldValue: true });
       });
-      const told = async (key, count) => {
-        await page.evaluate(() => { window.told = []; });
-        await page.keyboard.press(key);
-        await page.waitForFunction((count) => window.told.length >= count, count);
-        return page.evaluate(() => window.told);
-      };
-      await page.locator('[data-menu=File]').focus();
-      for (const [key, texts] of [['Enter', ['New document…', 'File true']], ['ArrowRight', ['Undo', 'File false', 'Edit true']], ['ArrowRight', ['Uppercase', 'Edit false', 'Transform true']]]) {
-        const list = await told(key, texts.length);
-        assert.deepEqual(list.map(([, text]) => text), texts);
-        assert.ok(list[1][0] - list[0][0] > 250, `${key}: ${list[1][0] - list[0][0]} ms`);
-      }
-      // Back on the button, the state is there before the focus.
-      await page.evaluate(() => { const head = document.querySelector('[data-menu=Transform]'); head.addEventListener('focus', () => { window.stateThen = head.getAttribute('aria-expanded'); }); });
-      await told('Escape', 2);
-      assert.equal(await page.evaluate(() => window.stateThen), 'false');
-      // A menu that is left before its state was told stays closed.
-      await page.keyboard.press('Enter');
+      const file = page.locator('#tool-widget [data-menu=File]');
+      await file.focus();
+      await watch();
+      for (const key of ['Enter', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowLeft']) await page.keyboard.press(key);
+      assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), 'Undo');
+      assert.deepEqual(await page.evaluate(() => window.changes), []);
+      // Who comes to the button of the open menu hears that it is open.
+      await page.locator('#tool-widget [data-menu=Edit]').focus();
+      assert.equal(await state('Edit'), 'true');
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(500);
-      assert.equal(await page.locator('[data-menu=Transform]').getAttribute('aria-expanded'), 'false');
+      assert.equal(await state('Edit'), 'false');
+      // The mouse leaves the focus on the button.
+      await file.click();
+      assert.equal(await state('File'), 'true');
+      await page.keyboard.press('Escape');
+      assert.equal(await state('File'), 'false');
     },
   },
   {
