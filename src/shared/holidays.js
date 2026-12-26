@@ -83,8 +83,17 @@ const rangeOpener = weekdays => new RegExp(`^\\s*(?:(?:${weekdays}|${FREE})(?!\\
 const SUFFIX = `[-–]?(?:j?[ae])?(?:tol|ig)|'?[dt][ae]n|:(?:sta|lta|aan|een|iin)`;
 const isBehind = new RegExp(`^\\.?(?:${SUFFIX}|\\s+(?:tarihi|gunu)nden|\\s+(?:kozott\\p{L}*|kozt|arasi(?:nda\\p{L}*)?|itibaren|alkaen|lahtien|valilla|valise\\p{L}+|valinen)|\\S{0,5}\\s+bezarolag)(?!\\p{L})`, 'iu');
 const endsBehind = new RegExp(`(?<!\\p{L})(?:(?:${HUNGARIAN_DAYS})(?:tol|ig)|(?:${TURKISH_DAYS})(?:'?[dt][ae]n|\\s+gununden)|(?:${FINNISH_DAYS})(?:sta|hin)|kadar|saakka|\\p{L}+[ae]\\s+(?:dek|degin)|bezarolag)(?!\\p{L})|^'?[ny]?[ae]\\s+(?:dek|degin)(?!\\p{L})`, 'iu'), lowerCase = /(?<!\p{L})(?:óta|asti)(?!\p{L})/u;
+// "From", "until" and the like in further languages, as they are typed: 2026-12-24から2026-12-28まで, 2026-12-24 έως 2026-12-28. Chinese,
+// Japanese, Korean, Arabic, Greek, Hebrew, Vietnamese, Indonesian and Malay, Thai, Hindi, Lithuanian, Latvian, Estonian and Bulgarian.
+// Where a word is also another one in a language above, only the note about single days tells.
+const FURTHER = word('から|より|まで|至|到|부터|까지|إلى|الى|حتى|لغاية|έως|εως|ως|μέχρι|μεχρι|עד|đến|tới|sampai|hingga|s/d|s\\.d\\.?|จนถึง|ถึง|से|तक|iki|līdz|lidz|kuni|докато');
+const furtherRange = new RegExp(`^\\s*(?:[(（][^()（）]{1,14}[)）]\\s*)?${FURTHER}|${FURTHER}\\s*$`, 'iu');
+// What parts a list. Without that, words between two dates could mean a range in a language that is not known here.
+const listed = new RegExp(`[,;|+&\\t、，；،؛]|${word('and|or|und|oder|et|ou|y|e|i|en|of|och|og|eller|и|і|та|или|або|es|vagy|si|sau|ve|veya|ja|tai|eða|a|και|및|和|と|dan|và')}\\s*$`, 'iu');
 // "Перенос с субботы" is a day moved from a Saturday, and no range.
 const MOVED = /(перен[ое]с[^,;\d]{0,40}?\s)(?:со?|з|із|зі)(?=\s)/giu;
+// Names of people that plain() would make a word: "Birthday of Fran", "Kádár János". Swedish has från, and Turkish kadar.
+const PEOPLE = /(?<!\p{L})(?:Fran|K[aá]d[aá]r)(?!\p{L})/gu;
 const opensLink = new RegExp(`^\\s*${word('to|do')}\\s[^,;|]*$`, 'iu');
 // A hyphen inside a name, as in Covid-19, separates nothing.
 const separators = new RegExp(`[,;|+&]|(?<!\\p{L})(?:${SIGNS})|[-=]+>|${word(`to|${LIMITS}|${FROM}|and|or|und|oder|et|y|e|i|en|och|og|a|au|al|do|и|і|та|или|або|es|vagy|si|sau|ve|veya|ile|eller|ja|tai|eða|la`)}`, 'giu');
@@ -126,13 +135,13 @@ function otherDay(text, dates) {
     rest = rest.replace(typed, ' ');
   }
   // A number that stands alone: ", 28", "/26", "until Mon 28th"
-  const other = plain(rest).replace(weekday, ' ').split(separators).map(part => part.replace(/(?<!\p{L})(?:the|den|le|el|il)\s+(?=\d)/giu, '')).find(part => bareDays.test(part))?.trim();
+  const other = plain(rest.replace(PEOPLE, 'Name')).replace(weekday, ' ').split(separators).map(part => part.replace(/(?<!\p{L})(?:the|den|le|el|il)\s+(?=\d)/giu, '')).find(part => bareDays.test(part))?.trim();
   return { other, rest };
 }
 
 /** Reads the holidays: { times, note } with their times in UTC, and a note about names that hold a number. */
 export function readHolidays(input) {
-  const times = [], numbered = new Set(), { opensRange, shortDay } = calendarWords();
+  const times = [], numbered = new Set(), apart = [], { opensRange, shortDay } = calendarWords();
   let entries = 0;
   input.split(/\r\n?|\n/).forEach((typed, i) => {
     if (!typed.trim()) return;
@@ -146,13 +155,19 @@ export function readHolidays(input) {
     const dates = new Set(matches.map(([, , month, day]) => `${Number(month)}-${Number(day)}`));
     // "Christmas - 2026-12-25, New Year - 2027-01-01" has no range.
     const nameFirst = /\p{L}.*[-–—]\s*$/u.test(beside[0]);
-    beside.forEach((part, at) => {
-      const refused = 'write each day of a range as a date of its own.';
-      if (at && (opensRange.test(plain(part)) || isBehind.test(plain(part)) || endsBehind.test(plain(part)) || lowerCase.test(part))) throw wrong(refused);
+    // "2026-12-24 deri më 2026-12-28". In a list, the names stand before every date or behind every date.
+    const isBetween = ![beside[0], beside.at(-1)].some(part => /\p{L}/u.test(part));
+    beside.forEach((typedPart, at) => {
+      const part = typedPart.replace(PEOPLE, 'Name'), refused = 'write each day of a range as a date of its own.';
+      if (at && (opensRange.test(plain(part)) || isBehind.test(plain(part)) || endsBehind.test(plain(part)) || lowerCase.test(part) || furtherRange.test(part))) throw wrong(refused);
       if (at === beside.length - 1 || !part.trim()) return;
       const end = (/\p{L}/u.test(part) ? withoutWeekdays(plain(part), at ? { before: beside[at - 1], after: beside[at + 1], dates: [matches[at - 1], matches[at]] } : null) : part).replace(MOVED, '$1').replace(/(?<![\s()[\],])[\s()[\],]+$/, ''), tails = [end.slice(-100), end.slice(-100).replace(shortDay, '').trimEnd()];
       const named = nameFirst && /^\s*[,;|].*\p{L}.*[-–—]$/u.test(end);
       if (tails.some(tail => namesRange.test(tail) || at && !named && linksDates.test(tail)) || at && (opensLink.test(end) || ends.test(part.slice(-100)))) throw wrong(refused);
+      if (at && isBetween && /\p{L}/u.test(tails[1]) && !listed.test(part)) {
+        const [from, to] = [matches[at - 1], matches[at]].map(([date]) => date), days = (Date.parse(to) - Date.parse(from)) / 86400000;
+        if (days > 1 && days < 100) apart.push(`${from} and ${to}`);
+      }
     });
     const days = beside.map(name => otherDay(name, dates)), other = days.find(day => day.other)?.other;
     if (other || !matches.length) throw wrong(`"${(other || typed.trim()).slice(0, 60)}" is not a date such as 2026-12-25.`);
@@ -163,6 +178,7 @@ export function readHolidays(input) {
     }
     for (const [at, name] of beside.entries()) if (/(?<!\d)\d{1,3}(?!\d)/.test(days[at].rest)) numbered.add(name.replace(/^[\s,;:|–—-]+|[\s,;:|–—-]+$/g, '').slice(0, 60));
   });
-  const names = [...numbered];
-  return { times, note: names.length ? `Read as names and not as further dates: ${names.slice(0, 5).map(name => `"${name}"`).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}.` : undefined };
+  const names = [...numbered], single = apart.length ? `Read as single days: ${apart.slice(0, 3).join(', ')}${apart.length > 3 ? ` and ${apart.length - 3} more` : ''}. If the days between are free as well, write each of them as a date of its own.` : '';
+  const known = names.length ? `Read as names and not as further dates: ${names.slice(0, 5).map(name => `"${name}"`).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}.` : '';
+  return { times, note: [known, single].filter(Boolean).join(' ') || undefined };
 }
