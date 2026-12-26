@@ -55,11 +55,16 @@ const pdf = async (count) => {
   for (let i = 0; i < count; i++) document.addPage([300, 200]);
   return { name: 'pages.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await document.save()) };
 };
+// In Firefox the focus comes to new rows a moment after them, see showRows().
+const arrived = (page) => (engine === 'firefox' ? page.waitForFunction(() => document.activeElement !== document.body, null, { timeout: 2000 }).catch(() => {}) : null);
 // What has the focus: the first data attribute or the name of the element, and whether it says that it cannot be used.
-const focused = (page) => page.evaluate(() => {
-  const node = document.activeElement;
-  return [Object.keys(node.dataset)[0] ?? node.localName, node.getAttribute('aria-disabled') === 'true'];
-});
+const focused = async (page) => {
+  await arrived(page);
+  return page.evaluate(() => {
+    const node = document.activeElement;
+    return [Object.keys(node.dataset)[0] ?? node.localName, node.getAttribute('aria-disabled') === 'true'];
+  });
+};
 const says = (page, words) => page.waitForFunction((words) => document.querySelector('#tool-widget [role=status]').textContent.startsWith(words), words, { timeout: 60000 });
 // Presses a button with the keyboard.
 const enter = async (page, selector) => { await page.locator(selector).first().focus(); await page.keyboard.press('Enter'); };
@@ -435,6 +440,7 @@ export const checks = [
       for (const left of [1, 0]) {
         await page.keyboard.press('Enter');
         await page.waitForFunction((count) => document.querySelectorAll('[data-key-del]').length === count, left);
+        await arrived(page);
         assert.equal(await active(), left ? 'keyDel' : 'keyList');
       }
     },
@@ -460,6 +466,44 @@ export const checks = [
       await press('wrong horse', '[data-unlock]');
       await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent === 'Wrong passphrase.');
       assert.deepEqual(await line(), [true, 0, 'Wrong passphrase.']);
+    },
+  },
+  {
+    tool: 'snippets',
+    name: 'the focus goes to a new row at once, in Firefox when NVDA has read the rows, and never away from where the user has gone',
+    async run({ open }) {
+      const session = await open();
+      await session.page.goto(session.origin);
+      await session.page.evaluate(() => localStorage.setItem('localkit:snippets', JSON.stringify(['a', 'b', 'c', 'd'].map((name) => ({ name, body: 'x' })))));
+      const page = await session.openTool('snippets');
+      await page.waitForFunction(() => document.querySelectorAll('[data-del]').length === 4);
+      await page.evaluate(() => {
+        window.times = {};
+        new MutationObserver(() => { window.times.rows = performance.now(); }).observe(document.querySelector('[data-del]').closest('.snippet-row').parentElement, { childList: true });
+        document.addEventListener('focusin', () => { window.times.focus = performance.now(); });
+      });
+      const rows = (count) => page.waitForFunction((count) => document.querySelectorAll('[data-del]').length === count, count);
+      await enter(page, '[data-del]');
+      await rows(3);
+      assert.deepEqual(await focused(page), ['del', false]);
+      const waited = await page.evaluate(() => window.times.focus - window.times.rows);
+      assert.ok(engine === 'firefox' ? waited > 150 : waited < 20, `${waited} ms`);
+      // Another control gets the focus right after the rows have changed.
+      await page.locator('[data-del]').first().focus();
+      await page.evaluate(() => new Promise((done) => {
+        const list = document.querySelector('[data-del]').closest('.snippet-row').parentElement;
+        new MutationObserver((_, watch) => { watch.disconnect(); document.querySelector('#tool-widget input').focus(); done(); }).observe(list, { childList: true });
+        document.activeElement.click();
+      }));
+      await rows(2);
+      await page.waitForTimeout(500);
+      assert.equal(await page.evaluate(() => document.activeElement.localName), 'input');
+      // Two changes in a row: the second one comes while the focus is still awaited.
+      await page.locator('[data-del]').first().focus();
+      await page.evaluate(() => { document.activeElement.click(); document.querySelector('[data-del]').click(); });
+      await rows(0);
+      await page.waitForTimeout(500);
+      assert.notEqual(await page.evaluate(() => document.activeElement.localName), 'body');
     },
   },
   {

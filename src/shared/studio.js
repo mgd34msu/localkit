@@ -737,15 +737,27 @@ export function sameState(a, b) {
 export const ignoreHeld = event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
 // Shows new rows and leaves the keyboard focus at the same place: on the nearest button of the same kind, such as Delete, or
 // on another one that can be pressed.
+// Firefox tells the screen reader NVDA about new rows 0.1 seconds later. With the focus on one of them before that, NVDA reads
+// pieces of other words, for example "elete, button" or a part of the menu. So there the focus comes a moment later, unless it
+// is elsewhere by then. `awaited` holds the place for a list that is shown once more meanwhile.
+const IS_FIREFOX = 'mozInnerScreenX' in globalThis, awaited = new WeakMap();
 export function showRows(list, rows) {
-  const place = [...list.querySelectorAll('button')].indexOf(document.activeElement), kindOf = button => Object.keys(button.dataset)[0], kind = place < 0 ? '' : kindOf(document.activeElement);
+  const kindOf = button => Object.keys(button.dataset)[0], at = [...list.querySelectorAll('button')].indexOf(document.activeElement), before = list.textContent;
+  const wanted = at < 0 ? awaited.has(list) && { ...awaited.get(list) } : { place: at, kind: kindOf(document.activeElement) }, { place, kind } = wanted;
   if (typeof rows === 'string') list.innerHTML = rows; else list.replaceChildren(...rows);
-  if (place < 0) return;
+  if (!wanted) return;
   const [next] = [...list.querySelectorAll('button')].map((button, i) => ({ button, isOther: kindOf(button) !== kind, away: Math.abs(i - place) })).filter(({ button }) => !button.disabled)
     .sort((a, b) => a.isOther - b.isOther || a.away - b.away);
   if (!next) list.tabIndex = -1; // It says that nothing is left.
   next?.button.addEventListener('keydown', ignoreHeld);
-  (next?.button || list).focus({ preventScroll: true });
+  const focus = () => (next?.button || list).focus({ preventScroll: true });
+  if (!IS_FIREFOX || (list.textContent === before && !awaited.has(list))) { focus(); return; }
+  awaited.set(list, wanted);
+  setTimeout(() => {
+    if (awaited.get(list) !== wanted) return;
+    awaited.delete(list);
+    if (document.activeElement === document.body) focus();
+  }, 200);
 }
 // Shows the presets in the dialog for a new project. The one that is pressed keeps the focus, and screen readers hear which one
 // is chosen.
