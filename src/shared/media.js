@@ -331,15 +331,16 @@ export function engineMessage(logs) {
 }
 const clock = seconds => seconds < 90 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.round(seconds / 60)} min`;
 // "Processing media… 35%, about 2 min left". `done` is a share from 0 to 1, or undefined when unknown.
-export function progressText(done, elapsed, at) {
-  if (done === undefined) return `Processing media… ${clock(at)} finished`;
+export function progressText(done, elapsed, at, what = 'Processing media…') {
+  if (done === undefined) return `${what} ${clock(at)} finished`;
   const share = Math.min(1, Math.max(0, done));
-  return `Processing media… ${Math.round(share * 100)}%` + (elapsed > 8 && share > .03 && share < 1 ? `, about ${clock(elapsed / share - elapsed)} left` : '');
+  return `${what} ${Math.round(share * 100)}%` + (elapsed > 8 && share > .03 && share < 1 ? `, about ${clock(elapsed / share - elapsed)} left` : '');
 }
 export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'AbortError' });
 
 // Loads the engine, writes the files into it as input-0.mp4, input-1.srt, … and runs `job`, which gets
-//   exec(args, { seconds })     runs FFmpeg; `seconds` is the expected length of the output, for the progress
+//   exec(args, { seconds })     runs FFmpeg; `seconds` is the expected length of the output, for the progress. A run that only
+//                               measures a file says so with `measures`, and its progress is shown when it takes longer.
 //   probe(name)                 streams and format of a file, as ffprobe reports them
 //   duration(kind, name)        length in seconds, measured when the file does not state it
 //   contentEnd(name)            where the last picture or sound of a file ends
@@ -361,7 +362,7 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
   const ffmpeg = new FFmpeg();
   const terminate = () => ffmpeg.terminate();
   signal?.addEventListener('abort', terminate, { once: true });
-  let logs = [], expected, begun = 0, shown = '', shownAt = 0;
+  let logs = [], expected, what, begun = 0, shown = '', shownAt = 0;
   ffmpeg.on('log', ({ message }) => {
     logs.push(message);
     // What the tracks are is said once at the beginning.
@@ -369,9 +370,11 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
   });
   ffmpeg.on('progress', ({ progress: share, time }) => {
     const at = time / 1e6;
-    if (!(at > 0)) return;
+    // Before the first picture or sound is written, FFmpeg gives the largest number there is. Choosing the colors of a GIF
+    // takes all of its run for that.
+    if (!(at > 0 && at < 1e9)) return;
     const done = expected ? at / expected : share > 0 && share <= 1.05 ? share : undefined;
-    const text = progressText(done, (performance.now() - begun) / 1000, at);
+    const text = progressText(done, (performance.now() - begun) / 1000, at, what);
     // The result area is read out by screen readers, so it changes at most every two seconds.
     if (text === shown || performance.now() - shownAt < 2000) return;
     shown = text; shownAt = performance.now();
@@ -386,8 +389,10 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       await ffmpeg.createDir('inputs', { signal });
       await ffmpeg.mount('WORKERFS', { blobs: files.map((data, i) => ({ name: names[i].slice(7), data })) }, 'inputs');
     } else for (const [i, file] of files.entries()) await ffmpeg.writeFile(names[i], await bytesOf(file), { signal });
-    const exec = async (args, { seconds } = {}) => {
-      logs = []; expected = seconds; begun = performance.now(); shown = ''; shownAt = 0;
+    progress('Processing media…');
+    const exec = async (args, { seconds, measures = false } = {}) => {
+      logs = []; expected = seconds; begun = performance.now(); shown = '';
+      what = measures ? 'Reading the file…' : undefined; shownAt = measures ? begun : 0;
       // ffprobe's -v error would otherwise stay in force here.
       const status = await ffmpeg.exec(['-loglevel', 'info', ...args], -1, { signal });
       if (status !== 0) {
@@ -425,7 +430,7 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
     };
     const measure = async (name, stream) => {
       for (const codec of [['-c', 'copy'], []]) {
-        await exec(['-i', name, '-map', '0:' + stream.index, ...codec, '-f', 'null', '-']);
+        await exec(['-i', name, '-map', '0:' + stream.index, ...codec, '-f', 'null', '-'], { measures: true });
         const seconds = Math.max(0, ...logs.map(line => clockSeconds(line.match(/time=\s*(\d+:\d+:[\d.]+)/)?.[1])));
         if (seconds > 0) return seconds;
       }
@@ -434,7 +439,7 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
     // Where the last picture or sound of a file ends, in seconds from its start, or 0 when that cannot be found out.
     // A file that was cut off still states its full length.
     const contentEnd = async (name = names[0]) => {
-      await exec(['-i', name, '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-']).catch(error => { if (signal?.aborted) throw error; });
+      await exec(['-i', name, '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-'], { measures: true }).catch(error => { if (signal?.aborted) throw error; });
       return Math.max(0, ...logs.map(line => clockSeconds(line.match(/time=\s*(\d+:\d+:[\d.]+)/)?.[1])));
     };
     // Such files come from downloads that stopped early. With the name of a result and the length that it should have, the

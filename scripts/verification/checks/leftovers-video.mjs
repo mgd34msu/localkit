@@ -414,6 +414,27 @@ const list = [
       }
     },
   },
+  ...['mp4', 'gif'].map((format) => ({
+    name: `the progress of an export as ${format.toUpperCase()} never goes back`,
+    async run({ open }) {
+      const { page } = await enter(open);
+      await add(page, file('moving.mp4', ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'sine=440:d=20', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac']));
+      await put(page, 'format', format);
+      await page.evaluate(() => {
+        const [line, bar] = ['[data-export-status]', '[data-export-progress]'].map((selector) => document.querySelector(selector));
+        window.steps = [];
+        new MutationObserver(() => window.steps.push([line.textContent, bar.value])).observe(line, { childList: true, characterData: true, subtree: true });
+      });
+      await make(page, '[data-export2]');
+      const steps = await page.evaluate(() => window.steps), said = JSON.stringify(steps);
+      const shares = steps.map(([text]) => Number(/^Processing media… (\d+)%/.exec(text)?.[1])).filter((share) => share >= 0);
+      assert.ok(shares.length && shares.every((share, i) => !i || share >= shares[i - 1]), said);
+      assert.ok(steps.every(([, value], i) => !i || value >= steps[i - 1][1]), said);
+      // The engine is loaded by then, and it cannot tell how far it is with the colors.
+      assert.ok(steps.some(([text]) => text === 'Processing media…'), said);
+      if (format === 'gif') assert.match(steps[steps.findIndex(([text]) => text === 'Choosing the colors…') + 1][0], /^Processing media… (?:\d|[1-7]\d)%/, said);
+    },
+  })),
   {
     name: 'why an export or a saved frame failed is said in the line at the top, and a stopped export does not stay there',
     async run({ open }) {

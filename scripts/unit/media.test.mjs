@@ -23,6 +23,7 @@ test('LK-119 progress names the share and the time left', () => {
   assert.equal(progressText(0.25, 60), 'Processing media… 25%, about 3 min left');
   assert.equal(progressText(1.2, 60), 'Processing media… 100%');
   assert.equal(progressText(undefined, 60, 42), 'Processing media… 42 s finished');
+  assert.equal(progressText(0.354, 3, 42, 'Reading the file…'), 'Reading the file… 35%');
 });
 test('LK-120 LK-467 WebM uses VP8 and Opus stays at the level the engine can run', async () => {
   const webm = videoArgs('WebM', { quality: 24, audio: [{ channels: 2 }, { channels: 6, channel_layout: '5.1(side)' }] }).join(' ');
