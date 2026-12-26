@@ -1,15 +1,18 @@
-4dc1014 For the test machines [skip ci]
-{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
+7d9e943 For the test machines [skip ci]
+{"ok":true,"version":"e6564cddf64d7c67","appVersion":"1.2.1","profile":"full","host":"0.0.
 
-== the check
-2 of 2 checks passed
-== the probe
-0 
-saved 370x208 253..253
-saved 370x208 127..127
-1 
-saved 370x208 253..253
-saved 370x208 127..127
+7d9e943 For the test machines [skip ci]
+== the checks
+5 of 5 checks passed
+== brightness
+photo 1248 -> 624 (2.00x) mean -0.37 most 0.8
+photo 1248 -> 312 (4.00x) mean 0.25 most 1.0
+photo 1248 -> 156 (8.00x) mean 0.13 most 0.9
+photo 1248 -> 48 (26.00x) mean -0.60 most 6.9
+white 1248 -> 624 (2.00x) mean -0.43 most 0.8
+white 1248 -> 312 (4.00x) mean 0.25 most 0.8
+white 1248 -> 156 (8.00x) mean 0.25 most 0.5
+white 1248 -> 48 (26.00x) mean 0.25 most 0.3
 == tools
 Progress 50 / 131, 0 failed
 Progress 100 / 131, 0 failed
@@ -17,5 +20,5 @@ Progress 100 / 131, 0 failed
 Progress 50 / 131, 0 failed
 Progress 100 / 131, 0 failed
 131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
-Report: /tmp/even/results.json
-17:25  up  2:13, 1 user, load averages: 12.16 4.98 2.69
+Report: /tmp/last/results.json
+18:22  up  3:10, 1 user, load averages: 9.82 4.87 2.62
