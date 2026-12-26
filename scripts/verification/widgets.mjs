@@ -507,6 +507,8 @@ const flows = {
     },
   },
   'bubble-level': {
+    // A phone has a sensor, whose values would come between those of the check.
+    init: () => addEventListener('deviceorientation', (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true),
     async run(t) {
       const bubble = async () => areas({ size: [280, 280], bytes: await t.picture('canvas') }, '#d3f578', 30, 400)[0];
       const tilt = (gamma, beta) => t.page.evaluate(([gamma, beta]) => {
@@ -790,13 +792,14 @@ const flows = {
       assert.match(await t.text('[data-output]'), /flex-direction: row-reverse;[\s\S]*justify-content: flex-end;[\s\S]*align-items: center;\s*gap: 20px;/);
       const [stage] = await boxes(t, '[data-stage]');
       const items = await boxes(t, '[data-stage] > div');
-      // From right to left, pushed to the left edge, 30% of the space inside the padding each and 20 pixels between them
-      const wide = (stage.width - 20) * 0.3;
-      [2, 1, 0, 1, 0].forEach((place, i) => near(items[i].left - stage.left, 10 + place * (wide + 20), 1, `Box ${i + 1} from the left`));
-      // Two rows of boxes with different heights, in the middle of their row
+      // From right to left, pushed to the left edge, 30% of the space inside the padding each and 20 pixels between them. On a
+      // phone two of them fit into a row, elsewhere three.
+      const space = stage.width - 20, wide = space * 0.3, fit = 3 * wide + 40 <= space ? 3 : 2, row = (i) => Math.floor(i / fit);
+      items.forEach((item, i) => near(item.left - stage.left, 10 + (Math.min(fit, items.length - row(i) * fit) - 1 - (i % fit)) * (wide + 20), 1, `Box ${i + 1} from the left`));
+      // Rows of boxes with different heights, in the middle of their row
       const middles = items.map((item) => item.top + item.height / 2);
-      for (const [one, other] of [[0, 1], [0, 2], [3, 4]]) near(middles[one], middles[other], 1, 'Middle of a row');
-      assert.ok(middles[3] - middles[0] > 64 && items[1].height > items[0].height, 'A second row and different heights');
+      middles.forEach((middle, i) => near(middle, middles[row(i) * fit], 1, 'Middle of a row'));
+      assert.ok(items.length === 5 && middles[fit] - middles[0] > 64 && items[1].height > items[0].height, 'A second row and different heights');
     },
   },
   'grid-playground': {
@@ -902,6 +905,7 @@ async function useWidget(id, context, spoil, used) {
       return spoilt('files') ? { ...file, bytes: await damagedFile(file.name, file.bytes) } : file;
     },
     drag: async (selector, from, to) => {
+      await at(selector).scrollIntoViewIfNeeded();
       const box = await at(selector).boundingBox();
       const place = ([x, y]) => [box.x + x * box.width, box.y + y * box.height];
       await page.mouse.move(...place(from));

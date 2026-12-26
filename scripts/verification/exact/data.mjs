@@ -135,8 +135,10 @@ export const exact = {
     // (51.5, -0.12) to (51.501, -0.119) on a globe of 6371 km
     stats: { Points: '2', 'Distance (km)': /^0\.13097969/, 'Elevation gain (m)': '3', 'Elevation loss (m)': '0', Duration: '1 min', Start: '2026-01-01T09:00:00Z', End: '2026-01-01T09:01:00Z' },
     pictures(picture) {
-      const [line] = areas(picture, '#d3f578', 40);
-      assert.ok(line.right - line.left > picture.size[0] * 0.8 && line.bottom - line.top > picture.size[1] * 0.6);
+      // The line is thin, so how the browser smooths it decides whether its pixels touch each other.
+      const parts = areas(picture, '#d3f578', 40, 1), most = (side) => Math.max(...parts.map((part) => part[side])), least = (side) => Math.min(...parts.map((part) => part[side]));
+      assert.ok(most('right') - least('left') > picture.size[0] * 0.8 && most('bottom') - least('top') > picture.size[1] * 0.6);
+      assert.ok(parts.reduce((sum, part) => sum + part.pixels, 0) > picture.size[0] * 0.8, 'Gaps in the line');
     },
   },
   'word-cloud-generator': {

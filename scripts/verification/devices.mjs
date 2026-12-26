@@ -216,7 +216,11 @@ async function connectPhone() {
 let android, front;
 async function connectAndroid() {
   const { chromium } = await import('playwright');
-  android ??= await chromium.connectOverCDP(process.env.ENGINE_SERVER || 'http://127.0.0.1:9222', { timeout: 60000 });
+  if (!android) {
+    android = await chromium.connectOverCDP(process.env.ENGINE_SERVER || 'http://127.0.0.1:9222', { timeout: 60000 });
+    // Nobody is there to answer the question of the browser.
+    await android.contexts()[0].grantPermissions(['clipboard-read', 'clipboard-write', 'camera', 'microphone']);
+  }
   const page = await android.contexts()[0].newPage();
   return { context: page, page, close: () => page.close() };
 }
@@ -266,7 +270,8 @@ function lasting(session, steps) {
         const { page } = await session.hold(), from = follow(page, steps), to = follow(page, target[stepsOf]);
         if (!(await from.evaluate((node) => Boolean(node.closest('[draggable=true]'))))) return from.dragTo(to, options);
         await to.scrollIntoViewIfNeeded();
-        await from.evaluate(`(from, [to, start, end]) => (${dragByEvents})(from, to, start, end)`, [await to.elementHandle(), options.sourcePosition, options.targetPosition]);
+        // Playwright calls only what is a function here, not a text that makes one there.
+        await from.evaluate(new Function('from', 'given', `return (${dragByEvents})(from, ...given);`), [await to.elementHandle(), options.sourcePosition, options.targetPosition]);
       };
       return async (...given) => follow((await session.hold()).page, [...steps, [key, given]]);
     },

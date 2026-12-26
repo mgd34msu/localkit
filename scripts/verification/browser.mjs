@@ -222,10 +222,12 @@ export async function exportedFile(page, act, { timeout = 60000 } = {}) {
 // the code is on its way, "Loading…" stands in its place.
 export const openedTool = '#tool-form, #tool-widget > :not([data-studio-wait])';
 
-// An empty page beside `page`. An iPhone has no room for one, so WebKit of this computer draws it.
+// An empty page beside `page`. An iPhone has no room for one, and a page on an Android phone has the size of its screen. So the
+// same kind of browser on this computer draws it.
 export async function blankPage(page) {
-  if (engine !== 'iphone') return page.context().newPage();
-  const browser = await (await import('playwright')).webkit.launch(), other = await browser.newPage();
+  if (!['iphone', 'android'].includes(engine)) return page.context().newPage();
+  const { webkit, chromium } = await import('playwright');
+  const browser = engine === 'iphone' ? await webkit.launch() : await chromium.launch({ executablePath: await browserPath(), args: ['--no-sandbox'] }), other = await browser.newPage();
   other.once('close', () => browser.close().catch(() => {}));
   return other;
 }

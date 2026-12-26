@@ -54,9 +54,14 @@ export async function openStudio({ open, spoil, used = new Set() }, id) {
       await at(`${menu} > button`).first().click();
       await studio.click(`${menu} [data-menu-action="${action}"]`);
     },
+    // Where a part of the page lies in the window. On a phone the user scrolls to it first.
+    async box(selector) {
+      await at(selector).scrollIntoViewIfNeeded();
+      return at(selector).boundingBox();
+    },
     // From one place to another on a canvas, each as a share of its width and height
     async drag(selector, from, to) {
-      const box = await at(selector).boundingBox();
+      const box = await studio.box(selector);
       const place = ([x, y]) => [box.x + x * box.width, box.y + y * box.height];
       await page.mouse.move(...place(from));
       await page.mouse.down();

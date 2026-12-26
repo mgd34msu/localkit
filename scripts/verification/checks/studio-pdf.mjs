@@ -35,7 +35,7 @@ export const checks = [
       await studio.click('[data-page-prev]');
       await studio.click('[data-pdf-tool=text]');
       await studio.fill('[data-anno-text]', 'Approved');
-      const page = await studio.at('[data-preview]').boundingBox();
+      const page = await studio.box('[data-preview]');
       await studio.page.mouse.click(page.x + page.width * 0.2, page.y + page.height * 0.3);
       const done = await exported();
       assert.deepEqual(done, [{ ...two, text: ['Approved', ...two.text] }, { ...one, turned: 90 }, three]);
