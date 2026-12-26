@@ -1051,7 +1051,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, disputed, 
     // A group that keeps its parts apart from what is below has to stay together when some of them blend. Where nothing is
     // below them, it makes no difference: Illustrator writes such a group around everything. If only some browsers keep them
     // apart, what is below stays with it, so that each shows it in its own way.
-    if (!reason && (node === root || isolates(look) || mayIsolate(node, look))) {
+    if (mixes && !reason && (node === root || isolates(look) || mayIsolate(node, look))) {
       const mixed = blendedIn(node);
       if (mixed.length && (look.opacity < 1 || mixesBelow(mixed, node, m))) reason = 'blending';
     }
