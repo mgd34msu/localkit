@@ -48,6 +48,8 @@ export const cannotWork = [
   ['android', 'pdf-studio', 'can be grabbed from beside it with a mouse', 'The check presses 14 pixels beside the middle of a text, which is outside of it in the small page of a phone.'],
   ['android', 'pdf-studio', 'a press on the page while a page number is being typed', 'The mouse of the test makes Chrome take away its bar for text fields, and the page moves under the press. A finger does not.'],
   ['android', 'social-studio', 'LK-406', 'The check changes the size of the window. A phone has a size of its own.'],
+  ['android', 'shared-controls', 'LK-096 in the fields of Document Studio', 'The check changes a date with the arrow keys. The date field of Android opens a calendar and takes no arrow keys.'],
+  ...['LK-419 Copy all', 'LK-489 features that need localhost'].map((name) => ['android', 'shared-controls', name, 'The check needs plain HTTP from another address. The phone reaches the test server only as 127.0.0.1, which counts as safe.']),
   ['android', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['iphone', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],
