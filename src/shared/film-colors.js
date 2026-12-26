@@ -23,6 +23,8 @@ export const FULL_COLORS_FROM = isFirefox || PLAYER === 'apple' ? 0 : isWebKit ?
 
 const isRgb = ({ pix_fmt: format = '' }) => /^(?:pal8|gbr|rgb|bgr|argb|abgr|0rgb|0bgr)/.test(format);
 export const isHdr = track => HDR.test(track.color_transfer);
+// The players of Apple convert nothing in a film that states a rare curve without its primaries, or rare primaries without a curve.
+const isPlain = ({ color_primaries: primaries, color_transfer: curve }) => CURVE.test(curve) ? !PRIMARIES.test(primaries) && !/^(?:bt709|smpte170m|bt2020-1[02]|smpte2084|arib-std-b67)$/.test(curve) : PRIMARIES.test(primaries) && !/^(?:bt709|smpte170m)$/.test(primaries);
 // The colors of a track of a probe() result. What it does not state is taken from its size, as most players do. VP8 is always
 // BT.601, by its description, and Firefox records it without a statement.
 export function colorsOf(track, { player = PLAYER } = {}) {
@@ -33,6 +35,7 @@ export function colorsOf(track, { player = PLAYER } = {}) {
   // Small films without a statement have the matrix of BT.601, but come from cameras and screens with the primaries of BT.709, and
   // all browsers show them that way. A camera that stores a JPEG picture at a time has the curve of pictures.
   const usual = track.codec_name === 'mjpeg' ? SRGB : matrix === 'bt2020nc' ? BT2020 : BT709;
+  if (player === 'apple' && isPlain(track)) return { ...SRGB, matrix };
   return { matrix, primaries: counts && PRIMARIES.test(track.color_primaries) ? track.color_primaries : usual.primaries, curve: counts && CURVE.test(track.color_transfer) ? track.color_transfer : usual.curve };
 }
 // The colors for a film made from several tracks: their own when they agree, so that every player shows it like them.
@@ -50,13 +53,13 @@ const isFull = ({ color_range: range, pix_fmt: format }) => range === 'pc' || /^
 // The primaries and the curve that a player takes for those of a film. Chromium, measured in version 158, shows the primaries of NTSC
 // as those of BT.709, the usual curves as the one of pictures, and nothing converted with the curves of xvYCC and BT.1361.
 const seenAs = {
-  apple: ({ primaries, curve }) => [primaries, /^(?:smpte170m|bt2020-1[02])$/.test(curve) ? 'bt709' : curve],
+  apple: ({ primaries, curve }) => [primaries, /^(?:linear|iec61966-2-1)$/.test(curve) ? curve : 'bt709'],
   chromium: ({ primaries, curve }) => /^(?:iec61966-2-4|bt1361e)$/.test(curve) ? ['bt709', 'iec61966-2-1']
     : [/^smpte(?:170|240)m$/.test(primaries) ? 'bt709' : primaries, /^(?:bt709|smpte170m|smpte240m|bt2020-1[02])$/.test(curve) ? 'iec61966-2-1' : curve],
 };
 // Those that the player knows and the filter below as well.
 const known = {
-  apple: [/^(?:bt709|bt470m|bt470bg|smpte170m|smpte240m|bt2020|smpte43[12])$/, /^(?:bt709|bt470m|bt470bg|smpte240m|iec61966-2-1)$/],
+  apple: [/^(?:bt709|bt470m|bt470bg|smpte170m|smpte240m|film|bt2020|smpte43[12])$/, /^(?:bt709|linear|iec61966-2-1)$/],
   chromium: [/^(?:bt709|bt470m|bt470bg|film|bt2020|smpte43[12])$/, /^(?:iec61966-2-1|bt470m|bt470bg|linear)$/],
 };
 // Brings numbers with the matrix of `to` into other primaries and another curve, where the browser takes them into account.
@@ -81,8 +84,9 @@ export function intoColors(track, to, { size = '', player } = {}) {
 }
 // The same for a tool that makes one film from one, in the same colors.
 export const keepColors = (track, format) => intoColors(track, colorsFor(format, colorsOf(track))).join(',');
-// What the players of Apple make of a curve: the exponent, or 0 for the curve of pictures.
-const exponentOf = curve => ({ 'iec61966-2-1': 0, bt470m: 2.2, bt470bg: 2.8, linear: 1 })[curve] ?? 1.961;
+// What the players of Apple make of a curve: the exponent, or 0 for the curve of pictures. Measured in WebKit on macOS 15, where four
+// curves count as 1.8, whatever they stand for.
+const exponentOf = curve => ({ 'iec61966-2-1': 0, bt470m: 1.8, bt470bg: 1.8, 'iec61966-2-4': 1.8, bt1361e: 1.8, linear: 1 })[curve] ?? 1.961;
 const each = expression => `lutrgb=${['r', 'g', 'b'].map(channel => `${channel}='${expression}'`).join(':')}`;
 // Filters that make pictures for PNG, GIF or WebP from a track, with the colors that the browser shows in the film, as a text.
 // `change` are the filters for time and size, which stand in between: a scale filter there can already be the one that makes

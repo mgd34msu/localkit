@@ -131,7 +131,14 @@ test('pictures and joined films have the colors that Chromium shows in films wit
   // A film that states only one of the two is one that states neither, but not in the players of Apple. High dynamic range stays.
   const half = track({ color_space: 'bt709', color_primaries: 'smpte432' });
   assert.deepEqual(colorsOf(half, { player }), BT709);
-  assert.equal(colorsOf(half, { player: 'apple' }).primaries, 'smpte432');
+  // WebKit on a Mac converts nothing in it either, and takes some curves for the exponent 1.8.
+  assert.deepEqual(colorsOf(half, { player: 'apple' }), { matrix: 'bt709', primaries: 'bt709', curve: 'iec61966-2-1' });
+  assert.deepEqual(colorsOf(track({ color_space: 'bt709', color_transfer: 'bt470bg' }), { player: 'apple' }), { matrix: 'bt709', primaries: 'bt709', curve: 'iec61966-2-1' });
+  assert.deepEqual(colorsOf(track({ color_space: 'bt709', color_primaries: 'smpte170m' }), { player: 'apple' }), { matrix: 'bt709', primaries: 'smpte170m', curve: 'bt709' });
+  assert.deepEqual(colorsOf(track({ color_space: 'bt709', color_transfer: 'bt709' }), { player: 'apple' }), BT709);
+  for (const [colors, shown] of [[{ matrix: 'bt709', primaries: 'bt709', curve: 'bt470bg' }, [[147, 147, 147], [204, 81, 43], [44, 204, 176], [82, 116, 203]]], [{ matrix: 'bt709', primaries: 'smpte432', curve: 'bt470m' }, [[147, 147, 147], [221, 70, 22], [0, 208, 176], [72, 117, 210]]], [BT709, [[140, 140, 140], [200, 73, 35], [36, 200, 171], [74, 108, 199]]], [{ matrix: 'bt709', primaries: 'bt2020', curve: 'bt709' }, [[140, 140, 140], [246, 10, 6], [0, 211, 169], [0, 110, 207]]]]) {
+    within(middles([...film, '-vf', pictureColors(track(trackIn(colors)), '', { player: 'apple' })], 160, 90), shown, 8, `Apple ${colors.primaries} ${colors.curve}`);
+  }
   assert.equal(colorsOf(track({ color_transfer: 'smpte2084' }), { player }).curve, 'smpte2084');
   // The films of iPhones in Safari.
   assert.match(pictureColors(track(trackIn(SHOWN[1][0])), '', { player: 'apple' }), /iprimaries=smpte432:.*:primaries=bt709:/);
