@@ -418,7 +418,13 @@ export async function openSession(browser, origin, options = {}) {
       },
       null,
       { timeout },
-    );
+    ).catch(async (error) => {
+      const state = await page.evaluate(() => {
+        const form = document.querySelector('#tool-form'), result = document.querySelector('#result');
+        return `${form?.dataset.pressed === undefined ? 'Run was not pressed' : 'Run was pressed'}, ${form?.hasAttribute('aria-busy') ? 'the tool works' : 'the tool does not work'}, the page shows ${result?.firstElementChild?.outerHTML.slice(0, 200) ?? 'no result'}`;
+      }).catch(() => 'the page does not answer');
+      throw Object.assign(error, { message: `${error.message} ${id}: ${state}` });
+    });
     return readResult(page);
   }
 

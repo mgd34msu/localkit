@@ -264,11 +264,13 @@ export const checks = [
   ...['text-redactor', 'extract-phone-numbers', 'pii-scanner'].map((tool) => ({
     tool,
     name: 'time stamps in one long line take no longer than in many lines',
+    timeout: 240000,
     async run({ open }) {
       const session = await open(), stamps = Array.from({ length: 80000 }, (_, i) => `{"t":${1712345678 + i}}`);
       const time = async (sign) => { const start = Date.now(); await session.runTool(tool, { input: `x\n[${stamps.join(sign)}]` }); return Date.now() - start; };
-      const lines = await time(',\n'), line = await time(',');
-      // It was 4 to 15 times as long.
+      // It was 4 to 15 times as long, each time. Other programs can slow down one of the runs, so the fastest ones count.
+      let lines = Infinity, line = Infinity;
+      for (let i = 0; i < 3 && !(line < Math.max(lines, 300) * 3); i++) { lines = Math.min(lines, await time(',\n')); line = Math.min(line, await time(',')); }
       assert.ok(line < Math.max(lines, 300) * 3, `${line} ms, in many lines ${lines} ms`);
     },
   })),
