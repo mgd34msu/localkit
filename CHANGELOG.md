@@ -96,7 +96,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - iPhones and iPads: the page no longer zooms in when a field gets the focus, films show a picture before they play, PDF Presentation Mode fills the window, and menus and buttons have a text color that is easy to read.
 - iPhones and iPads never ask before a page closes, so the page says when it has to stay open because something is not saved yet.
 - Phones: a finger scrolls the page beside a shape in Vector Studio and Social Studio, the drawing stays under the finger, and a double tap no longer presses what has moved under it.
-- Android: Back closes an open dialog, menu, or navigation before it leaves the tool, and dialogs open without the keyboard over them.
+- Android: Back closes an open dialog, menu, or navigation before it leaves the tool, and dialogs open without the keyboard over them. The marker on the start page lies behind its word.
 - Bubble Level on an iPad no longer takes sideways for forward. Recorders that do not start say why in plain words.
 - Safari keeps your place on the page when a part above it fills in later.
 - JavaScript Playground runs 1,000 calls inside each other in Safari too.
