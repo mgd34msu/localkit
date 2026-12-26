@@ -1,7 +1,21 @@
-b60b818 For the test machines [skip ci]
-{"ok":true,"version":"cfea0c81878c1ca0","appVersion":"1.2.0","profile":"full","host":"0.0.
+d4c1199 For the test machines [skip ci]
+{"ok":true,"version":"fb6e43465995a1c1","appVersion":"1.2.0","profile":"full","host":"0.0.
 
-b60b818 For the test machines [skip ci]
+d4c1199 For the test machines [skip ci]
+== webkit
 1 of 1 checks passed
-safari first Safari's own fillText
-safari later fillText with marks
+== safari
+     Expected values to be strictly equal:
++ actual - expected
+
++ 'engine in wide.mp4: 87 apart, 119.183.162 instead of 32.192.160\n' +
++   'browser in wide.mp4: 87 apart, 119.183.162 instead of 32.192.160\n' +
++   'style in wide.mp4: 87 apart, 119.183.162 instead of 32.192.160\n' +
++   'engine in pal.mp4: 20 apart, 52.191.159 instead of 32.192.160\n' +
++   'browser in pal.mp4: 20 apart, 52.191.159 instead of 32.192.160\n' +
++   'style in pal.mp4: 20 apart, 52.191.159 instead of 32.192.160'
+- ''
+
+     At browsers-films.mjs:197
+     The page shows: #/tool/word-counter
+0 of 1 checks passed
