@@ -6,7 +6,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
-import { exportedFile, paste } from '../browser.mjs';
+import { exportedFile } from '../browser.mjs';
 
 // A PNG of noise, which no packing makes smaller: 4 characters in a data: address for every 3 bytes of its points.
 function noisePNG(side) {
@@ -28,9 +28,17 @@ const SIDE = 1500, picture = noisePNG(SIDE), address = 'data:image/png;base64,' 
 const small = 'data:image/png;base64,' + noisePNG(60).toString('base64');
 const markdown = `# Sea\n\nOne ![first](${address}) and [a link](https://example.org/).\n\n![second][kept]\n\n<img src="${small}" alt="third">\n\n## Sky\n\n[kept]: ${small}\n`;
 
+// The fields and the long text results stay unseen: WebKit alone needs half a minute to set one line of 9 million
+// characters in a text box that shows.
+const unseen = page => page.addStyleTag({ content: '#tool-form textarea, #result .text-output, [data-editor] { display: none !important }' });
+const put = (field, text) => field.evaluate((box, value) => {
+  box.value = value;
+  box.dispatchEvent(new InputEvent('input', { bubbles: true }));
+}, text);
 async function run(session, id, values) {
   const page = await session.openTool(id);
-  for (const [name, value] of Object.entries(values)) await paste(page.locator(`#tool-form [name="${name}"]`), value);
+  await unseen(page);
+  for (const [name, value] of Object.entries(values)) await put(page.locator(`#tool-form [name="${name}"]`), value);
   await page.locator('#tool-form button[type=submit]').evaluate(button => button.click());
   await page.locator('#result .error, #result .download-link, #result .text-output').first().waitFor({ state: 'attached' });
   assert.equal(await page.locator('#result .error').count() && await page.locator('#result .error').textContent(), 0, id);
@@ -103,14 +111,15 @@ export const checks = [
     async run({ open }) {
       const page = await (await open()).openTool('text-suite');
       const editor = page.locator('[data-editor]');
-      await paste(editor, `# Sea\n\n![sea](${address})\n\nlast line`);
+      await editor.waitFor();
+      await unseen(page);
+      await put(editor, `# Sea\n\n![sea](${address})\n\nlast line`);
       await page.locator('[data-mode-split]').evaluate(button => button.click());
       const image = page.locator('[data-preview-view] img');
       await image.waitFor({ state: 'attached' });
       assert.deepEqual(await shown(image), [['sea', SIDE, address.length]]);
-      // Typing goes on, and the preview follows.
-      await editor.evaluate(box => { box.focus(); box.setSelectionRange(box.value.length, box.value.length); });
-      await page.keyboard.type(' typed');
+      // A further change of the text shows as well.
+      await put(editor, `# Sea\n\n![sea](${address})\n\nlast line typed`);
       await page.waitForFunction(() => document.querySelector('[data-preview-view]').textContent.includes('last line typed'));
       const file = await exportedFile(page, () => page.locator('[data-menu-action="save:html"]').first().evaluate(button => button.click()));
       assert.ok(file.bytes.includes(`<img src="${address}" alt="sea">`));
