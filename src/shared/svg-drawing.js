@@ -165,7 +165,6 @@ function dashes(kind, width, length, isClosed = false) {
   const best = narrow <= 0 || Math.abs(wide - gap) < Math.abs(narrow - gap) ? wide : narrow;
   return kind === 'dotted' ? { 'stroke-dasharray': `0 ${width + best}`, 'stroke-linecap': 'round' } : { 'stroke-dasharray': `${dash} ${best}` };
 }
-const SQUARED = 'round corners of a dashed or dotted border';
 const CORNERS = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'];
 // How round the corners of an element of w by h pixels are. Radii that do not fit beside each other all become smaller.
 function radiiOf(look, w, h) {
@@ -219,13 +218,13 @@ function isCut({ turn, inner }, element) {
 // something stands in the place of what moves out of it, for rules that count elements. `corners` is what cornersOf() returned.
 // They cut off what is in `holder`. A new root is needed for them as well when the svg element has a clip path of its own, or when
 // its background is one of the shapes. With `isRuled` there are rules that stay, which must not change the new parts.
-function framed(size, root, { isCounted, isRuled, removed, corners }) {
+function framed(size, root, { isCounted, isRuled, corners }) {
   const page = root.ownerDocument, look = page.defaultView.getComputedStyle(root), { board } = size, px = board.px ?? 1;
   const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
   const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
   if (![...border, ...padding].some(Boolean) && !corners?.isSheer && !(corners?.inner && look.clipPath !== 'none')) return null;
   const make = (name, attributes) => { const node = page.createElementNS(SVG, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); return node; };
-  const isLook = name => /^(?:fill|stroke|opacity|transform)/.test(name), plain = { opacity: 1, transform: 'none' };
+  const isLook = name => /^(?:fill|stroke|opacity|transform|clip-path)/.test(name), plain = { opacity: 1, transform: 'none' };
   const draw = (name, attributes) => {
     const node = make(name, attributes);
     if (isRuled) for (const [key, value] of Object.entries({ ...plain, ...attributes })) if (isLook(key)) node.style.setProperty(key, value, 'important');
@@ -262,13 +261,23 @@ function framed(size, root, { isCounted, isRuled, removed, corners }) {
     // What lies outside of the picture is left out.
     const drawn = [0, 1, 2, 3].filter(i => own || !(i === 1 && w - Math.max(r, radii[1][0], radii[2][0]) >= board.w || i === 2 && h - Math.max(b, radii[2][1], radii[3][1]) >= board.h));
     const parts = borderShapes({ w, h, widths: border, kinds, colors, channels: colors.map(channelsOf), radii, px, drawn }), isLine = parts.length && isBroken(kinds[0]) && kinds.every(kind => kind === kinds[0]);
-    if (isLine) Object.assign(parts[0][1], dashes(kinds[0], t, Math.floor(make(...parts[0]).getTotalLength() * px) / px, true)); // Chromium takes whole pixels.
+    const around = part => Math.floor(make(...part).getTotalLength() * px) / px; // Chromium takes whole pixels.
+    if (isLine && !parts[0][2]) Object.assign(parts[0][1], dashes(kinds[0], t, around(parts[0]), true));
     else {
+      const round = parts.filter(part => part[2]);
+      for (const part of round) {
+        const [, attributes, { side, clip }] = part;
+        let id = `border-${sides[side].toLowerCase()}`;
+        for (let i = 2; page.getElementById(id); i++) id = `border-${sides[side].toLowerCase()}-${i}`;
+        Object.assign(attributes, dashes(kinds[side], border[side], around(part), true), { 'clip-path': `url(#${id})` });
+        const cut = group.appendChild(make('clipPath', { id })), shape = cut.appendChild(make('path', { d: clip }));
+        // Rules that stay can name every element.
+        if (isRuled) for (const [node, display] of [[cut, ''], [shape, 'inline']]) for (const [key, value] of Object.entries({ transform: 'none', 'clip-path': 'none', ...display && { display, visibility: 'visible' } })) node.style.setProperty(key, value, 'important');
+      }
       const lines = [[0, t / 2, w, t / 2], [w - r / 2, 0, w - r / 2, h], [0, h - b / 2, w, h - b / 2], [l / 2, 0, l / 2, h]];
-      for (const i of drawn) if (border[i] && isBroken(kinds[i])) {
+      for (const i of drawn) if (border[i] && isBroken(kinds[i]) && !round.some(part => part[2].side === i)) {
         const [x1, y1, x2, y2] = lines[i], dot = kinds[i] === 'dotted' ? border[i] / 2 : 0, [ax, ay] = i % 2 ? [0, dot] : [dot, 0];
         parts.push(['line', { x1: x1 + ax, y1: y1 + ay, x2: x2 - ax, y2: y2 - ay, stroke: colors[i], 'stroke-width': border[i], ...dashes(kinds[i], border[i], i % 2 ? h : w) }]);
-        if ([i, (i + 1) % 4].some(corner => radii[corner][0]) && !removed.includes(SQUARED)) removed.push(SQUARED);
       }
     }
     for (const [name, attributes] of parts) group.append(draw(name, { ...attributes, opacity: corners?.isSheer ? 1 : look.opacity }));
@@ -1138,7 +1147,7 @@ export async function readDrawing(text) {
     const px = size.board.px ?? 1;
     frame.style.width = Math.min(4000, Math.max(1, size.board.w * px)) + 'px';
     frame.style.height = Math.min(4000, Math.max(1, size.board.h * px)) + 'px';
-    const corners = cornersOf(root, size), moved = framed(size, root, { isCounted: together.size > 0, isRuled: rest, removed, corners });
+    const corners = cornersOf(root, size), moved = framed(size, root, { isCounted: together.size > 0, isRuled: rest, corners });
     if (moved) ({ root, size } = moved);
     else size = turned(size, root);
     // With the size of its own units the drawing has no scale of its own, and lengths in percent stay the same.

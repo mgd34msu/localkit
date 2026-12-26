@@ -504,8 +504,9 @@ function borderStripes(kind, width, isRound) {
 }
 // The shapes for the border of a box of `w` by `h` as [name, attributes]. The lists go around it: `widths`, `kinds`, `colors`
 // (as in CSS) and `channels` (the same as [r, g, b, opacity]) from the top side to the left one, `radii` ([rx, ry]) from the
-// left upper corner to the left lower one. `px` is the size of a unit in pixels. Only sides in `drawn` are needed. For a line
-// of dashes or dots it returns nothing, or with round corners and four sides that are alike the line to put them on.
+// left upper corner to the left lower one. `px` is the size of a unit in pixels. Only sides in `drawn` are needed. For a side
+// of dashes or dots it returns nothing, or with round corners the line around the box to put them on. Where the sides differ,
+// a third value { side, clip } says which part of that line is to be seen.
 export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px = 1, drawn = [0, 1, 2, 3] }) {
   const next = i => (i + 1) % 4, isRound = radii.some(([rx, ry]) => rx && ry), stripes = kinds.map((kind, i) => borderStripes(kind, widths[i] * px, isRound)), shapes = [];
   const corners = [[0, 0, 1, 1], [w, 0, -1, 1], [w, h, -1, -1], [0, h, 1, -1]], isBroken = kind => kind === 'dashed' || kind === 'dotted', spot = (x, y) => `${rounded(x, 4)} ${rounded(y, 4)}`;
@@ -540,13 +541,11 @@ export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px 
     const back = inner.map((step, i) => i === inner.length - 1 ? 'L' + spot(...step) : line([step[0], step[1], inner[i + 1][2], inner[i + 1][3]], 0, inner[i + 1])).reverse();
     return [...along(outer), ...back].join('') + 'Z';
   };
+  // Dashes begin at the upper side, behind its left corner.
+  const middleLine = () => { const [, first, ...others] = edge([0, 1, 2, 3], widths.map(width => width / 2)); return along([first, ...others, first]).join('') + 'Z'; };
   if (isEven && !stripes[0][0][2]) {
     const [width] = widths, [[rx, ry]] = radii, drawnBy = { fill: 'none', stroke: colors[0] };
-    if (isBroken(kinds[0])) {
-      // Dashes begin at the upper side, behind its left corner.
-      const [, first, ...others] = edge([0, 1, 2, 3], widths.map(() => width / 2));
-      return isRound ? [['path', { d: along([first, ...others, first]).join('') + 'Z', ...drawnBy, 'stroke-width': width }]] : [];
-    }
+    if (isBroken(kinds[0])) return isRound ? [['path', { d: middleLine(), ...drawnBy, 'stroke-width': width }]] : [];
     // An outline has the right corners only when the inner edge is still round or the outer one is not any more.
     if (isAlike(radii.map(String)) && stripes[0].every(([from, to]) => Math.min(rx, ry) >= to * width || Math.max(rx, ry) <= from * width)) {
       return stripes[0].map(([from, to]) => {
@@ -568,6 +567,9 @@ export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px 
       if (isRound) shapes.push(['path', { d: outline(outer, inner), fill, stroke: 'none' }]);
       else shapes.push(['polygon', { points: [...outer, ...inner.reverse()].map(([x, y]) => `${rounded(x, 4)},${rounded(y, 4)}`).filter((point, i, all) => point !== all[i - 1]).join(' '), fill, stroke: 'none' }]);
     }
+  }
+  if (isRound) for (const side of drawn) if (widths[side] && isBroken(kinds[side]) && [side, next(side)].some(corner => radii[corner][0])) {
+    shapes.push(['path', { d: middleLine(), fill: 'none', stroke: colors[side], 'stroke-width': widths[side] }, { side, clip: outline(edge([side], [0, 0, 0, 0]), edge([side], widths)) }]);
   }
   return shapes;
 }

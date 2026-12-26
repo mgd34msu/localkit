@@ -680,7 +680,6 @@ export const checks = [
     add('uneven, round', 'border-style:solid;border-width:30px 8px 10px 12px;border-color:#a80 red green blue;border-radius:50px 20px 60px 10px;transform:scale(.5)');
     const said = await allAlike(s, files);
     assert.match(said.double, /: 3 elements (?!.*stay)/);
-    assert.match((await compared(s, shape, `${size} style="border:9px dashed red;border-left:5px solid;border-radius:30px"`)).said, /Left out of a\.svg: .*round corners of a dashed or dotted border\./);
     // Round corners cut off what lies behind them. The checks in browsers-pictures.mjs compare that with a web page.
     const corners = async (inner, css) => { const { said, out } = await compared(s, inner, `${size} style="${css}"`); assert.doesNotMatch(said, /round corners/); return /<clipPath|<rect[^>]* rx=|<path[^>]* C/.test(Buffer.from(out.split(',')[1], 'base64').toString()); };
     for (const [inner, css] of [['<rect width="200" height="200"/>', 'border-radius:50%'], ['<rect width="200" height="2"/>', 'border-radius:40px'], ['<rect x="185" y="185" width="15" height="15"/>', 'border-radius:40px'], ['<rect width="200" height="200"/>', 'border-radius:14px;padding:12px']]) assert.equal(await corners(inner, css), true, css + inner);
