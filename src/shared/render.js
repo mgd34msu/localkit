@@ -6,7 +6,7 @@
 // exportMarkdown() and exportMarkdownParts() return HTML for a separate file and keep everything except scripts.
 // Only headingIds(), markdownTable() and htmlToMarkdown() for text without tables work without a browser.
 import { splitFrontmatter } from './frontmatter.js';
-import { lexMarkdown } from './long-words.js';
+import { longWork } from './long-work.js';
 import { linkOf, PREFIX } from './shown-links.js';
 import { displayWidth } from './words.js';
 
@@ -41,10 +41,10 @@ export function headingIds() {
 }
 
 // The settings block at the start of a document is not part of what a reader sees.
-async function markdownBody(source) {
-  const { Lexer, marked } = await import('marked');
-  const [, body] = await splitFrontmatter(source);
-  return marked.parser(lexMarkdown(Lexer, body.replace(/^\uFEFF/, '')));
+// `context` is that of the run, whose signal ends the reading of a long text.
+async function markdownBody(source, context) {
+  const [, body] = await splitFrontmatter(source, context);
+  return longWork('markdownHTML', [body.replace(/^\uFEFF/, '')], context);
 }
 // In ordinary text these characters would start a tag or an entity. The rest of either may be in the next element.
 const TAG_START = /<(?=[a-z/!?]|$)/gi, ENTITY_START = /&(?=(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);)/gi;
@@ -114,7 +114,7 @@ function addHeadingIds(body, nextId = headingIds()) {
 }
 
 // Returns [{ level, id, label }] for every heading, with the label written as Markdown for use as link text.
-export async function markdownHeadings(source) {
+export async function markdownHeadings(source, context) {
   const nextId = headingIds();
   const marks = { code: '`', strong: '**', b: '**', em: '*', i: '*', del: '~~', s: '~~' };
   const escaped = text => escapeMarkup(text.replace(/[\\`*[\]]/g, '\\$&')).replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_').replace(/\s+/g, ' ');
@@ -130,7 +130,7 @@ export async function markdownHeadings(source) {
     // Marks do not work with a space on their inner side.
     return mark && text ? inside.replace(text, () => mark + text + mark) : inside;
   }).join('');
-  return [...inert(await markdownBody(source)).querySelectorAll('h1, h2, h3, h4, h5, h6')]
+  return [...inert(await markdownBody(source, context)).querySelectorAll('h1, h2, h3, h4, h5, h6')]
     .map(heading => ({ level: Number(heading.localName[1]), id: nextId(heading.textContent), label: noPair(label(heading).replace(/ ?\v[ \v]*/g, ' ').trim()) }))
     .filter(heading => heading.label);
 }
@@ -243,8 +243,9 @@ export async function showHtml(source, { ids = '', link, picture } = {}) {
   return clean.innerHTML;
 }
 
+// options are those of showHtml(), and the signal of the run.
 export async function showMarkdown(source, options) {
-  const { body } = inert(await markdownBody(source));
+  const { body } = inert(await markdownBody(source, options));
   addHeadingIds(body);
   return showHtml(body, options);
 }
@@ -255,16 +256,12 @@ async function exportBody(html, nextId) {
   addHeadingIds(body, nextId);
   return body.innerHTML;
 }
-export const exportMarkdown = async source => exportBody(await markdownBody(source));
+export const exportMarkdown = async (source, context) => exportBody(await markdownBody(source, context));
 // For one document in several parts. Heading ids are unique across the parts, "[name]: address" lines count
 // for all of them, and parts that show nothing are left out.
-export async function exportMarkdownParts(parts) {
-  const { Lexer, marked } = await import('marked');
-  let links = {};
-  const read = part => lexMarkdown(Lexer, part.replace(/^\uFEFF/, ''), links);
-  for (const part of parts) links = { ...read(part).links };
+export async function exportMarkdownParts(parts, context) {
   const nextId = headingIds(), shown = [];
-  for (const part of parts) shown.push(await exportBody(marked.parser(read(part)), nextId));
+  for (const html of await longWork('markdownParts', [parts.map(part => part.replace(/^\uFEFF/, ''))], context)) shown.push(await exportBody(html, nextId));
   return shown.filter(html => html.trim());
 }
 
@@ -354,6 +351,34 @@ export function markdownTable(rows, { header = true, align = [], escaped = false
   const line = row => '| ' + widths.map((size, x) => (row[x] || '') + (aligned ? ' '.repeat(size - displayWidth(row[x] || '')) : '')).join(' | ') + ' |';
   const rule = widths.map((size, x) => align[x] === 'center' ? ':' + '-'.repeat(size - 2) + ':' : align[x] === 'right' ? '-'.repeat(size - 1) + ':' : '-'.repeat(size));
   return [line(cells[0] || []), '| ' + rule.join(' | ') + ' |', ...cells.slice(1).map(line)].join('\n');
+}
+
+// For each element without a text the package searches everything inside for pictures, links and the like: 20 seconds for 40,000 tags without an
+// end in Firefox. It writes nothing of such an element but a blank line around a block, so what stands inside goes before.
+const NOT_EMPTY = new Set(['AREA', 'BASE', 'BR', 'COL', 'COMMAND', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR',
+  'A', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TH', 'TD', 'IFRAME', 'SCRIPT', 'AUDIO', 'VIDEO']);
+function withoutEmptyParts(source) {
+  if (typeof DOMParser === 'undefined') return source; // a unit test
+  // Parsed as the package does it with a text
+  const root = typeof source !== 'string' ? source.cloneNode(true) : new DOMParser().parseFromString(`<x-turndown id="turndown-root">${source}</x-turndown>`, 'text/html').getElementById('turndown-root');
+  if (!root) return source;
+  const full = new Set(), elements = [...root.querySelectorAll('*')], fill = node => { for (; node && node !== root && !full.has(node); node = node.parentNode) full.add(node); };
+  // Each list and quote puts signs in front of all lines inside of it. With hundreds around each other that takes minutes.
+  const depths = new Map();
+  let work = 0, deepest = 0;
+  for (const element of elements) {
+    const depth = (depths.get(element.parentNode) ?? 0) + /^(?:LI|BLOCKQUOTE)$/.test(element.nodeName);
+    depths.set(element, depth);
+    deepest = Math.max(deepest, depth);
+    if (/^(?:LI|BLOCKQUOTE|P|DIV|BR|TR)$/.test(element.nodeName)) work += depth * depth;
+  }
+  if (work > 1e8) throw new Error(`The lists and quotes in this HTML stand inside each other, up to ${deepest} deep. Is the end of them missing, such as </li> or </ul>?`);
+  for (const element of elements) {
+    if (NOT_EMPTY.has(element.nodeName)) fill(element);
+    for (const part of element.childNodes) if (part.nodeType === 3 || part.nodeType === 4) { fill(element); break; }
+  }
+  for (const element of elements) if (!full.has(element) && element.firstElementChild && (element.parentNode === root || full.has(element.parentNode))) element.replaceChildren();
+  return root;
 }
 
 // HTML to Markdown with tables. plain: true is for text files: no backslashes, pictures as their description.
@@ -493,5 +518,5 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
       return `\n\n${caption ? caption + '\n\n' : ''}${isStruck(node) ? done(table) : table}\n\n`;
     },
   });
-  return written(service.turndown(source)).replaceAll(DONE, '');
+  return written(service.turndown(withoutEmptyParts(source))).replaceAll(DONE, '');
 }

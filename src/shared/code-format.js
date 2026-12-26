@@ -61,6 +61,30 @@ function readSQL(sql, dialect) {
   }
   return { pieces, open: false };
 }
+const closers = { ')': '(', ']': '[', '}': '{' };
+// The brackets that are open in front of `end`, outside of quotes and comments, as [bracket, position].
+function openAt(sql, end, pieces) {
+  const open = [];
+  for (let i = 0, piece = 0; i < end; i++) {
+    if (pieces[piece]?.start === i) i = pieces[piece++].end - 1;
+    else if ('([{'.includes(sql[i])) open.push([sql[i], i]);
+    else if (closers[sql[i]] && open.at(-1)?.[0] === closers[sql[i]]) open.pop();
+  }
+  return open;
+}
+const placeIn = (sql, at) => { const before = sql.slice(0, at).split('\n'); return `line ${before.length}, column ${before.at(-1).length + 1}`; };
+// The package sql-formatter reads a text with 400 open brackets in a moment, and then writes for 10 seconds at its message about them, four times
+// as long for twice as many. This finds such a text before, and gives the message, or ''. Without a dialect all readings have to agree.
+export function openBrackets(sql, dialect) {
+  let open = [];
+  for (const name of dialect === 'sql' ? anyDialect : [sqlDialects[dialect] ? dialect : 'standard']) {
+    const { pieces, open: unfinished } = readSQL(sql, name);
+    if (unfinished) return '';
+    open = openAt(sql, sql.length, pieces);
+    if (open.length < 50) return '';
+  }
+  return `${open.length.toLocaleString('en-US')} brackets are not closed at the end of this SQL. The first is ${open[0][0]} at ${placeIn(sql, open[0][1])}, the last ${open.at(-1)[0]} at ${placeIn(sql, open.at(-1)[1])}.`;
+}
 // The package sql-formatter puts its whole grammar into a message, often more than 70,000 characters. This says in
 // one or two sentences what stands where, and names a bracket that is not closed.
 export function sqlMistake(message, sql, dialect) {
@@ -74,19 +98,12 @@ export function sqlMistake(message, sql, dialect) {
     const found = /Unexpected "(?<!Unexpected "[^]*?Unexpected ")([^]*)" at line /.exec(head)?.[1] ?? '';
     return `Unexpected “${short(found)}” at ${at(place.slice(1))}.${/^['"`]/.test(found) ? ' Is a quote not closed?' : ''}${change}`;
   }
-  const open = [], pairs = { ')': '(', ']': '[', '}': '{' };
   const { pieces } = readSQL(sql, sqlDialects[dialect] ? dialect : 'standard');
   const end = token[1] === 'EOF' ? sql.length : sql.split('\n').slice(0, place[1] - 1).join('\n').length + (place[1] > 1 ? 1 : 0) + Number(place[2]) - 1;
-  for (let i = 0, piece = 0; i < end; i++) {
-    if (pieces[piece]?.start === i) i = pieces[piece++].end - 1;
-    else if ('([{'.includes(sql[i])) open.push([sql[i], i]);
-    else if (pairs[sql[i]] && open.at(-1)?.[0] === pairs[sql[i]]) open.pop();
-  }
-  const [bracket, from] = open.at(-1) ?? [], before = sql.slice(0, from).split('\n');
-  const opened = bracket && at([before.length, before.at(-1).length + 1]);
+  const [bracket, from] = openAt(sql, end, pieces).at(-1) ?? [], opened = bracket && placeIn(sql, from);
   if (token[1] === 'EOF') return `Unexpected end at ${at(place.slice(1))}. ${bracket ? `The bracket ${bracket} at ${opened} is not closed.` : 'Something is missing there.'}${change}`;
   const raw = JSON.parse(token[2]);
-  return `Unexpected “${short(raw)}” at ${at(place.slice(1))}. ${pairs[raw] && !bracket ? 'No bracket is open there.' : `Something before it is missing or not finished${bracket ? `, inside of the bracket ${bracket} at ${opened}` : ''}.`}${change}`;
+  return `Unexpected “${short(raw)}” at ${at(place.slice(1))}. ${closers[raw] && !bracket ? 'No bracket is open there.' : `Something before it is missing or not finished${bracket ? `, inside of the bracket ${bracket} at ${opened}` : ''}.`}${change}`;
 }
 // Lines that a database client reads on their own: GO, DELIMITER, .mode and \d.
 const clientLine = /^[ \t]*(?:GO(?:[ \t]+\d+)?[ \t]*(?:--.*)?$|DELIMITER\b|[.\\][A-Za-z!?])/i;

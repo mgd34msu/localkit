@@ -1,6 +1,7 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate, uncertainField } from './schema.js';
 import { withFileText } from '../shared/decode.js';
 import { frontmatterNote, splitFrontmatter } from '../shared/frontmatter.js';
+import { longWork } from '../shared/long-work.js';
 import { characters, countCharacters, words, countWords, READING_RATE, readingMinutes, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
 import { once } from '../shared/once.js';
 
@@ -9,16 +10,16 @@ let compareTexts;
 const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
 let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, showMarkdown, tableGrid;
 const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, showMarkdown, tableGrid } = await import('../shared/render.js')); };
-let markdownToDocx, xmlText;
-const needDocx = async () => { ({ markdownToDocx, xmlText } = await import('../shared/docx.js')); };
+let xmlText;
+const needDocx = async () => { ({ xmlText } = await import('../shared/docx.js')); };
 let beginning, breather, pdfText;
 const needPdfText = async () => { ({ beginning, breather, pdfText } = await import('../shared/pdf-text.js')); };
 let findHashtags;
 const needSocialText = async () => { ({ findHashtags } = await import('../shared/social-text.js')); };
 let findHexColors;
 const needColors = async () => { ({ findHexColors } = await import('../shared/hex-colors.js')); };
-let findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, hidePersonal;
-const needExtract = async () => { ({ findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, hidePersonal } = await import('../shared/extract.js')); };
+let findEmails, findLinks, findNumbers, findIPs, findMACs, findDates, findPhones, hidePersonal;
+const needExtract = async () => { ({ findEmails, findLinks, findNumbers, findIPs, findMACs, findDates, findPhones, hidePersonal } = await import('../shared/extract.js')); };
 
 export const tools = {};
 const input = text();
@@ -108,17 +109,16 @@ const transforms = {
   'extract-mentions': ['Collect usernames marked with @.', value => [...new Set(value.normalize('NFC').match(/(?<![^\s([{"'“‘«,;:])@[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:\.[\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n'), 'Mentions'],
   'extract-numbers': ['Collect signed numbers and decimals.', async value => { await needExtract(); return values(findNumbers(value)).join('\n'); }, 'Numbers'],
   'extract-phone-numbers': ['Collect phone numbers from text.', async value => { await needExtract(); return values(findPhones(value)).join('\n'); }, 'Phone numbers'],
-  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => {
-    await needExtract();
-    const [, body] = await splitFrontmatter(value);
-    return withSettingsNote(value, markdownLinks(body).map(({ label, url }) => `${label}\t${url}`).join('\n') || nothingFound('Links'));
+  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async (value, context) => {
+    const [, body] = await splitFrontmatter(value, context);
+    return withSettingsNote(value, (await longWork('markdownLinks', [body], context)).map(({ label, url }) => `${label}\t${url}`).join('\n') || nothingFound('Links'), context);
   }, 'Links'],
 };
 // What a tool that looks for something shows when there is none of it. `plural` names it, as in "Email addresses". The
 // sentence is a note, because the text goes on to the next step of a recipe.
 const nothingFound = plural => ({ stats: { [plural + ' found']: 0 }, text: '', note: `No ${/^[A-Z]{2}/.test(plural) ? plural : plural.toLowerCase()} were found.` });
 for (const [id, [description, run, plural]] of Object.entries(transforms)) {
-  tools[id] = tool(description, [input], plural ? async ({ input }) => await run(input) || nothingFound(plural) : ({ input }) => run(input), { live: id !== 'shuffle-lines' });
+  tools[id] = tool(description, [input], plural ? async ({ input }, context) => await run(input, context) || nothingFound(plural) : ({ input }) => run(input), { live: id !== 'shuffle-lines' });
 }
 // The number a line starts with, or nothing. Accepts thousands separators and a currency sign.
 function leadingNumber(line) {
@@ -216,8 +216,8 @@ tools['fancy-to-plain-text'] = tool('Turn styled Unicode letters back into plain
 }, { live: true });
 
 // The result with a word about settings at the start that could not be read.
-const withSettingsNote = async (source, result) => {
-  const note = await frontmatterNote(source);
+const withSettingsNote = async (source, result, context) => {
+  const note = await frontmatterNote(source, context);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), note: [note, result.note].filter(Boolean).join(' ') } : result;
 };
 // The text of the main heading of a page, without the signs of Markdown. Only a page without <h1> uses another heading, and
@@ -236,13 +236,13 @@ for (const [id, about] of Object.entries({
   'markdown-preview': 'View an .md file or pasted Markdown as a formatted page.',
   'markdown-to-html': 'Convert Markdown to HTML code to copy, and to a standalone web page to download.',
 })) {
-  tools[id] = tool(about, markdownFields, withFileText(async ({ input: source, files }) => {
+  tools[id] = tool(about, markdownFields, withFileText(async ({ input: source, files }, context) => {
     await Promise.all([needRender(), needDocx()]);
-    const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
-    const [data] = await splitFrontmatter(source);
+    const [exported, html] = await Promise.all([exportMarkdown(source, context), showMarkdown(source, context)]);
+    const [data] = await splitFrontmatter(source, context);
     const titleText = settingsTitle(data) || headingText(exported) || (files.length ? basename(files[0].name) : 'LocalKit document');
     const standalone = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>' + xmlText(titleText) + '</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#17201a;background:#fdfefb}h1,h2,h3{line-height:1.25}code{background:#eef1ea;padding:.15em .35em;border-radius:4px}pre{background:#101512;color:#e8f2e4;padding:14px 16px;border-radius:8px;overflow:auto}pre code{background:none;padding:0;color:inherit}table{border-collapse:collapse}td,th{border:1px solid #ccd4c6;padding:6px 10px}blockquote{border-left:4px solid #b9c9ae;margin-left:0;padding-left:14px;color:#43503f}img{max-width:100%}a{color:#2f5d3a}</style>\n</head>\n<body>\n' + exported + '\n</body>\n</html>\n';
-    return withSettingsNote(source, { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name) + '.html' : 'document.html', standalone, 'text/html')] });
+    return withSettingsNote(source, { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name) + '.html' : 'document.html', standalone, 'text/html')] }, context);
   }), { live: true });
 }
 tools['html-to-markdown'] = tool('Convert HTML code with headings, lists, links and tables into Markdown.', [input], async ({ input }) => { await needRender(); return htmlToMarkdown(input); });
@@ -252,15 +252,15 @@ tools['markdown-formatter'] = tool('Format Markdown consistently using Prettier.
   const short = shortenLong(input);
   return short.restore(await prettier.format(short.text, { parser: 'markdown', plugins: [markdown] }));
 });
-tools['markdown-toc'] = tool('Build a linked table of contents from Markdown headings.', [input], async ({ input }) => {
+tools['markdown-toc'] = tool('Build a linked table of contents from Markdown headings.', [input], async ({ input }, context) => {
   await needRender();
   const open = [];
-  const [, body] = await splitFrontmatter(input);
-  return withSettingsNote(input, (await markdownHeadings(body)).map(({ level, id, label }) => {
+  const [, body] = await splitFrontmatter(input, context);
+  return withSettingsNote(input, (await markdownHeadings(body, context)).map(({ level, id, label }) => {
     while (open.length && open.at(-1) >= level) open.pop();
     open.push(level);
     return '  '.repeat(open.length - 1) + `- [${label}](#${id})`;
-  }).join('\n'));
+  }).join('\n'), context);
 }, { live: true });
 export const diffTool = tool('Compare two texts by line, word or character and highlight what was added and removed.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }, { signal } = {}) => {
   await needCompare();
@@ -698,26 +698,25 @@ function slideSections(source) {
   }
   return sections.map(rows => rows.join('\n').trim()).filter(Boolean);
 }
-tools['markdown-slides'] = tool('Turn Markdown sections into a self-contained HTML slide deck.', [text('input', 'Markdown (# headings start slides)', '# Title slide\n\nWelcome.\n\n---\n\n## Agenda\n\n- One\n- Two'), field('accent', 'Accent color', '#7c5cff', 'color'), field('footerText', 'Footer text (optional)')], async ({ input, accent, footerText }) => {
+tools['markdown-slides'] = tool('Turn Markdown sections into a self-contained HTML slide deck.', [text('input', 'Markdown (# headings start slides)', '# Title slide\n\nWelcome.\n\n---\n\n## Agenda\n\n- One\n- Two'), field('accent', 'Accent color', '#7c5cff', 'color'), field('footerText', 'Footer text (optional)')], async ({ input, accent, footerText }, context) => {
   await Promise.all([needRender(), needDocx()]);
   const accentValue = /^#[0-9a-f]{6}$/i.test(accent || '') ? accent : '#7c5cff';
-  const [data, body] = await splitFrontmatter(input);
-  const slides = await exportMarkdownParts(slideSections(body));
+  const [data, body] = await splitFrontmatter(input, context);
+  const slides = await exportMarkdownParts(slideSections(body), context);
   if (!slides.length) throw new Error('Enter some Markdown for the slides.');
   const title = settingsTitle(data) || headingText(slides.join('\n')) || 'Slides';
   const footerNote = (footerText || '').trim() ? `<div class="footer">${xmlText(footerText.trim())}</div>` : '';
   const deck = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${xmlText(title)}</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#101512;background:linear-gradient(135deg,#101512 55%,${accentValue}38);color:#eef2e9;min-height:100vh}body>.slide{display:none;min-height:100vh;box-sizing:border-box;padding:10vh 10vw}body>.slide.active{display:block}.inner{max-width:920px;margin:0 auto}h1{font-size:3.2rem;line-height:1.1;margin:.2em 0 .5em}h2{color:${accentValue};font-size:2.2rem}p,li{font-size:1.25rem;line-height:1.6}code{background:#232a24;padding:.15em .35em;border-radius:4px}pre{background:#0a0d0a;padding:16px 18px;border-radius:10px;overflow:auto}pre code{background:none;padding:0}table{border-collapse:collapse;font-size:1.05rem}td,th{border:1px solid #3a443a;padding:8px 12px}blockquote{border-left:4px solid ${accentValue};margin-left:0;padding-left:16px;color:#c8d4bd}img{max-width:100%}a{color:${accentValue}}body>nav{position:fixed;bottom:16px;right:20px;display:flex;gap:.4em;align-items:center}button{font-size:1rem;padding:.5em 1em;border-radius:8px;border:1px solid #3a443a;background:#1d2320;color:#fff;cursor:pointer}button:hover{background:${accentValue}}body>nav>span{opacity:.75;font-size:.95rem;margin-right:.4em}body>.progress{position:fixed;top:0;left:0;height:4px;background:${accentValue};width:0}body>.footer{position:fixed;left:20px;bottom:20px;opacity:.65;font-size:.9rem}</style></head><body><div class="progress"></div>\n${slides.map((slide, i) => `<section class="slide${i === 0 ? ' active' : ''}"><div class="inner">${slide}</div></section>`).join('\n')}\n${footerNote}<nav><span></span><button onclick="step(-1)">Prev</button><button onclick="step(1)">Next</button></nav><script>let current=0;const all=[...document.querySelectorAll('body>.slide')];const counter=document.querySelector('body>nav>span'),bar=document.querySelector('body>.progress');function show(){counter.textContent=(current+1)+' / '+all.length;bar.style.width=((current+1)/all.length*100)+'%'}function step(d){all[current].classList.remove('active');current=Math.max(0,Math.min(all.length-1,current+d));all[current].classList.add('active');show()}show();addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' '&&!e.target.closest('button,a,summary'))step(1);if(e.key==='ArrowLeft')step(-1)});function find(){const id=decodeURIComponent(location.hash.slice(1)),to=id?document.getElementById(id):null,i=all.findIndex(s=>s.contains(to));if(i>=0){step(i-current);to.scrollIntoView()}}addEventListener('hashchange',find);find()</script></body></html>\n`;
-  return withSettingsNote(input, { text: deck, files: [download('slides.html', deck, 'text/html')], stats: { Slides: slides.length } });
+  return withSettingsNote(input, { text: deck, files: [download('slides.html', deck, 'text/html')], stats: { Slides: slides.length } }, context);
 });
 
-tools['markdown-to-docx'] = tool('Convert Markdown to a Word document (DOCX) with headings, lists, tables and links.', [text('input', 'Markdown', '# Project notes\n\nLocalKit runs **offline**.\n\n- Fast\n- Private\n\n## Code\n\n```\nconst local = true;\n```')], async ({ input }) => {
-  await needDocx();
-  const { files: parts, paragraphs } = await markdownToDocx(input);
+tools['markdown-to-docx'] = tool('Convert Markdown to a Word document (DOCX) with headings, lists, tables and links.', [text('input', 'Markdown', '# Project notes\n\nLocalKit runs **offline**.\n\n- Fast\n- Private\n\n## Code\n\n```\nconst local = true;\n```')], async ({ input }, context) => {
+  const [, body] = await splitFrontmatter(input, context), { files: parts, paragraphs } = await longWork('markdownDocx', [body.replace(/^\uFEFF/, '')], context);
   const { ZipWriter, BlobWriter, TextReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
   for (const [path, xml] of Object.entries(parts)) await writer.add(path, new TextReader(xml));
   const bytes = await writer.close();
-  return withSettingsNote(input, { stats: { Paragraphs: paragraphs }, files: [download('document.docx', bytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')], note: 'Keeps the structure: headings, paragraphs, lists, tables, links, bold, italic and code. Pictures are written as their description and address.' });
+  return withSettingsNote(input, { stats: { Paragraphs: paragraphs }, files: [download('document.docx', bytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')], note: 'Keeps the structure: headings, paragraphs, lists, tables, links, bold, italic and code. Pictures are written as their description and address.' }, context);
 });
 tools['read-aloud'] = tool('Read text aloud with the browser speech engine (system voices stay on device).', [], null, { widget: 'speech' });
 // ---- Recipe amounts ----

@@ -1,6 +1,5 @@
 // Turns Markdown into the parts of a Word document. Works without a browser.
-import { splitFrontmatter } from './frontmatter.js';
-import { lexMarkdown } from './long-words.js';
+import { markdownTokens } from './markdown.js';
 import { withoutOpenTags } from './pieces.js';
 
 // Characters that XML 1.0 forbids would make Word refuse the file. Vertical tabs and form feeds end a line in Word and in PDF text.
@@ -52,9 +51,8 @@ function paragraph(content, { style = '', indent = 0, hanging = 0, align = '', r
   return `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ''}${content}</w:p>`;
 }
 
-// Returns { files: { path: XML }, paragraphs }.
-export async function markdownToDocx(source) {
-  const { marked } = await import('marked');
+// Returns { files: { path: XML }, paragraphs }. The settings at the start of the text have to be taken away before.
+export function markdownToDocx(source) {
   const links = [], out = [];
   let paragraphs = 0;
   const push = (content, options) => { out.push(paragraph(content, options)); paragraphs++; };
@@ -153,8 +151,7 @@ export async function markdownToDocx(source) {
       }
     }
   }
-  const [, body] = await splitFrontmatter(source);
-  blocks(lexMarkdown(marked.Lexer, body.replace(/^\uFEFF/, '')));
+  blocks(markdownTokens(source));
   if (!out.length) push('');
 
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', pkg = 'http://schemas.openxmlformats.org/package/2006';

@@ -934,9 +934,9 @@ for (const [id, format, mime, about] of [
         + (damaged.length ? ` ${damaged.length === 1 ? 'Slide' : 'Slides'} ${damaged.slice(0, 5).join(', ')}${damaged.length > 5 ? ` and ${damaged.length - 5} more` : ''} ${damaged.length === 1 ? 'is' : 'are'} damaged in the file, so a part of the text is missing.` : '');
     } else {
       if (!input.trim()) throw new Error('Enter content or choose a file.');
-      blocks = format === 'Text' ? [{ text: input, ...(usesColumns(input) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(input, { link: href => { if (!/^\s*(?:#|$|\/\/|[a-z][a-z\d+.-]*:)/i.test(href)) left.links++; } }) : input, { left, styles });
+      blocks = format === 'Text' ? [{ text: input, ...(usesColumns(input) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(input, { signal, link: href => { if (!/^\s*(?:#|$|\/\/|[a-z][a-z\d+.-]*:)/i.test(href)) left.links++; } }) : input, { left, styles });
       const { pictures, nameless, hidden } = left, one = pictures === 1;
-      note = [format === 'Markdown' && await frontmatterNote(input),
+      note = [format === 'Markdown' && await frontmatterNote(input, { signal }),
         format === 'HTML' && 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.',
         pictures && `${one ? '1 picture is' : pictures + ' pictures are'} only linked and not part of the file. ${nameless === pictures ? `${one ? 'It has' : 'They have'} no description and ${one ? 'was' : 'were'} left out.` : `The PDF shows ${one ? 'its description' : 'their descriptions'} instead.${nameless ? ` ${nameless} without one ${nameless === 1 ? 'was' : 'were'} left out.` : ''}`}`, aboutLinks(),
         hidden && `${hidden === 1 ? '1 part' : hidden + ' parts'} that the page hides ${hidden === 1 ? 'was' : 'were'} left out.`].filter(Boolean).join(' ');

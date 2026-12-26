@@ -4,8 +4,10 @@
 //
 // Every "# " heading starts a chapter. `titles` are the names of the chapters, `missing` counts pictures that are not in the
 // text itself and so cannot be in the book. `cover` is { data, type } with the bytes of a PNG or JPEG, or null. Needs a browser.
+import { nameCounter } from './file-names.js';
 import { splitFrontmatter } from './frontmatter.js';
-import { lexMarkdown, shortenLong } from './long-words.js';
+import { shortenLong } from './long-words.js';
+import { longWork } from './long-work.js';
 import { exportMarkdownParts } from './render.js';
 import { fromBase64 } from '../tools/schema.js';
 
@@ -17,14 +19,9 @@ const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif'
 
 // The parts of a text that start with a "# " heading, and what stands before the first one. Lines in a code block do not
 // count, and a settings block at the start is left out.
-export async function splitChapters(markdown) {
-  const { marked } = await import('marked');
-  const parts = [], [, body] = await splitFrontmatter(markdown);
-  for (const token of lexMarkdown(marked.Lexer, body.replace(/^\uFEFF/, ''))) {
-    if (!parts.length || (token.type === 'heading' && token.depth === 1)) parts.push('');
-    parts[parts.length - 1] += token.raw;
-  }
-  return parts.filter(part => part.trim());
+export async function splitChapters(markdown, context) {
+  const [, body] = await splitFrontmatter(markdown, context);
+  return longWork('markdownChapters', [body.replace(/^\uFEFF/, '')], context);
 }
 
 // The language a text is most likely in, by its script. Latin letters say nothing, so they count as English.
@@ -53,7 +50,7 @@ const isOutdated = ({ localName }, name) => outdated.test(name) || (name === 'ty
 // Turns the HTML of the chapters into elements that the rules for books allow, with links and pictures that work inside the book.
 function chapterBodies(chapters, addPicture) {
   const bodies = chapters.map(html => new DOMParser().parseFromString(html, 'text/html').body);
-  const places = new Map(), taken = new Set();
+  const places = new Map(), taken = new Set(), freeId = nameCounter({ write: (id, number) => `${id}-${number}` });
   let missing = 0;
   const swap = (node, tag) => {
     const made = node.ownerDocument.createElement(tag);
@@ -75,8 +72,7 @@ function chapterBodies(chapters, addPicture) {
       if (!id) continue;
       // Identifiers in a book cannot start with a digit or hold signs.
       const plain = 'h-' + id.replace(/[^\p{L}\p{N}_.-]/gu, '-');
-      let free = plain;
-      for (let n = 2; taken.has(free); n++) free = `${plain}-${n}`;
+      const free = freeId(plain, other => taken.has(other));
       taken.add(free);
       node.id = free;
       if (!places.has(id)) places.set(id, [i, free]);
@@ -109,10 +105,10 @@ const serialized = body => {
 };
 const look = 'pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{border:1px solid;padding:.2em .5em}img{max-width:100%}';
 
-export async function makeEpub({ title, author, language, markdown, cover }) {
-  const source = cleaned(markdown), parts = await splitChapters(source);
+export async function makeEpub({ title, author, language, markdown, cover }, context) {
+  const source = cleaned(markdown), parts = await splitChapters(source, context);
   if (!parts.length) throw new Error('Enter the text of the book. Each line that starts with "# " begins a chapter.');
-  const html = await exportMarkdownParts(parts);
+  const html = await exportMarkdownParts(parts, context);
   if (!html.length) throw new Error('There is no text in these chapters.');
   const pictures = new Map();
   const addPicture = address => {

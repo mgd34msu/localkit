@@ -1518,14 +1518,14 @@ tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rt
   const note = [leftOutNote(counts), unread.length && `Some letters may be wrong, because this browser cannot read the character set ${unread.join(', ')} of this file.`].filter(Boolean).join(' ');
   return documentResult(file, { ...counts, blocks, styles, note }, options, signal);
 });
-tools['epub-builder'] = tool('Make an EPUB 3 e-book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
+tools['epub-builder'] = tool('Make an EPUB 3 e-book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }, context) => {
   await needPdfImage();
   const { languageOf, makeEpub } = await import('../shared/epub.js');
   const name = title.replace(/\s+/g, ' ').trim() || 'Untitled', stated = (language || '').trim();
   let tongue;
   try { [tongue] = stated ? Intl.getCanonicalLocales(stated) : [languageOf(`${name} ${chapters}`)]; } catch { throw new Error('Enter the language as a short code such as en, de or pt-BR.'); }
-  const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image', { keepProfile: true }) : null });
-  const note = [await frontmatterNote(chapters), book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`].filter(Boolean).join(' ');
+  const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image', { keepProfile: true }) : null }, context);
+  const note = [await frontmatterNote(chapters, context), book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`].filter(Boolean).join(' ');
   return { ...(note ? { note } : {}), stats: { Chapters: book.titles.length, Title: name }, files: [download(`${slug(name, { fallback: 'book' })}.epub`, book.blob, 'application/epub+zip')] };
 });
 // Chapters are XHTML, where <title/> is a complete element. Damaged ones are read as HTML.

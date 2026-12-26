@@ -1,6 +1,6 @@
 import '@fontsource-variable/manrope/wght.css';
 import '@fontsource-variable/space-grotesk/wght.css';
-import '@fontsource-variable/jetbrains-mono/wght.css';
+import './styles/code-font.css';
 // Later files win over earlier ones where both have a rule for the same thing.
 import './styles/app.css';
 import './styles/widgets.css';
@@ -41,6 +41,7 @@ import { say, resultInWords } from './shared/spoken.js';
 import { forgetReading } from './shared/decode.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
+import { withLongWork } from './shared/long-work.js';
 import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
@@ -54,7 +55,7 @@ import { pinnedIn, markOutdated, createResultView, presentationControls, showPro
 import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
-const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
+const definitions = withRemovedNotes(withLongWork(Object.assign({}, ...Object.values(modules).filter(Boolean))));
 // The id of a removed tool still leads to its successor.
 const isTaken = id => Object.hasOwn(definitions, id) || Object.hasOwn(RETIRED, id);
 const isBuiltIn = id => isTaken(id) && !customDefs?.[id];
@@ -1545,9 +1546,9 @@ function wireForm(pane, pending) {
     setDirection(control);
   }
   let stopTimer, shown = true; // `shown` is false until the latest run has a result or an error
-  const showStop = running => {
+  const showStop = (running, wait = 400) => {
     clearTimeout(stopTimer);
-    if (running) stopTimer = setTimeout(() => { stopButton.hidden = false; }, 400);
+    if (running) stopTimer = setTimeout(() => { stopButton.hidden = false; }, wait);
     else {
       if (document.activeElement === stopButton) { button.disabled = false; button.focus(); }
       stopButton.hidden = true;
@@ -1683,7 +1684,7 @@ function wireForm(pane, pending) {
       button.disabled = !item.live;
       form.setAttribute('aria-busy', 'true');
       shown = false;
-      if (keep) showStop(true);
+      showStop(true, keep ? 400 : 1500); // While someone types, a button that comes and goes would be a bother.
       const progress = message => {
         const log = root.querySelector('#tool-log');
         if (log) {

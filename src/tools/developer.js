@@ -11,8 +11,8 @@ let dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML;
 const needConfigText = async () => { ({ dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } = await import('../shared/config-text.js')); };
 let ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted;
 const needQuote = async () => { ({ ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted } = await import('../shared/quote.js')); };
-let formatXML, minifyCSS, minifyHTML, minifySQL, sqlMistake;
-const needCodeFormat = async () => { ({ formatXML, minifyCSS, minifyHTML, minifySQL, sqlMistake } = await import('../shared/code-format.js')); };
+let formatXML, minifyCSS, minifyHTML, minifySQL, openBrackets, sqlMistake;
+const needCodeFormat = async () => { ({ formatXML, minifyCSS, minifyHTML, minifySQL, openBrackets, sqlMistake } = await import('../shared/code-format.js')); };
 let readAddress, readCidr, readCron;
 const needReaders = async () => { ({ readAddress, readCidr, readCron } = await import('../shared/readers.js')); };
 
@@ -590,9 +590,12 @@ for (const id of ['sql-formatter', 'sql-minifier']) {
   map(id, id === 'sql-formatter' ? 'Format SQL with your preferred dialect.' : 'Compact SQL while preserving quoted strings.', async (input, { dialect }) => {
     await needCodeFormat();
     if (id === 'sql-minifier') return minifySQL(input, dialect);
+    // The package needs minutes to say where it stopped in a text with many open brackets.
+    const open = openBrackets(input, dialect);
+    if (open) throw new Error(open);
     const { format } = await import('sql-formatter');
     try { return format(input, { language: dialect, keywordCase: 'upper' }); }
-    catch (error) { throw new Error(sqlMistake(error.message, input, dialect)); }
+    catch (error) { throw error instanceof RangeError || error.name === 'InternalError' ? error : new Error(sqlMistake(error.message, input, dialect)); } // the first two for too many levels
   }, [sqlDialect], false);
 }
 // Numbers, dates and binary data are written the way they were typed, so that 1.10, 007, 1e400 and time zones stay
@@ -993,10 +996,8 @@ tools['lockfile-analyzer'] = tool('List the packages, versions and licenses in a
     let rows = [];
     if (classic) rows = yarnRows(source);
     else if (pnpm || /^__metadata:|^ {2}version:/m.test(source)) {
-      const yaml = await import('yaml');
-      // Every value stays text, so that a version such as 1.10 keeps its last digit. The search for repeated keys
-      // compares each key with every other, which takes many seconds with thousands of packages.
-      const documents = yaml.parseAllDocuments(source, { schema: 'failsafe', uniqueKeys: false }).map(document => { if (document.errors.length) throw document.errors[0]; return document.toJS({ maxAliasCount: 100 }); });
+      // Every value stays text, so that a version such as 1.10 keeps its last digit.
+      const documents = (await readYAMLStream(source, { schema: 'failsafe', uniqueKeys: false })).map(document => { if (document.errors.length) throw document.errors[0]; return document.toJS(); });
       rows = pnpm ? pnpmRows(documents) : documents.flatMap(document => berryRows(document || {}));
     }
     if (!rows.length && !pnpm) throw new Error('No packages were found. Paste a package-lock.json, yarn.lock or pnpm-lock.yaml file.');

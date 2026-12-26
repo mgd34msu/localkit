@@ -10,9 +10,11 @@ const read = path => readFileSync(new URL(path, root), 'utf8');
 
 const EXPECTED = 1340; // KB
 test('001 the start file has not grown', { skip: !existsSync(new URL('dist/index.html', root)) && 'there is no build' }, () => {
-  const name = /<script[^>]*type="module"[^>]*src="\/(assets\/index-[^"]+\.js)"/.exec(read('dist/index.html'))[1];
-  const size = Math.round(statSync(new URL('dist/' + name, root)).size / 1024);
-  assert.ok(size < EXPECTED * 1.1, `The start file dist/${name} has ${size} KB, and ${EXPECTED} KB are expected. Every page loads it, on phones too. `
+  const page = read('dist/index.html'), name = /<script[^>]*type="module"[^>]*src="\/(assets\/index-[^"]+\.js)"/.exec(page)[1];
+  // A part of it lies in files that the start file imports, because src/tool-worker.js uses them too.
+  const names = [name, ...Array.from(page.matchAll(/<link[^>]*rel="modulepreload"[^>]*href="\/(assets\/[^"]+\.js)"/g), match => match[1])];
+  const size = Math.round(names.reduce((sum, name) => sum + statSync(new URL('dist/' + name, root)).size, 0) / 1024);
+  assert.ok(size < EXPECTED * 1.1, `The start file dist/${name} and the files that it imports have ${size} KB, and ${EXPECTED} KB are expected. Every page loads them, on phones too. `
     + 'Look for a new import line at the top of a file in src/tools, of src/main.js or of a shared module that these import. Load what only a run needs inside '
     + 'the run, the way src/tools/homelab.js does with needQuote(). Raise EXPECTED in this test if all of it is needed before a tool runs.');
 });
