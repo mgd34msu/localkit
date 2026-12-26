@@ -49,7 +49,7 @@ const rareDigits = /[²³¹⁰⁴-⁹₀-₉①-⑨⓪❶-❾⓿➀-➈➊-➒](
 const digitsIn = value => value.match(/\d/g)?.length ?? 0;
 const isCode = value => { const count = digitsIn(value); return count > 2 && /\p{L}/u.test(value) || count > 1 && value.match(/\d+|\p{L}+/gu).length > 3; };
 // Beside something hidden: "[phone] 17" and the (312) in the line above one
-const besideHidden = /(?<=\0[\p{Zs}./-]?)\d+|\d+(?=[\p{Zs}./()-]?\0)|(?:[+(]\d+\)?|(?<!\d)0\d+)(?=\s*\0)/gu;
+const besideHidden = /(?<=\0[\p{Zs}./-]?)\d+|(?<!\d)\d+(?=[\p{Zs}./()-]?\0)|(?:[+(]\d+\)?|(?<!\d)0\d+)(?=\s*\0)/gu;
 
 export function findPossible(written) {
   // 𝟎𝟏𝟕𝟏 and other digits that take two characters each, and rows of ⁰¹⁷¹ or ⓪①⑦①

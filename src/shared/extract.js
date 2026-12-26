@@ -33,7 +33,7 @@ const greekForms = letter => (greekForms.known ??= Array.from({ length: 0x490 },
   .reduce((forms, char) => { const base = greek(char); if (/^[αεηιουω]$/.test(base)) (forms[base] ??= []).push(char); return forms; }, {}))[letter]?.join('');
 // Names as whole words in any letter case, the longest first.
 function namePattern(names) {
-  const parts = [...names].sort((a, b) => b.length - a.length).map(name => {
+  const parts = [...new Set(names)].sort((a, b) => b.length - a.length).map(name => {
     const composed = name.normalize('NFC');
     const body = Array.from(composed.match(/ss|./gisu) ?? [], char => {
       if (/\s/.test(char)) return ' ';

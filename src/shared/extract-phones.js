@@ -72,7 +72,7 @@ const COMPACT_DATE = '(?<!\\d)(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|
 const YEARS = '(?<!\\d|\\d[-–]|(?<!\\d)(?:0[1-9]\\d\\)?|\\(?[2-9]\\d\\d(?:\\) ?|[ .-])[2-9]\\d\\d|1[3-9]\\d \\d{4})[ .-])(?:19|20)\\d{2} ?[-–] ?(?:19|20)\\d{2}(?!\\d|[-–]\\d)';
 // "2024-01-05-3" is something else than a date, "2024-01-05-555-123-4567" is a date and a phone number.
 // So is one in front of a number with a zero, "05-01-2024-0171 1234567", but not of a second date: 2024-01-05-01 2024-01-06.
-const PHONE_BEHIND = '(?:\\d{9,}|\\d{3}-\\d{3}-\\d{4}|[2-9]\\d\\d[ .-]\\d{3}[ .-]\\d{3,4}|1[3-9]\\d \\d{4} \\d{4}|(?=0(?:[ ./-]?\\d){7})0[1-9]\\d{0,3}[ ./-](?!(?:19|20)\\d\\d-)\\d+(?:[ ./-]\\d+)*)(?!\\d)';
+const PHONE_BEHIND = '(?:\\d{9,}|\\d{3}-\\d{3}-\\d{4}|[2-9]\\d\\d[ .-]\\d{3}[ .-]\\d{3,4}|1[3-9]\\d \\d{4} \\d{4}|(?=0(?:[ ./-]?\\d){7})0[1-9]\\d{0,3}[ ./-](?!(?:19|20)\\d\\d-)\\d+)(?!\\d)';
 const DATE_END = `(?!\\d|-(?!${PHONE_BEHIND})\\d)`;
 // "10:30:00,089 123456" may be a row of a table with a phone number, and "10:30:00,612 34567" is one when the cell ends there. In a log, text
 // follows behind the number of a process.
@@ -550,7 +550,8 @@ function inPhoneColumn(text, index) {
     lastTable = { text, from: top, to: to < 0 ? text.length : to, head: text.slice(top, Math.min(text.indexOf('\n', top), top + 2000)) };
   }
   const { from, head } = lastTable, cells = head.split(sign), end = text.indexOf('\n', index), row = text.slice(start, Math.min(end < 0 ? text.length : end, start + 2000)).split(sign);
-  return start > from && cells.length === row.length && phoneColumn.test(cells[text.slice(start, index).split(sign).length - 1]);
+  const name = cells[text.slice(start, index).split(sign).length - 1];
+  return start > from && cells.length === row.length && name.length < 200 && phoneColumn.test(name);
 }
 // Whether 7 to 15 digits are a phone number because of the words in front of them. More than 12 need the code of a country and the length
 // that numbers have there, so 1712345678901 is a time stamp behind "call at" too. With such a code, a name may stand between them.

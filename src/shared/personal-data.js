@@ -59,7 +59,17 @@ const QUANTITIES = 'scores?|points?|marks?|grades?|results?|sizes?|ports?|col(?:
 const phoneHeading = new RegExp(PHONE_WORDS, 'iu');
 // "Phone", "Customer phone no." and "Handynummer (privat)" name the numbers below them. "Mobile" may stand above counts as well.
 const headingNoise = /[^\p{L}\p{M}]+|(?<!\p{L})(?:home|work|office|business|company|private|personal|main|primary|secondary|other|new|old|my|your|his|her|their|our|customer|client|contact|emergency|direct|day|evening|daytime|mobile|cell|cellular|landline|de|do|da|del|di|du|der|des|la|le|the|of|and|und|et|e|y|or|privat|geschäftlich|dienstlich|büro|arbeit|haupt|notfall|kunde|kunden|kontakt|portable|bureau|domicile|casa|trabajo|trabalho|lavoro|ufficio)(?!\p{L})/giu;
-const namesOnly = new RegExp(`^(?:(?:${PHONE_NAMES}\\p{L}{0,2}|${NUMBER_WORDS}(?!\\p{L})) ?)+$`, 'iu');
+// Read from one name to the next, and each place only once: 手机手机手机 can be divided in very many ways.
+const nameEnds = [], namesOnly = name => {
+  const letters = [...name], places = [0], reached = new Set([0]);
+  for (const letter of letters) places.push(places.at(-1) + letter.length);
+  for (const from of reached) for (let to = from + 1; to <= letters.length; to++) if (!reached.has(to)) {
+    const part = nameEnds[to] ??= new RegExp(`(?:${PHONE_NAMES}\\p{L}{0,2}|${NUMBER_WORDS}(?!\\p{L})) ?(?<=^[^]{${to}})`, 'iuy');
+    part.lastIndex = places[from];
+    if (part.test(name)) reached.add(to);
+  }
+  return letters.length > 0 && reached.has(letters.length);
+};
 // "Sales phone" and "Test phone no.", but not "calls per phone"
 const namesLast = new RegExp(`(?<!(?<!\\p{L})(?:per|by|pro|par|por|with|mit)) (${PHONE_NAMES}\\p{L}{0,2})(?: ?${NUMBER_WORDS}(?!\\p{L}))?$`, 'iu');
 const mayCount = /^(?:mobiles?|mobil|mobiel|mobiil|mobitel|m[oòó]vil(?:es)?|telem[oó]ve(?:l|is)|cell?(?:s|ular(?:es|[ei])?|ulaire)?|sms|viber|whats ?app|i-?phone|моб\p{L}*|сот\p{L}*)$/iu;
@@ -275,7 +285,7 @@ function underPhoneHeading(lines, index, value) {
   const heading = lines.heading(index);
   if (heading.length > 39 || !phoneHeading.test(heading) || /^[^\p{L}]*numbers? of(?!\p{L})/iu.test(heading)) return false;
   const name = heading.replace(noPhoneName, '-').replace(headingNoise, ' ').trim(), last = name.match(namesLast)?.[1] ?? name;
-  if ((last !== name || namesOnly.test(name)) && !mayCount.test(last)) return true;
+  if ((last !== name || namesOnly(name)) && !mayCount.test(last)) return true;
   return phoneHeading.test(heading.replace(noPhoneName, '-')) && !measured.test(withoutNotes(heading))
     && value.replace(/\D/g, '').length > 6 && !/^(?:[1-9]|1\d\d)(?:\D\d{3})+$|^\d{2,3}(?:\D\d{3})*\D000$/.test(value);
 }
