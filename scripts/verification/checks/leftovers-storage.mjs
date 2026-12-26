@@ -213,7 +213,7 @@ export const checks = [
       await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = () => {}; });
       await press(page, '[data-menu-action="add-fill"]');
       await page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 2);
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:autosave-image')).savedAt), undefined);
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:autosave-image')).layers.length), 1);
       await session.openTool('image-editor');
       await says(page, /^Restored/);
       assert.equal((await layerNames(page)).length, 2);

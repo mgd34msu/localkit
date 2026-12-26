@@ -24,6 +24,10 @@
 // stay deleted. That is why '<slot>-leaving' also gets a copy of the new description before files are deleted. The next
 // visit takes what is newer.
 //
+// A tab that still runs version 1.1.0 stores its only project under the name of the Studio, whatever is there. An open Studio
+// then saves its own project under another number. For one that nobody has open, '<slot>-leaving' also gets a copy of every
+// description that is stored there, and the next visit makes a project of its own out of it.
+//
 // An open Studio marks its slot under 'localkit-open:<profile>:<slot>', so that another tab leaves that project alone.
 // 'localkit-closed:<profile>:<slot>' is the time when the project was last open. A tab that stands still does not answer, and
 // another one takes over its project. 'localkit-held:…' says that it may still need the files (src/storage.js).
@@ -103,7 +107,7 @@ async function removeProject(slot) {
 // ---- Tabs
 const markKey = (slot, profile = currentProfile()) => `localkit-open:${profile}:${slot}`;
 const markOf = (slot, profile) => { try { return localStorage.getItem(markKey(slot, profile)); } catch { return null; } };
-const setMark = (slot, id) => { try { localStorage.setItem(markKey(slot), id); } catch { /* no room: the stored text shows a change by another tab */ } };
+const setMark = (slot, id, profile) => { try { localStorage.setItem(markKey(slot, profile), id); } catch { /* no room: the stored text shows a change by another tab */ } };
 const closedKey = (slot, profile = currentProfile()) => `localkit-closed:${profile}:${slot}`;
 const clearMark = (slot, id, profile) => {
   if (markOf(slot, profile) !== id) return;
@@ -153,10 +157,10 @@ const askAllMarks = studio => {
 };
 // Slots of projects whose last state could not be taken over, for lack of room.
 const waitingSlots = new Set();
-function freeSlot(studio) {
+function freeSlot(studio, profile) {
   for (let number = 1; ; number++) {
     const slot = studio + (number > 1 ? number : '');
-    if (!markOf(slot) && isEmpty(parse(textOf(slot))) && !waitingSlots.has(slot)) return slot;
+    if (!markOf(slot, profile) && isEmpty(parse(textOf(slot, profile))) && !waitingSlots.has(slot)) return slot;
   }
 }
 
@@ -272,7 +276,7 @@ async function connect() {
 async function records(action, ...values) {
   await connect();
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction('files', action === 'delete' ? 'readwrite' : 'readonly');
+    const transaction = database.transaction('files', ['delete', 'put'].includes(action) ? 'readwrite' : 'readonly');
     const request = transaction.objectStore('files')[action](...values);
     transaction.oncomplete = () => resolve(request.result);
     transaction.onabort = () => reject(transaction.error);
@@ -280,12 +284,12 @@ async function records(action, ...values) {
 }
 const deleteLeft = async (slot, profile) => { try { await records('delete', leftRange(fileName('autosave', leavingId(slot), profile))); } catch { /* there is no database */ } };
 // Returns when the copy is on the disk. Without a database, or without room, everything goes on without it.
-async function copyDescription(slot, over, isOld = () => false, profile = currentProfile()) {
+async function copyDescription(slot, over, isOld = () => false, profile = currentProfile(), durability = 'strict') {
   await connect();
   const text = textOf(slot, profile), { savedAt, projectTitle: title } = parse(text) || {};
   if (!savedAt || !database || isOld()) return;
   try {
-    const transaction = writeLeft(slot, { savedAt, title, over, text, files: [] }, { durability: 'strict' }, profile);
+    const transaction = writeLeft(slot, { savedAt, title, over, text, files: [] }, { durability }, profile);
     await new Promise(resolve => ['complete', 'abort'].forEach(type => transaction.addEventListener(type, resolve)));
   } catch { /* the connection was closed */ }
 }
@@ -308,14 +312,75 @@ function isNewer(record, text) {
   const known = parse(text)?.savedAt || 0;
   return text && !known ? record.over === fingerprint(text) : record.savedAt > known;
 }
+// Takes the record out of the database, so that only one tab goes on with it. Returns whether it was still there.
+async function claim(name, { savedAt }) {
+  await connect();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction('files', 'readwrite'), store = transaction.objectStore('files'), request = store.get(name);
+    let isMine = false;
+    request.onsuccess = () => { isMine = request.result?.savedAt === savedAt; if (isMine) store.delete(name); };
+    transaction.oncomplete = () => resolve(isMine);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+// A description without its time and the names of its files, which differ when a project was only stored in another slot.
+const workOf = (slot, text) => { const { savedAt, ...state } = parse(text); return JSON.stringify(state).replace(new RegExp(`"${slot}(-[^"]*)?-[^"-]*"`, 'g'), '"$1"'); };
+// Makes a project of its own out of a record whose slot version 1.1.0 has taken. Its files get new names, because those of a
+// slot go with the project there. Returns false when another tab does it.
+async function moveRecord(slot, record, { here, blobOf, textIn }, profile) {
+  const name = fileName('autosave', leavingId(slot), profile), isHere = record === here;
+  if (isHere ? readHere(slot, profile)?.savedAt !== record.savedAt : !await claim(name, record)) return false;
+  if (isHere) dropHere(slot, profile);
+  const get = id => cachedFile('get', fileName('autosave', id, profile)), mark = newId();
+  let target = null;
+  try {
+    let text = await textIn(record);
+    const { inFile } = parse(text);
+    if (inFile) text = wholeText(parse(text), await (await get(inFile)).text());
+    if (!parse(text)) throw new Error('This description cannot be read.');
+    // The tab that had it open has stored it in another slot already, and was closed before this copy was deleted.
+    const others = profileKeys(profile).map(key => splitKey(key).name).filter(key => key.startsWith('autosave-')).map(key => key.slice(9)).filter(other => other !== slot && studioOf(other) === studioOf(slot) && parse(textOf(other, profile))?.savedAt);
+    for (const other of others) {
+      const there = parse(textOf(other, profile)), file = there.inFile && await get(there.inFile);
+      if (there.inFile && !file) continue;
+      if (workOf(other, file ? wholeText(there, await file.text()) : JSON.stringify(there)) === workOf(slot, text)) return true;
+    }
+    target = freeSlot(studioOf(slot), profile);
+    setMark(target, mark, profile);
+    const waiting = new Map(record.files.map(file => [file.id, file]));
+    const names = new Set([...(await storedFiles({ profile, kind: 'autosave' })).map(({ id }) => id), ...waiting.keys()]);
+    for (const id of names) {
+      if (!id.startsWith(slot + '-') || !text.includes(JSON.stringify(id))) continue;
+      const file = waiting.has(id) ? await blobOf(waiting.get(id)) : await get(id), fresh = freshId(id, slot, target);
+      if (file) await cachedFile('put', fileName('autosave', fresh, profile), file, true);
+      text = text.replaceAll(JSON.stringify(id), JSON.stringify(fresh));
+    }
+    await writeDescription(target, { ...record, text }, undefined, profile);
+    // What version 1.1.0 has stored is the later one of the two, and the next visit starts with it.
+    const state = parse(textOf(slot, profile));
+    if (state && !state.savedAt) saveText(keyOf(slot), JSON.stringify({ savedAt: record.savedAt + 1, ...state }), true, profile);
+    return true;
+  } catch (error) {
+    // There may be room at the next visit.
+    if (isHere) writeHere(slot, record, profile); else await records('put', record, name).catch(() => {});
+    throw error;
+  } finally { if (target) clearMark(target, mark, profile); }
+}
 // `onProgress` gets the number of files that are stored and of all. Two tabs that do this at once would write the same files.
 const takeOver = (slot, onProgress = () => {}, profile = currentProfile()) => navigator.locks?.request
   ? navigator.locks.request(hereKey(slot, profile), () => takeOverNow(slot, onProgress, profile)) : takeOverNow(slot, onProgress, profile);
 async function takeOverNow(slot, onProgress, profile) {
-  const { here, inDatabase, blobOf, textIn } = await readLeft(slot, profile);
+  const left = await readLeft(slot, profile), { here, inDatabase, blobOf, textIn } = left;
+  let isMoved = false;
   for (const record of [here, inDatabase].filter(Boolean).sort((a, b) => b.savedAt - a.savedAt)) {
-    if (!isNewer(record, textOf(slot, profile))) continue;
+    const old = textOf(slot, profile), isLost = !isMoved && old && !parse(old)?.savedAt && record.title;
+    if (!isNewer(record, old) && !isLost) continue;
     try {
+      if (!isNewer(record, old)) {
+        if (!await moveRecord(slot, record, left, profile)) return;
+        isMoved = true;
+        continue;
+      }
       const waiting = [...record.files], count = waiting.length;
       let done = 0;
       await Promise.all(Array.from({ length: 6 }, async () => {
@@ -459,6 +524,7 @@ function ensureListeners() {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       if (!savers.size) return;
+      savers.forEach(saver => saver.keepOwn());
       await takeOverLeft(); // of a tab that was closed
       savers.forEach(saver => saver.showEarlier());
     }, 300);
@@ -596,10 +662,11 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   // Gives the project of this tab a slot of its own. What the other tab has stored stays as it is.
   const moveAway = job => {
     const { project: moved } = job, old = moved.slot;
-    clearMark(old, id);
     forgetHere(moved);
-    // Version 1.1.0 has stored something there, without a time. The copy of what was there before must not come back.
-    if (textOf(old) && !parse(textOf(old))?.savedAt) deleteLeft(old);
+    // Version 1.1.0 has stored something there, without a time. The copy of what was there before must not come back, so other
+    // tabs leave that alone until it is gone.
+    if (textOf(old) && !parse(textOf(old))?.savedAt) deleteLeft(old).then(() => { clearMark(old, id); showEarlier(); });
+    else clearMark(old, id);
     const slot = freeSlot(studio), waiting = [...new Set([job, current, ...jobs])].filter(other => other?.project === moved);
     Object.assign(moved, { slot, known: textOf(slot), over: undefined, home: {}, body: null, base: null, leftAt: 0, leftBody: null, isLeft: false, leftFiles: new Set(), heldBefore: [...moved.heldBefore, old], names: null, used: null, unused: '' });
     setMark(slot, id);
@@ -687,6 +754,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       stored(job);
       of.base = inFile ? { id: inFile, rest: job.body } : null;
       if (inFile) of.used.add(inFile);
+      if (of.slot === studio) await copyDescription(of.slot, of.over, () => job.savedAt !== of.savedAt, undefined, 'relaxed');
       await deleteUnused(of, of.used, job.savedAt);
       return true;
     } catch { return false; /* storage.js tells the user when storage is full */ }
@@ -780,7 +848,14 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       if (of.hereAt > Math.max(of.savedAt, of.leftAt) ? job.body === of.hereBody : job.body === of.leftBody && of.leftAt > of.savedAt && (of.isLeft || !closing || !KEEPS_LITTLE)) continue;
       const missing = job.files.filter(entry => !entry.stored), description = describe(job);
       if (!missing.length) {
-        const put = text => text.length <= LARGE_STATE && saveText(keyOf(of.slot), text, true), { base } = of;
+        const { base } = of, put = text => {
+          if (text.length > LARGE_STATE || !saveText(keyOf(of.slot), text, true)) return false;
+          // The page does not wait for this copy. Without it the one of the last save stays.
+          const waited = writing;
+          if (of.slot === studio && database) try { writeLeft(of.slot, { ...description, text, over: of.over, files: [] }); } catch { /* the connection was closed */ }
+          writing = waited;
+          return true;
+        };
         // The file of the longer description before is no longer needed, so work() deletes it and nothing may build on it.
         if (put(description.text)) { stored(job); of.base = null; continue; }
         // Of a description that is in a file only the change.
@@ -809,6 +884,14 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     return isSafe;
   };
 
+  // A tab of version 1.1.0 has stored its project in the place of this one, which is then stored nowhere else.
+  const keepOwn = () => {
+    const text = textOf(project.slot), now = parse(text);
+    if (!isOpen || isStopped || !now || now.savedAt || text === project.known || !project.savedAt) return;
+    if (restoring) { setTimeout(keepOwn, 500); return; }
+    project.body = null;
+    flush();
+  };
   const storeFromDisk = async () => {
     const files = unsaved().flatMap(job => job.files).filter(entry => !entry.stored && entry.how.onDisk);
     if (!files.length) return;
@@ -957,7 +1040,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
 
   const saver = {
-    id, studio, host, say, flush, leave, showEarlier,
+    id, studio, host, say, flush, leave, showEarlier, keepOwn,
     get slot() { return project.slot; },
     get isOpen() { return isOpen; },
     // Whether something would be lost if the page closed now
