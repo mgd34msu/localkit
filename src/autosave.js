@@ -12,14 +12,15 @@
 // it is stored like this right away, and as usual a moment later.
 //
 // Safari, and every browser on an iPhone, drops what is handed over while a page closes, and keeps only localStorage. There
-// a page that closes leaves the description and the missing files in localStorage, under 'localkit-leaving:<profile>:<slot>', and
-// the next page of LocalKit that is shown turns them into files, whatever tool it shows, because other tools need the room.
-// localStorage has room for 5 MB, so larger content is handed over to the database as soon as it is there, and the browser asks
-// before the page closes earlier than that. An iPhone asks nothing, so the page says there that it has to stay open, when that
-// takes longer than a moment. Files from disk are not handed over there. They are stored as files at once, because Safari reads a file from the database through the entry that it had
-// first, for as long as the page holds it. When the next visit stored such a file once more and deleted '<slot>-leaving', its
-// content could not be read any more until the page was loaded again. Firefox ends a closing tab before the database has taken more
-// than a little, so it uses localStorage as well, but it takes files from disk.
+// a page that closes leaves the description and the missing files in localStorage, under
+// 'localkit-leaving:<profile>:<slot>', and the next page of LocalKit that is shown turns them into files, whatever tool it
+// shows, because other tools need the room. localStorage has room for 5 MB, so larger content is handed over to the
+// database as soon as it is there, and the browser asks before the page closes earlier than that. An iPhone asks nothing,
+// so the page says there that it has to stay open, when that takes longer than a moment. Files from disk are not handed
+// over there. They are stored as files at once, because Safari reads a file from the database through the entry that it had
+// first, for as long as the page holds it. When the next visit stored such a file once more and deleted '<slot>-leaving',
+// its content could not be read any more until the page was loaded again. Firefox ends a closing tab before the database
+// has taken more than a little, so it uses localStorage as well, but it takes files from disk.
 //
 // Browsers write localStorage to disk some seconds later, so after a crash an older description is back, but deleted files
 // stay deleted. That is why '<slot>-leaving' also gets a copy of the new description before files are deleted. The next
