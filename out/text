@@ -1,19 +1,6 @@
-round 1
-round 2
-round 3
-round 4
-round 5
-round 6
-round 7
-round 8
-round 9
-round 10
-round 11
-round 12
-ENDED
-296
-   1 "film":1415
-   1 "film":2158
-  46 "film":2181
-   1 "film":2204
-Sat Dec 26 14:29:53 UTC 2026
+e7edade For the test machines [skip ci]
+{"ok":true,"version":"98220dcebf6e1975","appVersion":"1.2.0"
+
+{"value":{"message":"","ready":true}}
+safari done Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15
+webkit done Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15
