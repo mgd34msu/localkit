@@ -272,9 +272,18 @@ const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*
 const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?=[+-]?\d)(?<=[=[,](?:\s|#[^\n]*\n)*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
 const NUMBER_KEY = /(?:^|[\s.[{,])["']?\d+["']?[ \t]*[.=\]]|\\(?:u|U0000)003\d/m;
 const writtenDigits = key => key[0] === '"' ? key.replace(/\\(?:u|U0000)003(\d)/g, '$1') : key;
+const missingDay = (day, line) => new Error(`The day ${day} on line ${line} does not exist.`);
 // Reads TOML with whole numbers as BigInt, and keys in their order. Times and decimals that JavaScript would cut short are ExactNumber.
 export async function readTOML(input) {
-  const { parse } = await import('smol-toml'), options = { integersAsBigInt: true }, parsed = parse(input, options);
+  const { parse: read } = await import('smol-toml'), options = { integersAsBigInt: true };
+  const parse = (text, options) => {
+    try { return read(text, options); } catch (error) {
+      // Chrome takes 2003-02-30 as 2 March, and formatTOML() finds it. In Firefox and Safari it is no date, and the library ends here.
+      const day = /^\d{4}-\d\d-\d\d/.exec(text.split('\n')[error.line - 1]?.slice(error.column - 1))?.[0];
+      throw day && !dayExists(day) ? missingDay(day, error.line) : error;
+    }
+  };
+  const parsed = parse(input, options);
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (input.includes(mark));
   const kept = [], keep = text => `"${mark}${kept.push(new ExactNumber(text)) - 1}"`;
@@ -329,7 +338,7 @@ export function formatTOML(source, { key: renamed = name => name } = {}) {
     if (open !== '[' && open !== '{') {
       const text = read(TOML_VALUE);
       // smol-toml reads 2003-02-30 as 2 March.
-      if (/^\d{4}-\d\d-\d\d/.test(text) && !dayExists(text)) throw new Error(`The day ${text.slice(0, 10)} on line ${source.slice(0, at).split('\n').length} does not exist.`);
+      if (/^\d{4}-\d\d-\d\d/.test(text) && !dayExists(text)) throw missingDay(text.slice(0, 10), source.slice(0, at).split('\n').length);
       return text;
     }
     const close = open === '[' ? ']' : '}', rows = [[]];
