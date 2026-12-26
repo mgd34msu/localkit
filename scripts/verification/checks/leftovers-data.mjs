@@ -141,7 +141,7 @@ export const checks = [
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="ics-export"]').click()]);
     const calendar = readFileSync(await download.path(), 'utf8');
     assert.deepEqual(calendar.match(/DT(?:START|END)[^\r\n]*/g), ['DTSTART:20260105T090000', 'DTEND:20260105T170000', 'DTSTART:20260106T103000', 'DTEND:20260106T113000', 'DTSTART:20260107T103000Z', 'DTEND:20260107T193000Z', 'DTSTART:20260108T103000Z', 'DTEND:20260108T113000Z']);
-    await page.getByText('Events such as 2026-01-08 10:30 UTC - 11:30 CET last one hour, because the zones of the start and the end are not both known.').waitFor();
+    await page.getByText('Events such as 2026-01-08 10:30 UTC - 11:30 CET last one hour, because the zones of the start and the end are not both known.').first().waitFor(); // It is also shown for a moment at the bottom.
   }),
   check('spreadsheet-studio', 'a workbook with a value in the last column opens', async (run, session) => {
     const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet('Data');

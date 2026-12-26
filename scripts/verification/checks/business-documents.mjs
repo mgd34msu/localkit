@@ -183,7 +183,7 @@ export const checks = [
     tool: 'text-suite',
     name: 'LK-075 Text Studio saves a Tab and a new file name',
     async run({ open }) {
-      const session = await open();
+      const session = await open({ plainTab: true });
       const page = await session.openTool('text-suite');
       const editor = page.locator('#tool-widget textarea').first();
       await editor.fill('xyz');

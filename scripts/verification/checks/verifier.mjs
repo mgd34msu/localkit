@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alteredServer } from '../altered-server.mjs';
+import { slower } from '../browser.mjs';
 import { engine } from '../other-browsers.mjs';
 import { browserPath } from '../target.mjs';
 
@@ -329,7 +330,7 @@ const all = [
           setTimeout(() => { for (;;); }, 200);
         }, true);`,
       });
-      failed(run, 'csv-studio', /No answer after 20 seconds/);
+      failed(run, 'csv-studio', new RegExp(`No answer after ${20 * slower} seconds`));
       assert.match(run.output, /FAIL csv-studio No answer/);
       passed(run, 'json-formatter');
       assert.equal(run.code, 1);
