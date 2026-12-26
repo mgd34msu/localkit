@@ -105,3 +105,9 @@ export function faultIn(name, value) {
   if (value != null) shapeOf(name, { ...SHAPES, ...IMPORTED })?.(value, (at, what) => { fault ||= `"${at}" ${what}`; }, name);
   return fault;
 }
+// A short text that is the same for equal texts and does not say what is in them.
+export function markOfText(text) {
+  let a = 0x811c9dc5, b = 5381;
+  for (let i = 0; i < text.length; i++) { a = Math.imul(a ^ text.charCodeAt(i), 0x01000193); b = Math.imul(b, 33) + text.charCodeAt(i) | 0; }
+  return `${text.length}.${a >>> 0}.${b >>> 0}`;
+}

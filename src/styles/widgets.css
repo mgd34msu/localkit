@@ -52,9 +52,16 @@
 .dpad button { min-width: 44px; padding: 8px; }
 /* The note stands beside the month where there is room, so that both are in view. */
 .calendar-planner { display: flex; flex-wrap: wrap; gap: 0 24px; }
-.calendar-planner > :first-child { flex: 1 1 280px; max-width: 480px; }
+.calendar-planner > :nth-last-child(2) { flex: 1 1 280px; max-width: 480px; }
 .calendar-planner > :last-child { flex: 1 1 240px; min-width: 0; margin-top: 10px; }
 .calendar-planner textarea { display: block; width: 100%; }
+/* An empty box takes no room, and stays there so that a screen reader reads what comes into it. */
+[data-older]:empty { position: absolute; }
+.calendar-planner > [data-older] { flex: 0 0 100%; }
+.older-question { border: 1px solid #ffb020; border-radius: 10px; padding: 12px; margin-bottom: 16px; }
+.older-question p { margin: 0 0 8px; }
+.older-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.older-row > :is(strong, span) { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 12px 0; }
 .cal-head { text-align: center; color: var(--muted); font-size: .8rem; }
 .cal-day { aspect-ratio: 1; padding: 0; background: var(--lift); border: 1px solid var(--border); border-radius: 8px; color: var(--ink); }

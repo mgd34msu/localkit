@@ -30,8 +30,9 @@ const nameOf = (list, id) => `${list}:${id}`;
 const signs = text => hash(text).replace(/./g, digit => String.fromCharCode(0xfe00 + parseInt(digit, 16)));
 const marks = new WeakMap(); // vault -> such a mark, or null when it was stored without one
 const signOf = (list, id) => signs(nameOf(list, id));
-const newMark = vault => signs(stampText(vault)) + Object.keys(FIELDS).flatMap(name => vault[name].map(({ id }) => signOf(name, id))).join('');
-function markOf(vault) {
+// The mark that a stored vault gets, and the one with which it was stored.
+export const newMark = vault => signs(stampText(vault)) + Object.keys(FIELDS).flatMap(name => vault[name].map(({ id }) => signOf(name, id))).join('');
+export function markOf(vault) {
   if (!marks.has(vault)) marks.set(vault, newMark(vault));
   return marks.get(vault);
 }

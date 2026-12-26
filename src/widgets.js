@@ -4,12 +4,14 @@ import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSizeOf, needTrack, 
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay, solidOnWhite } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
-import { changeStored, currentProfile, isStored, load, save, saveProblem, encryptText, decryptText, unstored, watchStored } from './storage.js';
+import { changeStored, currentProfile, followStored, isImported, isStored, load, save, saveProblem, storedText, encryptText, decryptText, unstored, watchStored } from './storage.js';
+import { questionBox, readLast, watchLast, watchOlderTabs, writeLast } from './older-tabs.js';
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters, countCharacters, countWords, fileName } from './shared/words.js';
 import { loadProblem, showLoading, showLoadProblem, workerProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
+import { afterOlderTab, afterOwnChange, boardParts, dayParts, emptyNote, lineParts, listParts, withoutBack, withoutMissing } from './shared/older-tab.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
@@ -737,6 +739,7 @@ function mountScratchpad(host) {
   const soon = saveSoon(store);
   // What this tab could not store is joined with the text of the other tab.
   const endWatch = watchStored('scratchpad', () => { if (failed) soon.later(); else if (!soon.waiting) { stored = load('scratchpad', ''); show(stored); } });
+  const endOlder = watchOlderTabs(host, 'scratchpad', '', lineParts);
   if (unsaved.left) store();
   counts();
   // Counting a long text takes longer than the time between two keys, so that waits until it is stored.
@@ -754,7 +757,7 @@ function mountScratchpad(host) {
     store();
     area.focus();
   });
-  return () => { soon.close(); endWatch(); unsaved.close(); };
+  return () => { soon.close(); endWatch(); endOlder(); unsaved.close(); };
 }
 function mountWhiteboard(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" role="img" aria-label="Drawing board" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. The board is kept in this browser and stays in sync across open tabs.</p></div>`;
@@ -1046,6 +1049,10 @@ function mountBarcodeScanner(host) {
 // What is still being encrypted and stored. A tool that is opened again waits for the one that the user has just left,
 // because a note without room in the vault stands in `unstored` only after that.
 let notesLeaving = Promise.resolve();
+// For the questions about what a tab of version 1.1.0 has dropped (older-tabs.js). What that is stands in the note only
+// encrypted, as `kept`. A change makes it before it stores: text of the vault -> what writeLast() gets.
+const lastNotes = new Map();
+const noteParts = notes => listParts(({ title, body, draft }) => (title || body) + (draft ? ' (not added yet)' : '')).parts(notes).map(part => ({ ...part, isDraft: Boolean(part.item.draft) }));
 function mountSecureNotes(host) {
   let passphrase = '', closed = false, creating = false, view = 0;
   let cache = null, made = null; // { data, notes }: the stored text whose notes are shown, and the one that change() has made last
@@ -1060,6 +1067,52 @@ function mountSecureNotes(host) {
     if (!Array.isArray(list)) throw new Error(damaged);
     return list.filter(note => note && typeof note === 'object').map(note => ({ ...note, title: String(note.title ?? ''), body: String(note.body ?? '') }));
   }
+  followStored('vault', (before, text) => {
+    const last = readLast('vault');
+    writeLast('vault', lastNotes.get(text) || { text, ...emptyNote() });
+    return () => writeLast('vault', last);
+  });
+  const sealNote = async (text, note, secret) => ({ text, ...emptyNote(), ...(Object.values(note).some(list => list.length) && { kept: await encryptText(JSON.stringify(note), secret) }) });
+  // What is open about the stored notes, `text` with `notes`. With `isLive` this tab has seen everything that was stored.
+  async function openQuestions(text, notes, secret, isLive) {
+    const last = readLast('vault');
+    if (!last) return emptyNote();
+    // With another passphrase it belongs to an earlier vault.
+    const unreadable = error => { if (loadProblem(error)) throw error; return null; };
+    const note = last.kept && await decryptText(last.kept, secret).then(JSON.parse).catch(unreadable) || emptyNote();
+    if (last.text === text) return note;
+    const before = isImported(text) ? null : await read(JSON.parse(last.text), secret).catch(unreadable);
+    return before ? afterOlderTab(note, noteParts(before), noteParts(notes), notes, isLive) : emptyNote();
+  }
+  let questions = emptyNote();
+  async function askAbout(isLive) {
+    const own = form, secret = passphrase, text = storedText('vault'), { data, notes } = cache;
+    if (JSON.parse(text)?.data !== data) return;
+    // Without the code for decrypting nothing is asked now. The next opening or change asks.
+    const note = await openQuestions(text, notes, secret, isLive).catch(() => null);
+    if (!note) return;
+    const last = readLast('vault')?.text === text ? null : await sealNote(text, note, secret);
+    if (form !== own || own.ended || storedText('vault') !== text) return;
+    if (last) writeLast('vault', last);
+    box.show(questions = note);
+  }
+  const box = questionBox(host, {
+    nameOf: id => noteParts(cache.notes).find(part => part.id === id)?.name,
+    async answer(ids, choice) {
+      const own = form, secret = passphrase, text = storedText('vault');
+      let problem = '';
+      if (choice === 'add') problem = await change(notes => [...notes, ...questions.missing.filter(({ id }) => ids.includes(id)).map(({ item }) => item)]);
+      else if (choice === 'delete') problem = await change(notes => noteParts(notes).filter(({ id }) => !ids.includes(id)).map(({ item }) => item));
+      else {
+        const last = await sealNote(text, choice === 'drop' ? withoutMissing(questions, ids) : withoutBack(questions, ids), secret);
+        if (storedText('vault') === text) writeLast('vault', last);
+      }
+      if (form !== own) return;
+      own.show();
+      host.querySelector('[role=status]').textContent = problem && 'The change was not stored. ' + problem;
+      await askAbout(true);
+    },
+  });
   // The notes that are stored now, or null when the vault is gone. While a text is being decrypted, another tab or this one can store a newer one.
   async function newest(secret) {
     for (let sealed = vault(); sealed; sealed = vault()) {
@@ -1076,8 +1129,14 @@ function mountSecureNotes(host) {
       if (!sealed) { problem = 'The vault was erased in another tab.'; return undefined; }
       let next, result;
       try {
-        next = edit(await read(sealed, secret));
+        const text = storedText('vault'), notes = await read(sealed, secret);
+        next = edit(notes);
         result = next && await encryptText(JSON.stringify(next), secret);
+        if (result) {
+          const note = afterOwnChange(await openQuestions(text, notes, secret, true), noteParts(notes), noteParts(next)), after = JSON.stringify(result);
+          lastNotes.clear();
+          lastNotes.set(after, await sealNote(after, note, secret));
+        }
       } catch (error) { problem = explain(error, 'The vault has another passphrase now.'); }
       if (!result) return undefined;
       if (secret === passphrase) made = { data: result.data, notes: next };
@@ -1085,7 +1144,7 @@ function mountSecureNotes(host) {
     });
     // The list shows only what is stored.
     const shown = stored && !problem && await newest(secret).catch(() => null);
-    if (shown && secret === passphrase && !form?.ended) cache = shown;
+    if (shown && secret === passphrase && !form?.ended) { cache = shown; if (form) void askAbout(true); }
     return problem || (stored ? '' : saveProblem());
   }
   // A half-typed note is kept in the vault as well, marked with `draft`, and is back in the form after unlocking.
@@ -1214,6 +1273,7 @@ function mountSecureNotes(host) {
     fill(left || cache.notes.find(note => note.draft));
     if (left) { form.stored = ''; unstored.delete('vault'); void keepLast(); }
     form.show();
+    void askAbout(false);
     addOnEnter(add, [title], [body]);
     add.addEventListener('click', async () => {
       if (!body.value.trim()) { status.textContent = 'Write a note first.'; return; }
@@ -1256,9 +1316,11 @@ function mountSecureNotes(host) {
       if (form !== own || !found) return;
       cache = found;
       own.show();
+      await askAbout(true);
     }
     catch (error) { if (form === own) own.end(explain(error, 'The vault has another passphrase now.')); }
   });
+  const endAnswers = watchLast('vault', () => { if (form && !form.ended) void askAbout(true); });
   showLocked();
   return () => {
     closed = true;
@@ -1267,6 +1329,7 @@ function mountSecureNotes(host) {
     passphrase = '';
     cache = made = null;
     endWatch();
+    endAnswers();
     document.removeEventListener('visibilitychange', onHidden);
   };
 }
@@ -1947,8 +2010,8 @@ function mountCountdownBoard(host) {
   });
   const interval = setInterval(tick, 1000);
   render();
-  const endWatch = watchStored('countdowns', render);
-  return () => { clearInterval(interval); draft.close(); endWatch(); };
+  const endWatch = watchStored('countdowns', render), endOlder = watchOlderTabs(host, 'countdowns', [], listParts(({ name }) => name));
+  return () => { clearInterval(interval); draft.close(); endWatch(); endOlder(); };
 }
 // Browsers leave a key or cell that is partly visible where it is when it gets the focus. Clicks are left alone, because the strip must not move under the pointer.
 function showFocused(strip) {
@@ -2353,8 +2416,8 @@ function mountKanban(host) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   render();
-  const endWatch = watchStored('kanban', render);
-  return () => { draft.close(); endWatch(); };
+  const endWatch = watchStored('kanban', render), endOlder = watchOlderTabs(host, 'kanban', first, boardParts(columns.map(([id]) => id)));
+  return () => { draft.close(); endWatch(); endOlder(); };
 }
 function mountM3uPlayer(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -2449,7 +2512,8 @@ function mountEyedropper(host) {
       playTone(990, 0.06);
     } catch { status.textContent = 'Picker dismissed.'; }
   });
-  return watchStored(key, render);
+  const endWatch = watchStored(key, render), endOlder = watchOlderTabs(host, key, [], { ...listParts(), limit: 24 });
+  return () => { endWatch(); endOlder(); };
 }
 // Adds text to the end of an element. The text is kept in blocks, so that a new line takes the same time however long the
 // log is, and pieces that come quickly one after the other are added together. The oldest blocks are left out at some point.
@@ -2749,6 +2813,8 @@ function mountFlashcards(host) {
       restart();
     }),
     watchStored('widget:flashcards-known', () => { known = withMarks(load('widget:flashcards-known', [])); render(); }),
+    watchOlderTabs(host, 'widget:flashcards-text', sample, lineParts),
+    watchOlderTabs(host, 'widget:flashcards-known', [], listParts(id => `“${id}” as known`)),
   ];
   card.addEventListener('click', () => { flipped = !flipped; show(); });
   const advance = mark => {
@@ -3337,8 +3403,8 @@ function mountSubscriptions(host) {
     draft.clear();
   });
   render();
-  const endWatch = watchStored(key, render);
-  return () => { draft.close(); endWatch(); };
+  const endWatch = watchStored(key, render), endOlder = watchOlderTabs(host, key, [], listParts(({ name }) => name));
+  return () => { draft.close(); endWatch(); endOlder(); };
 }
 function mountCalendarPlanner(host) {
   host.innerHTML = `<div class="widget-panel calendar-planner">
@@ -3428,7 +3494,8 @@ function mountCalendarPlanner(host) {
     soon.later();
   }
   render();
-  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', newDay); soon.close(); endWatch(); unsaved.close(); };
+  const endOlder = watchOlderTabs(host, key, {}, dayParts);
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', newDay); soon.close(); endWatch(); endOlder(); unsaved.close(); };
 }
 function mountDaysUntil(host) {
   host.innerHTML = `<div class="widget-panel">

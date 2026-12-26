@@ -2,25 +2,25 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
 
-const PASSWORD = 'correct horse';
+export const PASSWORD = 'correct horse';
 const status = '#tool-widget [role=status]';
-const says = (page, words) => page.waitForFunction(([selector, words]) => document.querySelector(selector)?.textContent.includes(words), [status, words]);
-const open = async (session, id) => {
+export const says = (page, words) => page.waitForFunction(([selector, words]) => document.querySelector(selector)?.textContent.includes(words), [status, words]);
+export const open = async (session, id) => {
   const page = await session.context.newPage();
   page.on('dialog', (dialog) => dialog.accept().catch(() => {}));
   await page.goto(`${session.origin}/#/tool/${id}`);
   await page.locator('#tool-widget > :not([data-studio-wait])').first().waitFor();
   return page;
 };
-const unlock = async (page) => {
+export const unlock = async (page) => {
   await page.fill('[data-master]', PASSWORD);
   await page.click('[data-unlock]');
   await says(page, 'Vault unlocked');
 };
 // The vault as version 1.1.0 stored it, made by the OpenSSL of Node, because over plain HTTP the browser does not encrypt.
-const keyOf = (salt) => pbkdf2Sync(PASSWORD, salt, 150000, 32, 'sha256');
-const seal = (text) => {
-  const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', keyOf(salt), iv);
+const keyOf = (salt, password = PASSWORD) => pbkdf2Sync(password, salt, 150000, 32, 'sha256');
+export const seal = (text, password = PASSWORD) => {
+  const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', keyOf(salt, password), iv);
   const data = Buffer.concat([cipher.update(text), cipher.final(), cipher.getAuthTag()]);
   return { app: 'localkit-backup', v: 1, salt: salt.toString('base64'), iv: iv.toString('base64'), data: data.toString('base64') };
 };
@@ -30,9 +30,9 @@ const unseal = (payload) => {
   return Buffer.concat([cipher.update(data.subarray(0, -16)), cipher.final()]).toString();
 };
 // The code of version 1.1.0 for reading and storing, without its page. It keeps what it has read until it is opened again.
-const oldTab = async (session, start = true) => {
+export const oldTab = async (session, start = true) => {
   const page = await session.context.newPage();
-  await page.exposeFunction('seal', seal);
+  await page.exposeFunction('seal', (text, password) => seal(text, password || undefined));
   await page.exposeFunction('unseal', unseal);
   await page.goto(`${session.origin}/#/`);
   await page.evaluate(() => {
@@ -44,7 +44,7 @@ const oldTab = async (session, start = true) => {
         this.vault = { label: String(label || ''), entries, files, keys };
       },
       async persist() {
-        this.save('vault-suite-blob', await window.seal(JSON.stringify(this.vault)));
+        this.save('vault-suite-blob', await window.seal(JSON.stringify(this.vault), this.password));
       },
       async remove(name) {
         for (const list of ['entries', 'files', 'keys']) this.vault[list] = this.vault[list].filter((item) => (item.title ?? item.name) !== name);
@@ -59,7 +59,7 @@ const oldTab = async (session, start = true) => {
   if (start) await page.evaluate(() => window.old.open());
   return { remove: (name) => page.evaluate((name) => window.old.remove(name), name), add: (name) => page.evaluate((name) => window.old.add(name), name), page };
 };
-const create = async (session) => {
+export const create = async (session) => {
   const page = await open(session, 'vault-suite');
   await page.click('[data-create-open]');
   await page.fill('[data-new-master]', PASSWORD);
@@ -68,7 +68,7 @@ const create = async (session) => {
   await says(page, 'Vault unlocked');
   return page;
 };
-const add = async (page, title) => {
+export const add = async (page, title) => {
   await page.click('[data-add-entry]');
   const field = page.locator('[data-entry] [data-f=title]').first();
   await page.waitForFunction(() => document.querySelector('[data-entry] [data-f=title]')?.value === 'New entry');
@@ -80,18 +80,18 @@ const add = async (page, title) => {
 };
 const titles = (page) => page.locator('[data-entry] [data-f=title]').evaluateAll((nodes) => nodes.map((node) => node.value).sort());
 const asked = (page) => page.locator('[data-doubts] .earlier-row strong').allTextContents();
-const until = async (page, wanted, doubts) => {
+export const until = async (page, wanted, doubts) => {
   await page.waitForFunction(([wanted, doubts]) => {
     const shown = [...document.querySelectorAll('[data-entry] [data-f=title]')].map((node) => node.value).sort(), rows = [...document.querySelectorAll('[data-doubts] .earlier-row strong')].map((node) => node.textContent);
     return JSON.stringify([shown, rows]) === JSON.stringify([wanted, doubts]);
   }, [[...wanted].sort(), doubts], { timeout: 15000 }).catch(async () => assert.deepEqual([await titles(page), await asked(page)], [[...wanted].sort(), doubts]));
 };
 // Whether everything that the page shows is stored.
-const settled = (page) => page.waitForFunction(() => new Promise((done) => {
+export const settled = (page) => page.waitForFunction(() => new Promise((done) => {
   const text = localStorage.getItem('localkit:vault-suite-blob');
   setTimeout(() => done(text === localStorage.getItem('localkit:vault-suite-blob')), 700);
 }));
-const vaultCheck = (name, run) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp })); } }));
+export const vaultCheck = (name, run) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp })); } }));
 
 export const checks = [
   ...vaultCheck('the last entry deleted in a tab of 1.1.0 stays with a question that names it, and "Keep" counts everywhere', async (session) => {

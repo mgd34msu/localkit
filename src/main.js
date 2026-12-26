@@ -18,7 +18,7 @@ import './styles/print.css';
 import { goneFiles, hasChanged, watchFiles } from './shared/changed-files.js';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
-import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, waitsForTab, encryptText, decryptText } from './storage.js';
+import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, dropLast, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, waitsForTab, encryptText, decryptText } from './storage.js';
 import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
 import { discardAutosaves, finishAutosaves, releaseFiles } from './autosave.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
@@ -3480,6 +3480,7 @@ if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : unde
     });
   }
 }
+dropLast();
 (window.requestIdleCallback || (action => setTimeout(action, 2000)))(loadSearchWords);
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const keepForOffline = () => navigator.serviceWorker.ready.then(({ active }) => active.postMessage('keep'));

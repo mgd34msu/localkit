@@ -1,7 +1,7 @@
 import { toBase64, fromBase64 } from './tools/schema.js';
 import { hasChanged } from './shared/changed-files.js';
 import { aesDecrypt, aesEncrypt, DecryptError, pbkdf2 } from './shared/crypto.js';
-import { usablePart } from './shared/stored.js';
+import { markOfText, usablePart } from './shared/stored.js';
 import { isOwnName } from './shared/studio-files.js';
 
 // ---- Profiles and settings (localStorage)
@@ -111,15 +111,27 @@ export const pageId = Math.random();
 // Where localStorage has no room, the note is in sessionStorage.
 export const LEFT = `localkit-left:${profileName}:`;
 export const VAULT_LEFT = 'localkit-vault-left';
+// What Vault Studio hands on when its page is reloaded: this and the full key of the vault.
+export const VAULT_PASSED = 'localkit-vault-passed:';
 // What a widget could not store when the user left it, by key. The page keeps it until the tool is opened again.
 export const unstored = new Map();
 export const leftKeys = (start = LEFT) => { try { return Object.keys(localStorage).filter(key => key.startsWith(start)); } catch { return []; } };
 // These notes belong to the values from before. Those of a vault that is gone go too.
 const dropLeft = () => {
   unstored.clear();
-  try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ }
-  for (const key of leftKeys('localkit-left:')) try { if (localStorage.getItem(prefixFor(key.split(':')[1]) + 'vault-suite-blob') === null) localStorage.removeItem(key); } catch { /* storage is blocked */ }
+  try { for (const key of Object.keys(sessionStorage)) if (key === VAULT_LEFT || key.startsWith(VAULT_PASSED)) sessionStorage.removeItem(key); } catch { /* storage is blocked */ }
+  const isGone = (profile, name) => localStorage.getItem(prefixFor(profile) + name) === null;
+  for (const key of leftKeys('localkit-left:')) try { if (isGone(key.split(':')[1], 'vault-suite-blob')) localStorage.removeItem(key); } catch { /* storage is blocked */ }
+  dropLast();
+  if (textOf('vault-suite-blob') === null) void vaultCopy('delete').catch(() => {});
 };
+// What src/older-tabs.js keeps about a value goes with the value. Version 1.1.0 erases only the value.
+export function dropLast() {
+  for (const key of leftKeys('localkit-last:')) try {
+    const [, profile, name] = key.match(/^localkit-last:([^:]+):([\s\S]*)$/) || [];
+    if (!name || localStorage.getItem(prefixFor(profile) + name) === null) localStorage.removeItem(key);
+  } catch { /* storage is blocked */ }
+}
 export function announceChange() {
   dropLeft();
   for (const key of [...ownChanges.keys()]) if (textOf(key) === null) resetHere(key, null);
@@ -156,8 +168,8 @@ export const LEAVING = 'localkit-leaving:';
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
-  // src/autosave.js notes here which projects are open, when the others were, and what a closing page could not store as usual.
-  const notes = ['localkit-open:', 'localkit-closed:', LEAVING].map(note => name === null ? note : `${note}${name}:`);
+  // src/autosave.js notes here which projects are open, when the others were, and what a closing page could not store as usual, and src/older-tabs.js what it has seen last.
+  const notes = ['localkit-open:', 'localkit-closed:', LEAVING, 'localkit-last:'].map(note => name === null ? note : `${note}${name}:`);
   try { Object.keys(localStorage).filter(key => notes.some(note => key.startsWith(note))).forEach(key => localStorage.removeItem(key)); } catch { /* storage is blocked */ }
 }
 
@@ -177,14 +189,13 @@ const settling = new Set(); // keys that are looked at in a moment
 const redoing = new Set(); // keys with a change that takes time
 const resets = new Map(); // key -> { text, mark, old } of a value that was erased or imported in the last moment
 const watchers = new Map(); // key -> set of listeners
+const followers = new Map(); // key -> what followStored() has got
 let changes = 0;
 // Tells two texts apart. The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
 let marked = { text: null, mark: '' };
 export function fingerprint(text) {
   if (text === marked.text) return marked.mark;
-  let a = 0x811c9dc5, b = 5381;
-  for (let i = 0; i < text?.length; i++) { a = Math.imul(a ^ text.charCodeAt(i), 0x01000193); b = Math.imul(b, 33) + text.charCodeAt(i) | 0; }
-  marked = { text, mark: text === null ? '' : `${text.length}.${a >>> 0}.${b >>> 0}` };
+  marked = { text, mark: text === null ? '' : markOfText(text) };
   return marked.mark;
 }
 // Node does not wait for these timers.
@@ -274,7 +285,8 @@ function storeChange(key, entry, before, value, again) {
   const isNew = text !== textOf(key);
   // The change does not fit the text of the other tab.
   if (isNew && value === undefined) return false;
-  if (isNew && !saveText(key, text)) return false;
+  const takeBack = isNew ? followers.get(key)?.(textOf(key), text) : null;
+  if (isNew && !saveText(key, text)) { takeBack?.(); return false; }
   const step = { id: entry.id, page: pageId, from: fingerprint(before), to: fingerprint(text) };
   addRecent(ownChanges, key, { ...entry, isRepeated: again || entry.isRepeated }, entry);
   addRecent(knownSteps, key, step);
@@ -394,6 +406,11 @@ export function watchStored(key, listener) {
   return () => { watchers.get(key).delete(listener); };
 }
 
+// Calls `listener` with the stored text and the new one right before changeStored() stores that. When there is no room for it,
+// the function that the listener returns is called.
+export const followStored = (key, listener) => { followers.set(key, listener); };
+export { isImported, read as readText, textOf as storedText };
+
 // The lists of recent files and of Your Files hold at most this many rows.
 export const RECENT_LIMIT = 24;
 export const LIBRARY_LIMIT = 100;
@@ -438,6 +455,9 @@ async function cachedFileIdb(action, id, file) {
     database.close();
   }
 }
+// The vault as this version has stored it last, as an object in the database, where it takes no room from localStorage and goes
+// with the files of its profile. A tab of version 1.1.0 can replace the stored one while no page of Vault Studio is open.
+export const vaultCopy = (action, value) => cachedFileIdb(action, fileName('autosave', 'last-vault-suite-blob'), value);
 // Whether the database takes a Blob. A storage that is only full at the moment counts as one that does. The transaction is
 // undone, so nothing is stored.
 export const takesBlobs = database => new Promise(resolve => {

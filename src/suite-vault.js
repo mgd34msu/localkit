@@ -6,13 +6,13 @@
 // Every change is stored at once, joined with what other tabs have stored (shared/vault-data.js). The key is ready while the
 // vault is open, so storing needs no waiting and also works while the page closes or locks.
 import { saveSoon } from './autosave.js';
-import { changeStored, fullKey, LEFT, leftKeys, load, saveProblem, saveText, sealer, VAULT_LEFT, watchStored } from './storage.js';
+import { changeStored, fullKey, LEFT, leftKeys, load, saveProblem, saveText, sealer, VAULT_LEFT, VAULT_PASSED, vaultCopy, watchStored } from './storage.js';
 import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecurePage, requireWebCrypto, webCrypto } from './shared/crypto.js';
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
 import { askBeforeLeaving } from './shared/recordings.js';
 import { loadProblem } from './shared/loading.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, goneNote, isGone, makeDialog, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
-import { answerDoubts, doubtsOf, isOfOldTab, joinOldTab, mergeVaults, NotAVault, onlyChanges, readVault, sameVault, vaultText, withEntry, withSeen, withSteps } from './shared/vault-data.js';
+import { answerDoubts, doubtsOf, isOfOldTab, joinOldTab, markOf, mergeVaults, newMark, NotAVault, onlyChanges, readVault, sameVault, vaultText, withEntry, withSeen, withSteps } from './shared/vault-data.js';
 import { slug } from './shared/words.js';
 import { fromBase64, localDateTime, toBase64 } from './tools/schema.js';
 
@@ -37,7 +37,7 @@ function keepUnsaved(list) {
 // What other tabs have stored, one after the other and still encrypted, with the vault before it. A tab with version 1.1.0
 // drops what it has not read, and only what was stored before says what that was. So the page also collects this while the
 // vault is locked or another tool is open, and hands it on when it is reloaded.
-const PASSED = `localkit-vault-passed:${fullKey(STORED)}`;
+const PASSED = VAULT_PASSED + fullKey(STORED);
 let passed = [];
 const parsed = text => { try { const sealed = JSON.parse(text); return typeof sealed?.data === 'string' ? sealed : null; } catch { return null; } };
 // An imported text has white space at its end (storage.js). What was there before an import does not count any more.
@@ -70,6 +70,28 @@ addEventListener('pagehide', () => {
   const list = leadingHere(passed);
   if (list) try { sessionStorage.setItem(PASSED, JSON.stringify({ time: Date.now(), list })); } catch { /* no room */ }
 });
+// The stored vault once more, { sealed, mark }, for when an old tab replaces it while no page of Vault Studio is open, or with
+// another master password. `mark` tells whether that tab had read this one.
+let nextCopy = null, copying = null;
+function keepCopy(sealed, vault) {
+  nextCopy = { sealed, mark: newMark(vault) };
+  copying ??= (async () => {
+    for (let copy = nextCopy; copy; copy = nextCopy) {
+      nextCopy = null;
+      // Another tab can have stored a newer one, and keeps that.
+      if (parsed(storedText())?.data === copy.sealed.data) await vaultCopy('put', copy).catch(() => {});
+    }
+    copying = null;
+  })();
+}
+// An old tab drops the line. A vault without one was made by version 1.1.0.
+const isByOldTab = (sealed, vault) => !sealed.line && isOfOldTab(vault);
+// The copy, when an old tab has stored something else since then.
+async function replacedCopy(sealed) {
+  await copying;
+  const copy = sealed.line || isImported(storedText()) ? null : await vaultCopy('get').catch(() => null);
+  return copy?.sealed && copy.sealed.data !== sealed.data ? copy : null;
+}
 const KEPT = ' Your last changes are kept only until this page closes. Download an encrypted backup';
 const ERASED = 'The vault was erased in another tab.', REPLACED = 'The stored vault has another master password now, or another tab has replaced it.';
 const TRIES_ALL = 'Every key in this vault is tried.';
@@ -401,8 +423,12 @@ export function mountVaultSuite(host) {
       versions = [...versions, old.theirs].slice(-300);
     }
     if (isOfOldTab(theirs)) openBack(before, open).forEach(join);
-    // A newer tab has taken over all of these, but an old one goes on from its own.
-    else versions = [...versions, ...openBack(before, open, true).map(old => old.theirs)].slice(-300);
+    // A newer tab has taken over all of these, but an old one goes on from its own. A tab of version 1.2.0 stores the mark that it
+    // has read, and brings back what an old tab has deleted last, without a question.
+    else for (const old of openBack(before, open, true)) {
+      if (isOfOldTab(old.theirs) && markOf(theirs) !== newMark(theirs)) vault = joinOldTab(old.theirs, versions, vault);
+      versions = [...versions, old.theirs].slice(-300);
+    }
     if (!isKnown) join({ sealed, theirs });
     passed = [sealed];
     endTyping();
@@ -497,6 +523,7 @@ export function mountVaultSuite(host) {
     if (!job.stored) return REPLACED;
     steps = all.slice(-500);
     known = job.stored;
+    if (storedVault()?.data === known.data) keepCopy(storedVault(), known.vault);
     take(known);
     size = known.data?.length || 0;
     const same = sameVault(vault, known.vault);
@@ -706,7 +733,7 @@ export function mountVaultSuite(host) {
       : stored ? 'A vault exists in this profile. Enter its master password to unlock.' : 'No vault yet. Create one with a master password.';
     const earlier = load(EARLIER, []);
     fill($('[data-earlier]'), earlier.length ? `<div class="vault-panel"><h4>Earlier vaults</h4>
-      <p class="muted">A backup has replaced them. Each opens with the master password it had.</p>
+      <p class="muted">A backup or a tab with an older version of LocalKit has replaced them. Each opens with the master password it had.</p>
       ${earlier.map(({ time }) => `<div class="earlier-row"><span>Replaced ${esc(new Date(time).toLocaleString())}</span>
         <button type="button" class="button secondary-button" data-earlier-use="${time}">Bring back</button>
         <button type="button" class="button secondary-button" data-earlier-get="${time}">Download</button>
@@ -756,6 +783,7 @@ export function mountVaultSuite(host) {
     held = kept;
     saved = backed;
     size = (sealed || kept.mine).data.length;
+    if (sealed && !isByOldTab(sealed, current)) keepCopy({ ...sealed, ...(line && { line }) }, current);
     showKept();
     selectedEntryId = vault.entries[0]?.id || null;
     $('[data-locked-panel]').hidden = true;
@@ -796,9 +824,14 @@ export function mountVaultSuite(host) {
     if (sealed) try { current = await read(sealed); } catch (error) { problem = error; }
     // An old tab has stored while this page had the vault closed. Then it opens as it was before, and store() takes over what
     // was stored since then.
-    let first = null;
-    if (current && !waiting.length && isOfOldTab(current) && leadingHere(passed) === passed) {
-      const before = passedSince(null, sealed);
+    let first = null, isEarlier = false;
+    const copy = sealed && !waiting.length && (!current || isByOldTab(sealed, current)) && await replacedCopy(sealed), opens = copy && await read(copy.sealed).then(() => true, error => error instanceof DecryptError ? false : null);
+    // The copy has the password that was typed, or the old tab has stored with another one without knowing everything.
+    if (copy && (current ? opens === false && markOf(current) !== copy.mark : problem instanceof DecryptError && opens)) isEarlier = true;
+    if (closed || vault) return;
+    if (isEarlier) { keepEarlier(copy.sealed); if (!current) { showVaultState(); say(`An older tab has stored the vault with another master password. ${whereEarlier(copy.sealed)}`); return; } }
+    if (current && !waiting.length && isOfOldTab(current)) {
+      const before = [...(opens && !passed.some(({ data }) => data === copy.sealed.data) ? [copy.sealed] : []), ...(leadingHere(passed) === passed ? passedSince(null, sealed) : [])];
       try { await Promise.all([...new Set(before.map(({ salt }) => salt))].filter(salt => !ring.has(salt)).map(salt => sealer(password, salt).then(made => ring.set(salt, made)))); }
       catch (error) { say(whyClosed(error)); return; }
       first = openBack(before, payload => readVault(ring.get(payload.salt).open(payload), current))[0];
@@ -813,6 +846,7 @@ export function mountVaultSuite(host) {
     else openVault({ sealed: current && sealed, current: current || from, mine, kept, backed, earlier: countsOf(left), made: ring.get((current ? sealed : kept.mine).salt), ring, password });
     // So that the text below names what is there after that.
     if (first) { const problem = await takeOver(); if (!vault) return; if (!problem) sayOpen(); }
+    if (isEarlier) say(`${status.textContent} An older tab has stored the vault with another master password, and it did not know everything that was in it. ${whereEarlier(copy.sealed)}`);
     const text = status.textContent;
     // Stores what waited here, and takes over what another tab has stored in the meantime.
     if ((mine || hasChanges() || storedVault()?.data !== known.data) && !await persistAndSay(text)) left.forEach(dropNote);
@@ -821,6 +855,14 @@ export function mountVaultSuite(host) {
   $('[data-master]').addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-unlock]').click(); });
 
   // ---- Backups
+  // Puts a vault that an old tab has replaced to the earlier ones. Without room there it stays in this page.
+  function keepEarlier(sealed) {
+    const list = load(EARLIER, []), isThere = list.some(item => item.sealed.data === sealed.data);
+    if (isThere || saveText(EARLIER, JSON.stringify([...list, { time: Date.now(), sealed }]), true)) void vaultCopy('delete').catch(() => {});
+    else if (!unsaved.some(({ mine }) => mine.data === sealed.data)) keep([...unsaved, { mine: sealed, from: sealed, time: Date.now(), safe: false }]);
+  }
+  const whereEarlier = sealed => load(EARLIER, []).some(item => item.sealed.data === sealed.data) ? 'The vault from before that is on the lock screen under “Earlier vaults”. It opens with the master password it had.'
+    : 'The browser storage has no room for the vault from before that. Download it under “Changes that are not stored”.';
   // Puts another vault in the place of the stored one. The old one goes to the earlier vaults, or away when `keep` is false.
   function replaceVault(payload, { keep, drop }) {
     const list = load(EARLIER, []), old = storedVault();
@@ -1346,6 +1388,7 @@ export function mountVaultSuite(host) {
 
   syncSummary();
   showVaultState();
+  if (!storedText()) void vaultCopy('delete').catch(() => {});
   return () => {
     typed.close();
     storeNow();
