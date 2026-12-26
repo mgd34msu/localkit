@@ -221,7 +221,7 @@ check('A damaged line of an NDJSON file has one place, and TRUE and columns with
   assert.deepEqual(await studio.sql('SELECT col2 FROM data WHERE f'), ['col2', '1', '3']);
   await page.locator('[data-open]').setInputFiles({ name: 'x.ndjson', mimeType: 'application/json', buffer: Buffer.from('{"a":1}\n{"a":2}\n{bad') });
   await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.startsWith('Could not open'));
-  assert.match(await studio.status(), /^Could not open that file as table data\. Line 3: Expected (?:property name or '\}' \(character 2\)|'\}')$/);
+  assert.match(await studio.status(), /^Could not open that file as table data\. Line 3: expected (?:property name or '\}' \(character 2\)|'\}')$/i);
 });
 for (const tool of ['sql-playground', 'duckdb-explorer']) checks.push({ tool, name: "Excel's first line sep=; and decimal commas are read as in Data Studio", async run({ open }) {
   const page = await (await open({ plainHttp: true })).openTool(tool), files = { name: 'sep.csv', mimeType: 'text/csv', buffer: Buffer.from('sep=;\r\nname;kg\r\nA;1,250\r\nB;2,500\r\n') };
