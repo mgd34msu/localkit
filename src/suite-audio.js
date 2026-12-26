@@ -883,13 +883,15 @@ export function mountAudioStudio(host, app) {
       gain.channelCountMode = 'explicit';
       const g = gainOf(t.gainDb);
       const [t0, t1] = spanOf(t), [leastIn, leastOut] = edgeFades({ from: t.trimStart, to: t.trimEnd, length: t.buffer.duration, reverse: t.reverse });
+      // Firefox moves the ends of a ramp to whole samples, so they are there already.
+      const whole = time => Math.round(time * SR) / SR;
       const [fadeIn, fadeOut] = fitFades(t1 - t0, Math.max(leastIn, t.fadeIn), Math.max(leastOut, t.fadeOut));
-      gain.gain.setValueAtTime(fadeIn ? 0 : g, t0);
-      if (fadeIn) gain.gain.linearRampToValueAtTime(g, t0 + fadeIn);
+      gain.gain.setValueAtTime(fadeIn ? 0 : g, whole(t0));
+      if (fadeIn) gain.gain.linearRampToValueAtTime(g, whole(t0 + fadeIn));
       if (fadeOut) {
         // A ramp from g to g, because a value set at a time ends a ramp that is still running.
-        gain.gain.linearRampToValueAtTime(g, Math.max(t0 + fadeIn, t1 - fadeOut));
-        gain.gain.linearRampToValueAtTime(0, t1);
+        gain.gain.linearRampToValueAtTime(g, whole(Math.max(t0 + fadeIn, t1 - fadeOut)));
+        gain.gain.linearRampToValueAtTime(0, whole(t1));
       }
       const chain = [src, gain];
       for (const [type, frequency, db] of [['lowshelf', 200, t.eq.low], ['peaking', 1000, t.eq.mid], ['highshelf', 4000, t.eq.high]]) {
@@ -1019,8 +1021,15 @@ export function mountAudioStudio(host, app) {
       const mix = await renderMix();
       if (own !== playRun) return;
       const ctx = audioCtx();
-      await ctx.resume();
+      // Firefox never answers on a computer without a sound output.
+      const starts = await Promise.race([ctx.resume().then(() => true), new Promise(late => setTimeout(late, 5000))]);
       if (own !== playRun) return;
+      if (!starts) {
+        preparing = false;
+        stopPlayback();
+        say('This browser found no sound output. Connect headphones or speakers, or export the mix.');
+        return;
+      }
       const gain = ctx.createGain(), analyser = ctx.createAnalyser();
       gain.gain.value = levelOf(mix);
       analyser.fftSize = 512;

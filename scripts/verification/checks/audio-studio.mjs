@@ -343,8 +343,8 @@ export const checks = [
       };
       const of = (length, value) => Object.defineProperty((i) => value(i), 'length', { value: length });
       const at = (i) => sound(i / 44100, i);
-      // Where trimming cut into the sound, 3 ms of fade keep it from clicking.
-      const edge = (i, length) => (values) => values.map((value) => value * Math.min(1, i / 132.3, (length - i) / 132.3));
+      // Where trimming cut into the sound, 3 ms of fade, 132 samples, keep it from clicking.
+      const edge = (i, length) => (values) => values.map((value) => value * Math.min(1, i / 132, (length - i) / 132));
       await compare(of(88200, at), 'unchanged', 0.00002);
       await setField(page, '[data-gain]', '-6');
       const gain = 10 ** (-6 / 20);
