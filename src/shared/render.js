@@ -7,10 +7,11 @@
 // Only headingIds(), markdownTable() and htmlToMarkdown() for text without tables work without a browser.
 import { splitFrontmatter } from './frontmatter.js';
 import { longWork } from './long-work.js';
+import { checkMarkup } from './markup-depth.js';
 import { linkOf, PREFIX } from './shown-links.js';
 import { displayWidth } from './words.js';
 
-const inert = html => new DOMParser().parseFromString(html, 'text/html');
+const inert = (html, options) => { checkMarkup(html, options); return new DOMParser().parseFromString(html, 'text/html'); };
 const name = node => node.localName?.toLowerCase();
 
 // The body of a page, for readers that leave out what only browsers without scripts show. A page is read without scripts here,
@@ -174,6 +175,22 @@ const svgAddress = svg => {
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 };
 
+// DOMPurify puts copies of all that is in an unknown element behind it. With hundreds of them inside each other, every element
+// would be copied hundreds of times. So their content is moved instead. Of these elements it leaves out the content as well, and
+// the page itself stays.
+const WITH_CONTENT = new Set(('html body annotation-xml audio colgroup desc foreignobject head iframe math mi mn mo ms mtext noembed noframes noscript '
+  + 'plaintext script style svg template thead title video xmp').split(' '));
+export function sanitize(purifier, source, options) {
+  const move = (node, { tagName, allowedTags }) => {
+    if (node.nodeType !== 1 || allowedTags[tagName] || WITH_CONTENT.has(tagName) || !node.firstChild) return;
+    const content = node.ownerDocument.createDocumentFragment();
+    while (node.firstChild) content.append(node.firstChild);
+    node.after(content);
+  };
+  purifier.addHook('uponSanitizeElement', move);
+  try { return purifier.sanitize(source, options); } finally { purifier.removeHook('uponSanitizeElement', move); }
+}
+
 // source: HTML text or an element of an inert document, which is changed.
 // options.ids      prefix for this part's ids, needed when several parts are shown together
 // options.link     address => '#id' of a place in the shown document, or undefined
@@ -204,7 +221,7 @@ export async function showHtml(source, { ids = '', link, picture } = {}) {
   for (const select of body.querySelectorAll('select')) select.replaceWith((select.querySelector('option[selected]') || select.querySelector('option'))?.textContent.trim() || '');
   for (const node of body.querySelectorAll(AS_DIV)) rename(node, 'div');
 
-  const clean = purifier.sanitize(body, {
+  const clean = sanitize(purifier, body, {
     RETURN_DOM: true, ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRIBUTES, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, SANITIZE_DOM: false,
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|sms|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
   });
@@ -245,14 +262,15 @@ export async function showHtml(source, { ids = '', link, picture } = {}) {
 
 // options are those of showHtml(), and the signal of the run.
 export async function showMarkdown(source, options) {
-  const { body } = inert(await markdownBody(source, options));
+  const { body } = inert(await markdownBody(source, options), { lines: false });
   addHeadingIds(body);
   return showHtml(body, options);
 }
 
 async function exportBody(html, nextId) {
+  checkMarkup(html, { lines: false });
   const { default: purifier } = await import('dompurify');
-  const body = purifier.sanitize(html, { RETURN_DOM: true, FORCE_BODY: true, SANITIZE_DOM: false });
+  const body = sanitize(purifier, html, { RETURN_DOM: true, FORCE_BODY: true, SANITIZE_DOM: false });
   addHeadingIds(body, nextId);
   return body.innerHTML;
 }
@@ -359,6 +377,7 @@ const NOT_EMPTY = new Set(['AREA', 'BASE', 'BR', 'COL', 'COMMAND', 'EMBED', 'HR'
   'A', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TH', 'TD', 'IFRAME', 'SCRIPT', 'AUDIO', 'VIDEO']);
 function withoutEmptyParts(source) {
   if (typeof DOMParser === 'undefined') return source; // a unit test
+  if (typeof source === 'string') checkMarkup(source);
   // Parsed as the package does it with a text
   const root = typeof source !== 'string' ? source.cloneNode(true) : new DOMParser().parseFromString(`<x-turndown id="turndown-root">${source}</x-turndown>`, 'text/html').getElementById('turndown-root');
   if (!root) return source;

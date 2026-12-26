@@ -40,12 +40,18 @@ function fill(units, width) {
   }
   return lines;
 }
-function linesAt(units, width, measure) {
+// Gives null as soon as the words need more than `most` lines.
+function linesAt(units, width, measure, most = Infinity) {
   const spaces = new Map();
-  const measured = units.flatMap(unit => {
+  const measured = [];
+  let total = 0;
+  for (const unit of units) {
     const own = measure(unit.text);
-    return own <= width ? [{ ...unit, width: own }] : partsOf(unit, text => cut(text, width, measure)).map(part => ({ ...part, width: measure(part.text) }));
-  });
+    if (own <= width) measured.push({ ...unit, width: own });
+    else for (const part of partsOf(unit, text => cut(text, width, measure))) measured.push({ ...part, width: measure(part.text) });
+    total += own;
+    if (total > width * most * 1.1) return null;
+  }
   for (const unit of measured) {
     if (!spaces.has(unit.gap)) spaces.set(unit.gap, unit.gap ? measure(unit.gap) : 0);
     unit.space = spaces.get(unit.gap);
@@ -53,7 +59,7 @@ function linesAt(units, width, measure) {
   let lines = fill(measured, width);
   // Lines of about the same length instead of one word left over: the narrowest width that needs no further line.
   if (lines.length > 1) {
-    let low = Math.max(width / 2, ...measured.map(unit => unit.width)), high = width;
+    let low = measured.reduce((most, unit) => Math.max(most, unit.width), width / 2), high = width;
     while (high - low > width / 200) {
       const middle = (low + high) / 2;
       if (fill(measured, middle).length > lines.length) low = middle; else high = middle;
@@ -81,8 +87,8 @@ export function placeHeadline({ text, x, y, size, align = 'center', width, heigh
       return known.get(part);
     };
     if (own > size / 2 && units.some(unit => measureOwn(unit.text) > wide)) return null;
-    const lines = linesAt(units, wide, measureOwn);
-    return lines.length === 1 || lines.length * own * LINE_HEIGHT <= high ? { size: own, lines } : null;
+    const lines = linesAt(units, wide, measureOwn, Math.max(1, high / (own * LINE_HEIGHT)));
+    return !lines ? null : lines.length === 1 || lines.length * own * LINE_HEIGHT <= high ? { size: own, lines } : null;
   };
   let best = attempt(size);
   if (!best) {

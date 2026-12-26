@@ -143,14 +143,23 @@ export const linksNote = ({ links = 0, lost = 0 }) => [
 ].filter(Boolean).join(' ');
 // Adds the links that draw() has met, { page, target, area }. `places` holds the page and height of every id of a block.
 export function addLinks(document, links, places, lib) {
-  const { context } = document, { PDFHexString, PDFName } = lib, first = document.getPage(0);
+  const { context } = document, { PDFHexString, PDFName } = lib, first = document.getPage(0), long = new Map();
+  const action = target => {
+    const ascii = Array.from(new TextEncoder().encode(target), byte => byte.toString(16).padStart(2, '0')).join('');
+    return { Type: 'Action', S: 'URI', URI: PDFHexString.of(ascii) };
+  };
+  // Every line of a link is an area of its own. A long address is in the file once, and not again for each of its lines.
+  const actionOf = target => {
+    if (target.length < 1000) return action(target);
+    if (!long.has(target)) long.set(target, context.register(context.obj(action(target))));
+    return long.get(target);
+  };
   for (const { page, target, area } of links) {
     const found = target.startsWith('#') && (places.get(placeOf(target.slice(1), places)) || isTop(target) && { page: first, y: first.getHeight() });
     if (target.startsWith('#') && !found) continue;
-    const ascii = Array.from(new TextEncoder().encode(target), byte => byte.toString(16).padStart(2, '0')).join('');
     page.node.addAnnot(context.register(context.obj({
       Type: 'Annot', Subtype: 'Link', Rect: area.map(value => Math.round(value * 100) / 100), Border: [0, 0, 0], F: 4,
-      ...(found ? { Dest: [found.page.ref, PDFName.of('XYZ'), null, found.y, null] } : { A: { Type: 'Action', S: 'URI', URI: PDFHexString.of(ascii) } }),
+      ...(found ? { Dest: [found.page.ref, PDFName.of('XYZ'), null, found.y, null] } : { A: actionOf(target) }),
     })));
   }
 }

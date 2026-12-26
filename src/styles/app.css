@@ -457,7 +457,7 @@ html:has(.fills-window) { overflow: hidden; }
 .tray-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .tray-row { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; cursor: pointer; }
 .tray-row small { color: var(--muted); margin-left: 8px; }
-:is(.tray-row, .drop-banner) > span, .collection-row h3, .recipe-builder ~ p { min-width: 0; overflow-wrap: anywhere; }
+:is(.tray-row, .drop-banner) > span, .collection-row h3, .own-recipe { min-width: 0; overflow-wrap: anywhere; }
 .collection-row { margin-top: 16px; }
 .onboard-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .onboard-list li { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }

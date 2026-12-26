@@ -14,7 +14,7 @@ import { applyEdit, continueList, createLineIndex, createTextHistory, findMatche
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
-import { joinedWord, nextLongWord, showDirection } from './shared/direction.js';
+import { cannotWrap, nextLongWord, showDirection } from './shared/direction.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -490,12 +490,12 @@ export function mountTextStudio(host) {
   };
   const setWrap = on => { wrapToggle.checked = on; editor.wrap = on ? 'soft' : 'off'; };
   function watchWords() {
-    const line = longWord(), held = line || joinedWord(known);
+    const line = longWord(), held = line || cannotWrap(known);
     if (!held) { insists = false; if (unwrapped) { unwrapped = false; setWrap(true); } return; }
     if (!wrapToggle.checked || insists) return;
     unwrapped = true;
     setWrap(false);
-    say(line ? `Wrap is off, because line ${line.toLocaleString('en-US')} has a word of more than ${LONG_LINE.toLocaleString('en-US')} letters.` : 'Wrap is off, because the text has a word of thousands of letters.');
+    say(line ? `Wrap is off, because line ${line.toLocaleString('en-US')} has a word of more than ${LONG_LINE.toLocaleString('en-US')} letters.` : 'Wrap is off, because the text has a line or word that is too long for it.');
   }
   wrapToggle.addEventListener('change', () => { unwrapped = false; insists = wrapToggle.checked; setWrap(wrapToggle.checked); scheduleGutter(); });
   let numbersTimer = null;

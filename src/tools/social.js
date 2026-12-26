@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, toggle, tool, download, asHex } from './schema.js';
 import { digest } from '../shared/crypto.js';
+import { checkMarkup } from '../shared/markup-depth.js';
 import { withFileText } from '../shared/decode.js';
 import { countCharacters, countWords } from '../shared/words.js';
 
@@ -58,6 +59,7 @@ tools['hashtag-analytics'] = tool('Rank hashtags by frequency in a block of soci
   return rows.length ? { stats, table: { headers: ['Hashtag', 'Count'], rows }, text: rows.map(([tag]) => tag).join(' ') } : { stats, text: '', note: 'No hashtags were found.' };
 }, { live: true });
 tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in an HTML file.', [text('input', 'HTML', '<img src="chart.png">\n<img src="logo.png" alt="LocalKit logo">\n<img src="photo.jpg" alt="">'), files('.html,.htm', false, 'Open HTML file')], withFileText(async ({ input }) => {
+  checkMarkup(input);
   const doc = new DOMParser().parseFromString(input, 'text/html');
   const images = [...doc.querySelectorAll('img')];
   if (!images.length) throw new Error('No <img> elements were found in this HTML.');

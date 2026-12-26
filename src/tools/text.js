@@ -2,14 +2,15 @@ import { text, field, number, choice, toggle, files, tool, lines, utf8, download
 import { withFileText } from '../shared/decode.js';
 import { frontmatterNote, splitFrontmatter } from '../shared/frontmatter.js';
 import { longWork } from '../shared/long-work.js';
+import { checkMarkup } from '../shared/markup-depth.js';
 import { characters, countCharacters, words, countWords, READING_RATE, readingMinutes, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
 import { once } from '../shared/once.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let compareTexts;
 const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
-let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, showMarkdown, tableGrid;
-const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, showMarkdown, tableGrid } = await import('../shared/render.js')); };
+let exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, sanitize, showMarkdown, tableGrid;
+const needRender = async () => { ({ exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readPage, readableText, sanitize, showMarkdown, tableGrid } = await import('../shared/render.js')); };
 let xmlText;
 const needDocx = async () => { ({ xmlText } = await import('../shared/docx.js')); };
 let beginning, breather, pdfText;
@@ -223,6 +224,7 @@ const withSettingsNote = async (source, result, context) => {
 // The text of the main heading of a page, without the signs of Markdown. Only a page without <h1> uses another heading, and
 // only one without any heading of its own uses those in quotes and lists.
 function headingText(html) {
+  checkMarkup(html, { lines: false });
   const page = new DOMParser().parseFromString(html, 'text/html');
   page.querySelectorAll('br').forEach(node => node.replaceWith(' '));
   const headings = [...page.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(node => ({ main: node.localName === 'h1', inside: Boolean(node.closest('blockquote, li')), text: node.textContent.replace(/\s+/g, ' ').trim() })).filter(({ text }) => text);
@@ -600,10 +602,13 @@ tools['html-article-extractor'] = tool('Extract the main article from a saved HT
     else form.remove();
   }
   const siteHeader = node => !node.closest('article, main') && node.closest('header');
-  const candidates = [...doc.querySelectorAll('article, main, section, div')].map(node => ({
-    node,
-    score: [...node.querySelectorAll('p')].reduce((sum, p) => sum + (siteHeader(p) ? 0 : p.textContent.trim().length), 0),
-  })).sort((a, b) => b.score - a.score);
+  // The letters in the paragraphs of every element. Each paragraph is looked at once.
+  const letters = new Map();
+  for (const p of doc.querySelectorAll('p')) {
+    const own = siteHeader(p) ? 0 : p.textContent.trim().length;
+    if (own) for (let node = p.parentElement; node; node = node.parentElement) letters.set(node, (letters.get(node) || 0) + own);
+  }
+  const candidates = [...doc.querySelectorAll('article, main, section, div')].map(node => ({ node, score: letters.get(node) || 0 })).sort((a, b) => b.score - a.score);
   const article = candidates[0]?.score > 0 ? candidates[0].node : doc.body;
   // A header outside article and main holds the headline if the text follows it without another headline of that rank.
   // Otherwise it is the banner of the site.
@@ -618,13 +623,14 @@ tools['html-article-extractor'] = tool('Extract the main article from a saved HT
     if (own === 9 || after?.localName !== 'p' || after.closest('article, main')) header.remove();
   });
   const { default: purifier } = await import('dompurify');
-  const clean = purifier.sanitize(article.innerHTML, { USE_PROFILES: { html: true } });
+  const clean = sanitize(purifier, article.innerHTML, { USE_PROFILES: { html: true } });
   const markdown = (await htmlToMarkdown(clean, { codeBlockStyle: 'indented' })).trim() + '\n';
   if (!markdown.trim()) throw new Error('No article content was found in this HTML.');
   return { text: markdown, files: [download('article.md', markdown, 'text/markdown')], stats: { 'Article words': countWords(markdown) } };
 }));
 tools['html-table-extractor'] = tool('Extract every table from a saved HTML page as CSV files.', [text('input', 'HTML', '<table><tr><th>Name</th><th>Score</th></tr><tr><td>Ada</td><td>8</td></tr></table>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
   await needRender();
+  checkMarkup(input);
   const doc = new DOMParser().parseFromString(input, 'text/html');
   const tables = [...doc.querySelectorAll('table')];
   if (!tables.length) throw new Error('No tables were found in this HTML.');

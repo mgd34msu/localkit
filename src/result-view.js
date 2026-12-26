@@ -12,7 +12,7 @@ import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './s
 import { loadProblem } from './shared/loading.js';
 import { prepareFilm } from './shared/film-player.js';
 import { filmAddress } from './shared/touch-safari.js';
-import { showDirection } from './shared/direction.js';
+import { changesFont, showDirection } from './shared/direction.js';
 import { cutLongTexts, cutPlace, easeLongWords } from './shared/shown-part.js';
 import { fitDrawing, revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { say } from './shared/spoken.js';
@@ -66,8 +66,8 @@ function enhanceTable(table, data) {
       const parts = [found.length > limit && `${limit} ${query ? 'matching ' : ''}rows`, width > columns && `${columns} of ${width.toLocaleString('en')} columns`].filter(Boolean);
       note.hidden = !parts.length;
       note.textContent = note.hidden ? '' : `Preview shows the first ${parts.join(' and the first ')}.`;
-      cutLongTexts(body);
-      easeLongWords(body);
+      cutLongTexts(box);
+      easeLongWords(box);
       box.scrollTop = 0;
     } else {
       const shown = new Set(found);
@@ -147,6 +147,7 @@ function showText(box, text) {
   const inColumns = standsInColumns(text);
   box.className = inColumns ? 'text-output columns' : 'text-output';
   showDirection(box, inColumns ? '' : text);
+  if (inColumns && changesFont(text)) box.style.fontFamily = 'monospace';
   const place = cutPlace(text);
   box.textContent = text.slice(0, place);
   if (place < text.length) hiddenPart.set(box, text.slice(place)); else hiddenPart.delete(box);
@@ -244,9 +245,10 @@ function followEdits(pane, box, original) {
     changed = false;
     let edited = box.innerText;
     // The box does not show the last line break of a text. Browsers add one to give the caret a place, or take it away.
-    if (edited !== text) edited = edited.replace(/\n$/, '') + end;
+    const rest = hiddenPart.get(box);
+    if (edited !== text && !rest) edited = edited.replace(/\n$/, '') + end;
     if (!box.matches('.columns')) showDirection(box, edited);
-    edited += hiddenPart.get(box) ?? '';
+    if (rest) edited += rest;
     const links = pane.result.querySelectorAll('.download-list a.download-link');
     pane.output = { ...original, text: edited, ...(files.length ? { files: files.map((file, i) => {
       if (!sameText.has(file)) return file;
@@ -317,10 +319,18 @@ export function showResult(pane, value) {
   const textNode = node.querySelector(':scope > .text-output'), diffNode = node.querySelector(':scope > .diff-output');
   if (textNode) showText(textNode, String(result.text));
   if (diffNode) showDirection(diffNode, diffNode.textContent);
+  // Before anything asks for the size of a part, because that lays out all of them.
+  cutLongTexts(node);
+  easeLongWords(node);
   if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
   if (result.table) enhanceTable(node.querySelector('[data-result-table] table'), result.table);
   else if (result.html && node.querySelector('.shown-document table')) enhanceTable(node.querySelector('.shown-document table'));
-  if (result.tree !== undefined) showTree(node.querySelector('[data-result-tree]'), result.tree);
+  if (result.tree !== undefined) {
+    const tree = node.querySelector('[data-result-tree]');
+    showTree(tree, result.tree);
+    cutLongTexts(tree);
+    easeLongWords(tree);
+  }
   pane.takeEdits = textNode ? followEdits(pane, textNode, result) : null;
   if (result.chart) drawResultChart(node.querySelector('canvas'), result.chart);
   for (const canvas of node.querySelectorAll(':scope > .chart, :scope > .canvas-output > canvas')) if (canvas.chartMarks) readableChart(canvas);
@@ -336,8 +346,6 @@ export function showResult(pane, value) {
     showText(shown, text);
     updateResultButtons(pane);
   });
-  cutLongTexts(node);
-  easeLongWords(node);
   showOutdated(pane);
   updateResultButtons(pane);
   const copyable = resultText(result);

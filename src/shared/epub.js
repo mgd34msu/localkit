@@ -7,6 +7,7 @@
 import { nameCounter } from './file-names.js';
 import { splitFrontmatter } from './frontmatter.js';
 import { shortenLong } from './long-words.js';
+import { checkMarkup } from './markup-depth.js';
 import { longWork } from './long-work.js';
 import { exportMarkdownParts } from './render.js';
 import { fromBase64 } from '../tools/schema.js';
@@ -49,6 +50,7 @@ const outdated = /^(?:align|background|bgcolor|border|cellpadding|cellspacing|ch
 const isOutdated = ({ localName }, name) => outdated.test(name) || (name === 'type' && !['input', 'ol', 'button'].includes(localName)) || (/^(?:width|height)$/.test(name) && /^(?:table|t[dhr]|col|hr|pre)$/.test(localName));
 // Turns the HTML of the chapters into elements that the rules for books allow, with links and pictures that work inside the book.
 function chapterBodies(chapters, addPicture) {
+  for (const html of chapters) checkMarkup(html, { lines: false });
   const bodies = chapters.map(html => new DOMParser().parseFromString(html, 'text/html').body);
   const places = new Map(), taken = new Set(), freeId = nameCounter({ write: (id, number) => `${id}-${number}` });
   let missing = 0;

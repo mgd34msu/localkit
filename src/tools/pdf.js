@@ -7,6 +7,7 @@ import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { once } from '../shared/once.js';
 import { isMissingPart } from '../shared/loading.js';
 import { frontmatterNote } from '../shared/frontmatter.js';
+import { checkMarkup } from '../shared/markup-depth.js';
 import { holdsPdf } from '../shared/file-routing.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -1526,13 +1527,14 @@ tools['epub-builder'] = tool('Make an EPUB 3 e-book from Markdown chapters and a
   try { [tongue] = stated ? Intl.getCanonicalLocales(stated) : [languageOf(`${name} ${chapters}`)]; } catch { throw new Error('Enter the language as a short code such as en, de or pt-BR.'); }
   const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image', { keepProfile: true }) : null }, context);
   const note = [await frontmatterNote(chapters, context), book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`].filter(Boolean).join(' ');
-  return { ...(note ? { note } : {}), stats: { Chapters: book.titles.length, Title: name }, files: [download(`${slug(name, { fallback: 'book' })}.epub`, book.blob, 'application/epub+zip')] };
+  return { ...(note ? { note } : {}), stats: { Chapters: book.titles.length, Title: name }, files: [download(`${slug(name, { max: 200, fallback: 'book' })}.epub`, book.blob, 'application/epub+zip')] };
 });
 // Chapters are XHTML, where <title/> is a complete element. Damaged ones are read as HTML.
 function chapterBody(raw) {
   const page = new DOMParser().parseFromString('', 'text/html');
   const strict = new DOMParser().parseFromString(raw, 'application/xhtml+xml');
   const body = strict.getElementsByTagName('parsererror').length ? null : strict.getElementsByTagNameNS('*', 'body')[0];
+  if (!body) checkMarkup(raw);
   if (!body) return new DOMParser().parseFromString(raw.replace(/<(title|script|style|textarea|iframe|noscript|a|div|span|p)\b(?<!<(?:title|script|style|textarea|iframe|noscript|a|div|span|p)\b[^>]*?<(?:title|script|style|textarea|iframe|noscript|a|div|span|p))([^>]*)\/>/gi, '<$1$2></$1>'), 'text/html').body;
   page.body.append(...[...body.childNodes].map(node => page.importNode(node, true)));
   if (body.id) { const anchor = page.createElement('a'); anchor.id = body.id; page.body.prepend(anchor); }

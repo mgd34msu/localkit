@@ -2,6 +2,7 @@
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
 // styleRules(), specificity(), declarations(), idsOf(), withoutForbidden() and withRemovedNotes() can be tested in Node.
+import { checkMarkup } from './markup-depth.js';
 import { decodedSVG, drawingSize, parseDrawing, svgText } from './pictures.js';
 import { pieceReader, withoutOpen } from './pieces.js';
 import { inTurns } from './turns.js';
@@ -215,6 +216,7 @@ export function withOtherIds(markup, names) {
 export const withoutForbidden = text => text.replace(/[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '');
 
 function parseSVG(source) {
+  checkMarkup(source);
   const text = withoutForbidden(String(source).replace(/^\uFEFF/, '')).trim();
   const parsed = new DOMParser().parseFromString(text, 'image/svg+xml');
   const root = parsed.documentElement;

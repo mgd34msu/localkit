@@ -819,9 +819,9 @@ for (const id of ['shoe-size-converter', 'clothing-size-converter']) {
     return { stats: { US: row[0], UK: row[1], EU: row[2], Chest: row[3] + ' in' }, table: { headers: ['US', 'UK', 'EU', 'Chest'], rows: [row] } };
   });
 }
-tools['qr-label-sheet'] = tool('Print many QR codes at once as a PDF sheet of labels, one for each line of a list.', [text('input', 'Values, one per line', 'https://example.local/a\nhttps://example.local/b'), field('caption', 'Label under each QR (optional)'), integer('columns', 'Columns per row', 4, 1, 8), field('footerText', 'Footer text (optional)')], async ({ input, caption, columns, footerText }) => {
+tools['qr-label-sheet'] = tool('Print many QR codes at once as a PDF sheet of labels, one for each line of a list.', [text('input', 'Values, one per line', 'https://example.local/a\nhttps://example.local/b'), field('caption', 'Label under each QR (optional)'), integer('columns', 'Columns per row', 4, 1, 8), field('footerText', 'Footer text (optional)')], async ({ input, caption, columns, footerText }, { signal, progress } = {}) => {
   await needPdfText();
-  const { default: QRCode } = await import('qrcode');
+  const [{ default: QRCode }, { nextTurn }] = await Promise.all([import('qrcode'), import('../shared/turns.js')]);
   const { PDFDocument, rgb } = await import('pdf-lib');
   const values = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (!values.length) throw new Error('Enter at least one value per line.');
@@ -838,8 +838,9 @@ tools['qr-label-sheet'] = tool('Print many QR codes at once as a PDF sheet of la
   const footer = footerText?.trim() && regular.fit(footerText.trim(), { width: 523, height: 30, size: 9, min: 6 });
   if (footer === null) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
   const rowsPerPage = 5;
-  let page = null, index = 0;
+  let page = null, index = 0, turn = performance.now();
   for (const value of values) {
+    if (performance.now() - turn > 40) { progress?.(`Drawing label ${(index + 1).toLocaleString('en')} of ${values.length.toLocaleString('en')}…`); await nextTurn(); signal?.throwIfAborted(); turn = performance.now(); }
     if (index % (cols * rowsPerPage) === 0) page = doc.addPage([595, 842]);
     const col = index % cols;
     const slot = index % (cols * rowsPerPage);
@@ -847,6 +848,8 @@ tools['qr-label-sheet'] = tool('Print many QR codes at once as a PDF sheet of la
     const dataUrl = await QRCode.toDataURL(value, { width: 280, margin: 1, errorCorrectionLevel: 'M' });
     const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
     const image = await doc.embedPng(bytes);
+    // Now, and not all of them at the end, when the page would have to wait.
+    await image.embed();
     const x = 36 + col * cell, y = 842 - 40 - side - r * 150;
     page.drawImage(image, { x, y, width: side, height: side });
     if (label) for (const [i, line] of label.lines.entries()) regular.draw(page, line, { x, y: y - 5 - label.size - i * label.leading, size: label.size, color: rgb(0.2, 0.2, 0.2), room: under });

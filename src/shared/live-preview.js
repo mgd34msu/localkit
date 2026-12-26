@@ -2,6 +2,7 @@
 // The frame is public/preview-frame.html, whose policy server.mjs sets. Everything it reports is only shown as text.
 import { createConsole, createLines } from './console-text.js';
 import { cannotLoad } from './loading.js';
+import { checkCSS, checkMarkup } from './markup-depth.js';
 import { scriptEditor, typedCode } from './script-guard.js';
 
 const BUSY = 5000; // Milliseconds a script may keep the page busy without a pause.
@@ -557,6 +558,8 @@ const hidesMistakes = () => 'line' in new Error();
  * a whole document: browsers ignore a second doctype or head and take over the attributes of html and body.
  */
 export async function previewPages({ html, css = '', script = '' }) {
+  checkCSS(css);
+  checkMarkup(html);
   const style = css.trim() ? `<style>${css.replace(/<(?=\/style)/gi, '<\\')}</style>` : '';
   // Without anything to show, the script would become part of the head and find no document.body.
   const body = parseHTML(html).body?.hasChildNodes() ? '' : '<body>';

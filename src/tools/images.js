@@ -441,13 +441,15 @@ for (const [id, about] of Object.entries({
 // out. `own` gives the height that the lines need besides the steps from one to the next.
 export function fitText(ctx, fontOf, text, wanted, width, height, lineHeight = 1.22, own = size => size * lineHeight) {
   const words = linePieces(text).filter(piece => piece.trim());
-  const at = size => {
+  const at = (size, most) => {
     ctx.font = fontOf(size);
     const measure = part => ctx.measureText(part).width;
-    const lines = wrapLines(text, Math.max(1, width), measure), high = own(size, lines), room = Math.floor((height - high) / (size * lineHeight) + 1 + 1e-6);
+    const lines = wrapLines(text, Math.max(1, width), measure, most), high = own(size, lines), room = Math.floor((height - high) / (size * lineHeight) + 1 + 1e-6);
     return { size, lines, high, room, whole: lines.length <= room && (size <= wanted / 2 || words.every(word => measure(word) <= width)) };
   };
-  let found = at(wanted), tooLarge = wanted;
+  // What does not fit in the smallest letters needs no other size.
+  const smallest = text.length > 10000 && wanted > 4 ? at(4, Math.ceil(Math.max(0, height) / (4 * lineHeight)) + 4) : null;
+  let found = smallest && !smallest.whole ? smallest : at(wanted), tooLarge = wanted;
   while (!found.whole && found.size > 4) {
     const { size, lines, high, room } = found;
     tooLarge = size;
