@@ -190,8 +190,24 @@ const likeName = /^(?:[A-Z][A-Z0-9]*|[a-z][a-z0-9]*|IPv[46]|(?:[a-z]|[A-Za-z][a-
 const SHORT_LINES = ['Ask when it is unclear', 'A setting without a value', 'The end of the value'];
 const bytesIn = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0));
 const readable = bytes => { try { return !/[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return false; } };
-// Keys and certificates begin with their own length. Returns it with these first bytes, or 0.
+// Keys and certificates begin with their own length. Returns it with these first bytes, or 0. A key of OpenSSH has a length in front
+// of each part: three names, the public keys, and the private part, which is the last.
+const OPENSSH = 'openssh-key-v1\0';
 function lengthInside(bytes) {
+  if (bytes[0] === 0x6f && String.fromCharCode(...bytes.subarray(0, OPENSSH.length)) === OPENSSH) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    let at = OPENSSH.length, parts = 3;
+    for (let part = 0; part < parts; part++) {
+      if (at + 8 > bytes.length) return 0;
+      at += 4 + view.getUint32(at);
+      if (part === 2) {
+        if (at + 4 > bytes.length) return 0;
+        parts += Math.min(view.getUint32(at), 16) + 1;
+        at += 4;
+      }
+    }
+    return at;
+  }
   if (bytes[0] !== 0x30) return 0;
   const size = bytes[1] & 0x7f;
   if (bytes[1] < 0x80) return bytes[1] + 2;
@@ -229,7 +245,7 @@ function parseEnv(source, shortLines = SHORT_LINES[0]) {
     let short = '', asked = false;
     if (fits && !broken && base64Line.test(part) && /^[A-Za-z][A-Za-z0-9]*=$/.test(part) && !surelyName.test(part) && entries.length) {
       const like = emptySetting(part, run, wrapped) ? 'setting' : wrapped && !ended || part.length > 17 ? 'end' : 'unclear'; // No name is that long and looks like this.
-      if (!wrapped || ended) short = shortLine(run, part, breaks[index] && breaks[index] !== breaks[index - 1] && [breaks[index], undefined].includes(breaks[index - 2]));
+      short = shortLine(run, part, breaks[index] && breaks[index] !== breaks[index - 1] && [breaks[index], undefined].includes(breaks[index - 2]));
       asked = !short && like !== 'end';
       short ||= [like, 'setting', 'end'][Math.max(0, SHORT_LINES.indexOf(shortLines))];
     }
@@ -318,21 +334,29 @@ function isKeyText(word) {
   if (size >= 40 && /^[A-Za-z0-9+/]+$/.test(letters)) return true;
   return size < 200 && (padded || !letters.includes('/')) && changes(letters) > (padded ? 0.3 : 0.45);
 }
-// Whether a comment of one word goes on with the key text `above` at the end of the last comment, which can be wrapped at any width: when
-// it is as long, when it is shorter behind lines of the same length, and when it is the rest of a value of two lines. A heading of one
-// word has no digit and no capital inside.
+// How many letters of base64 a key or certificate has that begins with `text`, or 0 when it does not say so. The first lines are enough.
+const lettersInside = text => /^[A-Za-z0-9+/]{8}/.test(text) ? Math.ceil(lengthInside(bytesIn(text.match(/^(?:[A-Za-z0-9+/]{4}){2,1024}/)[0])) / 3) * 4 : 0;
+// Whether a comment of one word goes on with a value whose last line is `above`, which can be wrapped at any width: 'yes', 'no' or
+// 'unclear'. A key or certificate says how many letters it has: `whole` of them stand above, and `size` is all, or 0. Of other values
+// goes on what is as long as the line above, what is shorter behind lines of the same length, and the rest of a value of two lines. A
+// heading of one word has no digit and no capital inside.
 const capitalInside = word => /[a-z]/.test(word) && /[A-Z]/.test(word.slice(1));
-function goesOn(above, word, several) {
-  const letters = word.replace(/(?<!=)=+$/, ''), hasBoth = /\d/.test(letters) && /[A-Za-z]/.test(letters);
-  if (!above || word.length > above.length || !/^[\w+/-]+={0,6}$/.test(word)) return false;
+function goesOn({ above, several, whole, size }, word) {
+  const letters = word.replace(/(?<!=)=+$/, ''), hasBoth = /\d/.test(letters) && /[A-Za-z]/.test(letters), sure = is => is ? 'yes' : 'no';
+  if (!above || !/^[\w+/-]+={0,6}$/.test(word)) return 'no';
+  if (size && whole === size) return 'no';
+  if (size && base64Line.test(word) && (whole + word.length === size || word.length >= above.length && whole + word.length < size)) return 'yes';
+  if (word.length > above.length) return 'no';
   // A setting without a value
-  if (/^[A-Za-z]\w*=$/.test(word) && (word.includes('_') || word.length < 24 && emptySetting(word) || word.length < 18 && !several)) return false;
-  if (word.length === above.length) return hasBoth || capitalInside(letters);
-  const alphabet = [/^[\da-f]+$/, /^[\dA-F]+$/, /^[A-Z2-7]+$/, /^[\w+/-]+$/].find(signs => signs.test(above));
-  if (!alphabet.test(letters) || !several && !isKeyText(above + letters)) return false;
-  if (word.endsWith('=')) return true;
-  // Behind text with capitals and small letters, a longer word such as Database2Settings is no key text.
-  return mixed(above) ? letters.length < 8 ? hasBoth || capitalInside(letters) : changes(letters) > 0.35 : hasBoth;
+  if (/^[A-Za-z]\w*=$/.test(word) && (word.includes('_') || word.length < 24 && emptySetting(word) || word.length < 18 && !several)) return 'no';
+  if (word.length === above.length) return sure(hasBoth || capitalInside(letters));
+  const alphabets = [/^[\da-f]+$/, /^[\dA-F]+$/, /^[A-Z2-7]+$/, /^[\w+/-]+$/], alphabet = alphabets.findIndex(signs => signs.test(above));
+  if (!alphabets[alphabet].test(letters) || !several && !isKeyText(above + letters)) return 'no';
+  if (word.endsWith('=')) return 'yes';
+  // Behind text with capitals and small letters, a longer word such as Database2Settings is no key text. A short one such as S3 or
+  // OAuth2 can be both, and so can any word behind several lines of the same length, or a short one of hex digits behind hex digits.
+  const isLong = letters.length > 7, isKey = isLong && mixed(above) ? changes(letters) > 0.35 : hasBoth || mixed(above) && capitalInside(letters);
+  return isKey && isLong ? 'yes' : isKey || several || alphabet < 2 && letters.length < 16 ? 'unclear' : 'no';
 }
 // The comment without these parts, or null when nothing but # and quotes is left of it.
 const withText = (row, text) => text === row.text ? row : /[^\s#"'`\\]/.test(text) ? { ...row, text: text.trimEnd() } : null;
@@ -358,25 +382,31 @@ function withoutSecrets(rows, findSecrets) {
 // do a key block, the lines of a wrapped value, words of key text and a user name with password in an address.
 // A short line behind such a value stays when it is a setting without a value, written as a comment.
 function redactedComments(rows, shortLines, unsure) {
-  // `above` is the word at the end of the line above, and `several` says that a line as long as it has followed.
-  let until = '', wrapped = false, run = '', above = '', several = false;
+  // `above` is the word at the end of the line above, and `several` says that a line as long as it has followed. `run` is the base64
+  // text of all lines of the value, or '' behind a backslash, which says itself that the value goes on. `whole` and `size` are for goesOn().
+  let until = '', wrapped = false, run = '', above = '', several = false, start = '', whole = 0, size = 0;
   return rows.map(row => {
     if (row.kind !== 'comment') { until = ''; wrapped = false; above = ''; return row; }
     if (until) { if (row.text.includes(until)) until = ''; return null; }
-    const body = unbroken(row.text.replace(/^[\s#]+/, ''));
+    const body = unbroken(row.text.replace(/^[\s#]+/, '')), isBroken = row.text.trimEnd().endsWith('\\');
     if (wrapped && /^[A-Za-z][A-Za-z0-9]{0,15}=$/.test(body)) {
-      const before = run, fits = before && (before.length + body.length) % 4 === 0;
+      const before = run, fits = before && (before.length + body.length) % 4 === 0, isEnd = !before || several && !/^(?:[A-Z]+|[a-z]+)=$/.test(body);
       above = run = '';
       wrapped = false;
-      if (!before) return null;
+      if (isEnd) return null;
       const found = surelyName.test(body) || !fits ? 'setting' : shortLine(before, body);
       if (found === '') unsure.push(row);
       return found === 'setting' || (found === '' && shortLines === SHORT_LINES[1]) ? row : null;
     }
-    if (goesOn(above, body, several)) {
-      run = '';
-      several = body.length === above.length;
-      if (!several) { above = ''; wrapped = false; }
+    const next = above ? goesOn({ above, several, whole, size }, body) : 'no';
+    if (next === 'unclear') unsure.push(row);
+    if (next === 'yes' || next === 'unclear' && shortLines !== SHORT_LINES[1]) {
+      several = body.length >= above.length && !body.endsWith('=');
+      if (!several) { above = run = ''; wrapped = false; return null; }
+      above = body;
+      run = isBroken || !run || !base64Line.test(body) ? '' : run + body;
+      if (!size && start.length < 4096) size = lettersInside(start += body);
+      whole += body.length;
       return null;
     }
     several = false;
@@ -387,7 +417,10 @@ function redactedComments(rows, shortLines, unsure) {
     above = (cut < 0 ? /^()([\w+/-]{16,})$/ : /(^|[\s"'`])([\w+/-]{16,})$/).exec(value)?.[2] ?? '';
     if (cut < 0 && !isKeyText(above)) above = '';
     wrapped = !value.endsWith('=') && (blob || /^[A-Za-z0-9+/]+$/.test(above) && mixed(above) && changes(above) > 0.45);
-    run = wrapped && !row.text.trimEnd().endsWith('\\') ? value.match(/(?<![A-Za-z0-9+/])[A-Za-z0-9+/]+$/)[0] : '';
+    run = wrapped && !isBroken ? value.match(/(?<![A-Za-z0-9+/])[A-Za-z0-9+/]+$/)[0] : '';
+    start = above;
+    whole = above.length;
+    size = lettersInside(start);
     if (cut < 0 && blob && longBase64.test(body)) return null;
     // A quote that is opened after a = and not closed goes on in the next comment lines.
     const assigned = '=' + value, open = cut < 0 ? null : [...assigned.matchAll(/=[ \t]*(["'`])/g)].find(match => !assigned.includes(match[1], match.index + match[0].length));
@@ -444,7 +477,7 @@ const envRun = forced => async ({ input, action: requested, shortLines }) => {
     if (others.length) notes.push(`Left out of the copy, because a line that is not a setting can hold a secret: line ${[...new Set(others)].join(', ')}.`);
     const hidden = entries.filter(entry => entry.hidden).map(entry => entry.hidden);
     if (hidden.length) notes.push(`Left out of the copy, because it can be the end of a secret: line ${hidden.join(', ')}. If it is a setting, choose that under "${SHORT_LABEL}".`);
-    if (unsure) notes.push(`A short comment line behind a long value was left out, because it can be the end of a secret. If it is a setting, choose that under "${SHORT_LABEL}".`);
+    if (unsure) notes.push(`A short comment line behind a long value was left out, because it can be the end of a secret. If it is not, choose "${SHORT_LINES[1]}" under "${SHORT_LABEL}".`);
     if (entries.some(entry => entry.comment)) notes.push('Comments after values were left out.');
     if (rows.some(row => row.trimStart().startsWith('#'))) notes.push('Comment lines are kept, without the values and keys that were found in them. Read them before you share the file.');
   }

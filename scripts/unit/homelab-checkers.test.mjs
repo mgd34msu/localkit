@@ -198,6 +198,49 @@ test('LK-570 key text in a comment leaves nothing behind, whatever its alphabet 
     if (/^[A-Za-z0-9+/=]+$/.test(text) && /[a-z]/.test(text) && /[A-Z]/.test(text)) assert.equal((await run('env-example-generator', { input: `KEY=${parts.join('\n')}\nZ=1\n` })).text, 'KEY=\nZ=\n', String(width));
   }
 });
+test('LK-570 the last line of a commented key goes whatever it looks like, and what follows the key stays', async () => {
+  const bytes = size => Buffer.concat(Array.from({ length: Math.ceil(size / 64) }, (_, index) => createHash('sha512').update('key ' + index).digest())).subarray(0, size);
+  const sized = (size, last) => { const end = Buffer.from(last, 'base64'), data = Buffer.concat([bytes(size - end.length), end]); data.set([0x30, 0x82, (size - 4) >> 8, (size - 4) & 255]); return data; };
+  const part = data => { const head = Buffer.alloc(4); head.writeUInt32BE(data.length); return Buffer.concat([head, data]); };
+  const openssh = last => Buffer.concat([Buffer.from('openssh-key-v1\0'), ...['none', 'none', ''].map(name => part(Buffer.from(name))), Buffer.from([0, 0, 0, 1]), part(bytes(51)), part(Buffer.concat([bytes(130 - last.length / 4 * 3), Buffer.from(last, 'base64')]))]);
+  const wrap = (data, width) => data.toString('base64').match(new RegExp(`.{1,${width}}`, 'g'));
+  // The first one is the end of a key whose letters change so seldom that it was taken for a word.
+  const ends = ['nL6drezrpy/TIRYLkUSILWTh', 'DatabaseSettingsForTests', 'DATABASESETTINGSFORTESTS'];
+  const keys = [...ends.map(last => [wrap(sized(1218, last), 64), last]), ...ends.map(last => [wrap(sized(1218, last), 76), last]), ...ends.map(last => [wrap(sized(66, last), 64), last]), ...ends.map(last => [wrap(openssh(last), 70), last])];
+  for (const [body, last] of keys) {
+    assert.ok(body.join('').endsWith(last));
+    for (const start of ['# K=', '# ']) for (const heading of ['DATABASE', 'S3', 'OAuth2', 'DatabaseSettings', 'app/config', 'DEBUG=', 'debug=']) {
+      const { text, note } = await run('env-example-generator', { input: `${start}${body.join('\n# ')}\n# ${heading}\nZ=1\n` });
+      assert.equal(text, `${start === '# ' ? '' : '# K=\n'}# ${heading}\nZ=\n`, body.at(-1) + ' ' + heading);
+      assert.doesNotMatch(note, /can be the end of a secret/);
+    }
+  }
+  // The last line is as long as the others.
+  const full = wrap(sized(1200, ends[1]), 64);
+  assert.equal(full.at(-1).length, 64);
+  for (const heading of ['DATABASE', 'S3', 'OAuth2', 'DEBUG=']) assert.equal((await run('env-example-generator', { input: `# K=${full.join('\n# ')}\n# ${heading}\nZ=1\n` })).text, `# K=\n# ${heading}\nZ=\n`);
+  // The same without #, also for a last line that reads like a setting.
+  const short = wrap(sized(1202, 'WQQ='), 64);
+  assert.equal(short.at(-1), 'WQQ=');
+  for (const body of [short, full, keys[0][0]]) for (const setting of ['', 'API=\n', 'DSN=\n']) {
+    const { text, note } = await run('env-example-generator', { input: `K=${body.join('\n')}\n${setting}Z=1\n` });
+    assert.equal(text, `K=\n${setting}Z=\n`);
+    assert.doesNotMatch(note, /could be the end|can be the end/);
+  }
+});
+test('LK-570 a word that can be the end of a commented value is left out, and the note says so', async () => {
+  const data = createHash('sha512').update('one').digest(), more = Buffer.concat([data, createHash('sha512').update('two').digest()]);
+  const base64 = more.subarray(0, 96).toString('base64'), hex = data.toString('hex');
+  const values = [[base64.match(/.{64}/g), ['KITT', 'gyqxleaa', 'Production', 'S3']], [[base64.slice(0, 64)], ['S3', 'OAuth2']], [[hex.slice(0, 64)], ['58', 'cafe']], [hex.match(/.{64}/g), ['58', 'cafe']]];
+  for (const [body, words] of values) for (const word of words) {
+    const input = `# K=${body.join('\n# ')}\n# ${word}\nZ=1\n`, asked = await run('env-example-generator', { input });
+    assert.equal(asked.text, '# K=\nZ=\n', input);
+    assert.match(asked.note, /A short comment line behind a long value was left out, because it can be the end of a secret\. If it is not, choose "A setting without a value" under/);
+    const kept = await run('env-example-generator', { input, shortLines: 'A setting without a value' }), ended = await run('env-example-generator', { input, shortLines: 'The end of the value' });
+    assert.deepEqual([kept.text, ended.text], [`# K=\n# ${word}\nZ=\n`, '# K=\nZ=\n'], input);
+    for (const { note } of [kept, ended]) assert.doesNotMatch(note, /can be the end of a secret/);
+  }
+});
 test('LK-570 a token or a password that Secret Scanner knows is cut out of a comment', async () => {
   const token = createHash('sha256').update('token').digest('hex');
   const comments = [
