@@ -4,6 +4,7 @@ import { isMissingPart } from './loading.js';
 import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
 import { jpegEnds } from './pdf-image.js';
 import { withoutOpen, withoutOpenTags } from './pieces.js';
+import { readyImage } from './ready-image.js';
 
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
 // also offer PSD, RAW and others.)
@@ -173,13 +174,11 @@ export function drawingSize({ width, height, viewBox }) {
   return { width: w, height: h };
 }
 
-// `cutOff`: draws the part of a cut-off file that is there. In Safari that works only without decode(), which leaves nothing.
+// `cutOff`: draws the part of a cut-off file that is there.
 async function throughElement(blob, { size, cutOff } = {}) {
   const url = URL.createObjectURL(blob);
   try {
-    const image = new Image();
-    image.src = url;
-    await (cutOff ? new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; }) : image.decode());
+    const image = await readyImage(url, cutOff);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(size?.width || image.naturalWidth));
     canvas.height = Math.max(1, Math.round(size?.height || image.naturalHeight));
@@ -254,7 +253,7 @@ export const isClear = image => smallPixels(image).every((value, i) => i % 4 !==
 const isPlain = pixels => pixels.every((value, i) => value === pixels[i & 3]);
 // The browser runs no scripts and loads nothing from outside for a drawing shown as an image.
 async function drawing(file, side) {
-  const root = parseDrawing(await svgText(file));
+  let root = parseDrawing(await svgText(file));
   if (root?.localName !== 'svg') throw new Error('No drawing');
   // A canvas that has shown HTML from a drawing can no longer be read.
   for (const node of [...root.querySelectorAll('foreignObject')]) node.remove();
@@ -265,7 +264,7 @@ async function drawing(file, side) {
   const size = { width: own.width * scale, height: own.height * scale };
   const written = sides => { for (const side of ['width', 'height']) root.setAttribute(side, sides[side]); return new XMLSerializer().serializeToString(root); };
   const { steadyDrawing } = await import('./svg-frame.js'), markup = written(own), steady = await steadyDrawing(markup, own);
-  if (steady !== markup) root.setAttribute('style', parseDrawing(steady).getAttribute('style'));
+  if (steady !== markup) root = parseDrawing(steady);
   return throughElement(new Blob([written(size)], { type: 'image/svg+xml' }), { size });
 }
 

@@ -175,6 +175,18 @@ export function resultURL(blob, urls = resultURLs) {
   if (isWatched(blob)) fromDisk.set(url, blob);
   return url;
 }
+// Browsers do not make all lengths in a drawing smaller when they show it smaller, so an <img> of the page gets a drawing in
+// which these are shares of the picture. The file to save stays as it is. One after the other, because it takes a while.
+let fitting = Promise.resolve();
+export function fitDrawing(image, file, urls = resultURLs) {
+  if (file.type !== 'image/svg+xml') return;
+  const shown = image.src, isWaiting = () => image.isConnected && image.src === shown;
+  fitting = fitting.then(async () => {
+    if (!isWaiting()) return;
+    const { steadyFile } = await import('./shared/svg-frame.js'), steady = await steadyFile(file);
+    if (steady !== file && isWaiting()) image.src = resultURL(steady, urls);
+  }).catch(() => {}); // Then it stays as the browser draws it.
+}
 export function revokeURLs(urls) {
   for (const url of urls) { URL.revokeObjectURL(url); fromDisk.delete(url); }
   urls.clear();

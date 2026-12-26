@@ -32,6 +32,7 @@ const FINE = {
     "() => showUnknown('Could not reach the server.'", '() => {}', 'catch { /* BroadcastChannel unavailable */ }', 'catch { if (signal.aborted) return; stopWatching(); toast(`The folder', 'catch { return null; }',
     'catch { /* library recording is best-effort */ }', "() => refuse('The browser could not read that text file.')", "catch { toast('Folder pick cancelled.'); }", 'catch { /* no saved watch folder */ }',
   ], // these are about the server, a folder or the storage, and draw the page only afterwards
+  'page-parts.js': ['() => {}'], // a small picture of a drawing, which stays as the browser draws the file itself
   'recipes-page.js': ['() => []', '() => {}'], // how many files a run made, and keeping them in Your Files. The page shows the results themselves
   'result-view.js': ['catch { /* The result itself is there. */ }'], // a button of a result
   'suite-text.js': ['() => [null, text]'], // the outline is made from the whole text then

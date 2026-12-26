@@ -45,7 +45,7 @@ import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from '
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
-import { CHANGED_SINCE, fromDisk, freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
+import { CHANGED_SINCE, fitDrawing, fromDisk, freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
 import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, openedBy, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
 import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
@@ -740,6 +740,7 @@ function fillDropPreview() {
   if (type.startsWith('image/')) {
     const url = resultURL(file);
     host.innerHTML = `<img src="${url}" alt="" style="height:32px;border-radius:6px;vertical-align:middle">`;
+    fitDrawing(host.firstChild, type === file.type ? file : new Blob([file], { type }));
   } else if (typesOf(file).includes('txt') || !typesOf(file).length && (type.startsWith('text/') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name))) {
     readText(file.slice(0, 2048)).then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
   }

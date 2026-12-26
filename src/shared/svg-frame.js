@@ -1,5 +1,6 @@
 // Asks the browser how it lays out the svg element of a file.
 import { pieceReader } from './pieces.js';
+import { readyImage } from './ready-image.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -31,16 +32,21 @@ const quotedOrLength = pieceReader(closed => String.raw`url\((?:"[^"]*"\)|${clos
 const lengths = (text, write) => quotedOrLength.replace(text, (all, value) => value === undefined ? all : Number(value) ? write(Number(value)) : '0px');
 const share = (value, whole) => String(Number((value / whole * 100).toPrecision(9)));
 async function sizeOf(markup) {
-  const link = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' })), image = new Image();
-  try { image.src = link; await image.decode(); return { width: image.naturalWidth, height: image.naturalHeight }; }
+  const link = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' }));
+  try { const image = await readyImage(link); return { width: image.naturalWidth, height: image.naturalHeight }; }
   catch { return { width: 0, height: 0 }; }
   finally { URL.revokeObjectURL(link); }
 }
+
+// The drawing as a picture in another one, where every browser lays it out at its own size. With `clip`, a value of clip-path,
+// that cuts off what is outside of it.
+const framedPicture = (markup, width, height, clip) => `<svg xmlns="${SVG}" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><image width="${width}" height="${height}"${clip ? ` style="clip-path:${clip}"` : ''} href="data:image/svg+xml,${encodeURIComponent(markup)}"/></svg>`;
 
 // Firefox lays the svg element of a picture out at the size at which the picture is drawn, and only what is in it grows and
 // shrinks along. A padding of 1000 pixels stays that on a picture of 100, where nothing of the drawing is left. So this writes
 // lengths of the svg element as shares of the picture, which are the same everywhere. Chromium and Firefox also paint the
 // background of a picture outside of round corners, and no browser does that where the svg element stands in a page.
+// What cannot be written as shares, such as a path, needs the drawing as a picture in a picture, which is longer.
 // `size` is what the browser reports for the picture, as { width, height }, when that is known.
 export async function steadyDrawing(markup, size) {
   if (!/\b(?:style|transform)\b/.test(markup)) return markup;
@@ -68,8 +74,13 @@ export async function steadyDrawing(markup, size) {
     }).join(', '));
     const matrix = look.transform.match(/^matrix\((.+)\)$/)?.[1].split(',').map(Number);
     if (matrix && (matrix[4] || matrix[5])) changed.set('transform', `translate(${wide(matrix[4])}, ${high(matrix[5])}) matrix(${[...matrix.slice(0, 4), 0, 0].join(', ')})`);
-    const isRound = BOTH.some(name => isRadius(name) && /[1-9]/.test(look.getPropertyValue(name)));
-    if (isRound && look.backgroundImage === 'none' && look.boxShadow === 'none' && !/^(?:transparent|rgba\(.*, 0\))$/.test(look.backgroundColor)) {
+    const isRound = BOTH.some(name => isRadius(name) && /[1-9]/.test(look.getPropertyValue(name))), isMixed = look.backgroundImage !== 'none' || look.boxShadow !== 'none';
+    if (isRound && isMixed && !isMoved) {
+      const box = page.documentElement.getBoundingClientRect(), radii = BOTH.filter(isRadius).map(name => look.getPropertyValue(name).split(' ')).map(([x, y = x]) => [[x, box.width], [y, box.height]].map(([value, side]) => value.endsWith('%') ? `${parseFloat(value) / 100 * side}px` : value));
+      return framedPicture(markup, width, height, `inset(${box.y}px ${width - box.right}px ${height - box.bottom}px ${box.x}px round ${[0, 1].map(axis => radii.map(both => both[axis]).join(' ')).join(' / ')})`);
+    }
+    if (/\bpath\(/.test(look.clipPath) || /^matrix3d/.test(look.transform) || Math.max(width, height) > 32000) return framedPicture(markup, width, height);
+    if (isRound && !isMixed && !/^(?:transparent|rgba\(.*, 0\))$/.test(look.backgroundColor)) {
       changed.set('background-color', 'transparent');
       changed.set('box-shadow', `inset 0 0 0 100vmax ${look.backgroundColor}`);
     }
@@ -77,4 +88,9 @@ export async function steadyDrawing(markup, size) {
     for (const [name, value] of changed) root.style.setProperty(name, value, 'important');
     return new XMLSerializer().serializeToString(root);
   } finally { close(); }
+}
+// The same for a file, which the page shows larger or smaller than it is. Returns the file itself when it needs no change.
+export async function steadyFile(file) {
+  const { svgText } = await import('./pictures.js'), markup = await svgText(file), steady = await steadyDrawing(markup);
+  return steady === markup ? file : new Blob([steady], { type: 'image/svg+xml' });
 }

@@ -11,7 +11,7 @@ import { esc } from './shared/studio.js';
 import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './shared/results.js';
 import { loadProblem } from './shared/loading.js';
 import { showDirection } from './shared/direction.js';
-import { revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
+import { fitDrawing, revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { say } from './shared/spoken.js';
 import { passedOn, toolsForText, toolsForFiles } from './your-files.js';
 
@@ -224,7 +224,7 @@ function followEdits(pane, box, original) {
       links[i].href = resultURL(blob, pane.urls);
       links[i].querySelector('small').textContent = size(blob.size);
       const picture = links[i].closest('.download-list > div').querySelector('img');
-      if (picture) picture.src = links[i].href;
+      if (picture) { picture.src = links[i].href; fitDrawing(picture, blob, pane.urls); }
       return { ...file, blob };
     }) } : {}) };
     offerCalendar(pane, edited);
@@ -279,6 +279,7 @@ export function showResult(pane, value) {
     node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
     if (live) node.querySelector('[data-live]').replaceWith(live);
   }
+  node.querySelectorAll(':scope > .download-list > div').forEach((row, i) => { const picture = row.querySelector(':scope > img'); if (picture) fitDrawing(picture, result.files[i].blob, pane.urls); });
   const textNode = node.querySelector(':scope > .text-output'), diffNode = node.querySelector(':scope > .diff-output');
   if (textNode) showText(textNode, String(result.text));
   if (diffNode) showDirection(diffNode, diffNode.textContent);

@@ -11,7 +11,7 @@ import { esc } from './shared/studio.js';
 import { mainTextField } from './shared/fields.js';
 import { resultText, handover } from './shared/results.js';
 import { resultFiles, worksOnText } from './shared/recipes.js';
-import { fromDisk, toast, typesOf, holdsSecret, learnAll, explainFailure, shownType, learnTypes, currentRoute, toolHref, size, empty, heading, pageStart, resultURL, glyph } from './page-parts.js';
+import { fitDrawing, fromDisk, toast, typesOf, holdsSecret, learnAll, explainFailure, shownType, learnTypes, currentRoute, toolHref, size, empty, heading, pageStart, resultURL, glyph } from './page-parts.js';
 
 // What this file needs from src/main.js. createYourFiles() receives it once, when the page starts.
 let state, catalog, byID, paneOf, navigate, drawWhenFree, drawNow, drawSoon;
@@ -243,6 +243,7 @@ export function hydrateLibrary() {
       img.alt = '';
       img.loading = 'lazy';
       thumb.replaceChildren(img);
+      fitDrawing(img, blob, { add: address => libraryUrls.push(address) });
     }
     return null;
   });

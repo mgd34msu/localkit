@@ -2,6 +2,7 @@
 // redrawn as PNG, and photos that carry a rotation tag are turned upright.
 import { drawSmooth, imageBlob } from './canvas.js';
 import { contentTypes } from './file-routing.js';
+import { readyImage } from './ready-image.js';
 import { rememberNote } from './removed-notes.js';
 
 export function pictureKind(bytes) {
@@ -174,13 +175,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
   try {
     const isCut = kind === 'image/jpeg' && !jpegEnds(bytes);
     // Safari draws what is there of a cut-off JPEG, but decode() refuses the file.
-    const shown = async () => {
-      const image = new Image();
-      const loaded = isCut && new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
-      image.src = url;
-      await (loaded || image.decode()).catch(unreadable);
-      return image;
-    };
+    const shown = () => readyImage(url, isCut).catch(unreadable);
     let image = await shown();
     // Browsers show a JPEG as far as it goes. The tool says what is missing.
     if (isCut) {

@@ -26,14 +26,16 @@ function neededBytes(bytes, view) {
     return columns > 0 && rows > 0 ? sum + rows * (1 + Math.ceil(columns * bits / 8)) : sum;
   }, 0);
 }
-// Unpacks data and returns { count, sum, isClean }: how much it is, its Adler-32 checksum, and whether nothing was wrong.
-async function unpacked(data, format) {
+// Unpacks data and returns { count, sum, isClean }: how much it is, its Adler-32 checksum, and whether nothing was wrong. With
+// more than `most` bytes it stops there and returns { isFull: true }.
+async function unpacked(data, format, most) {
   let count = 0, a = 1, b = 0;
   try {
     const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream(format)).getReader();
     for (let step; !(step = await reader.read()).done;) {
       const { value } = step;
       count += value.length;
+      if (count > most) { reader.cancel().catch(() => {}); return { count, isClean: false, isFull: true }; }
       if (format === 'deflate') continue; // That one checks the sum itself.
       for (let at = 0; at < value.length;) {
         for (const end = Math.min(value.length, at + 3800); at < end; at++) { a += value[at]; b += a; }
@@ -51,6 +53,17 @@ function partOf(name, data) {
   view.setUint32(data.length + 8, crc32(part.subarray(4, data.length + 8)));
   return part;
 }
+// The first `size` bytes of what is packed in data, packed again
+async function packedStart(data, size) {
+  const rest = { left: size }, cut = new TransformStream({
+    transform(part, to) {
+      to.enqueue(part.subarray(0, rest.left));
+      rest.left -= Math.min(rest.left, part.length);
+      if (!rest.left) to.terminate();
+    },
+  });
+  return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate')).pipeThrough(cut).pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+}
 // Returns a file that every browser draws whole: `bytes` itself when nothing is wrong with them, else a new one with the same
 // packed pixels, and null when pixels are missing.
 export async function mendedPNG(bytes) {
@@ -59,18 +72,23 @@ export async function mendedPNG(bytes) {
   const parts = partsOf(bytes, view), pixels = parts.filter(({ name }) => name === IDAT), needed = neededBytes(bytes, view);
   let packed = new Uint8Array(await new Blob(pixels.map(({ data }) => data)).arrayBuffer());
   if ((packed[0] & 15) !== 8 || (packed[0] << 8 | packed[1]) % 31) return null;
-  let { count, isClean } = await unpacked(packed, 'deflate');
+  // A few bytes behind the pixels are no fault, but a small file can stand for more of them than anyone wants to wait for.
+  const most = needed + 2 ** 24;
+  let { count, isClean, isFull } = await unpacked(packed, 'deflate', most);
   if (isClean && count < needed) return null;
   if (isClean && parts.at(-1).name === IEND && parts.every(({ fits }) => fits)) return bytes;
-  if (!isClean) {
-    const raw = await unpacked(packed.subarray(2, -4), 'deflate-raw');
+  if (isFull) {
+    packed = await packedStart(packed, needed);
+    count = needed;
+  } else if (!isClean) {
+    const raw = await unpacked(packed.subarray(2, -4), 'deflate-raw', most);
     if (raw.isClean) {
       count = raw.count;
       new DataView(packed.buffer).setUint32(packed.length - 4, raw.sum);
     } else {
       // The checksum is not there as a whole, or other bytes follow it. The browser does not say how far it came, so the own
-      // reader does it. A few bytes can stand for more than the page has room for.
-      if (raw.count > needed + 2 ** 24) return null;
+      // reader does it.
+      if (raw.isFull) return null;
       // The start of a gzip file instead of the own one. The length at the end of one is missing, so the reader stops behind
       // the data of a cut-off file and hands over what it has read.
       const data = new Uint8Array(packed.length + 8);
