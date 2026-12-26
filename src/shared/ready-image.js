@@ -28,6 +28,21 @@ export function innerPictures(markup) {
   return Promise.all(drawings.map(link => load(link, false).catch(() => []))).then(all => all.flat());
 }
 
+// Safari takes the shadows that CSS gives a drawing for shadows of the canvas that it is drawn on. Those do not grow along with the
+// picture, and on a Mac they fall upwards. In an ImageBitmap they are right, so this returns one of `width` by `height` pixels.
+const isShadowed = markup => 'GestureEvent' in globalThis && /(?:box|text)-shadow/.test(markup);
+export async function withShadows(image, markup, width = image.naturalWidth, height = image.naturalHeight) {
+  if (!isShadowed(markup)) return image;
+  const [resizeWidth, resizeHeight] = [width, height].map(side => Math.max(1, Math.round(side)));
+  return createImageBitmap(image, { resizeWidth, resizeHeight, resizeQuality: 'high' });
+}
+// The same for a picture that is going to be drawn at several sizes. drawSmooth() takes `large` where it gets larger.
+export async function withAllShadows(image, markup) {
+  const drawn = await withShadows(image, markup), { width, height } = drawn, by = 2000 / Math.max(width, height);
+  if (drawn !== image && by > 1) drawn.large = await withShadows(image, markup, width * by, height * by);
+  return drawn;
+}
+
 // An <img> with this address, ready to be drawn. In Firefox decode() does not wait for drawings that are in a drawing, but the
 // load event does. With `isPart` the file is cut off, and Safari shows what is there of it only without decode().
 export async function readyImage(address, isPart = false) {

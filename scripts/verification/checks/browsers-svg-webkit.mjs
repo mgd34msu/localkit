@@ -1,6 +1,7 @@
 // Drawings that Chromium, Firefox and Safari show in different ways. Whatever a tool makes of one has to look as this browser
 // shows the file itself. These checks run in Chromium, Firefox and WebKit.
 import assert from 'node:assert/strict';
+import { engine } from '../other-browsers.mjs';
 import { different, inStudio, pngLink, shownInPage } from './browsers-pictures.mjs';
 
 const timeout = 60000, link = markup => 'data:image/svg+xml,' + encodeURIComponent(markup), file = (markup, name = 'a.svg') => ({ name, mimeType: 'image/svg+xml', buffer: Buffer.from(markup) });
@@ -80,6 +81,23 @@ const large = {
   'a turn in depth with padding': by => [`padding:${20 * by}px;transform:perspective(${200 * by}px);rotate:y 30deg`, ''],
 };
 
+// A canvas is no measure for shadows, because Safari draws those of CSS there in another way than on the page. Playwright's
+// Firefox takes no photo with a clear background.
+const onPage = async (page, address) => {
+  await page.setContent('<!doctype html><style>body{margin:0}img{display:block}</style><img width="200" height="200">');
+  await page.evaluate(async address => { const image = document.querySelector('img'); await new Promise((done, fail) => { image.onload = done; image.onerror = () => fail(new Error('No picture')); image.src = address; }); await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); }, address);
+  return pngLink((await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 200 }, omitBackground: engine !== 'firefox' })).toString('base64'));
+};
+const letters = (css, more = '') => drawing(`<text x="20" y="100" font-family="sans-serif" font-weight="700" font-size="70" fill="#c00" style="${css}">HE</text>${more}`);
+const shadows = {
+  'a shadow of the svg element': drawing(shapes, 'background:#fc0;box-shadow:30px 20px 0 #00c;transform:scale(.6)'),
+  'a shadow of the svg element, turned': drawing(shapes, 'background:#fc0;box-shadow:30px 20px 0 #00c;transform:scale(.6) rotate(20deg)'),
+  'a shadow of text': letters('text-shadow:30px 20px 0 #00c'),
+  'a soft shadow of text': letters('text-shadow:20px 40px 6px #00c'),
+  'shadows of text to the left and up': letters('text-shadow:-15px -40px 0 #00c,20px 30px 0 #0a0', shapes),
+  'a shadow of text by a rule': drawing('<style>text{text-shadow:30px 20px 0 #00c}</style><text x="20" y="100" font-family="sans-serif" font-weight="700" font-size="70" fill="#c00">HE</text>', 'background:#fc0'),
+};
+
 export const checks = [
   studio('the svg element of a drawing looks as in this browser when it is turned, cut off, transparent, filtered or moved', frames),
   studio('padding, borders and parts that blend look as in this browser', edges),
@@ -104,6 +122,41 @@ export const checks = [
         const { error, files: [out] = [] } = await session.runTool('image-resize', { files: file(made(values, by)), width: 200, height: 200 });
         const count = error ?? await different(session.page, link(made(values, 1)), pngLink(Buffer.from(out.bytes).toString('base64')));
         if (!(count <= 150)) faults.push(`${name}, ${200 * by} pixels: ${count}`);
+      }
+      assert.deepEqual(faults, []);
+    },
+  },
+  {
+    tool: 'vector-suite', name: 'shadows of the svg element and of text have the same place at every size', timeout,
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), page = await session.openTool('vector-suite'), beside = await page.context().newPage(), faults = [];
+      for (const [name, markup] of Object.entries(shadows)) {
+        const wanted = await onPage(beside, link(markup)), first = await inStudio(page, markup), again = await inStudio(page, first.text);
+        await page.evaluate(() => { document.querySelector('[data-export-link]').innerHTML = ''; document.querySelector('[data-png-scale]').value = '2'; document.querySelector('[data-export-png]').click(); });
+        await page.waitForSelector('[data-export-link] a', { state: 'attached' });
+        const twice = await page.locator('[data-export-link] a').evaluate(async link => { const bitmap = await createImageBitmap(await (await fetch(link.href)).blob()), canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height }); canvas.getContext('2d').drawImage(bitmap, 0, 0); return canvas.toDataURL(); });
+        for (const [where, seen] of [['svg', await onPage(beside, first.svg)], ['png', first.png], ['png of twice the size', twice], ['svg opened again', await onPage(beside, again.svg)], ['png opened again', again.png]]) {
+          const count = await different(page, wanted, seen);
+          if (count > 60) faults.push(`${name}: ${count} pixels are different in the ${where}. ${first.said}`);
+        }
+        const stage = await different(page, engine === 'firefox' ? link(markup) : wanted, first.stage, { isPreview: true });
+        if (stage > 400) faults.push(`${name}: ${stage} pixels are different in the preview.`);
+      }
+      assert.deepEqual(faults, []);
+      assert.deepEqual(session.log.filter(line => /pageerror/.test(line)), []);
+    },
+  },
+  {
+    tool: 'svg-to-png', name: 'shadows of the svg element and of text have the same place at every size', timeout,
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), beside = await session.page.context().newPage(), faults = [];
+      for (const [name, markup] of Object.entries(shadows)) {
+        const wanted = await onPage(beside, link(markup));
+        for (const [tool, values] of [['svg-to-png', {}], ['image-resize', { width: 100, height: 100 }], ['image-resize', { width: 900, height: 900 }]]) {
+          const { error, files: [out] = [] } = await session.runTool(tool, { files: file(markup), ...values });
+          const count = error ?? await different(session.page, wanted, pngLink(Buffer.from(out.bytes).toString('base64')));
+          if (!(count <= (values.width === 100 ? 250 : 60))) faults.push(`${tool} ${values.width ?? ''}, ${name}: ${count} pixels are different`);
+        }
       }
       assert.deepEqual(faults, []);
     },

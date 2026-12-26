@@ -1,5 +1,6 @@
 // Turns the drawings of Mermaid and Graphviz into clean SVG files and PNG pictures.
 import { canvasWorks, imageBlob } from './canvas.js';
+import { withShadows } from './ready-image.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';
 // Mermaid drops every ">" from the labels of a flowchart, so that "a > b" and "a >= b" say something else. These are the
@@ -245,7 +246,7 @@ export async function drawingPicture(markup, { width = 1400, sheet = '#ffffff' }
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = sheet;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(await withShadows(image, markup, canvas.width, canvas.height), 0, 0, canvas.width, canvas.height);
     return { canvas, blob: await imageBlob(canvas) };
   } finally { URL.revokeObjectURL(url); }
 }

@@ -1,7 +1,7 @@
 import { canvasOf, drawFiltered, drawSmooth, flattenCanvas, flattened, flattenPixels, imageBlob, sizeInFile } from '../shared/canvas.js';
 import { nameCounter } from '../shared/file-names.js';
 import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
-import { readyImage } from '../shared/ready-image.js';
+import { readyImage, withAllShadows } from '../shared/ready-image.js';
 import { rememberNote, rememberRemoved, removedNote } from '../shared/removed-notes.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
 import { checkStop, untilStopped } from '../shared/stop.js';
@@ -65,7 +65,7 @@ export async function imageOf(file) {
       if (broken && isClear(img)) throw failed('This SVG file could not be read. It may be damaged.');
       if (broken) rememberNote(file, [removedNote(clean.removed), 'The SVG file is cut off or damaged, so a part of the picture can be missing.'].filter(Boolean).join(' '));
       else rememberRemoved(file, clean.removed);
-      return img;
+      return await withAllShadows(img, source);
     } finally { URL.revokeObjectURL(url); }
   }
   const image = await pictureOf(file).catch(error => {

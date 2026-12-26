@@ -6,7 +6,7 @@ import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
 import { jpegEnds } from './pdf-image.js';
 import { bitmapOf } from './picture-colors.js';
 import { withoutOpen, withoutOpenTags } from './pieces.js';
-import { readyImage } from './ready-image.js';
+import { readyImage, withShadows } from './ready-image.js';
 
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
 // also offer PSD, RAW and others.)
@@ -176,15 +176,15 @@ export function drawingSize({ width, height, viewBox }) {
   return { width: w, height: h };
 }
 
-// `cutOff`: draws the part of a cut-off file that is there.
-async function throughElement(blob, { size, cutOff } = {}) {
+// `cutOff`: draws the part of a cut-off file that is there. `markup`: the text of a drawing.
+async function throughElement(blob, { size, cutOff, markup = '' } = {}) {
   const url = URL.createObjectURL(blob);
   try {
     const image = await readyImage(url, cutOff);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(size?.width || image.naturalWidth));
     canvas.height = Math.max(1, Math.round(size?.height || image.naturalHeight));
-    keptContext(canvas).drawImage(image, 0, 0, canvas.width, canvas.height); // The bitmap is kept in the same place as the canvas.
+    keptContext(canvas).drawImage(await withShadows(image, markup, canvas.width, canvas.height), 0, 0, canvas.width, canvas.height); // The bitmap is kept in the same place as the canvas.
     return await createImageBitmap(canvas);
   } finally { URL.revokeObjectURL(url); }
 }
@@ -267,7 +267,8 @@ async function drawing(file, side) {
   const written = sides => { for (const side of ['width', 'height']) root.setAttribute(side, sides[side]); return new XMLSerializer().serializeToString(root); };
   const { steadyDrawing } = await import('./svg-frame.js'), markup = written(own), steady = await steadyDrawing(markup, own);
   if (steady !== markup) root = parseDrawing(steady);
-  return throughElement(new Blob([written(size)], { type: 'image/svg+xml' }), { size });
+  const text = written(size);
+  return throughElement(new Blob([text], { type: 'image/svg+xml' }), { size, markup: text });
 }
 
 const OTHER_TIFF = 'This kind of TIFF file cannot be opened here. Save the picture as PNG and open that.';

@@ -1,12 +1,13 @@
 import { icon } from './icons.js';
 import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
-import { canvasWorks, imageBlob } from './shared/canvas.js';
+import { canvasWorks, imageBlob, keptPicture } from './shared/canvas.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, scrollsExcept, showPresets, undoKeys } from './shared/studio.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
-import { innerPictures } from './shared/ready-image.js';
+import { innerPictures, withShadows } from './shared/ready-image.js';
+import { framedPicture } from './shared/svg-frame.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
 import { ellipsePoints, freePlace, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, polygonPoints, rectPoints, resizedPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
@@ -432,7 +433,7 @@ export function mountVectorStudio(host) {
         layers = null;
         if (host.isConnected) render();
       };
-      image.onload = () => end('loaded');
+      image.onload = () => withShadows(image, markup).then(drawn => { if (drawn !== image) picture.image = keptPicture(drawn); }).catch(() => {}).then(() => end('loaded'));
       image.onerror = () => end('failed');
     });
     const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), reused = kept && kept + '-reused', holder = holderOf(el, kept);
@@ -441,7 +442,9 @@ export function mountVectorStudio(host) {
     const { ids, inside } = neededBy([el], defs, sheet), needed = ids.filter(id => !(inside.has(id) && idsOf(defs[id]).some(part => inside.has(part) && isInItself(part)))).map(id => defs[id]).join(''), plain = `${kept ? inDefs(needed, kept, askedNames(from)) : `<defs>${needed}</defs>`}<${holder}${kept ? ` class="${kept}"` : ''}>${el.rawInner}</${holder}>`, drawn = kept ? reusedInClass(plain, reused) : plain;
     // Safari would blend what is in there with what the canvas shows already.
     const isolated = `${from.sheet} ${el.rawInner} ${needed}`.includes('mix-blend-mode') ? ' style="isolation:isolate"' : '';
-    const markup = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"${isolated} width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn === plain ? '' : reused) : sheet)}${drawn}</svg>`, show = () => { image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup); }, inner = innerPictures(markup);
+    const own = [wide / scale, high / scale], made = by => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"${isolated} width="${own[0] * by}" height="${own[1] * by}" viewBox="${x} ${y} ${own.join(' ')}">${styleBlock(kept ? limitedTo(kept, sheet, drawn === plain ? '' : reused) : sheet)}${drawn}</svg>`;
+    // Browsers do not let the shadows of text grow along with a drawing, only with a picture in it.
+    const markup = [sheet, drawn].some(text => text.includes('text-shadow')) ? framedPicture(made(1), ...own, { by: scale }) : made(scale), show = () => { image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup); }, inner = innerPictures(markup);
     if (inner) inner.then(held => { picture.ready.then(() => { held.length = 0; }); show(); }); else show();
     known.set(key, picture);
     return picture;

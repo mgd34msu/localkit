@@ -39,24 +39,24 @@ async function sizeOf(markup) {
   finally { URL.revokeObjectURL(link); }
 }
 
-// The drawing as a picture in another one, where every browser lays it out at its own size. With `clip`, a value of clip-path,
-// that cuts off what is outside of it.
-const framedPicture = (markup, width, height, clip) => `<svg xmlns="${SVG}" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><image width="${width}" height="${height}"${clip ? ` style="clip-path:${clip}"` : ''} href="data:image/svg+xml,${encodeURIComponent(markup)}"/></svg>`;
+// The drawing as a picture in another one, where every browser lays it out at its own size, and `by` times as large. With `clip`,
+// a value of clip-path, that cuts off what is outside of it.
+export const framedPicture = (markup, width, height, { clip, by = 1 } = {}) => `<svg xmlns="${SVG}" viewBox="0 0 ${width} ${height}" width="${width * by}" height="${height * by}"><image width="${width}" height="${height}"${clip ? ` style="clip-path:${clip}"` : ''} href="data:image/svg+xml,${encodeURIComponent(markup)}"/></svg>`;
 
 // Firefox lays the svg element of a picture out at the size at which the picture is drawn, and only what is in it grows and
 // shrinks along. A padding of 1000 pixels stays that on a picture of 100, where nothing of the drawing is left. So this writes
 // lengths of the svg element as shares of the picture, which are the same everywhere. Chromium and Firefox also paint the
 // background of a picture outside of round corners, and no browser does that where the svg element stands in a page.
 // What cannot be written as shares, such as a path or the shapes of a clipPath or a mask in the drawing, needs the drawing as a
-// picture in a picture, which is longer.
+// picture in a picture, which is longer. So do the shadows of text: no browser lets them grow along.
 // Pictures in the drawing that name their colors become plain ones in Firefox on a screen with a profile, see picture-colors.js.
 // `size` is what the browser reports for the picture, as { width, height }, when that is known.
 export async function steadyDrawing(given, size) {
   const markup = await steadyLinks(given);
   if (!/\b(?:style|transform|clip-path|mask)\b/.test(markup)) return markup;
-  const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement, styles = [...root.getElementsByTagNameNS(SVG, 'style')];
+  const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement, styles = [...root.getElementsByTagNameNS(SVG, 'style')], hasShadows = markup.includes('text-shadow');
   // Most files have nothing of this, and asking the browser takes a while.
-  if (root.localName !== 'svg' || !OWN.some(name => root.hasAttribute(name)) && ![root.getAttribute('style') ?? '', ...styles.map(style => style.textContent)].some(text => isStyled.test(text))) return markup;
+  if (root.localName !== 'svg' || !hasShadows && !OWN.some(name => root.hasAttribute(name)) && ![root.getAttribute('style') ?? '', ...styles.map(style => style.textContent)].some(text => isStyled.test(text))) return markup;
   const { width, height } = size ?? await sizeOf(markup);
   if (!(width > 0 && height > 0)) return markup;
   const alone = root.cloneNode(false);
@@ -83,10 +83,10 @@ export async function steadyDrawing(given, size) {
     const ownMask = look.mask || root.getAttribute('mask') || 'none', isWhole = look.clipPath === 'none' && look.filter === 'none' && ownMask.startsWith('none');
     if (isRound && isMixed && !isMoved && isWhole) {
       const box = page.documentElement.getBoundingClientRect(), radii = BOTH.filter(isRadius).map(name => look.getPropertyValue(name).split(' ')).map(([x, y = x]) => [[x, box.width], [y, box.height]].map(([value, side]) => value.endsWith('%') ? `${parseFloat(value) / 100 * side}px` : value));
-      return framedPicture(markup, width, height, `inset(${box.y}px ${width - box.right}px ${height - box.bottom}px ${box.x}px round ${[0, 1].map(axis => radii.map(both => both[axis]).join(' ')).join(' / ')})`);
+      return framedPicture(markup, width, height, { clip: `inset(${box.y}px ${width - box.right}px ${height - box.bottom}px ${box.x}px round ${[0, 1].map(axis => radii.map(both => both[axis]).join(' ')).join(' / ')})` });
     }
     const isUnit = /\bpath\(|url\("?#/.test(`${look.clipPath} ${ownMask}`) || (look.offsetPath ?? 'none') !== 'none';
-    if (isUnit || /^matrix3d/.test(look.transform) || Math.max(width, height) > 32000) return framedPicture(markup, width, height);
+    if (isUnit || hasShadows || /^matrix3d/.test(look.transform) || Math.max(width, height) > 32000) return framedPicture(markup, width, height);
     if (isRound && !isMixed && !/^(?:transparent|rgba\(.*, 0\))$/.test(look.backgroundColor)) {
       changed.set('background-color', 'transparent');
       changed.set('box-shadow', `inset 0 0 0 100vmax ${look.backgroundColor}`);

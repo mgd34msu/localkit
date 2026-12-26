@@ -3,7 +3,7 @@
 import { drawSmooth, imageBlob } from './canvas.js';
 import { contentTypes } from './file-routing.js';
 import { hasPlainColours, pictureKind, steadyBitmap } from './picture-colors.js';
-import { readyImage } from './ready-image.js';
+import { readyImage, withShadows } from './ready-image.js';
 import { rememberNote } from './removed-notes.js';
 
 export { hasPlainColours, pictureKind };
@@ -141,7 +141,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
       canvas.height = Math.max(1, whole(height * scale));
       const context = canvas.getContext('2d');
       const steady = vector ? null : await steadyBitmap(blob).catch(() => null);
-      drawSmooth(context, steady || image, 0, 0, canvas.width, canvas.height);
+      drawSmooth(context, steady || await withShadows(image, markup || '', canvas.width, canvas.height), 0, 0, canvas.width, canvas.height);
       steady?.close();
       // Browsers accept a picture with damaged pixels and draw nothing. Transparent GIFs inside documents are only spacers.
       if ((kind || name) && isBlank(canvas, context)) unreadable();

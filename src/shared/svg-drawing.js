@@ -555,7 +555,7 @@ function shapeFrom(node, look, full, context) {
 }
 const plainText = {
   direction: 'ltr', writingMode: 'horizontal-tb', letterSpacing: 'normal|0px', wordSpacing: 'normal|0px', dominantBaseline: 'auto|alphabetic', alignmentBaseline: 'auto|baseline|alphabetic',
-  baselineShift: 'baseline|0px', textDecorationLine: 'none', fontStretch: '100%|normal', fontVariant: 'normal', fontFeatureSettings: 'normal', fontVariationSettings: 'normal', textTransform: 'none',
+  baselineShift: 'baseline|0px', textDecorationLine: 'none', fontStretch: '100%|normal', fontVariant: 'normal', fontFeatureSettings: 'normal', fontVariationSettings: 'normal', textTransform: 'none', textShadow: 'none',
 };
 // Browsers have a smallest font size for pages, but none for pictures. So plain values are read from the file.
 function fontSizeOf(node, window) {
@@ -704,6 +704,11 @@ function painter({ page, window, rest, together, space, matrixOf, innerMatrix, e
     const numbers = numbersIn(node.getAttribute('points'));
     return { points: Array.from({ length: Math.floor(numbers.length / 2) }, (_, i) => ({ x: numbers[i * 2], y: numbers[i * 2 + 1] })), closed: name === 'polygon' };
   };
+  // How far shadows reach beyond the letters. Browsers list three lengths for each: to the right, down, and the blur.
+  const shadowsOf = look => {
+    const sizes = (look.textShadow || '').split('px').slice(0, -1).map(part => Math.abs(parseFloat(part.slice(part.lastIndexOf(' ') + 1))));
+    return Math.max(0, ...sizes.filter((_, i) => i % 3 === 0).map((right, i) => Math.max(right, sizes[i * 3 + 1]) + sizes[i * 3 + 2] * 1.5));
+  };
   // How far letters reach beyond the box that browsers report for a text.
   const overhang = node => {
     pen ??= page.createElementNS(HTML, 'canvas').getContext('2d');
@@ -713,7 +718,7 @@ function painter({ page, window, rest, together, space, matrixOf, innerMatrix, e
       if (!words) continue;
       pen.font = `${look.fontStyle} ${look.fontWeight} 100px ${look.fontFamily}`;
       const { width, actualBoundingBoxLeft: left, actualBoundingBoxRight: right, actualBoundingBoxAscent: up, actualBoundingBoxDescent: down, fontBoundingBoxAscent: top, fontBoundingBoxDescent: bottom } = pen.measureText(words);
-      most = Math.max(most, Math.max(left, right - width, up - top, down - bottom) / 100 * parseFloat(look.fontSize));
+      most = Math.max(most, Math.max(0, left, right - width, up - top, down - bottom) / 100 * parseFloat(look.fontSize) + shadowsOf(look));
     }
     return most;
   };
