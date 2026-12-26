@@ -1,9 +1,12 @@
-a937aaa For the test machines [skip ci]
-{"ok":true,"version":"cca30d9f6ff28e78","appVersion":"1.2.0","profile":"full","host":"0.0.
+Node.js v24.22.3
+FAIL limits-android / pdf-suite / the second tap of a double tap does not press what has moved under the finger
+     the tool after the second tap
++ actual - expected
 
-phone 0
-8319
-   "WebKit-Version": "537.36 (@49ec12cc413ffec766028509968b31d7d65fa0b7)",
-   "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser"
-}
-Sat Dec 26 14:32:07 UTC 2026
++ 'hand'
+- 'highlight'
+
+     At limits-android.mjs:188
+     The page shows: #/tool/pdf-suite; message "Highlight added to page 1, 10% from the left and 10% from the top. The arrow keys move it."; focus in <button type="button" class="button button-ghost" data-pdf-tool="hand" aria-pres
+13 of 16 checks passed, 2 cannot work in android and were left out
+Sat Dec 26 14:38:25 UTC 2026
