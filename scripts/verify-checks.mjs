@@ -53,6 +53,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession, slower } from './verification/browser.mjs';
 import { ownSamples, sharedSamples } from './verification/samples.mjs';
 import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
+import { shownPages } from './verification/shown-pages.mjs';
 import { engine, leftOut as cannotWorkHere, needsChromium } from './verification/other-browsers.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
@@ -118,6 +119,7 @@ async function checkRunner() {
     if (late && unseen) failure += ' Before that, something failed that the check did not wait for: ' + unseen.slice(0, 600);
     // A new copy with a new browser does the next check.
     if (failure && (await hasEnded(browser, failure))) return { failure, ended: true, renew: true };
+    if (failure) failure += await shownPages(sessions);
     const closed = await Promise.race([
       Promise.all(sessions.map((session) => session.close().catch(() => {}))).then(() => true),
       new Promise((resolve) => setTimeout(resolve, 10000, false)),

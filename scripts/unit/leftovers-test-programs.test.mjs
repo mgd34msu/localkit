@@ -15,6 +15,7 @@ import { imageDimensions } from '../verification/images.mjs';
 import { ownSamples, sampleProblem, sharedSamples } from '../verification/samples.mjs';
 import { schedule } from '../verification/schedule.mjs';
 import { askServer, serverProblem } from '../verification/target.mjs';
+import { shownPages } from '../verification/shown-pages.mjs';
 
 const address = (name) => new URL(`../${name}`, import.meta.url);
 const temporary = async (t) => {
@@ -265,6 +266,16 @@ test('npm run verify:checks names the real reason of a failure, and finds what a
     '2 of 6 checks passed',
   ]);
   assert.equal(code, 1);
+});
+
+test('the report of a failed check says what its pages show', async () => {
+  const page = (address, answer) => ({ url: () => address, evaluate: async () => { if (answer instanceof Error) throw answer; return answer; } });
+  const session = (pages, log) => ({ context: { pages: () => pages }, log });
+  const used = page('http://x.test/#/tool/a', '#/tool/a; message "Saved"'), empty = page('about:blank', 'about:blank');
+  assert.equal(await shownPages([session([empty, used], ['a warning: Service Worker registration blocked by Playwright', 'pageerror: x is\n undefined'])]), '\n     The page shows: #/tool/a; message "Saved"\n     The browser says: pageerror: x is undefined');
+  assert.equal(await shownPages([session([empty], [])]), '\n     The page shows: about:blank');
+  assert.equal(await shownPages([session([page('http://x.test/', new Error('Target closed'))]), {}]), '');
+  assert.equal((await shownPages([session(Array(20).fill(used), [])])).split('\n').length, 9, 'not more than 8 lines');
 });
 
 test('a stand-in reaches a server with a password, HTTPS and an IPv6 address', async (t) => {
