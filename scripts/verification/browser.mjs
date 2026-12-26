@@ -279,7 +279,7 @@ export async function openSession(browser, origin, options = {}) {
     ...serverAccess(origin),
     ...(engine ? forOther(context) : context),
   });
-  if (engine) await prepareOther(browserContext, context);
+  if (engine) await prepareOther(browserContext, { ...context, plainTab: options.plainTab });
   if (init) await browserContext.addInitScript(init);
   browserContext.setDefaultTimeout(patience);
   const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });

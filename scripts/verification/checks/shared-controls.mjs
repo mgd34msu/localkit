@@ -453,7 +453,7 @@ export const checks = [
     tool,
     name: `LK-296 dialogs and menus of ${tool} close with Escape and keep the Tab key inside`,
     async run({ open }) {
-      const session = await open();
+      const session = await open({ plainTab: true });
       const page = await session.openTool(tool);
       const list = page.locator('#tool-widget .menu-list').first();
       const head = page.locator('#tool-widget [data-menu]').first();

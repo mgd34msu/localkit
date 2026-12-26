@@ -51,7 +51,7 @@ export const checks = [
     async run({ open }) {
       const ways = [];
       for (const init of [undefined, `const tabToFields = ${tabToFields}; (${asSafari})()`]) {
-        const session = await open({ init });
+        const session = await open({ init, plainTab: true });
         const way = [];
         for (const action of actions) {
           const page = await session.openTool(tool);

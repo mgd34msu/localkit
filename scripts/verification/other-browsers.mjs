@@ -128,6 +128,10 @@ export function forOther({ isMobile, permissions, ...context }) {
 }
 // The checks name the keys of Windows and Linux. A Mac has others for the same.
 const macKeys = { 'Control+End': 'Meta+ArrowDown', 'Control+Home': 'Meta+ArrowUp', 'Control+ArrowRight': 'Alt+ArrowRight', 'Control+ArrowLeft': 'Alt+ArrowLeft', 'Control+Backspace': 'Alt+Backspace', 'Control+Delete': 'Alt+Delete', 'Control+y': 'Meta+Shift+z' };
+// With the usual settings, Tab goes only to text fields and lists there, and with Option to every control, as elsewhere. A check that wants the
+// plain key opens its session with `plainTab: true`.
+let plainTab = false;
+const allControls = { Tab: 'Alt+Tab', 'Shift+Tab': 'Alt+Shift+Tab' };
 function pressMacKeys(page) {
   for (const kind of [page.keyboard, page.locator('body'), page].map(Object.getPrototypeOf)) {
     if (kind.hasMacKeys) continue;
@@ -135,8 +139,8 @@ function pressMacKeys(page) {
     const { press } = kind;
     // The keys are the first value of keyboard.press() and locator.press(), and the second one of page.press().
     kind.press = function (...given) {
-      const at = given.findIndex((value) => typeof value === 'string' && value.startsWith('Control+'));
-      if (at >= 0) given[at] = macKeys[given[at]] ?? given[at].replace('Control+', 'Meta+');
+      const at = given.findIndex((value) => typeof value === 'string' && (value.startsWith('Control+') || Object.hasOwn(allControls, value)));
+      if (at >= 0 && !(plainTab && Object.hasOwn(allControls, given[at]))) given[at] = allControls[given[at]] ?? macKeys[given[at]] ?? given[at].replace('Control+', 'Meta+');
       return press.apply(this, given);
     };
   }
@@ -145,7 +149,8 @@ function withoutWorkers() {
   try { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); } catch { /* a frame without them */ }
 }
 // Gives the pages of a context what the checks use and this browser lacks.
-export async function prepareOther(context, { serviceWorkers } = {}) {
+export async function prepareOther(context, { serviceWorkers, plainTab: plain = false } = {}) {
+  plainTab = plain;
   if (process.platform === 'darwin' && !onDevice) context.on('page', pressMacKeys);
   if (onDevice) return serviceWorkers === 'allow' ? undefined : context.addInitScript(withoutWorkers);
   if (engine === 'webkit') {
