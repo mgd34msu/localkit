@@ -32,15 +32,20 @@ function draw(text, language) {
   prepared(canvas).fillText(text, SIDE * PIXELS, ABOVE * PIXELS);
   return canvas;
 }
-// The size of the letter and its outermost pixels, as text. Browsers show a missing letter as an empty box or as a box around its
-// number, so the outline of the box is the same for all of them. '' for a letter that leaves no trace.
-function outline(canvas) {
+// The outermost pixels of what is drawn. `right` is -1 when nothing is.
+function inkIn(canvas) {
   const { width, height } = canvas, { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
   const isInk = (x, y) => data[(y * width + x) * 4 + 3] > 127;
   let left = width, right = -1, top = height, bottom = -1;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (isInk(x, y)) {
     left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = y;
   }
+  return { left, right, top, bottom, isInk };
+}
+// The size of the letter and its outermost pixels, as text. Browsers show a missing letter as an empty box or as a box around its
+// number, so the outline of the box is the same for all of them. '' for a letter that leaves no trace.
+function outline(canvas) {
+  const { left, right, top, bottom, isInk } = inkIn(canvas);
   if (right < 0) return '';
   const across = y => Array.from({ length: right - left + 1 }, (_, i) => Number(isInk(left + i, y))).join('');
   const down = x => Array.from({ length: bottom - top + 1 }, (_, i) => Number(isInk(x, top + i))).join('');
@@ -81,13 +86,28 @@ function shown(letter, font) {
   }
   return tried.get(key);
 }
+// The size of a text in letters of 1000 pixels. WebKit draws Tifinagh, Runic and some other letters, but says that they have no
+// width. There the text is as wide as its ink, with the same room behind it as before it.
+function measured(text, font, right) {
+  const ctx = measuring(font(1000), right), box = ctx.measureText(text);
+  if (![...text].some(letter => /[\p{L}\p{N}\p{P}\p{S}]/u.test(letter) && !ctx.measureText(letter).width)) return box;
+  const size = Math.min(PIXELS, 2000 / text.length), canvas = canvasOf(Math.ceil((2 * text.length + 2) * size), 4 * size), own = prepare(canvas.getContext('2d'), font(size), right);
+  own.fillText(text, canvas.width / 2, 2 * size);
+  const ink = inkIn(canvas), of = pixels => pixels / size * 1000;
+  if (ink.right < 0) return box;
+  const from = of(ink.left - canvas.width / 2), to = of(ink.right + 1 - canvas.width / 2), end = ctx.measureText(text.slice(text.trimEnd().length)).width;
+  return {
+    width: Math.max(box.width, to + Math.max(0, from) + end), actualBoundingBoxLeft: -from, actualBoundingBoxRight: to,
+    actualBoundingBoxAscent: of(2 * size - ink.top), actualBoundingBoxDescent: of(ink.bottom + 1 - 2 * size),
+  };
+}
 export function drawnLetters(text, { bold = false, right = false, family } = {}) {
   const font = pixels => `${bold ? 700 : 400} ${pixels}px ${family || DEVICE_FONTS}`, ctx = measuring(font(PIXELS), right);
   if (!ctx) return null;
   const missing = shown(NOTHING, font(PIXELS));
   if (!family) for (const letter of new Set(text)) if (!/[\p{M}\p{C}\s]/u.test(letter.replace(/\p{Cn}|\p{Co}/u, 'x')) && ['', missing].includes(shown(letter, font(PIXELS)))) return null;
   // Measured in large letters, because some browsers round the width.
-  const box = measuring(font(1000), right).measureText(text), wide = Math.max(box.width, box.actualBoundingBoxRight + box.actualBoundingBoxLeft) / 1000 + .4;
+  const box = measured(text, font, right), wide = Math.max(box.width, box.actualBoundingBoxRight + box.actualBoundingBoxLeft) / 1000 + .4;
   return {
     width: box.width / 1000,
     paint(sharp, ink) {

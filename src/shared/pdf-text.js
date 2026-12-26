@@ -132,7 +132,15 @@ const special = /[\p{M}\p{Cf}\p{Cc}\p{Extended_Pictographic}\p{Regional_Indicato
 const invisible = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
 // The characters of a text as a reader counts them: letters with their marks and joined emoji are one.
 export const clusters = function* (text) {
-  yield* special.test(text) ? characters(text) : text;
+  if (!special.test(text)) { yield* text; return; }
+  // Some vowel signs, as in Burmese, count as characters of their own.
+  let last = '';
+  for (const character of characters(text)) {
+    if (last && /^\p{M}/u.test(character)) { last += character; continue; }
+    if (last) yield last;
+    last = character;
+  }
+  if (last) yield last;
 };
 // The beginning of a text, at most `limit` UTF-16 units long unless its first character is longer. No character is cut in two.
 export function beginning(text, limit) {
@@ -149,8 +157,9 @@ const plain = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff
   .replace(/[^\S\r\n\t\v\f\u0085\u2028\u2029]/g, ' ').replace(/[\u2010\u2011]/g, '-');
 export { plain as writtenForm };
 const breakable = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff5e]/g, char => char.normalize('NFKC')).replace(/[\u2010\u2011]/g, '-');
-// Letters of scripts that have to be laid out as words: from the right, or without a font. Those of the other fonts are not here.
-export const beyond = /[\u0530-\u08ff\u0980-\u1c7f\u1c90-\u1cbf\u200f\u2067\u2d00-\u2ddf\u2e80-\ua63f\ua6a0-\ua6ff\ua800-\ua82f\ua840-\ua8df\ua900-\uab2f\uab70-\ufaff\ufb07-\uffef\u{10000}-\u{10ffff}]/u;
+// Letters of scripts that have to be laid out as words: from the right, or without a font. Those of the other fonts are not here,
+// nor full-width letters, which are written as ordinary ones.
+export const beyond = /[\u0530-\u08ff\u0980-\u1c7f\u1c90-\u1cbf\u200f\u2067\u2d00-\u2ddf\u2e80-\ua63f\ua6a0-\ua6ff\ua800-\ua82f\ua840-\ua8df\ua900-\uab2f\uab70-\ufaff\ufb07-\uff00\uff5f-\uffef\u{10000}-\u{10ffff}]/u;
 const invisibleCode = code => /^[\p{Default_Ignorable_Code_Point}\p{Cc}]$/u.test(String.fromCodePoint(code));
 const codes = text => Array.from(text, char => char.codePointAt(0));
 const joinedText = /[\S\u00a0\u2007\u202f]+/g;
@@ -227,7 +236,7 @@ class Face {
         }
       }
     }
-    if (this.grid) pieces = this.onGrid(pieces);
+    if (this.grid) pieces = this.onGrid(pieces, Boolean(pieces[0]?.drawn) && !WIDE.test(cluster));
     this.cells.set(cluster, pieces);
     return pieces;
   }
@@ -243,7 +252,7 @@ class Face {
     const { shared } = this, bold = /bold/i.test(this.name), key = JSON.stringify([text, right, bold, family]);
     if (!shared.drawings.has(key)) {
       const letters = drawnLetters(text, { bold, right, family });
-      shared.drawings.set(key, letters && { drawn: { ...letters, key }, text, width: letters.width });
+      shared.drawings.set(key, letters && { drawn: { ...letters, key }, text, right, width: letters.width });
       if (letters) shared.pictures = true;
     }
     return shared.drawings.get(key);
@@ -275,7 +284,7 @@ class Face {
       let unit = null;
       if (/\p{sc=Devanagari}/u.test(cluster)) unit = parts.find(part => part.joins && list.every(code => part.has(code))) || null;
       else if (hasRight(cluster) && bare.length) unit = parts.find(part => part.right && bare.every(code => part.has(code))) || null;
-      if (!unit && bare.length && /\p{L}/u.test(cluster) && !ALONE.test(cluster) && !parts.some(part => bare.every(code => part.has(code))) && bare.some(code => !this.has(code)) && this.drawn(cluster, hasRight(cluster))) unit = DRAWN;
+      if (!unit && bare.length && /[\p{L}\p{M}]/u.test(cluster) && !ALONE.test(cluster) && !parts.some(part => bare.every(code => part.has(code))) && bare.some(code => !this.has(code)) && this.drawn(cluster, hasRight(cluster))) unit = DRAWN;
       this.units.set(cluster, unit);
     }
     return this.units.get(cluster);
@@ -456,15 +465,18 @@ class Face {
       const before = along;
       along += piece.width * size;
       if (piece.drawn) {
-        // Pictures side by side are one text. An unseen space as wide as all of them stands for it, to be searched and copied.
+        // Pictures side by side are one text: unseen letters, which are searched and copied.
         if (pieces[i - 1]?.drawn) continue;
         const all = pieces.slice(i), group = all.slice(0, all.findIndex(({ drawn }) => !drawn) + 1 || undefined).filter(({ drawn }) => drawn);
-        const wide = group.reduce((sum, { width }) => sum + width, 0), text = (hasRight(group[0].text) ? [...group].reverse() : group).map(({ text }) => text).join('');
-        const [space] = this.cell(' ');
+        const [{ part: holder }] = this.cell(' '), letters = [];
+        let stretch;
+        for (const { text, right, width } of group) {
+          const said = unseenLetters(text, right), wide = decimal(Math.max(.01, width / said.length / UNSEEN) * 100);
+          if (wide !== stretch) letters.push(op(lib, 'Tz', stretch = wide));
+          letters.push(op(lib, 'Tj', `<${said.map(holder.unseen).join('')}>`));
+        }
         flush();
-        // The size of the letters stands in front, because Poppler takes that of the text around the picture.
-        out.push(op(lib, 'ET'), op(lib, 'Tf', named(space.part.key, () => page.node.newFontDictionary(space.part.font.name, space.part.font.ref)), decimal(size)),
-          op(lib, 'BDC', '/Span', `<</ActualText <${utf16(text)}>>>`), op(lib, 'q'), op(lib, 'BT'), op(lib, 'Tr', '3'), op(lib, 'Tz', decimal(wide / space.width * 100)), start(before), op(lib, 'Tj', `<${space.hex}>`), op(lib, 'ET'), op(lib, 'Q'));
+        out.push(op(lib, 'ET'), op(lib, 'q'), op(lib, 'BT'), op(lib, 'Tf', named(holder.key, () => page.node.newFontDictionary(holder.font.name, holder.font.ref)), decimal(size)), op(lib, 'Tr', '3'), start(before), ...letters, op(lib, 'ET'), op(lib, 'Q'));
         let place = before;
         for (const { drawn, width } of group) {
           const picture = this.shared.picture(drawn, size, color);
@@ -474,10 +486,11 @@ class Face {
           }
           place += width * size;
         }
-        out.push(op(lib, 'EMC'), op(lib, 'BT'), start(place));
-        part = null;
+        out.push(op(lib, 'BT'), start(place));
         continue;
       }
+      // Without a font, nothing can be moved by a part of its size.
+      if (piece.gap && !part) { out.push(start(along)); continue; }
       if (piece.gap) { shown += ` ${decimal(-piece.gap * 1000 / scale)} `; continue; }
       if (piece.part !== part || (piece.scale || 1) !== scale) {
         flush();
@@ -522,7 +535,18 @@ class Face {
 
 // The scripts whose letters stand side by side without a change. Letters of all others are drawn together.
 const ALONE = /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\p{sc=Yi}\p{sc=Thai}\p{sc=Lao}\p{sc=Georgian}\p{sc=Armenian}\p{sc=Ethiopic}\p{sc=Cherokee}\p{sc=Canadian_Aboriginal}\p{sc=Common}]/u;
+// Those of them, and the signs, that are about as wide as two letters of a fixed-width font
+const WIDE = /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\p{sc=Yi}\p{sc=Common}]/u;
 const DRAWN = { key: 'drawn' };
+const UNSEEN = .5; // The width of an unseen letter for size 1, before it is stretched
+// What the unseen letters behind a picture stand for, from left to right. Readers turn a word from the right around character by
+// character, so there each mark is a letter of its own, to the left of the one it belongs to. At the left end one letter
+// stands for all of them, because pdf.js would add the mark to the text before it.
+const unseenLetters = (text, right) => {
+  const letters = [...clusters(text)];
+  if (!right || !hasRight(text)) return letters;
+  return letters.reverse().flatMap((letter, i) => (!i || /[\u200c\u200d]/.test(letter) ? [[...letter].reverse().join('')] : [...letter].reverse()));
+};
 
 // ---- Hebrew and Arabic ----
 
@@ -539,7 +563,7 @@ const attached = cluster => cluster.replace(/\p{M}{2,}/gu, marks => [...marks].m
 // a piece of text to the piece before it, and leaves out joiners on their own. In these places the glyph of the letter stands
 // for all of them, from left to right.
 function letterByLetter(part) {
-  const { embedder } = part.font, { font: kit, subset } = embedder, unit = 1 / kit.unitsPerEm, known = new Map();
+  const { embedder } = part.font, { font: kit } = embedder, unit = 1 / kit.unitsPerEm, known = new Map();
   // fontkit unpacks a table of a WOFF file again for every glyph.
   const { _getTableStream } = kit, unpacked = new Map();
   kit._getTableStream = tag => {
@@ -550,8 +574,6 @@ function letterByLetter(part) {
   // fontkit keeps one object for each glyph, with the characters of its first use.
   const { getGlyph } = kit;
   kit.getGlyph = (id, codePoints = []) => Object.create(getGlyph.call(kit, id), { codePoints: { value: codePoints } });
-  const { _addGlyph } = subset;
-  subset._addGlyph = function (glyph) { return typeof glyph === 'number' ? _addGlyph.call(this, glyph) : writeOutline(this, glyph.path, glyph.advance); };
   // Some rules are for a part of the marks and pass over the others, which fontkit does not know. And where the font has no
   // place for a mark on a letter, fontkit stops with an error, although the next rule may have one.
   kit.layout(' ');
@@ -655,7 +677,7 @@ function addOutline(id) {
   return writeOutline(this, path, advanceWidth);
 }
 function writeOutline(subset, path, advance) {
-  const empty = subset.font._getTableStream('glyf').readBuffer(0), bytes = path.commands.length ? empty.constructor.from(encodeOutline(path)) : empty;
+  const empty = subset.empty ??= subset.font._getTableStream('glyf').readBuffer(0), bytes = path.commands.length ? empty.constructor.from(encodeOutline(path)) : empty;
   subset.glyf.push(bytes);
   subset.loca.offsets.push(subset.offset);
   subset.hmtx.metrics.push({ advance, bearing: path.commands.length ? Math.round(path.bbox.minX) : 0 });
@@ -730,9 +752,11 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
       } else {
         const font = await document.embedFont(await shared.bytes(set, subset), { subset: true, features: { liga: false, calt: false, kern: false, ccmp: false } });
         const kit = font.embedder.font, unit = 1 / kit.unitsPerEm, list = new Set(kit.characterSet);
-        if (set === 'mono') font.embedder.subset._addGlyph = addOutline;
+        // A glyph is the number of one in the file, or an outline from addGlyph().
+        const { subset: written } = font.embedder, add = set === 'mono' ? addOutline : written._addGlyph;
+        written._addGlyph = function (glyph) { return typeof glyph === 'number' ? add.call(this, glyph) : writeOutline(this, glyph.path, glyph.advance); };
         // A glyph first met as a part of another one, like the e in é, does not know its own character.
-        const both = new Map();
+        const both = new Map(), unseen = new Map();
         const named = text => { for (const code of codes(text)) { const glyph = kit.glyphForCodePoint(code); if (!glyph.codePoints.length) glyph.codePoints = [code]; } };
         part = {
           key, font, joins: subset === 'devanagari', has: code => list.has(code),
@@ -742,6 +766,11 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
             const width = font.widthOfTextAtSize(char, 1);
             if (said && !both.has(said)) both.set(said, addGlyph(font.embedder, kit.glyphForCodePoint(char.codePointAt(0)).id, kit.glyphForCodePoint(char.codePointAt(0)).advanceWidth, said));
             return { part, hex: said ? both.get(said) : font.encodeText(char).asString(), width };
+          },
+          // A letter that nobody sees, for the text behind a picture
+          unseen(said) {
+            if (!unseen.has(said)) { const advance = kit.unitsPerEm * UNSEEN; unseen.set(said, addGlyph(font.embedder, { path: { commands: [] }, advance }, advance, said)); }
+            return unseen.get(said);
           },
           shape(text) {
             named(text);

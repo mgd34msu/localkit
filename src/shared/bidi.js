@@ -25,7 +25,19 @@ const kindOf = char => (bidi ??= bidiFactory()).getBidiCharTypeName(char);
 
 export const mirrored = char => (bidi ??= bidiFactory()).getMirroredCharacter(char);
 
-export const isRight = line => hasRight(line) && resolved(line).paragraphs[0]?.level === 1;
+// The first letter outside of isolated parts decides. Looking at the levels of a long text would take minutes.
+export function isRight(line) {
+  if (!hasRight(line)) return false;
+  let inside = 0;
+  for (const char of line) {
+    const kind = kindOf(char.length > 1 ? standIn(char)[0] : char);
+    if (kind === 'B') return false;
+    if (/^(?:LRI|RLI|FSI)$/.test(kind)) inside++;
+    else if (kind === 'PDI') inside = Math.max(0, inside - 1);
+    else if (!inside && MARKS[kind]) return kind !== 'L';
+  }
+  return false;
+}
 
 export function runs(line) {
   if (!line) return [];
@@ -71,27 +83,37 @@ const MARKS = { L: '\u200e', R: '\u200f', AL: '\u061c' };
 const CONTROLS = /[\u202a-\u202e\u2066-\u2069]/;
 export function paragraph(source) {
   if (!hasRight(source)) return line => line;
-  const base = isRight(source) ? 'R' : 'L', plain = standIn(source);
-  const strong = (at, step, last) => {
-    for (; at >= 0 && at < plain.length; at += step) {
-      const kind = kindOf(plain[at]);
-      if (MARKS[kind]) return kind;
-      if (last && (kind === 'AN' || kind === 'EN')) return kind === 'EN' && last === 'L' ? 'L' : 'R';
+  const base = isRight(source) ? 'R' : 'L', plain = standIn(source), hasControls = CONTROLS.test(source), open = [];
+  // The lines come one after the other, so nothing is read twice: `seen` is how far the text in front of a line was read, with
+  // the last letter in it, and `ahead` the first letter or number behind a line.
+  let seen = 0, last = base, ahead = { at: -1 };
+  const before = from => {
+    for (; seen < from; seen++) {
+      const char = source[seen], kind = kindOf(plain[seen]);
+      if (MARKS[kind]) last = kind;
+      if (!hasControls) continue;
+      if (/[\u202a\u202b\u202d\u202e\u2066-\u2068]/.test(char)) open.push(char);
+      else if (char === '\u202c' && /[\u202a-\u202e]/.test(open.at(-1))) open.pop();
+      else if (char === '\u2069') { const start = open.findLastIndex(mark => mark > '\u2065'); if (start >= 0) open.length = start; }
     }
-    return base;
+    return last;
+  };
+  const behind = (from, last) => {
+    if (ahead.at < from) {
+      let at = from, kind;
+      for (; at < plain.length; at++) if (MARKS[kind = kindOf(plain[at])] || kind === 'AN' || kind === 'EN') break;
+      ahead = { at, kind: at < plain.length ? kind : '' };
+    }
+    const { kind } = ahead;
+    return !kind ? base : MARKS[kind] ? kind : kind === 'EN' && last === 'L' ? 'L' : 'R';
   };
   let next = 0;
   return line => {
     const lead = line.match(/^\s*/)[0].length, text = line.slice(lead);
     if (!text) return line;
-    const from = Math.max(source.indexOf(text, next), next), open = [];
+    const from = Math.max(source.indexOf(text, next), next), first = before(from), marks = open.join('');
     next = from + text.length;
-    if (CONTROLS.test(source)) for (const char of source.slice(0, from)) {
-      if (/[\u202a\u202b\u202d\u202e\u2066-\u2068]/.test(char)) open.push(char);
-      else if (char === '\u202c' && /[\u202a-\u202e]/.test(open.at(-1))) open.pop();
-      else if (char === '\u2069') { const last = open.findLastIndex(mark => mark > '\u2065'); if (last >= 0) open.length = last; }
-    }
-    return line.slice(0, lead) + MARKS[base] + open.join('') + MARKS[strong(from - 1, -1)] + text + MARKS[strong(next, 1, strong(next - 1, -1))];
+    return line.slice(0, lead) + MARKS[base] + marks + MARKS[first] + text + MARKS[behind(next, before(next))];
   };
 }
 export const toward = (text, side) => text.replace(/^([^\S\r\n]*)(?=\S)/gm, '$1' + MARKS[side === 'right' ? 'R' : 'L']);

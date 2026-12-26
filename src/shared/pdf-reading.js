@@ -175,6 +175,15 @@ function wordParts(part) {
   return inOrder(wordsOf(part.text, part.dir === 'rtl'), part.dir === 'rtl')
     .map(({ text }) => ({ ...part, text, from: at, to: at += text.length * unit })).filter(({ text }) => text.trim());
 }
+// pdf.js turns the words of Hebrew and Arabic round, but leaves letters beyond U+FFFF, such as Adlam, as they stand on the page.
+const farRight = /[\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u, nearRight = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+function turned(text) {
+  if (nearRight.test(text) || !farRight.test(text)) return text;
+  const letters = [...text], isFar = letter => farRight.test(letter), to = letters.findLastIndex(isFar) + 1;
+  let from = letters.findIndex(isFar);
+  while (from && /\p{M}/u.test(letters[from - 1])) from--;
+  return [...letters.slice(0, from), ...letters.slice(from, to).reverse(), ...letters.slice(to)].join('');
+}
 // Letters further apart than this have a space between them. It counts in letter sizes, like the next one.
 const SPACE = .12;
 // Wide gaps separate columns and the cells of a table. These stay in the order of the file.
@@ -258,7 +267,8 @@ export function pageStrings(items, stated = []) {
     return { from, to: from + width, y: (y * a - x * b) / long, size: Math.hypot(c, d) || long };
   };
   const show = item => {
-    if (item.str) lines.at(-1).push({ raw: item.str, text: item.str.trim(), dir: item.dir, ...(item.str.trim() ? place(item) : {}) });
+    const str = item.str && turned(item.str);
+    if (str) lines.at(-1).push({ raw: str, text: str.trim(), dir: item.dir, ...(item.str.trim() ? place(item) : {}) });
     if (item.hasEOL) lines.push([]);
   };
   const finish = () => {
