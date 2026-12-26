@@ -1,7 +1,7 @@
 // The full names behind a chart on the page: at the pointer or a tap, with the arrow keys, and as a list to read.
 // The drawing leaves canvas.chartMarks = { count, get(i) -> { name, value, x, y }, find(x, y) -> i or -1, heading }, with
 // places in pixels of the canvas, and `heading` as { name, bottom } or null.
-const LISTED = 500;
+const LISTED = 500, BAR = 80;
 const readers = new WeakMap();
 let made = 0;
 
@@ -27,7 +27,7 @@ const textOf = ({ name, value }) => value ? `${name}: ${value}` : name;
 function makeReader(canvas) {
   const tip = element('div', 'chart-tip'), said = element('span', 'sr-only chart-said'), hint = element('span', 'sr-only', 'The arrow keys read the names in this chart.');
   const list = element('details', 'chart-names'), summary = element('summary'), title = element('p', 'chart-title'), items = element('ol'), more = element('p', 'hint');
-  let marks = null, at = -1;
+  let marks = null, at = -1, chosen = null; // the mark that the arrow keys chose
   tip.hidden = true;
   tip.setAttribute('aria-hidden', 'true');
   said.setAttribute('aria-live', 'polite');
@@ -35,17 +35,22 @@ function makeReader(canvas) {
   list.append(summary, title, items, more);
   const hide = () => {
     tip.hidden = true;
-    removeEventListener('scroll', hide, true);
+    chosen = null;
+    removeEventListener('scroll', scrolled, true);
   };
-  const point = (text, x, y) => {
+  const heightOf = ({ y }) => { const box = canvas.getBoundingClientRect(); return box.top + y * box.width / canvas.width; };
+  // What the arrow keys show goes with the page, which they and the Tab key scroll, too.
+  const scrolled = () => { if (chosen && heightOf(chosen) >= 0 && heightOf(chosen) <= innerHeight) point(textOf(chosen), chosen.x, chosen.y, chosen); else hide(); };
+  const point = (text, x, y, mark = null) => {
     const box = canvas.getBoundingClientRect(), scale = box.width / canvas.width;
+    chosen = mark;
     tip.textContent = text;
     tip.hidden = false;
     const { offsetWidth: width, offsetHeight: height } = tip, view = document.documentElement.clientWidth;
     tip.style.left = `${Math.max(8, Math.min(view - width - 8, box.left + x * scale - width / 2))}px`;
     const above = box.top + y * scale - height - 8;
     tip.style.top = `${above < 8 ? above + height + 24 : above}px`;
-    addEventListener('scroll', hide, true);
+    addEventListener('scroll', scrolled, true);
   };
   const underPointer = event => {
     if (!marks) return;
@@ -72,11 +77,10 @@ function makeReader(canvas) {
     event.preventDefault();
     event.stopPropagation();
     at = Math.max(0, Math.min(marks.count - 1, to));
-    // The picture may be taller than the window.
-    let mark = marks.get(at);
-    const box = canvas.getBoundingClientRect(), place = box.top + mark.y * box.width / canvas.width;
-    if (place < 0 || place > innerHeight) scrollBy(0, place - innerHeight / 2);
-    point(textOf(mark), mark.x, mark.y);
+    // The picture may be taller than the window, and the bar at the top covers a part of it.
+    const mark = marks.get(at), place = heightOf(mark);
+    if (place < BAR || place > innerHeight) scrollBy(0, place - innerHeight / 2);
+    point(textOf(mark), mark.x, mark.y, mark);
     said.textContent = textOf(mark);
   });
   return {
