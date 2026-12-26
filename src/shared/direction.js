@@ -33,7 +33,7 @@ export function setDirection(control) {
   const style = ownDirection(control.value) ? 'plaintext' : '';
   if (control.style.unicodeBidi !== style) control.style.unicodeBidi = style;
   if (control.localName !== 'textarea') return;
-  const held = cannotWrap(control.value);
+  const held = Boolean(nextLongWord(control.value, ENDLESS)) || cannotWrap(control.value);
   control.style.fontFamily = held && changesFont(control.value) ? 'monospace' : '';
   if (held) { control.wrap = 'off'; control.dataset.unwrapped = ''; } else if (control.dataset.unwrapped !== undefined) { control.removeAttribute('wrap'); delete control.dataset.unwrapped; }
 }
@@ -43,6 +43,8 @@ export function setDirection(control) {
 // it takes some milliseconds.
 // The same happens where letters and spaces are in different fonts, as in Russian: for every line that ends, it goes through all
 // changes of the font in the paragraph. 16,000 words without a line break took it 14 seconds on a busy computer.
+// A word that goes on for hundreds of thousands of letters, such as the data of a picture, takes Safari seven times as long when it wraps.
+export const ENDLESS = 200000;
 const LONG_WORD = 5000, MOST_CHANGES = 8000;
 // Even without wrapping that takes seconds for 100,000 changes. The fonts of the system mostly hold the letters and the space.
 // Letters outside of the main part of the app's fonts:
