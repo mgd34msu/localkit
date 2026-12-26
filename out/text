@@ -1,8 +1,6 @@
-Sat Dec 26 15:31:14 UTC 2026
-15:31  up 19 mins, 1 user, load averages: 0.91 2.15 5.71
-1
-81ada05 For the test machines [skip ci]
-{"ok":true,"version":"8cf80ce751af1b34","appVersion":"1.2.1","profile":"full","host":"0.0.
-
-frames in 3 s: 170
-Sat Dec 26 15:32:02 UTC 2026
+Sat Dec 26 15:39:39 UTC 2026
+== part 4: 114 begun
+15:39:27 begins 27461 words.mjs / LK-019 redactor accepts names with a hyphen
+15:39:35 begins 27461 words.mjs / LK-238 sentence case keeps the letters of a list in capitals
+15:37:27 frames in 3 s: 143 22.65 11.83 8.80
+15:38:36 frames in 3 s: 168 15.44 11.84 9.03
