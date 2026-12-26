@@ -1,0 +1,102 @@
+15:19:59 begins 12479 developer-encoders.mjs / LK-877 sends a header with an empty value
+15:19:59 begins 12478 developer-encoders.mjs / names the lines it leaves out
+15:20:05 begins 12478 developer-networks.mjs / LK-527 refuses shortened and octal IPv4 addresses
+15:20:09 begins 12479 developer-networks.mjs / LK-530 reads the pnpm 7 lockfile with inline specifiers
+15:20:14 begins 12479 developer-networks.mjs / LK-887 gives the specificity that the browser applies
+15:20:17 begins 12478 developer.mjs / a byte order mark tells the encoding, whatever the server names
+15:20:19 begins 12479 developer.mjs / asks for a summary
+15:20:25 begins 12479 developer.mjs / reads the SSH address for cloning
+15:20:27 begins 12478 developer.mjs / refuses text right behind a byte such as \x43
+15:20:30 begins 12479 document-studio-use.mjs / the amount of a row does not change when other rows are added or removed, and shows how it was read
+15:20:33 begins 12478 document-studio-use.mjs / a document saved in the browser keeps its images over plain HTTP, and no document gets those of another one
+15:20:40 begins 12479 file-tools.mjs / LK-172 pages keep their extension, and equal names get a number
+15:20:45 begins 12479 file-tools.mjs / LK-177 folders with different names, and copies with another date
+15:20:50 begins 12479 file-tools.mjs / LK-172 LK-559 a dropped folder gives the files that fit, and other fields say that they take none
+15:20:54 begins 12479 file-tools.mjs / LK-559 files of a dropped folder keep their paths
+15:20:54 begins 12478 files-intake.mjs / LK-045 files wait while the user types
+15:20:58 begins 12479 files-intake.mjs / LK-326 a file given to a tool with several file fields switches the option that goes with the field
+15:21:06 begins 12479 files-intake.mjs / LK-733 LK-762 pasted dates, phone numbers and letters
+15:21:12 begins 12479 files-intake.mjs / LK-758 an import that would replace the Vault, notes or recipes asks first
+15:21:12 begins 12478 files-intake.mjs / a file dropped beside the drop areas of a Studio stays in the Studio
+15:21:16 begins 12479 gif-editor.mjs / LK-139 delays, loop, repetitions, speed and size are saved without another action
+15:21:19 begins 12478 gif-editor.mjs / LK-850 readable pictures are added and shown, and the others are named
+15:21:23 begins 12478 gif-editor.mjs / a picture passed on while the saved GIF comes back slowly is kept
+15:21:36 begins 12478 homelab-checkers.mjs / LK-188 keeps comment lines unless they are to be stripped
+15:21:37 begins 12479 homelab-checkers.mjs / LK-580 reads a config the way ssh does
+15:21:44 begins 12478 homelab-networks.mjs / LK-190 keeps the ports of the default targets
+15:21:49 begins 12478 homelab-networks.mjs / LK-584 finds pull_request_target in a list of events
+15:21:51 begins 12479 homelab-networks.mjs / LK-190 takes targets separated by spaces
+15:21:53 begins 12478 homelab-networks.mjs / LK-899 accepts recording rules
+15:21:55 begins 12479 homelab.mjs / u-homelab 5 names wrong fields and durations, not alerts with other labels
+15:21:58 begins 12478 homelab.mjs / u-homelab c2 keeps the text of a record, knows rare types, and takes no sentence for a record
+15:22:01 begins 12479 homelab.mjs / u-homelab 18 asks for a config when the box is empty
+15:22:04 begins 12478 image-editor-filters.mjs / LK-029 Clone and Heal work without an Alt key and only inside the selection
+15:22:06 begins 12479 image-editor-filters.mjs / LK-710 painting with a selection does not read the whole picture for every movement
+15:22:11 begins 12478 image-editor-layers.mjs / LK-004 an empty editor opens what is pasted or dropped
+15:22:16 begins 12479 image-editor-layers.mjs / LK-031 tools change only what is selected
+15:22:24 begins 12479 image-editor-layers.mjs / LK-712 LK-713 a copy lies 8 pixels away from its original, and a locked layer stays where it is
+15:22:29 begins 12479 image-editor-layers.mjs / LK-028 LK-029 LK-299 LK-709 LK-718 LK-719 filters, clone, tolerance 0, added pictures and half transparent shapes
+15:22:31 begins 12478 image-editor.mjs / The first picture of an animation and a photo that is cut off are named when they are opened or added
+15:22:35 begins 12479 image-editor.mjs / A picture that is too large for the browser gets a message where every call on its canvas is an error, as in Firefox
+15:22:37 begins 12479 image-formats-design.mjs / LK-599 a wide logo keeps its shape
+15:22:43 begins 12478 image-formats-design.mjs / LK-155 width, corners and hover color work in the browser
+15:22:43 begins 12479 image-tools.mjs / LK-117 each mockup draws its own device around the whole picture
+15:22:54 begins 12478 image-tools.mjs / LK-118 LK-901 an unfinished recipe of version 1.1.0 shows the values it runs with
+15:22:57 begins 12479 image-tools.mjs / LK-464 lists camera and location of JPEG, WebP, HEIC and AVIF files and says when there is nothing
+15:23:00 begins 12478 image-tools.mjs / the preview of a tiny picture is enlarged so that its area can be chosen
+15:23:07 begins 12478 images.mjs / a picture that cannot be read is named with the reason
+15:23:20 begins 12479 images.mjs / a soft shadow keeps its steps in a picture with more colors than allowed
+15:23:28 begins 12478 images.mjs / rest-49 011 dots and accents on capital letters stay on a low picture, at the place that was chosen
+15:23:32 begins 12479 images.mjs / tables with lines are read whole, and a blurred page keeps its text with a note
+15:24:01 begins 12478 layout.mjs / LK-338 tool pages are not wider than a 320 pixel window at 100 percent
+15:24:04 begins 12478 layout.mjs / LK-338 the menus above a tool keep the usual distance to the next button at 1440 pixels and 100 percent
+15:24:06 begins 12478 layout.mjs / LK-338 text and menus in Settings and the guide are complete at 390 pixels and 125 percent
+15:24:10 begins 12478 layout.mjs / LK-340 every button in Your Files can be reached with long file names at 375 pixels and 100 percent
+15:24:12 begins 12478 layout.mjs / LK-341 a rendered document with long code lines and wide tables is printed completely, landscape
+15:24:16 begins 12478 layout.mjs / LK-343 outline, line numbers, split view and typewriter scroll work in a long document at 125 percent
+15:24:21 begins 12478 layout.mjs / LK-345 line items have a usable description and four reachable buttons at 1101 pixels and 100 percent
+15:24:24 begins 12478 layout.mjs / LK-400 the preview uses the width of the page at 900 pixels and shows the headline
+15:24:28 begins 12478 layout.mjs / LK-766 the focus never hides under the top bar when tabbing back at 1280 pixels and 125 percent
+15:24:35 begins 12478 layout.mjs / LK-769 every Studio menu opens inside a 761 pixel window at 125 percent
+15:24:50 begins 12478 layout.mjs / LK-772 overlay text and the crop box follow a finger
+15:24:57 begins 12478 leftovers-1.mjs / phone numbers and cards behind words such as "ports" and behind an amount are hidden whole, sentences with an address stay
+15:25:01 begins 12478 leftovers-1.mjs / pictures are no addresses, and a written line break is no letter of one
+15:25:05 begins 12478 leftovers-1.mjs / words and headings of result tables stay whole at 320 pixels, and the page does not move sideways
+15:25:11 begins 12478 leftovers-app.mjs / text files in Windows-1252 open with their letters
+15:25:15 begins 12478 leftovers-app.mjs / a drawing from Graphviz as text becomes a picture in a recipe
+15:25:19 begins 12478 leftovers-audio.mjs / subtitles, all sound tracks, the cover picture and chapters stay when a video is converted or cut
+15:25:39 begins 12478 leftovers-audio.mjs / parts are exact copies, also at 96 kHz, and a cut-off file gets a plain message
+15:25:44 begins 12479 leftovers-audio.mjs / files that are still being read do not get into a new project, and the message names them
+15:25:50 begins 12479 leftovers-backup.mjs / a backup names a project of another profile whose last changes are still in another tab
+15:25:56 begins 12478 leftovers-backup.mjs / the project in video-suite is there after a reload when storing a Blob in the database fails
+15:25:58 begins 12479 leftovers-backup.mjs / entries that two tabs add in the same moment are both kept, also when one tab stands still or is closed, over plain HTTP
+15:26:13 begins 12478 leftovers-data-studio.mjs / Dates such as 05.03.2024 and 3/5/2024 are sorted, counted, grouped, queried and saved as dates
+15:26:25 begins 12478 leftovers-data-studio.mjs / Excel's first line sep=; and decimal commas are read as in Data Studio
+15:26:26 begins 12479 leftovers-data-studio.mjs / Clean-ups keep the rows and columns that a formula needs
+15:26:29 begins 12479 leftovers-data-studio.mjs / Escape takes back what is being typed
+15:26:30 begins 12478 leftovers-data-studio.mjs / A Parquet file with Brotli opens
+15:26:37 begins 12479 leftovers-data-vector-sound.mjs / A shape that has only been begun cannot be duplicated or converted, and can be finished
+15:26:41 begins 12478 leftovers-data-vector-sound.mjs / Changes from right before a reload come back when another tab has replaced them, plain HTTP
+15:26:44 begins 12479 leftovers-data.mjs / names linked pictures and leaves hidden parts out
+15:26:53 begins 12479 leftovers-developer.mjs / percentages of pictures and sound take decimals
+15:26:58 begins 12479 leftovers-developer.mjs / says when an expression is a mapping and not text
+15:27:03 begins 12478 leftovers-developer.mjs / LuaLaTeX names a damaged picture in a plain sentence
+15:27:03 begins 12479 leftovers-documents-text.mjs / a long text with an @ and many dots is pasted without a wait
+15:27:07 begins 12479 leftovers-documents.mjs / Stop ends the drawing of pages
+15:27:21 begins 12479 leftovers-documents.mjs / web links work although the reading order names a missing file, and hidden text stays hidden
+15:27:22 begins 12478 leftovers-files.mjs / the complete files of a cut or damaged TAR are offered, with a message
+15:27:26 begins 12479 leftovers-files.mjs / files without a type get one from their name
+15:27:30 begins 12479 leftovers-home.mjs / Clear history also clears the most used tools
+15:27:35 begins 12479 leftovers-home.mjs / two tabs keep their own drafts of a recipe when one of them deletes other stored data
+15:27:38 begins 12478 leftovers-image-editor.mjs / Crop shows what was inside of the frame, also through a blurred layer
+15:27:40 begins 12479 leftovers-image-editor.mjs / Undo and Redo of a new size or a turn ask again where Clone copies from
+15:27:44 begins 12479 leftovers-image-editor.mjs / what works only on image layers says so everywhere, and the ends of the layer list are named
+15:27:47 begins 12478 leftovers-look.mjs / Fields of the Vault are wide enough for a password and a file name
+15:27:51 begins 12479 leftovers-media.mjs / MP4 gets every cue of WebVTT files with styles and of ASS files without a header
+15:27:53 begins 12478 leftovers-media.mjs / parts that a GIF clears are transparent in the saved frames
+15:27:57 begins 12478 leftovers-media.mjs / the marks lie outside the page, on a larger sheet
+15:28:02 begins 12478 leftovers-network.mjs / headers and cURL commands with login data stay out of the storage, the other fields stay
+15:28:05 begins 12479 leftovers-other-tools.mjs / blank pages, scans with a dark border and any order of the files give the right groups
+15:28:09 begins 12478 leftovers-pdf.mjs / the preview shows the bars of a barcode, or the status line says that they are missing
+15:28:14 begins 12478 leftovers-pdf.mjs / a note between two lines of --- stays in the document, and settings with mistakes are named
+15:28:21 begins 12478 leftovers-pictures-files.mjs / a crop that is too large says its size and what to do
