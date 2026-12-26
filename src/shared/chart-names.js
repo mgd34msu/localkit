@@ -1,5 +1,6 @@
 // The words in a chart. Two different names never look the same, no number is cut so that it reads as another one, and a
 // name that is not written whole in a chart is listed under it. Needs the 2D context of a canvas and no page.
+import { characters } from './words.js';
 
 const oneLine = name => String(name).replace(/\s+/g, ' ').trim();
 // What tells two names apart on a screen: signs without a picture take no room.
@@ -8,7 +9,8 @@ const looks = name => oneLine(String(name).replace(/\p{Default_Ignorable_Code_Po
 // 1.5e-7, and a unit that is written on to it, as in 50%, 5M or 10kg.
 const NUMBER = /[-+−±]?\p{Sc}?[-+−±.]?\p{N}+(?:[ .,:/_'’٫٬\p{Pd}]\p{N}+)*(?:[eE][-+−]?\p{N}+)?(?:[%‰°]|\p{Sc}|\p{L}{1,3}(?![\p{L}\p{M}]))?/gu;
 
-const graphemes = new Intl.Segmenter();
+// Where each letter as it is read begins
+const startsOf = text => { let end = 0; return characters(text).map(letter => (end += letter.length) - letter.length); };
 const SEEN = 300; // no chart shows more signs of a name than this, from one end or the other
 // Where a name may be cut: between two letters as they are read, and not inside a number. In ascending order.
 function cutsOf(text) {
@@ -18,7 +20,7 @@ function cutsOf(text) {
     const before = Math.max(0, from - 64);
     const numbers = Array.from(text.slice(before, to + 64).matchAll(NUMBER), ({ 0: found, index }) => [before + index, before + index + found.length]);
     let next = 0;
-    for (const { index } of graphemes.segment(text.slice(from, to))) {
+    for (const index of startsOf(text.slice(from, to))) {
       const at = from + index;
       while (next < numbers.length && numbers[next][1] <= at) next++;
       if (at && !(next < numbers.length && numbers[next][0] < at)) cuts.push(at);
@@ -145,7 +147,7 @@ export function wrapText(ctx, text, room, { most = Infinity, split = false } = {
       // Behind a hyphen or a slash where there is one in the second half.
       at = cuts.findLast(cut => cut <= at && cut > at / 2 && BEHIND.test(word[cut - 1])) ?? at;
       if (at) { lines.push(word.slice(0, at)); word = word.slice(at); continue; }
-      const letters = Array.from(graphemes.segment(word.slice(0, SEEN)), ({ index }) => index);
+      const letters = startsOf(word.slice(0, SEEN));
       if (letters.length <= 2) break;
       at = lastThat(letters.slice(2), at => fits(ctx, word.slice(0, at) + '…', room)) || letters[2];
       // Between the groups of a number where there is such a place in the second half.

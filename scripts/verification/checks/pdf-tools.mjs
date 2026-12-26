@@ -555,7 +555,7 @@ export const checks = [
     tool: 'pdf-scale-pages', name: 'LK-922 the status line shows words', async run({ open }) {
       const session = await open({ init: () => {
         window.seen = new Set();
-        const look = () => { const text = document.querySelector('#run-status, .run-status, [role="status"]')?.textContent; for (const node of document.querySelectorAll('[role="status"], [aria-live], #tool-form .status, .tool-status, .progress')) seen.add(node.textContent.trim()); if (text) seen.add(text.trim()); };
+        const look = () => { const text = document.querySelector('#run-status, .run-status, [role="status"]')?.textContent; for (const node of document.querySelectorAll('[role="status"], [aria-live], #tool-form .status, .tool-status, .progress, #result .result-note')) seen.add(node.textContent.trim()); if (text) seen.add(text.trim()); };
         new MutationObserver(look).observe(document, { childList: true, characterData: true, subtree: true });
       } });
       for (const [tool, message] of [['pdf-scale-pages', /^Scaling 3 of 3 pages…/], ['pdf-color-adjust', /^Adjusting page 2 of 3…/]]) {
