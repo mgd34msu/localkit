@@ -208,7 +208,7 @@ export const checks = [
       const show = async (text) => {
         await page.locator('[data-editor]').evaluate((node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, text);
         await page.locator('[data-mode-preview]').evaluate((node) => node.click());
-        await page.waitForFunction(() => /Body/.test(document.querySelector('[data-preview-view]').textContent));
+        await page.waitForFunction((last) => document.querySelector('[data-preview-view]').textContent.includes(last), text.split('\n').at(-1));
         return page.locator('[data-preview-view]').textContent();
       };
       assert.match(await show('---\ntitle: a: b\n---\nBody one'), /have a mistake on line 2[\s\S]*Body one/);
