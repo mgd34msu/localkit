@@ -164,6 +164,28 @@ export const checks = [
     },
   },
   {
+    name: 'the actions in the search list look like the tools above them, and no button has the color that the browser gives it',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('snake-game');
+      const own = (selector) => page.locator(selector).first().evaluate((node) => {
+        const sample = document.body.appendChild(document.createElement('i'));
+        sample.style.color = 'var(--ink)';
+        return [getComputedStyle(node).color, getComputedStyle(sample).color];
+      });
+      let [color, ink] = await own('[data-dir=up]');
+      assert.equal(color, ink, 'Snake Game');
+      await page.locator('.topbar [data-action=search]').click();
+      const actions = page.locator('#search-results button'), tools = page.locator('#search-results a');
+      await actions.first().waitFor();
+      const [action, tool] = [await box(actions.first()), await box(tools.first())];
+      assert.deepEqual([action[0], action[2]], [tool[0], tool[2]], 'Left side and width');
+      assert.deepEqual(await actions.last().evaluate((node) => { const { backgroundColor, borderTopWidth, textAlign } = getComputedStyle(node); return [backgroundColor, borderTopWidth, textAlign]; }), ['rgba(0, 0, 0, 0)', '0px', 'start']);
+      [color, ink] = await own('#search-results button');
+      assert.equal(color, ink, 'Search list');
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
     tool: 'bubble-level',
     name: 'on an iPad, which counts the angle of its screen from the long side, sideways is not taken for forward',
     async run({ open }) {
