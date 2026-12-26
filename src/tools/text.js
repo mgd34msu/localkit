@@ -247,8 +247,10 @@ for (const [id, about] of Object.entries({
 }
 tools['html-to-markdown'] = tool('Convert HTML code with headings, lists, links and tables into Markdown.', [input], async ({ input }) => { await needRender(); return htmlToMarkdown(input); });
 tools['markdown-formatter'] = tool('Format Markdown consistently using Prettier.', [input], async ({ input }) => {
-  const [prettier, markdown] = await Promise.all([import('prettier/standalone'), import('prettier/plugins/markdown')]);
-  return prettier.format(input, { parser: 'markdown', plugins: [markdown] });
+  const [prettier, markdown, { shortenLong }] = await Promise.all([import('prettier/standalone'), import('prettier/plugins/markdown'), import('../shared/long-words.js')]);
+  // A table with a long address in a cell is aligned as if the cell were short, not with millions of spaces in every row.
+  const short = shortenLong(input);
+  return short.restore(await prettier.format(short.text, { parser: 'markdown', plugins: [markdown] }));
 });
 tools['markdown-toc'] = tool('Build a linked table of contents from Markdown headings.', [input], async ({ input }) => {
   await needRender();

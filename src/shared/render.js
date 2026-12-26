@@ -6,6 +6,7 @@
 // exportMarkdown() and exportMarkdownParts() return HTML for a separate file and keep everything except scripts.
 // Only headingIds(), markdownTable() and htmlToMarkdown() for text without tables work without a browser.
 import { splitFrontmatter } from './frontmatter.js';
+import { lexMarkdown } from './long-words.js';
 import { linkOf, PREFIX } from './shown-links.js';
 import { displayWidth } from './words.js';
 
@@ -43,7 +44,7 @@ export function headingIds() {
 async function markdownBody(source) {
   const { marked } = await import('marked');
   const [, body] = await splitFrontmatter(source);
-  return marked.parse(body.replace(/^\uFEFF/, ''));
+  return marked.parser(lexMarkdown(text => marked.lexer(text), body.replace(/^\uFEFF/, '')));
 }
 // In ordinary text these characters would start a tag or an entity. The rest of either may be in the next element.
 const TAG_START = /<(?=[a-z/!?]|$)/gi, ENTITY_START = /&(?=(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);)/gi;
@@ -260,7 +261,7 @@ export const exportMarkdown = async source => exportBody(await markdownBody(sour
 export async function exportMarkdownParts(parts) {
   const { Lexer, marked } = await import('marked');
   let links = {};
-  const read = part => { const lexer = new Lexer(); Object.assign(lexer.tokens.links, links); return lexer.lex(part.replace(/^\uFEFF/, '')); };
+  const read = part => lexMarkdown(text => { const lexer = new Lexer(); Object.assign(lexer.tokens.links, links); return lexer.lex(text); }, part.replace(/^\uFEFF/, ''));
   for (const part of parts) links = { ...read(part).links };
   const nextId = headingIds(), shown = [];
   for (const part of parts) shown.push(await exportBody(marked.parser(read(part)), nextId));

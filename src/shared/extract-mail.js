@@ -4,6 +4,7 @@
 import { Marked } from 'marked';
 import { dumpStops } from './dump-rows.js';
 import { IPV4_ONLY } from './extract-values.js';
+import { lexMarkdown } from './long-words.js';
 import { UNSPACED } from './words.js';
 
 // ---- Written signs ----
@@ -424,7 +425,7 @@ export function markdownLinks(source) {
       else for (const list of [token.tokens, token.items, ...token.type === 'table' ? [token.header, ...token.rows].map(row => row.flatMap(cell => cell.tokens)) : []]) if (list) visit(list);
     }
   };
-  visit(new Marked().lexer(source.replace(/^\uFEFF/, '').replace(deepNesting, '$1')));
+  visit(lexMarkdown(text => new Marked().lexer(text), source.replace(/^\uFEFF/, '').replace(deepNesting, '$1')));
   if (anchor?.url) add(anchor.label, anchor.url);
   return links;
 }

@@ -1,5 +1,6 @@
 // Turns Markdown into the parts of a Word document. Works without a browser.
 import { splitFrontmatter } from './frontmatter.js';
+import { lexMarkdown } from './long-words.js';
 
 // Characters that XML 1.0 forbids would make Word refuse the file. Vertical tabs and form feeds end a line in Word and in PDF text.
 const FORBIDDEN = /[\0-\x08\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/gu;
@@ -16,7 +17,7 @@ function decodeEntities(value) {
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
   });
 }
-const MARKUP = /<!--[\s\S]*?(?:-->|$)|<[!?][^>]*>|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)|<(\/?)([a-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi;
+const MARKUP = /<!--[\s\S]*?(?:-->|$)|<[!?][^>]*>|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)|<(\/?)([a-z][\w:-]*)([^"'>]*(?:(?:"[^"]*"|'[^']*')[^"'>]*)*)>/gi;
 const OWN_LINE = /^(?:address|article|aside|blockquote|center|dd|details|div|dl|dt|figcaption|figure|footer|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tr|ul)$/;
 function attribute(tag, name) {
   for (const [, key, a, b, c] of tag.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (key.toLowerCase() === name) return decodeEntities(a ?? b ?? c ?? '').trim();
@@ -152,7 +153,7 @@ export async function markdownToDocx(source) {
     }
   }
   const [, body] = await splitFrontmatter(source);
-  blocks(marked.lexer(body.replace(/^\uFEFF/, '')));
+  blocks(lexMarkdown(text => marked.lexer(text), body.replace(/^\uFEFF/, '')));
   if (!out.length) push('');
 
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', pkg = 'http://schemas.openxmlformats.org/package/2006';

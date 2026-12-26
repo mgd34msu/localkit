@@ -1,0 +1,121 @@
+// The patterns of the Markdown and YAML readers keep a note for every character of a long line, and the browser runs out
+// of room for them: at a picture that is written into the text as a data: address, a few million characters are enough.
+// So the long parts that no reader looks into are taken out before it reads, and put back into what it has read.
+// No page access.
+//
+//   const short = shortenLong(text);
+//   short.restore(read(short.text))     strings, arrays, plain objects and Maps, which are changed in place
+//   lexMarkdown(lex, text)              the same for a lexer of marked
+//
+// No pattern here repeats over the long text, because that is what runs out of room.
+
+const LONG = 1000; // characters
+// A base64 or percent-coded word. Nothing in it means anything to Markdown or YAML.
+const inWord = code => code >= 97 && code <= 122 || code >= 65 && code <= 90 || code >= 47 && code <= 57 || code === 43 || code === 37;
+// What a taken out part must not hold, because it could change what surrounds it: an empty line, a code fence, the bar of
+// a table, or a line that starts something of its own.
+const BREAKS = /[`|]|~~~|\n[ \t\r]{0,1000}\n|\n[ \t]{0,3}(?:#{1,6}\s|>|[*+-]\s|\d{1,9}[.)]\s|[-=*_]{3}|<[a-z/!?])/i;
+
+// The quoted values of attributes in HTML, such as the address of a picture or the path of a drawing. Returns [from, to].
+function longValues(text) {
+  const found = [], quoted = /=[ \t\r\n]{0,100}["']/g;
+  let last = 0; // behind the value found before, which is in a tag
+  for (let match; (match = quoted.exec(text));) {
+    const from = quoted.lastIndex, to = text.indexOf(text[from - 1], from);
+    if (to - from <= LONG) continue;
+    const since = Math.max(last, match.index - LONG), before = text.slice(since, match.index).replace(/"[^"<]*"|'[^'<]*'/g, '""'), open = before.lastIndexOf('<');
+    // Behind a long value of the same tag, the "<" of the tag is further back.
+    const inTag = open >= 0 ? /^<[a-z][^>]*\s[^\s"'<>/=]+\s*$/i.test(before.slice(open)) : last > 0 && since === last && /^[^>]*\s[^\s"'<>/=]+\s*$/.test(before);
+    if (!inTag || BREAKS.test(text.slice(from, to))) continue;
+    found.push([from, to]);
+    quoted.lastIndex = last = to + 1;
+  }
+  return found;
+}
+// data: addresses where Markdown, HTML or CSS have an address: ](…), ]: …, <…>, =… and url(…). Returns [from, to] of
+// what follows the comma.
+function longAddresses(text) {
+  const found = [], start = /data:/gi, head = /data:[^,\s"'<>()`|\\]{0,200},/iy, angleEnd = /[>\n<`|\\]/g, end = /[\s<>"`|\\()]/g, unquotedEnd = /[\s<>"`|\\()='\]]/g;
+  for (let match; (match = start.exec(text));) {
+    head.lastIndex = match.index;
+    if (!head.test(text)) continue;
+    const from = head.lastIndex, before = text.slice(Math.max(0, match.index - 200), match.index);
+    let to;
+    if (before.endsWith('<')) {
+      angleEnd.lastIndex = from;
+      const last = angleEnd.exec(text);
+      if (last?.[0] !== '>') continue;
+      to = last.index;
+    } else if (/(?:\]\(|\]:)\s*$|[=(]["']?$/.test(before)) {
+      // As in Markdown, brackets that are opened in an address belong to it. A value of HTML without quotation marks
+      // cannot hold "=" or "'", so what holds one stays, and is read as before. A value in "'" ends at the next one.
+      const ends = /[='][ \t]*$/.test(before) ? unquotedEnd : end;
+      let open = 0;
+      ends.lastIndex = from;
+      for (;;) {
+        const last = ends.exec(text);
+        to = last?.index ?? text.length;
+        if (last?.[0] === '(') open++;
+        else if (last?.[0] === ')' && open) open--;
+        else break;
+      }
+    } else continue;
+    if (to - from <= LONG) continue;
+    found.push([from, to]);
+    start.lastIndex = to;
+  }
+  return found;
+}
+// Long words, wherever they stand. Their first and last characters stay, which is what the readers look at.
+function longWords(text) {
+  const found = [], EDGE = 40;
+  // Every word longer than LONG has a character at one of these places.
+  for (let at = LONG; at < text.length; at += LONG) {
+    if (!inWord(text.charCodeAt(at))) continue;
+    let from = at, to = at + 1;
+    while (from > 0 && inWord(text.charCodeAt(from - 1))) from--;
+    while (to < text.length && inWord(text.charCodeAt(to))) to++;
+    if (to - from > LONG) found.push([from + EDGE, to - EDGE]);
+    at = Math.floor(to / LONG) * LONG;
+  }
+  return found;
+}
+
+export function shortenLong(source) {
+  let text = String(source), mark = 'lklong';
+  if (text.length <= LONG) return { text, restore: value => value };
+  while (text.toLowerCase().includes(mark)) mark += 'q';
+  const parts = [];
+  for (const find of [longValues, longAddresses, longWords]) {
+    let short = '', done = 0;
+    for (const [from, to] of find(text)) {
+      const part = text.slice(from, to);
+      // A space in an address makes a difference to the readers, so it stays one.
+      short += text.slice(done, from) + mark + parts.push(part) + (/\s/.test(part) ? ' z' : 'z');
+      done = to;
+    }
+    if (done) text = short + text.slice(done);
+  }
+  if (!parts.length) return { text, restore: value => value };
+  const marks = new RegExp(`${mark}(\\d+) ?z`, 'g');
+  // A part can hold the mark of a part that was taken out earlier.
+  const whole = string => string.includes(mark) ? string.replace(marks, (_, number) => whole(parts[number - 1])) : string;
+  const restore = value => {
+    if (typeof value === 'string') return whole(value);
+    if (value instanceof Map) {
+      const entries = [...value];
+      value.clear();
+      for (const [key, entry] of entries) value.set(restore(key), restore(entry));
+    } else if (Array.isArray(value) || value && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+      // The lexer of marked keeps the addresses of "[name]: address" lines as a property of its list.
+      for (const key of Object.keys(value)) value[key] = restore(value[key]);
+    }
+    return value;
+  };
+  return { text, restore };
+}
+
+export function lexMarkdown(lex, source) {
+  const short = shortenLong(source);
+  return short.restore(lex(short.text));
+}
