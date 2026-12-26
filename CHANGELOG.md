@@ -48,6 +48,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - The preview reaches the end of recordings that do not state their length.
 - WebM and MKV films no longer freeze the tab in Safari 27. LocalKit shows them with its own controls there.
 - In Safari, recordings of the camera, the screen, and the microphone are kept when you press Stop within the first second, and longer ones no longer miss their last second.
+- The recorders and Audio Studio say "Recording…" when the browser has begun to record, not before. Firefox can take two seconds until then, and what was said in that time is missing in the recording.
 - Films recorded in Safari no longer state a length of 1988 hours now and then. Older recordings with this fault open with the right length in Video Studio and Trim Video.
 - Video Studio saves pictures of clips that the browser cannot show, such as HEVC films, and no longer calls a film damaged when the page was busy at the end of a clip.
 - Progress no longer says 100% before the work has begun.
