@@ -57,7 +57,11 @@ export const checks = [
       let page = await session.openTool('video-trim-widget');
       await page.locator('#tool-widget [data-file]').setInputFiles(live);
       await page.getByText(/^Loaded live\.webm \((?:2\.9|3\.0)\d?s\)/).waitFor({ timeout: 15000 });
-      const jump = (at) => page.locator('#tool-widget video').first().evaluate((video, at) => new Promise((done) => { video.addEventListener('seeked', () => done(Math.round(video.currentTime * 10) / 10), { once: true }); video.currentTime = at; }), at);
+      const jump = (at) => page.locator('#tool-widget video').first().evaluate(async (video, at) => {
+        // WebKit can forget a place that is set before it knows the film.
+        for (let i = 0; i < 200 && (video.seeking || !(video.duration > at)); i++) await new Promise((done) => setTimeout(done, 50));
+        return new Promise((done) => { video.addEventListener('seeked', () => done(Math.round(video.currentTime * 10) / 10), { once: true }); video.currentTime = at; });
+      }, at);
       assert.equal(await jump(2.5), 2.5);
       // The last second, which WebKit did not reach
       await page.locator('#tool-widget [data-start-time]').fill('2');

@@ -99,6 +99,19 @@ const enter = async (open, options) => {
   session.page.setDefaultTimeout(40000);
   return session;
 };
+// Runs in the page: until its first picture the preview goes to no place, also not to one that was set before, as in Firefox on a
+// busy computer. With `wait` it learns the length only so many milliseconds later, and goes to no place until then.
+const knowsLate = (wait) => {
+  const known = window.known = new WeakSet(), of = (name) => Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name), { get, set } = of('currentTime'), length = of('duration').get;
+  const isLate = (video) => video.matches('[data-preview]') && !(video.readyState > 1 && known.has(video));
+  addEventListener('loadstart', ({ target }) => { known.delete(target); }, true);
+  addEventListener('loadeddata', ({ target }) => {
+    const film = target.currentSrc, know = () => { if (target.currentSrc === film) known.add(target); };
+    if (wait) setTimeout(() => { know(); target.dispatchEvent(new Event('durationchange')); }, wait); else know();
+  }, true);
+  Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get, set(seconds) { if (!isLate(this)) set.call(this, seconds); } });
+  Object.defineProperty(HTMLMediaElement.prototype, 'duration', { configurable: true, get() { return wait && isLate(this) ? 0 : length.call(this); } });
+};
 let results = 0;
 const result = async (page) => {
   await page.waitForFunction(() => /^(Exported|Export failed|Frame saved|Frame grab failed)/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 120000 });
@@ -349,15 +362,18 @@ const list = [
       await click(page, '.clip-card', 0);
       await page.evaluate(() => {
         const video = document.querySelector('[data-preview]'), seen = window.seen = [];
+        let jumps = 0;
+        video.addEventListener('seeked', () => { jumps++; });
         const look = () => {
-          if (!video.paused && video.readyState > 2) seen.push({ clip: document.querySelector('[data-time-display]').textContent.match(/clip (\d)/)[1], at: video.currentTime, now: performance.now(), rate: video.playbackRate, volume: video.volume, muted: video.muted });
+          if (!video.paused && video.readyState > 2) seen.push({ clip: document.querySelector('[data-time-display]').textContent.match(/clip (\d)/)[1], at: video.currentTime, now: performance.now(), rate: video.playbackRate, volume: video.volume, muted: video.muted, jumps });
           requestAnimationFrame(look);
         };
         look();
         document.querySelector('[data-play]').click();
       });
       await page.waitForFunction(() => document.querySelector('[data-play]').textContent === 'Play' && window.seen.length);
-      const seen = await page.evaluate(() => window.seen), of = (number) => seen.filter((entry) => entry.clip === number);
+      // A busy browser can play the beginning of the file for a moment, before it goes to the trim start.
+      const seen = await page.evaluate(() => window.seen), of = (number) => seen.filter((entry) => entry.clip === number).filter((entry, i, all) => entry.jumps === all.at(-1).jumps);
       assert.ok(of('1').length && of('2').length, 'both clips are played');
       const [first, second] = [of('1'), of('2')];
       near(first[0].at, 1, 0.3, 'start of the first clip');
@@ -372,6 +388,35 @@ const list = [
       await click(page, '[data-stop]');
     },
   },
+  ...[['has the first picture', 0], ['knows the length', 200]].map(([what, wait]) => ({
+    name: `a clip begins at its trim start also when the browser goes to no place before it ${what}`,
+    async run({ open }) {
+      const { page } = await enter(open, { init: `(${knowsLate})(${wait})` });
+      await add(page, 'blue.mp4', 'beep.mp4');
+      await click(page, '.clip-card', 1);
+      await set(page, '[data-trim-start]', '1');
+      await click(page, '.clip-card', 0);
+      await click(page, '.clip-card', 1);
+      await page.waitForFunction(() => /^0:01/.test(document.querySelector('[data-time-display]').textContent)).catch(async () => assert.fail('chosen: ' + (await text(page, '[data-time-display]'))));
+      // After the clip before it, and right after it was chosen
+      for (const first of [0, 1]) {
+        await click(page, '.clip-card', 0);
+        await page.evaluate((first) => {
+          const video = document.querySelector('[data-preview]'), places = window.places = [];
+          const look = () => {
+            if (/clip 2/.test(document.querySelector('[data-time-display]').textContent) && window.known.has(video) && video.readyState > 2 && !video.paused && !video.seeking) places.push(video.currentTime);
+            if (places === window.places) requestAnimationFrame(look);
+          };
+          look();
+          document.querySelectorAll('.clip-card')[first].click();
+          document.querySelector('[data-play]').click();
+        }, first);
+        await page.waitForFunction(() => window.places.some((at) => at > 1.5));
+        assert.deepEqual(await page.evaluate(() => window.places.filter((at) => at < 0.95)), [], `played before the trim start, from clip ${first + 1} on`);
+        await click(page, '[data-stop]');
+      }
+    },
+  })),
   ...[
     ['LK-443 text covers the same area in the preview and in the export of small and large clips', ['black.mp4', 'large-black.mp4'], async () => {}],
     ['LK-443 the same with a clip that is rotated, flipped and cropped', ['black.mp4'], async (page) => {

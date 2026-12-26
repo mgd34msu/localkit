@@ -828,15 +828,16 @@ export function mountVideoStudio(host) {
   video.addEventListener('loadedmetadata', showTime);
   // Paused by the browser, for example with a key of the keyboard or because the headphones were unplugged.
   video.addEventListener('pause', () => { if (playing && video.paused && !video.ended && !video.error) setPlaying(false); });
-  // Some files state a shorter length than they have. Browsers go no further than that until they have read more.
-  let wish = 0;
+  // The place that the preview was asked for. `isEarly`: the browser had no picture of the file yet.
+  let wish = 0, isEarly = false;
   // Where Safari has no picture yet, such as at the first 20 milliseconds of sound of many files, it shows nothing, and also
   // nothing after the next jump. So it goes to the first picture when that is near, and otherwise jumps twice after such a place.
   let landed = 0, isEmpty = false;
   const pictureNear = (file, seconds) => { const first = begins.get(file); return first > seconds && first - seconds < 0.1 ? first : seconds; };
   const jump = seconds => { landed = video.currentTime = seconds; };
-  const goTo = seconds => {
+  const goTo = (seconds, isAgain = false) => {
     wish = seconds;
+    if (!isAgain) isEarly = video.readyState < 2;
     if (!isSafari) { video.currentTime = seconds; return; }
     const file = clip()?.file, near = pictureNear(file, seconds);
     // At the beginning of a picture, and shortly after it, Safari often still shows the one before.
@@ -851,9 +852,14 @@ export function mountVideoStudio(host) {
     else if (isEmpty) { isEmpty = false; if (!playing) jump(video.currentTime + 0.001); }
   });
   const playhead = () => isSafari && Math.abs(video.currentTime - landed) < 0.0001 ? wish : video.currentTime || 0;
-  // Firefox sometimes forgets a place that was set before it knew the file.
-  video.addEventListener('loadedmetadata', () => { if (wish > video.currentTime + 0.05 && video.duration > wish) video.currentTime = wish; });
-  video.addEventListener('durationchange', () => { if (!playing && wish > video.currentTime + 0.05 && video.duration > video.currentTime + 0.05) video.currentTime = wish; });
+  // On a busy computer browsers forget a place that was set before they knew the file, and then Firefox goes to none until its
+  // first picture. A clip that was started meanwhile plays from the beginning of its file. Some files also state a shorter length
+  // than they have, and browsers go no further than that until they have read more.
+  const backToPlace = () => {
+    const at = video.currentTime;
+    if (wish > at + 0.05 && (isEarly && video.duration > wish || !playing && video.duration > at + 0.05)) goTo(wish, true);
+  };
+  for (const type of ['loadedmetadata', 'loadeddata', 'durationchange']) video.addEventListener(type, backToPlace);
   const seekTo = seconds => { setPlaying(false); goTo(clampN(seconds, 0, clip().duration || 0)); showTime(); };
   $('[data-seek]').addEventListener('input', e => { if (clip()) seekTo(Number(e.target.value) / 1000 * clip().duration); });
   const stepBy = seconds => { if (clip()) seekTo((video.currentTime || 0) + seconds); };
