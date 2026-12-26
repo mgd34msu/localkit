@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { engine } from '../other-browsers.mjs';
 
 // A 2×2 PNG, and a vault that version 1.1.0 encrypted with the password 'correct horse'. It holds one entry and
 // the Ed25519 key of RFC 8032, test 1.
@@ -184,8 +185,9 @@ const clipsStored = async (page, list, key = 'autosave-video') => {
   assert.deepEqual((await stored(page, key)).clips.map((clip) => clip.name), list);
 };
 // The number of bytes behind each clip of the timeline, or the reason why it cannot be read.
-const clipSizes = (page) =>
-  page.evaluate(async () => {
+// The player of Firefox and Safari gets some films with a few more bytes, which say how their colors are meant. Those count as `known`.
+const clipSizes = async (page, ...known) => {
+  const seen = await page.evaluate(async () => {
     const sizes = [];
     for (let index = 0; index < document.querySelectorAll('.clip-card').length; index++) {
       document.querySelectorAll('.clip-card')[index].click();
@@ -193,6 +195,8 @@ const clipSizes = (page) =>
     }
     return sizes;
   });
+  return engine ? seen.map((size) => known.find((one) => size >= one && size <= one + 8) ?? size) : seen;
+};
 const press = (page, selector) => page.locator(selector).first().evaluate((node) => node.click());
 const setPreference = (page, name) => page.locator(`[data-preference=${name}]`).evaluate((node) => node.click());
 // Opens a file, reopens its saved copy from Recent and from the File tray, and lets the tool read it each time.
@@ -574,7 +578,7 @@ export const checks = [
       for (const place of [session, other]) {
         await place.openTool('video-suite');
         await widgetStatus(place.page, /Restored your autosaved timeline\. The file of 1 clip is no longer stored/);
-        assert.deepEqual(await clipSizes(place.page), [clip.length]);
+        assert.deepEqual(await clipSizes(place.page, clip.length), [clip.length]);
       }
     },
   },
@@ -858,18 +862,18 @@ export const checks = [
       await clipsStored(page, [second, first]);
       await press(page, '[data-clip-dup]');
       await clipsStored(page, [second, 'video-sub copy.mp4', first]);
-      assert.deepEqual(await clipSizes(page), [size[second], size[second], size[first]]);
+      assert.deepEqual(await clipSizes(page, ...Object.values(size)), [size[second], size[second], size[first]]);
       // The copy shares the file of its clip.
       assert.deepEqual(Object.values(await storedFiles(page)).sort(), Object.values(size).sort());
       await page.reload();
       await widgetStatus(page, /Restored your autosaved timeline\.$/);
-      assert.deepEqual(await clipSizes(page), [size[second], size[second], size[first]]);
+      assert.deepEqual(await clipSizes(page, ...Object.values(size)), [size[second], size[second], size[first]]);
       // Removing a clip keeps its file for Undo.
       await press(page, '[data-clip-del]');
       await clipsStored(page, [second, 'video-sub copy.mp4']);
       await page.locator('body').press('Control+z');
       await clipsStored(page, [second, 'video-sub copy.mp4', first]);
-      assert.deepEqual(await clipSizes(page), [size[second], size[second], size[first]]);
+      assert.deepEqual(await clipSizes(page, ...Object.values(size)), [size[second], size[second], size[first]]);
       await press(page, '[data-export]');
       await page.waitForFunction(() => /^Export(ed| failed)/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
       assert.match(await page.locator('[data-export-status]').textContent(), /^Exported/);
@@ -932,7 +936,7 @@ export const checks = [
         }
         await page.reload();
         await widgetStatus(page, /Restored your autosaved timeline\.$/);
-        assert.deepEqual(await clipSizes(page), isRead ? [length, length] : [length]);
+        assert.deepEqual(await clipSizes(page, length), isRead ? [length, length] : [length]);
         assert.equal(await page.locator('#storage-notice').count(), 0);
         if (!isRead) assert.equal((await names(page)).length, 1);
       } finally {
