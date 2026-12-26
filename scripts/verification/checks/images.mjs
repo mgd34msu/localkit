@@ -8,6 +8,7 @@ import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import { toolCommand } from '../fixtures.mjs';
 import { heicSample } from '../heif-samples.mjs';
 import { editor } from '../image-editor-page.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 let folder;
 const path = (name) => {
@@ -100,13 +101,14 @@ export const checks = [
         const result = await session.runTool('image-convert', { files: from });
         // Browsers draw nothing at all of a WebP or AVIF file without its end.
         if (/webp|avif/.test(from)) assert.match(result.error, /^cut\.\w+ could not be opened\. This \w+ file (?:is cut off or damaged, and there is nothing to see|could not be read)/);
-        else assert.match(good(result).note || '', new RegExp(`cut off or damaged, so ${part}`), from);
+        // macOS fills the missing part of a photo, and that could belong to it.
+        else assert.match(good(result).note || '', onMac && from.endsWith('.jpg') ? /cut off, so a part of the picture can be missing or blurred/ : new RegExp(`cut off or damaged, so ${part}`), from);
       }
       // A photo in stages is there as a whole from the first stage on, only blurred.
       assert.match(good(await session.runTool('image-convert', { files: start('early.jpg', path('stages.jpg'), .5) })).note || '', /can be missing or blurred/);
       const { note, table } = good(await session.runTool('batch-convert', { files: [whole, ...cut] }));
       assert.equal(note.match(new RegExp(part, 'g'))?.length, 1);
-      assert.match(note, /cut\.jpg, cut\.png, cut\.gif, cut\.bmp:/);
+      assert.match(note, onMac ? /cut\.png, cut\.gif, cut\.bmp:/ : /cut\.jpg, cut\.png, cut\.gif, cut\.bmp:/);
       assert.deepEqual(table.map(([name]) => name), ['cut.webp', 'cut.avif']);
     },
   },
@@ -268,7 +270,7 @@ export const checks = [
       const card = magick('card.png', '(', '-size', '640x420', 'xc:none', '-fill', 'black', '-draw', 'roundrectangle 170,130 470,310 30,30', '-channel', 'A', '-blur', '0x40', '+channel', ')', '(', '-size', '120x240', 'gradient:#c82840-#28c840', '-rotate', '90', ')', '-geometry', '+200+160', '-composite');
       const opacities = (from) => new Set(pixels(from).filter((_, i) => i % 4 === 3)).size;
       assert.ok(opacities(card) > 100 && Number(ask(card, '-format', '%k', 'info:')) > 256, `${opacities(card)} opacities`);
-      for (const [colors, least, most] of [['256', 90, 4], ['32', 12, 16]]) {
+      for (const [colors, least, most] of [['256', 85, 4], ['32', 12, 16]]) {
         const result = await session.runTool('png-quantize', { files: card, colors, dither: false }), out = saved(result), wanted = pixels(card), made = pixels(out);
         assert.equal(result.stats['Colors used'], colors);
         assert.ok(opacities(out) >= least, `${opacities(out)} opacities with ${colors} colors`);

@@ -301,7 +301,7 @@ delete localStorage.a; localStorage.removeItem('b'); console.log(localStorage.le
       ['page and script', /^Uncaught TypeError: [^\n]*null[^\n]*\nhi$/, "console.log('hi')", '<script>\nnull.y\n</script>' + nothing],
     ]) {
       await run({ html, css: '', script });
-      await until(async () => expected.test(await shown()), `${name} is not named as expected`);
+      await until(async () => expected.test(await shown()), `${name} is not named as expected`).catch(async (error) => { throw new Error(`${error.message}: ${await shown()}`); });
     }
     // What the page sees of it.
     await run({ html: nothing, css: '', script: "onerror = (message, file, line, column, error) => { console.log(/null/.test(message), error.name); return true; };\nfunction go(a, a) { 'x'; return this === window && a }\nconst own = () => {};\nconsole.log(go(1, 2), own.name, go.length, String(own));\nnull.b;" });

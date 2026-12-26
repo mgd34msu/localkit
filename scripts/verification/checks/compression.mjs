@@ -1,5 +1,6 @@
 // Files that the server sends compressed, as a browser receives them.
 import assert from 'node:assert/strict';
+import { ownAddress } from '../other-browsers.mjs';
 
 // Notes every file that the page loads, with its size on the wire.
 async function watchFiles(page) {
@@ -53,7 +54,8 @@ export const checks = [
           const module = await WebAssembly.compileStreaming(response);
           return { coding: headers.get('Content-Encoding'), exports: WebAssembly.Module.exports(module).length };
         });
-        assert.equal(engine.coding, coding);
+        // Safari on a Mac does not tell pages about this header.
+        if (engine.coding !== null || !ownAddress) assert.equal(engine.coding, coding);
         assert.ok(engine.exports > 10);
       }
     },

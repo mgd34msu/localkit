@@ -218,7 +218,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const drawings = {
-        link: '<style>a rect{fill:red}a{stroke:blue;stroke-width:6}text a{fill:lime}</style><a xlink:href="http://example.test/"><rect x="5" y="5" width="40" height="40"/></a><text x="50" y="50" font-family="monospace" font-size="60" font-weight="bold"><a xlink:href="http://example.test/">M</a></text>',
+        link: '<style>a rect{fill:red}a{stroke:blue;stroke-width:2}text a{fill:lime}</style><a xlink:href="http://example.test/"><rect x="5" y="5" width="40" height="40"/></a><text x="50" y="50" font-family="monospace" font-size="60" font-weight="bold"><a xlink:href="http://example.test/">M</a></text>',
         count: '<metadata>m</metadata><style>rect:nth-child(5){fill:red}rect:last-child{fill:#00f}</style><rect width="30" height="60"/><script>1</script><rect x="40" width="30" height="60"/><rect x="80" width="30" height="60"/>',
         first: '<style>g rect:first-child{fill:red}rect + rect{fill:lime}</style><g><metadata/><rect width="30" height="60"/><metadata/><rect x="40" width="30" height="60"/><rect x="80" width="30" height="60"/></g>',
         choice: '<style>rect:nth-child(2){fill:red}</style><switch><foreignObject requiredExtensions="http://example.test/x"/><g><rect width="30" height="60"/><rect x="40" width="30" height="60"/></g></switch>',
@@ -228,8 +228,16 @@ export const checks = [
         const outputs = [only(await session.runTool('svg-to-png', { files: source }))];
         for (const tool of ['svg-optimizer', 'svg-tools']) outputs.push(execFileSync('rsvg-convert', ['--unlimited'], { input: (await session.runTool(tool, { files: source })).text }));
         for (const [i, output] of outputs.entries()) {
-          const different = differing(rgba(output), reference);
+          // The letter may be of another font than in the reference, so there only the color counts.
+          const [seen, wanted] = [rgba(output), reference].map(data => name === 'link' ? data.map((value, at) => (at >> 2) % 120 < 48 ? value : 0) : data);
+          const different = differing(seen, wanted);
           assert.ok(different < 260, `${name}, result ${i}: ${different} pixels differ from the original drawing`);
+          if (name === 'link') {
+            const letter = rgba(output);
+            let lime = 0;
+            for (let at = 0; at < letter.length; at += 4) if ((at >> 2) % 120 >= 48 && letter[at] < 20 && letter[at + 1] > 235 && letter[at + 2] < 20) lime++;
+            assert.ok(lime > 40, `result ${i}: ${lime} pixels of the letter have its color`);
+          }
         }
       }
       const pseudo = await session.runTool('svg-to-png', { files: file('pseudo.svg', svg('<style>a:link{fill:red}</style><a href="http://example.test/"><rect width="60" height="60"/></a>')) });
@@ -352,7 +360,7 @@ export const checks = [
       const turned = only(await session.runTool('svg-to-png', { files: file('turned.svg', svg(steps)) }));
       near(pixel(turned, 35, 15), [255, 0, 0, 255]);
       assert.deepEqual([pixel(turned, 10, 15)[3], pixel(turned, 35, 45)[3]], [0, 0]);
-      assert.match((await session.runTool('svg-to-png', { files: file('deep.svg', nested('g opacity=".999"', 3000)) })).error, /^This SVG has 3002 levels of elements inside each other\. Browsers can crash/);
+      assert.match((await session.runTool('svg-to-png', { files: file('deep.svg', nested('g opacity=".999"', 3000)) })).error, /^This SVG has (?:3002 levels of elements inside each other\. Browsers can crash|\d+ levels of elements inside each other\. Safari leaves out what lies deeper than 512, so it was not opened\.)/);
     },
   },
   {

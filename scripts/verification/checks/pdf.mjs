@@ -8,6 +8,7 @@ import { heicSample } from '../heif-samples.mjs';
 import { pdfFile, textPdf } from '../pdf-samples.mjs';
 import { difference, hasInk, readPicture, render } from '../pdf-read.mjs';
 import { scriptLines, scriptsText } from '../pdf-script-samples.mjs';
+import { onMac } from '../other-browsers.mjs';
 import { outsidePlaces } from '../places.mjs';
 
 const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
@@ -313,8 +314,8 @@ export const checks = [
     async run({ open }) {
       const session = await open({ plainHttp: true }), whole = execFileSync('magick', ['-seed', '3', '-size', '600x400', 'plasma:tan-blue', '-quality', '90', 'jpg:-'], { maxBuffer: 1e8 });
       const picture = (buffer) => file('photo.jpg', buffer, 'image/jpeg'), half = picture(whole.subarray(0, whole.length >> 1));
-      // Firefox makes the missing part white, and that could be paper.
-      const said = process.env.ENGINE === 'firefox' ? 'The file is cut off, so a part of the picture can be missing or blurred.' : 'The file is cut off or damaged, so a part of the picture is missing.';
+      // Firefox makes the missing part white, and that could be paper. macOS fills it too.
+      const said = process.env.ENGINE === 'firefox' || onMac ? 'The file is cut off, so a part of the picture can be missing or blurred.' : 'The file is cut off or damaged, so a part of the picture is missing.';
       assert.equal((await run(session, 'images-to-pdf', { files: half })).note, said);
       assert.equal((await run(session, 'images-to-pdf', { files: picture(whole) })).note, '');
       assert.equal((await run(session, 'epub-builder', { cover: half })).note, said);

@@ -23,9 +23,32 @@ export const oneTab = 'This browser has only one tab.';
 const wait = (time) => new Promise((done) => setTimeout(done, time));
 
 // The checks name the keys of Windows and Linux. Apple systems have others for the same, and Tab reaches every control only with Option.
-const appleKeys = { 'Control+End': 'Meta+ArrowDown', 'Control+Home': 'Meta+ArrowUp', 'Control+ArrowRight': 'Alt+ArrowRight', 'Control+ArrowLeft': 'Alt+ArrowLeft', 'Control+Backspace': 'Alt+Backspace', 'Control+Delete': 'Alt+Delete', 'Control+y': 'Meta+Shift+z' };
+const appleKeys = { 'Control+ArrowRight': 'Alt+ArrowRight', 'Control+ArrowLeft': 'Alt+ArrowLeft', 'Control+Backspace': 'Alt+Backspace', 'Control+Delete': 'Alt+Delete', 'Control+y': 'Meta+Shift+z' };
 export const allControls = { Tab: 'Alt+Tab', 'Shift+Tab': 'Alt+Shift+Tab' };
-export const appleKey = (name) => allControls[name] ?? appleKeys[name] ?? name.replace(/^Control\+/, 'Meta+');
+// Home and End only scroll there, and in a text Cmd and an arrow key move the caret instead. Lists, sliders and menus take
+// Home and End as they are. The cells of Data Studio know Cmd+Home and Cmd+End.
+const caretKeys = { Home: 'ArrowLeft', End: 'ArrowRight', 'Control+Home': 'ArrowUp', 'Control+End': 'ArrowDown' };
+const withoutShift = (name) => name.replace('Shift+', '');
+export const movesCaret = (name) => Object.hasOwn(caretKeys, withoutShift(name));
+/** The key of an Apple system for a key of Windows and Linux. `place` is what placeOfKeys() returns in the page. */
+export function appleKey(name, place = 'text') {
+  if (movesCaret(name) && (place === 'text' || (place === 'cell' && !name.startsWith('Control+')))) return `Meta+${name.includes('Shift+') ? 'Shift+' : ''}${caretKeys[withoutShift(name)]}`;
+  return allControls[name] ?? appleKeys[name] ?? name.replace(/^Control\+/, 'Meta+');
+}
+/** Runs in the page. Says whether what has the focus is a text, a cell of Data Studio, or something else. */
+export function placeOfKeys() {
+  let node = document.activeElement;
+  while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+  const noText = /^(?:button|checkbox|color|file|image|radio|range|reset|submit)$/;
+  if (!node || !(node.isContentEditable || node.localName === 'textarea' || (node.localName === 'input' && !noText.test(node.type)))) return 'elsewhere';
+  return node.dataset.cellR ? 'cell' : 'text';
+}
+// Runs in the page. A phone has no such keys, so the caret goes to its place without one.
+function moveCaret([name, place]) {
+  if (place !== 'text' && (place !== 'cell' || name.startsWith('Control+'))) return false;
+  getSelection().modify(name.includes('Shift+') ? 'extend' : 'move', name.endsWith('End') ? 'forward' : 'backward', name.startsWith('Control+') ? 'documentboundary' : 'lineboundary');
+  return true;
+}
 
 // ---- What the page keeps for the checks
 
@@ -178,6 +201,14 @@ function lasting(session, steps) {
         if ([given].flat().some((file) => typeof file === 'string' && statSync(file).isDirectory())) await field.evaluate(putFiles, filesFor(given));
         else await field.setInputFiles(given, options);
       };
+      if (key === 'press' && session.connect !== connectAndroid) return async (name, options) => {
+        const { page } = await session.hold(), field = follow(page, steps);
+        if (movesCaret(name)) {
+          await field.focus(options);
+          if (await page.evaluate(moveCaret, [name, await page.evaluate(placeOfKeys)])) return;
+        }
+        await field.press(name, options);
+      };
       if (key === 'dragTo') return async (target, options = {}) => {
         const { page } = await session.hold(), from = follow(page, steps), to = follow(page, target[stepsOf]);
         if (!(await from.evaluate((node) => Boolean(node.closest('[draggable=true]'))))) return from.dragTo(to, options);
@@ -219,6 +250,7 @@ class PhoneSession {
       setViewportSize: nothing,
       bringToFront: nothing,
       close: () => this.close(),
+      press: (selector, name, options) => this.page.locator(selector).first().press(name, options),
       // All tabs share one context, and the clock of Playwright would stay in it for good.
       clock: ownClock(connect === connectAndroid ? 'chromium' : 'webkit', (script) => this.addInitScript(script), async (script) => (await this.hold()).page.evaluate(`(async () => { ${script} })()`)),
     };
@@ -227,7 +259,13 @@ class PhoneSession {
         if (key in own) return own[key];
         if (key === 'then' || typeof key === 'symbol') return undefined;
         if (toLocator.has(key)) return (...given) => lasting(this, [[key, given]]);
-        if (inputs.has(key)) return new Proxy({}, { get: (_, name) => async (...given) => (await this.hold()).page[key][name](...given) });
+        if (inputs.has(key)) return new Proxy({}, {
+          get: (_, name) => async (...given) => {
+            const { page } = await this.hold();
+            if (name === 'press' && this.connect !== connectAndroid && movesCaret(given[0]) && await page.evaluate(moveCaret, [given[0], await page.evaluate(placeOfKeys)])) return;
+            return page[key][name](...given);
+          },
+        });
         const { live } = this;
         if (!atOnce.has(key) && (!live || typeof live.page[key] === 'function')) return async (...given) => (await this.hold()).page[key](...given);
         if (!live) throw new Error(`page.${key} was used before the page was opened.`);
@@ -591,8 +629,8 @@ class SafariPage {
     this.keyboard = {
       down: (name) => typed({ type: 'keyDown', value: keyOf(name) }),
       up: (name) => typed({ type: 'keyUp', value: keyOf(name) }),
-      press: (given) => {
-        const combination = appleKey(given);
+      press: async (given) => {
+        const combination = appleKey(given, movesCaret(given) ? await this.evaluate(placeOfKeys) : undefined);
         const parts = (combination.endsWith('++') ? [...combination.slice(0, -2).split('+'), '+'] : combination === '+' ? ['+'] : combination.split('+')).map(keyOf);
         return typed(...parts.map((value) => ({ type: 'keyDown', value })), ...parts.toReversed().map((value) => ({ type: 'keyUp', value })));
       },

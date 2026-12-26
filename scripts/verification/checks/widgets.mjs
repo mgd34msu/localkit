@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gifFile } from '../gif-samples.mjs';
+import { noMkv } from '../other-browsers.mjs';
 
 const widget = '#tool-widget';
 const says = (page, pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source)
@@ -346,7 +347,7 @@ export const checks = [
       });
     },
   },
-  ...[['video-trim-widget', 'mkv', ['-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=10', '-f', 'lavfi', '-i', 'sine=d=10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '10', '-c:a', 'aac'], 'picture and sound end'],
+  ...[['video-trim-widget', noMkv ? 'mp4' : 'mkv', ['-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=10', '-f', 'lavfi', '-i', 'sine=d=10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '10', '-c:a', 'aac', ...noMkv ? ['-movflags', '+faststart'] : []], 'picture and sound end'],
     ['audio-trim-widget', 'wav', ['-f', 'lavfi', '-i', 'sine=d=10', '-c:a', 'pcm_s16le'], 'sound ends']].map(([tool, ending, args, what]) => ({
     tool,
     name: 'a file that breaks off early is named, unless the selection lies in front of that',

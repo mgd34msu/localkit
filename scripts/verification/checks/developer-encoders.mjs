@@ -130,10 +130,11 @@ export const checks = [
   }),
   check('523', 'xml-validator', 'shows the message of the parser and nothing around it', async (run) => {
     for (const [input, message] of [
-      ['<a/><b/>', 'Unexpected token: < (line 1, column 5)'],
-      ['<a>&nbsp;</a>', 'Unexpected entity: nbsp (line 1, column 9)'],
-      ['<p:a/>', 'Element p:a prefix is unbound (line 1, column 5)'],
-    ]) for (const tool of ['xml-validator', 'xml-formatter']) assert.equal((await run({ input }, tool)).error, message, `${tool} ${input}`);
+      // The second way is that of Safari on a Mac, whose parser has other words.
+      ['<a/><b/>', /^(?:Unexpected token: <|Extra content at the end of the document) \(line 1, column 5\)$/],
+      ['<a>&nbsp;</a>', /^(?:Unexpected entity: nbsp|Entity 'nbsp' not defined) \(line 1, column \d+\)$/],
+      ['<p:a/>', /^(?:Element p:a prefix is unbound|Namespace prefix p on a is not defined) \(line 1, column \d+\)$/],
+    ]) for (const tool of ['xml-validator', 'xml-formatter']) assert.match((await run({ input }, tool)).error, message, `${tool} ${input}`);
   }),
   check('524', 'xml-formatter', 'keeps the declaration, namespaces and preserved text', async (run) => {
     const input = '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE feed [<!ENTITY co "Acme">]><feed xmlns="urn:x" xmlns:m="urn:m"><entry><m:x k="a > b"/><title>&co;  <b>x</b> <i>y</i></title><pre xml:space="preserve">  <b/>  <i/>  </pre></entry></feed>';

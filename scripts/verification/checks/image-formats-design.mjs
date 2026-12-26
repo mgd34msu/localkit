@@ -326,8 +326,9 @@ export const checks = [
       for (const [name, values] of Object.entries({ slim: { width: 10 }, wide: { width: 30, radius: 0 }, round: { width: 30, radius: 15 }, light: { thumb: '#ffffff' } })) made[name] = (await session.runTool('scrollbar-generator', values)).text;
       const browser = await launchBrowser({ scrollbars: true });
       try {
-        const page = await browser.newPage({ viewport: { width: 300, height: 200 } });
-        const show = async css => { await page.setContent(`<!doctype html><style>${css}</style><body style="margin:0"><div style="height:400px">`); return page.evaluate(() => innerWidth - document.documentElement.clientWidth); };
+        // A new page for each style, because Safari keeps the scrollbar of a page that is there already.
+        let page;
+        const show = async css => { page = await browser.newPage({ viewport: { width: 300, height: 200 } }); await page.setContent(`<!doctype html><style>${css}</style><body style="margin:0"><div style="height:400px">`); return page.evaluate(() => innerWidth - document.documentElement.clientWidth); };
         assert.equal(await show(made.slim), 10);
         assert.equal(await show(made.wide), 30);
         const square = await page.screenshot();

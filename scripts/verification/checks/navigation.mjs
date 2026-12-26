@@ -1,5 +1,6 @@
 // The app around the tools: search, menu, page changes, Settings and lists, used with the keyboard alone.
 import assert from 'node:assert/strict';
+import { onMac } from '../other-browsers.mjs';
 
 const PHONE = { width: 375, height: 700 };
 const DESKTOP = { width: 1280, height: 800 };
@@ -969,7 +970,7 @@ export const checks = [
         assert.equal(download.suggestedFilename(), 'new.txt');
         await page.click('[data-action="lib-rename"]');
         await page.keyboard.type('newer.txt');
-        const [opened] = await Promise.all([page.context().waitForEvent('page'), page.click('[data-lib-tool]', { button: 'middle', delay: 60 })]);
+        const [opened] = await Promise.all([page.context().waitForEvent('page'), page.click('[data-lib-tool]', { ...onMac ? { modifiers: ['Meta'] } : { button: 'middle' }, delay: 60 })]);
         await opened.waitForURL(/word-counter/);
         assert.equal(await page.locator('[data-lib-name]').textContent(), 'newer.txt');
       });

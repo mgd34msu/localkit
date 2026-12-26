@@ -379,7 +379,8 @@ export const checks = [
       await page.evaluate(() => { scrollTo(0, 0); document.activeElement.blur(); });
       await page.locator('[data-preview-view] a', { hasText: 'Links' }).click({ button: 'right' });
       await page.waitForTimeout(100);
-      assert.deepEqual(await page.evaluate(() => [scrollY, document.activeElement.tagName]), [0, 'A']);
+      // In Safari no link gets the focus from the mouse.
+      assert.match(await page.evaluate(() => `${scrollY} ${document.activeElement.tagName}`), /^0 (?:A|MAIN)$/);
       const web = page.locator('[data-preview-view] a', { hasText: 'site' });
       assert.equal(await web.getAttribute('target'), '_blank');
       assert.match(await web.getAttribute('rel'), /noopener/);

@@ -3,14 +3,17 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allControls, appleKey, devices, launchDevice } from './devices.mjs';
+import { allControls, appleKey, devices, launchDevice, movesCaret, placeOfKeys } from './devices.mjs';
 
 // 'firefox' or 'webkit' when the checks run there, or one of the devices in devices.mjs
 export const engine = process.env.ENGINE;
 export const onDevice = devices.includes(engine);
 // WebKit under Playwright on a Mac has one private file storage for all profiles. There, as on a device, every session gets
 // an address of its own.
-export const ownAddress = onDevice || (engine === 'webkit' && process.platform === 'darwin');
+export const onMac = engine === 'webkit' && process.platform === 'darwin';
+export const ownAddress = onDevice || onMac;
+/** Safari plays no MKV files. WebKit on Linux does. */
+export const noMkv = onMac || engine === 'safari' || engine === 'iphone';
 
 const noCustomTools = 'Under Playwright\'s bypassCSP, WebKit does not run tools that the user added. With LOCALKIT_ALLOW_CUSTOM_TOOLS=1 they run.';
 const noCamera = 'WebKit under Playwright has neither a camera nor a microphone, not even a made-up one.';
@@ -25,7 +28,10 @@ const ownWords = 'The message is in the words of the browser.';
 const noVoices = 'The stand-in for the voices of the system has no effect in WebKit.';
 const stillWheel = 'The mouse wheel does not change a number field in Firefox and WebKit, and Ctrl+Z after it is what the check is about.';
 
-// Browser, check file, how the names of the checks begin, reason
+const neverFull = 'The private file storage of WebKit on a Mac never says that it is full.';
+const closedList = 'On a Mac an arrow key opens a closed list and chooses nothing, and the check changes it that way.';
+
+// Browser, check file, how the names of the checks begin, reason. 'mac' is WebKit on a Mac.
 export const cannotWork = [
   ['firefox', 'limits-fields', 'Ctrl+Z takes back what the mouse wheel', stillWheel],
   ['webkit', 'limits-fields', 'Ctrl+Z takes back what the mouse wheel', stillWheel],
@@ -91,6 +97,21 @@ export const cannotWork = [
   ['webkit', 'timers-planners', 'LK-960 Stop and a second Speak', noVoices],
   ['webkit', 'vector-studio-drawing', 'LK-097 the Pen makes corners', wholePixels],
   ['webkit', 'vector-studio-drawing', 'LK-430 what is drawn lies under the pointer', wholePixels],
+  ['mac', 'av-studios', 'Exports for which the browser has no room', neverFull],
+  ['mac', 'av-studios', 'rest-34 024 The line says at once', noCamera],
+  ['mac', 'av-studios', 'rest-34 032 Names of files do not count', noCamera],
+  ['mac', 'av-studios', 'rest-34 032 Recordings go on from those', noCamera],
+  ['mac', 'leftovers-data-vector-sound', 'Properties and Elements show a polygon', wholePixels],
+  ['mac', 'recipes', 'LK-053 a changed setting', closedList],
+  ['mac', 'running-tools', 'LK-006 choosing tools under Send output', closedList],
+  ['mac', 'social-studio', 'LK-401 every change of a control', closedList],
+  ['mac', 'test-programs', 'when the tab of the tools with a form ends', crashes],
+  ['mac', 'vector-studio-files', 'LK-817 a shape that is undone', wholePixels],
+  ['mac', 'verifier', 'LK-700 a server at another address', 'macOS has the address 127.0.0.2 only when an administrator adds it.'],
+  ['mac', 'widgets', 'a double click on Take photo', noCamera],
+  ['mac', 'widgets', 'a first chapter that starts later', 'The chapters of the check need an MKV file, and Safari plays none.'],
+  ['mac', 'widgets', 'Audio Studio goes on saying', noCamera],
+  ['mac', 'widgets', 'the focus goes from Start to Stop', noCamera],
 ];
 // Starts this browser for launchBrowser(). Every context has a profile on disk, because a private window keeps no files. On a
 // Playwright server the contexts are private windows.
@@ -135,9 +156,15 @@ function pressMacKeys(page) {
     kind.hasMacKeys = true;
     const { press } = kind;
     // The keys are the first value of keyboard.press() and locator.press(), and the second one of page.press().
-    kind.press = function (...given) {
-      const at = given.findIndex((value) => typeof value === 'string' && (value.startsWith('Control+') || Object.hasOwn(allControls, value)));
-      if (at >= 0 && !(plainTab && Object.hasOwn(allControls, given[at]))) given[at] = appleKey(given[at]);
+    const at = kind === Object.getPrototypeOf(page) ? 1 : 0;
+    kind.press = async function (...given) {
+      const name = given[at];
+      if (movesCaret(name)) {
+        // What has the focus decides. A keyboard knows its page only under this name.
+        const target = at ? this.locator(given[0]).first() : this.focus ? this : null, own = at ? this : (this._page ?? this.page());
+        await target?.focus();
+        given[at] = appleKey(name, await own.evaluate(placeOfKeys));
+      } else if (name.startsWith('Control+') || (Object.hasOwn(allControls, name) && !plainTab)) given[at] = appleKey(name);
       return press.apply(this, given);
     };
   }
@@ -148,7 +175,7 @@ function withoutWorkers() {
 // Gives the pages of a context what the checks use and this browser lacks.
 export async function prepareOther(context, { serviceWorkers, plainTab: plain = false } = {}) {
   plainTab = plain;
-  if (process.platform === 'darwin' && !onDevice) context.on('page', pressMacKeys);
+  if (onMac) context.on('page', pressMacKeys);
   if (onDevice) return serviceWorkers === 'allow' ? undefined : context.addInitScript(withoutWorkers);
   if (engine === 'webkit') {
     if (serviceWorkers !== 'allow') await context.addInitScript(withoutWorkers);
@@ -179,6 +206,8 @@ export function silentNumbers() {
     if (last.get(event.target) === event.target.value) event.stopImmediatePropagation(); else last.set(event.target, event.target.value);
   }, true);
 }
-export const whyNot = (engine, { area, name }) => cannotWork.find(([browser, file, begin]) => browser === engine && file === area && name.startsWith(begin))?.[3];
+// 'mac' is for what WebKit cannot do only there.
+export const whyNot = (browser, { area, name }) => cannotWork.find(([where, file, begin]) => where === browser && file === area && name.startsWith(begin))?.[3];
+export const leftOut = (check) => whyNot(engine, check) ?? (onMac ? whyNot('mac', check) : undefined);
 // What Playwright says about newCDPSession() and page.pdf() in other browsers.
 export const needsChromium = (message) => /CDP session is only available in Chromium|PDF generation is only supported/.test(message);

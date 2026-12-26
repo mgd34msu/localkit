@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { noMkv } from '../other-browsers.mjs';
 
 let folder;
 const made = new Map();
@@ -248,7 +249,9 @@ const list = [
       const timesOf = (from) => toolCommand('ffprobe', ['-v', 'error', '-select_streams', 's', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', from]).toString().trim().split('\n').map((time) => Math.round(Number(time) * 10) / 10);
       assert.deepEqual(timesOf(drawn), [0, 2, 3.5]);
       const result = await run(open, 'video-joiner', { files: [drawn, file('clip.mp4'), drawn], format: 'MKV' });
-      assert.deepEqual(timesOf(result.read().path), [0, 2, 3.5, 6, 8, 9.5]);
+      // The second file starts where the sound of the first one ends, and that depends a little on the browser's encoder.
+      const times = timesOf(result.read().path), wanted = [0, 2, 3.5, 6, 8, 9.5];
+      assert.ok(times.length === wanted.length && times.every((time, i) => Math.abs(time - wanted[i]) < .15), times.join());
       const mp4 = await run(open, 'video-joiner', { files: [drawn, drawn], format: 'MP4' });
       assert.equal(mp4.read().subtitle.length, 0);
       assert.match(mp4.content, /Left out: 1 subtitle track that MP4 cannot hold/);
@@ -316,6 +319,7 @@ const list = [
         assert.deepEqual(cover.video.map((stream) => [stream.codec_name, stream.disposition.attached_pic]), [['h264', 0], ['mjpeg', 1]], 'from ' + from);
         near(cover.seconds, 3 * (0.8 - from), 0.1, 'length');
       }
+      if (noMkv) return;
       const gif = path('gif-cover.mkv'), picture = path('cover.gif');
       toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('cover.jpg'), picture]);
       toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('clip.mp4'), '-attach', picture, '-metadata:s:t', 'mimetype=image/gif', '-c', 'copy', gif]);

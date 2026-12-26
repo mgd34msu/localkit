@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { pasted } from '../browser.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const STUDIOS = ['image-editor', 'pdf-suite', 'data-suite', 'video-suite', 'audio-suite', 'text-suite', 'vector-suite', 'document-suite', 'social-suite', 'vault-suite'];
 const status = page => page.locator('#tool-widget [role=status]').first().textContent();
@@ -206,7 +207,7 @@ export const checks = [
       assert.match(text, /R\s+Rectangle/);
       await page.keyboard.press('Escape');
       await menu(page, 'Help', 'shortcuts');
-      assert.match(await status(page), /R Rectangle.*Ctrl\+Z Undo/);
+      assert.match(await status(page), /R Rectangle.*(?:Ctrl\+|⌘)Z Undo/);
     },
   },
   {
@@ -335,7 +336,8 @@ export const checks = [
       await page.keyboard.press('Escape');
       // Backspace on something outside the Studio leaves the selected shape alone.
       await page.evaluate(() => { const link = document.createElement('a'); link.href = '#/'; link.id = 'outside'; link.textContent = 'x'; document.body.append(link); link.focus(); });
-      await page.keyboard.press('Backspace');
+      // The WebKit of Playwright on a Mac goes back a page with this key. Safari does not.
+      await page.keyboard.press(onMac ? 'Delete' : 'Backspace');
       await page.evaluate(() => document.querySelector('#main').focus());
       await page.keyboard.press('Control+z');
       assert.match(await status(page), /Undo: Draw/);
@@ -1052,16 +1054,22 @@ export const checks = [
         await page.waitForFunction(() => /^(?!Opening)./.test(document.querySelector('#tool-widget [role=status]').textContent));
         return status(page);
       };
-      for (const [kind, options] of Object.entries(kinds)) {
-        const tif = make(options);
-        assert.match(await openPicture('scan.tif', tif), /Loaded 384×256/, kind);
+      const rightColors = async (kind, tif, by = 3) => {
         for (const [x, y] of [[192, 128], [20, 240], [300, 30]]) {
           const right = [...execFileSync('magick', ['tif:-', '-crop', `1x1+${x}+${y}`, '-depth', '8', 'rgb:-'], { input: tif }).subarray(0, 3)];
           const shown = await page.evaluate(([x, y]) => [...document.querySelector('canvas[data-stage]').getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
-          assert.ok(right.every((value, i) => Math.abs(value - shown[i]) <= 3), `${kind}: ${shown} instead of ${right}`);
+          assert.ok(right.every((value, i) => Math.abs(value - shown[i]) <= by), `${kind}: ${shown} instead of ${right}`);
         }
+      };
+      for (const [kind, options] of Object.entries(kinds)) {
+        const tif = make(options);
+        assert.match(await openPicture('scan.tif', tif), /Loaded 384×256/, kind);
+        await rightColors(kind, tif);
       }
-      assert.match(await openPicture('lab.tif', make(['-colorspace', 'Lab'])), /This kind of TIFF file cannot be opened here\./);
+      // Safari opens this kind itself, with the right colors.
+      const lab = make(['-colorspace', 'Lab']), said = await openPicture('lab.tif', lab);
+      if (/^Loaded 384×256/.test(said)) await rightColors('Lab', execFileSync('magick', ['tif:-', '-colorspace', 'sRGB', 'tif:-'], { input: lab, maxBuffer: 1e8 }), 6);
+      else assert.match(said, /This kind of TIFF file cannot be opened here\./);
       const bigTiff = execFileSync('magick', [join(folder, 'chart.png'), 'tiff64:-'], { maxBuffer: 1e8 });
       assert.equal(bigTiff[2], 43);
       assert.match(await openPicture('big.tif', bigTiff), /This kind of TIFF file cannot be opened here\. Save the picture as PNG/);

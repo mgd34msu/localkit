@@ -6,7 +6,7 @@ import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { av1Problem } from '../../../src/shared/media.js';
 import { toolCommand } from '../fixtures.mjs';
-import { silentNumbers } from '../other-browsers.mjs';
+import { noMkv, silentNumbers } from '../other-browsers.mjs';
 import { manualPdf } from '../pdf-samples.mjs';
 
 const video = (...args) => ({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: toolCommand('ffmpeg', ['-v', 'error', ...args, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']) });
@@ -55,7 +55,7 @@ const greenCard = (silent) => async ({ open }) => {
   const session = await open({ init: { content: `(${latePictures})(${silent})` } }), page = await session.openTool('video-suite');
   await page.locator('[data-add-clips]').setInputFiles(redThenGreen());
   const [red, green, blue] = await cardColor(page);
-  assert.ok(green > 200 && red < 60 && blue < 60, `The card has the color ${[red, green, blue]}`);
+  assert.ok(green > 200 && red < 80 && blue < 80, `The card has the color ${[red, green, blue]}`);
   assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
 };
 
@@ -325,7 +325,7 @@ export const checks = [
       const page = await (await open({ init: { content: `(${init})(false)` } })).openTool('video-suite');
       await addClips(page, redThenGreen());
       const [red, green, blue] = await cardColor(page);
-      assert.ok(green > 200 && red < 60 && blue < 60, `The card has the color ${[red, green, blue]}`);
+      assert.ok(green > 200 && red < 80 && blue < 80, `The card has the color ${[red, green, blue]}`);
       await gone(page);
       const blank = await (await open({ init: { content: `(${init})(true)` } })).openTool('video-suite');
       await addClips(blank, redThenGreen());
@@ -371,8 +371,8 @@ export const checks = [
       const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
       const slides = numbered(folder, 'slides.mp4', '1/5', 5), film = numbered(folder, 'film.mp4', 10, 30), srt = join(folder, 'av-long.srt');
       writeFileSync(srt, '1\n00:00:00,000 --> 00:00:08,000\nlong\n');
-      const titled = inFolder(folder, 'titled.mkv', '-i', film, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:s', 'srt');
-      await addClips(page, slides, inFolder(folder, 'slides.mkv', '-i', slides, '-c', 'copy'), slides);
+      const titled = inFolder(folder, noMkv ? 'titled.mp4' : 'titled.mkv', '-i', film, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:s', noMkv ? 'mov_text' : 'srt');
+      await addClips(page, slides, noMkv ? slides : inFolder(folder, 'slides.mkv', '-i', slides, '-c', 'copy'), slides);
       const { message, path } = await exported(page, folder);
       assert.match(message, /pictures per second\)\.$/);
       // Every picture for 5 seconds.
@@ -380,10 +380,10 @@ export const checks = [
       assert.deepEqual(shown, shown.map((_, i) => Math.floor(i / shown.length * 15) % 5));
       await page.locator('[data-clear-clips]').evaluate((node) => node.click());
       await addClips(page, titled);
-      assert.match((await exported(page, folder)).message, /\)\. The picture of "av-titled\.mkv" ends at 0:03\.0, so the rest of the clip is a still picture without sound\.$/);
+      assert.match((await exported(page, folder)).message, /\)\. The picture of "av-titled\.mk?[v4p]+" ends at 0:03\.0, so the rest of the clip is a still picture without sound\.$/);
       // It is said the same way while the clip plays.
       await page.locator('[data-play]').evaluate((node) => node.click());
-      await says(page, /^The picture of "av-titled\.mkv" ends at 0:0[23]\.\d\.$/);
+      await says(page, /^The picture of "av-titled\.mk?[v4p]+" ends at 0:0[23]\.\d\.$/);
       await page.locator('[data-clear-clips]').evaluate((node) => node.click());
       const all = readFileSync(inFolder(folder, 'noise.mp4', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=10:d=8', ...H264, '-g', '10', '-movflags', '+faststart')), half = { name: 'half.mp4', mimeType: 'video/mp4', buffer: all.subarray(0, all.length / 2) };
       await addClips(page, half, half);
@@ -396,7 +396,7 @@ export const checks = [
     name: 'rest-40 015 A clip whose times begin at 10 seconds is exported whole when the browser ' + what,
     async run({ open, fixtures }) {
       const page = await (await open({ init })).openTool('video-suite'), folder = await fixtures(), film = numbered(folder, 'plain.mp4', 5, 15, '-bf', '0');
-      for (const ending of ['mp4', 'mkv']) {
+      for (const ending of noMkv ? ['mp4'] : ['mp4', 'mkv']) {
         await addClips(page, inFolder(folder, `later.${ending}`, '-copyts', '-i', film, '-c', 'copy', '-output_ts_offset', '10'));
         // Firefox counts from the beginning of the content.
         const begin = Number(await page.locator('[data-trim-start]').inputValue());

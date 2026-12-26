@@ -52,7 +52,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
 import { ownSamples, sharedSamples } from './verification/samples.mjs';
 import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
-import { engine, needsChromium, whyNot } from './verification/other-browsers.mjs';
+import { engine, leftOut as cannotWorkHere, needsChromium } from './verification/other-browsers.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
 const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process.env.LOCALKIT_CHECKS_JOB) : null;
@@ -141,7 +141,7 @@ async function runChecks() {
   let queue = wanted.length ? all.filter((check) => wanted.some((word) => matches(check, word))) : all;
   if (part) queue = takePart(queue, part, cost);
   const given = queue.length;
-  if (engine) queue = queue.filter((check) => !whyNot(engine, check));
+  if (engine) queue = queue.filter((check) => !cannotWorkHere(check));
   let leftOut = 0; // checks that only turned out to need Chromium while they ran
   const name = ({ area, tool, name }) => `${area} / ${tool || ''} / ${name}`;
   if (list) return console.log(queue.map(name).join('\n'));

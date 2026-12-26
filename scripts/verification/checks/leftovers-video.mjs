@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { noMkv } from '../other-browsers.mjs';
 
 const timeout = 170000;
 let folder;
@@ -181,6 +182,8 @@ const list = [
       await page.evaluate(() => { window.drags = 0; document.addEventListener('dragstart', () => { window.drags++; }); });
       await page.mouse.move(box.x + 30, box.y + box.height / 2);
       await page.mouse.down();
+      // Safari drags text only after the button was held for a moment.
+      await page.waitForTimeout(700);
       await page.mouse.move(box.x + 60, box.y + 5, { steps: 5 });
       await page.mouse.move(box.x + 90, box.y - 60, { steps: 5 });
       await page.mouse.up();
@@ -307,10 +310,10 @@ const list = [
       const { page } = await enter(open), mp4 = numbered('thirty.mp4', 30, ...H264, '-c:a', 'aac');
       for (const [path, length, from, to] of later ? [
         // Cut out of a recording: the pictures begin at the 10th second. Not every browser counts from there.
-        [file('later.mkv', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 1, 2],
+        ...noMkv ? [] : [[file('later.mkv', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 1, 2]],
         [file('later.mp4', ['-copyts', '-i', mp4, '-c', 'copy', '-output_ts_offset', '10']), '0:04', 1, 2],
       ] : [
-        [numbered('sound.mkv', 25, ...H264, '-bf', '3', '-c:a', 'aac'), '0:04', 2.4, 3.4],
+        [numbered(noMkv ? 'sound.mp4' : 'sound.mkv', 25, ...H264, '-bf', '3', '-c:a', 'aac'), '0:04', 2.4, 3.4],
         [numbered('fast.webm', 50, '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus'), '0:04', 1, 2],
         [mp4, '0:04', 1.51, 2.5],
       ]) {
@@ -321,7 +324,7 @@ const list = [
         assert.ok((await one(page, '.clip-card small').textContent()).startsWith(length + ' '), name);
         const begin = Math.round(Number(await one(page, '[data-trim-start]').inputValue())), start = begin + from, end = begin + to;
         const whole = numbersIn((await make(page, '[data-export2]')).path);
-        assert.deepEqual([whole.at(0), whole.at(-1)], [0, name === 'sound.mkv' ? 99 : name === 'fast.webm' ? 199 : 119], name);
+        assert.deepEqual([whole.at(0), whole.at(-1)], [0, name.startsWith('sound.') ? 99 : name === 'fast.webm' ? 199 : 119], name);
         await put(page, 'trim-start', start);
         await put(page, 'trim-end', end);
         const first = await numberShown(page), made = numbersIn((await make(page, '[data-export2]')).path);
@@ -339,10 +342,10 @@ const list = [
     async run({ open }) {
       const { page } = await enter(open);
       const half = (name, ...how) => { const all = readFileSync(numbered('whole-' + name, 30, ...H264, '-g', '30', '-c:a', 'aac', ...how)); return file(name, all.subarray(0, all.length / 2)); };
-      const cut = half('cut.mp4', '-movflags', '+faststart'), torn = half('torn.mkv');
+      const cut = half('cut.mp4', '-movflags', '+faststart'), torn = noMkv ? half('torn.mp4', '-movflags', '+faststart') : half('torn.mkv');
       await add(page, cut, film('red'), torn, film('blue'));
       const { message } = await make(page, '[data-export2]');
-      for (const name of ['cut.mp4', 'torn.mkv']) assert.match(message, new RegExp(`"${name}" ends at 0:0[12]\\.\\d, although it states 0:04, so the rest of the clip is a still picture without sound\\. The file may be damaged or incomplete\\.`));
+      for (const name of ['cut.mp4', 'torn.mk?[v4p]+']) assert.match(message, new RegExp(`"${name}" ends at 0:0[12]\\.\\d, although it states 0:04, so the rest of the clip is a still picture without sound\\. The file may be damaged or incomplete\\.`));
       assert.doesNotMatch(message, /red|blue/);
       assert.match(await status(page), /^Export ready: video-studio\.mp4\. "cut\.mp4" ends at/);
       assert.match((await make(page, '[data-export-audio]')).message, /"cut\.mp4" ends at 0:0[12]\.\d, although it states 0:04, so the rest of the clip is silent\./);
@@ -356,7 +359,7 @@ const list = [
       await page.waitForFunction(() => document.querySelector('.clip-card.is-active strong').textContent === '4. blue.mp4' && document.querySelector('[data-play]').textContent === 'Play');
       const seen = (await page.evaluate(() => window.seen)).join('\n');
       assert.match(seen, /"cut\.mp4" (?:stops|ends) at 0:0[12]\.\d/);
-      assert.match(seen, /"torn\.mkv" (?:stops|ends) at 0:0[12]\.\d/);
+      assert.match(seen, /"torn\.mk?[v4p]+" (?:stops|ends) at 0:0[12]\.\d/);
       // The damaged clip can be used again.
       await card(page, 'cut').click();
       assert.equal(await plays(page), true);

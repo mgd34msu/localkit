@@ -328,7 +328,9 @@ export const checks = [
         assert.ok(await top() > 0 && await top() < height - 40, `the result begins at ${await top()} of ${height}`);
         const before = await page.evaluate(() => scrollY);
         await page.locator('[data-extract=numbers]').click();
-        assert.equal(await page.evaluate(() => scrollY), before);
+        // WebKit rounds this number up or down.
+        const after = await page.evaluate(() => scrollY);
+        assert.ok(Math.abs(after - before) <= 1, `${after} instead of ${before}`);
       }
     },
   })),

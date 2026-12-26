@@ -511,7 +511,9 @@ const list = [
       assert.match(status, /^Added 2 clips/);
       assert.match(status, /Could not read broken\.mp4\./);
       assert.match(status, /sound\.mp4 has no picture\./);
-      assert.match(status, /cannot show the picture of old\.mp4/);
+      // Safari on a Mac can show this old kind of video.
+      const shown = await page.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="mp4v.20.9"'));
+      if (shown) assert.doesNotMatch(status, /old\.mp4/); else assert.match(status, /cannot show the picture of old\.mp4/);
       const name = await exported(page);
       assert.equal(corners(frameOf(name, 120, 320, 240), 320, 240), 'red green blue yellow');
     },

@@ -29,11 +29,12 @@ function unnoticed(runs) {
 
 export async function toolRunner({ origin, credentials, localServer, output, fixture, selfTest, definitions, catalog, valuesFor, expected }) {
   let browser;
-  const allowed = new Set([origin, localServer?.origin, localServer?.closed]);
   let external = new Set();
   let errors = [];
   const open = async (options = {}) => {
     const session = await openSession(browser, origin, options);
+    // Some browsers open LocalKit at another address of this computer.
+    const allowed = new Set([origin, session.origin, localServer?.origin, localServer?.closed]);
     if (!onDevice) await session.context.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (!['http:', 'https:'].includes(url.protocol) || allowed.has(url.origin)) return route.continue();

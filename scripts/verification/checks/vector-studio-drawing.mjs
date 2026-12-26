@@ -1,6 +1,7 @@
 // Vector Studio: drawing, nodes, alignment and undo, with real mouse, touch and keyboard input.
 import assert from 'node:assert/strict';
 import { near } from '../compare.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const phone = { context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, plainHttp: true };
 const wave = 'M100 300 C100 200 200 200 300 300 C400 400 500 400 500 300';
@@ -575,7 +576,8 @@ export const checks = [
     await s.drag([100, 100], [300, 200]);
     for (const place of ['a.skip', 'nav a[href]', 'header a[href], header button']) {
       await s.page.locator(place).first().focus();
-      for (const key of ['Backspace', 'Delete']) {
+      // The WebKit of Playwright on a Mac goes back a page with Backspace. Safari does not.
+      for (const key of onMac ? ['Delete'] : ['Backspace', 'Delete']) {
         await s.key(key);
         assert.equal(await s.rows(), 1, `${key} at ${place}`);
       }
