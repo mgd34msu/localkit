@@ -364,7 +364,7 @@ export const checks = [
       for (const [tool, texts] of Object.entries({ snippets: ['greeting', 'hello'], 'kanban-board': ['greeting'], 'habit-tracker': ['greeting'], 'budget-tracker': ['greeting', '12'], 'subscriptions-tracker': ['greeting', '5'], 'countdown-board': ['greeting'] })) {
         const one = await session.openTool(tool), key = 'draft:' + tool, empty = await typedIn(one, tool);
         await typeInto(one, tool, texts);
-        await until(() => stored(one, key), Boolean, tool + ' does not store the draft');
+        await until(() => stored(one, key), (draft) => texts.every((text) => Object.values(draft || {}).includes(text)), tool + ' does not store the draft');
         const two = await secondTab(session, tool);
         assert.deepEqual(await typedIn(two, tool), texts, tool);
         // The entry is completed before it is added.
