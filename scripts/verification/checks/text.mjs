@@ -171,8 +171,9 @@ checks.push({
   timeout: 90000,
   async run({ open }) {
     const page = await (await open()).openTool('extract-urls');
-    // One link of 20 million characters. Safari reads it, Chromium and Firefox give up.
-    await page.evaluate(() => { const box = document.querySelector('#tool-form textarea'); box.value = 'https://a.org/' + 'x'.repeat(2e7); box.dispatchEvent(new InputEvent('input', { bubbles: true })); });
+    // One link of 20 million characters. Safari reads it, Chromium and Firefox give up. WebKit on Linux needs minutes to show it
+    // in a field, so the field is hidden.
+    await page.evaluate(() => { const box = document.querySelector('#tool-form textarea'); box.style.display = 'none'; box.value = 'https://a.org/' + 'x'.repeat(2e7); box.dispatchEvent(new InputEvent('input', { bubbles: true })); });
     await page.locator('#tool-form #run').click();
     await page.waitForFunction(() => document.querySelector('#result')?.textContent.trim() && !document.querySelector('#tool-form')?.hasAttribute('aria-busy'), null, { timeout: 60000 });
     const said = await page.evaluate(() => document.querySelector('#result .error, #result [role=alert]')?.textContent.trim() ?? '');

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { engine } from '../other-browsers.mjs';
 import { manualPdf } from '../pdf-samples.mjs';
 import { runner } from './check-runner.mjs';
 import { studio } from './pdf-pages.mjs';
@@ -34,25 +35,27 @@ export const checks = [
     async run({ open }) {
       let asked;
       const server = createServer((request, response) => {
-        if (request.url === '/open') asked();
+        if (request.url.startsWith('/open')) asked();
         else if (request.url.startsWith('/broken')) request.socket.destroy();
-        else response.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Page</title><link rel="icon" href="data:,">');
+        else response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Page</title><link rel="icon" href="data:,">');
       });
       await new Promise((done) => server.listen(0, '127.0.0.1', done));
       try {
         const { page, log } = await open(), address = `http://127.0.0.1:${server.address().port}`;
+        // WebKit does not ask for a script again whose page was left twice while it came, so each one has its own address.
         const ask = () => { window.stop = new AbortController(); fetch('/open', { signal: window.stop.signal }).catch(() => {}); };
-        const worker = () => { new Worker('/open', { type: 'module' }); }, part = () => { import('/open').catch(() => {}); };
+        const worker = (i) => { new Worker('/open' + i, { type: 'module' }); }, part = (i) => { import('/open' + i).catch(() => {}); };
         const reload = () => page.reload(), next = () => page.goto(address + '/next'), blank = () => page.goto('about:blank');
-        for (const [open, leave] of [[ask, reload], [ask, next], [ask, () => page.evaluate(() => window.stop.abort())], [worker, reload], [worker, blank], [part, next], [part, blank]]) {
+        for (const [i, [open, leave]] of [[ask, reload], [ask, next], [ask, () => page.evaluate(() => window.stop.abort())], [worker, reload], [worker, blank], [part, next], [part, blank]].entries()) {
           await page.goto(address);
           const arrived = new Promise((done) => { asked = done; }), failed = page.waitForEvent('requestfailed');
-          await page.evaluate(open);
+          await page.evaluate(open, i);
           await arrived;
           await leave();
-          assert.match((await failed).failure().errorText, /^(?:net::ERR_ABORTED|cancelled|Load request cancelled)$/); // WebKit says it in its own words, on a Mac and on Linux.
+          assert.match((await failed).failure().errorText, /^(?:net::ERR_ABORTED|cancelled|Load request cancelled|NS_BINDING_ABORTED)$/); // Every browser says it in its own words.
         }
-        assert.deepEqual(log, []);
+        // Firefox names the scripts that did not come.
+        assert.deepEqual(log.splice(0).filter((line) => !/^console\.warning: .*Loading failed for the module with source/.test(line)), []);
         // Every browser gives the reason in its own words. Chromium's is the same here as for a page that was left.
         const missing = () => log.splice(0).filter((line) => line.startsWith('requestfailed: ')).map((line) => line.split(' ')[1]);
         await page.goto(address);
@@ -124,12 +127,12 @@ export const checks = [
       const folder = await mkdtemp(join(tmpdir(), 'lkt-'));
       try {
         // In place of the use of a widget: Pomodoro Timer ends the first tab of the browser, which is the one for the tools
-        // with a form.
+        // with a form. Only Chromium has an address that does that. Elsewhere the tab is closed.
         const widgets = `export async function runWidget(id, { open }) {
           if (id !== 'pomodoro-timer') return { status: 'pass' };
-          const { page } = await open(), form = page.context().browser().contexts()[0].pages()[0];
-          const ended = form.waitForEvent('crash');
-          form.goto('chrome://crash').catch(() => {});
+          const { page } = await open(), form = page.context().browser().contexts()[0].pages().at(-1);
+          const ended = form.waitForEvent('${engine ? 'close' : 'crash'}');
+          form.${engine ? 'close()' : "goto('chrome://crash')"}.catch(() => {});
           await ended;
           return { status: 'pass' };
         }`;

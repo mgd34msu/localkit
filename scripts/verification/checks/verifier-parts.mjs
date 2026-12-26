@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { engine } from '../other-browsers.mjs';
 import { failed, passed, verify } from './verifier.mjs';
 
 const inTool = (...ids) => `${JSON.stringify(ids)}.includes(location.hash.split('/tool/')[1])`;
@@ -69,13 +70,17 @@ const all = [
     async run({ origin }) {
       const folder = await mkdtemp(join(tmpdir(), 'lkf-'));
       try {
-        const fonts = fileURLToPath(new URL('../../../node_modules/pdfjs-dist/standard_fonts', import.meta.url));
+        const packages = fileURLToPath(new URL('../../../node_modules', import.meta.url));
+        // Firefox and WebKit show nothing in the Foxit fonts, and they ask for another name where a page wants system-ui.
+        const name = { firefox: 'sans-serif', webkit: 'Sans' }[engine] ?? 'system-ui';
+        const [font, ...folders] = engine ? ['KaTeX_Typewriter', 'katex/dist/fonts', 'pdfjs-dist/standard_fonts'] : ['Chrom Fixed OTF', 'pdfjs-dist/standard_fonts'];
         await writeFile(
           join(folder, 'fonts.conf'),
-          `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>${fonts}</dir><cachedir>${folder}/cache</cachedir>` +
-            '<match><test name="family"><string>system-ui</string></test><edit name="family" mode="assign" binding="same"><string>Chrom Fixed OTF</string></edit></match></fontconfig>',
+          `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>${folders.map((name) => `<dir>${packages}/${name}</dir>`).join('')}<cachedir>${folder}/cache</cachedir>` +
+            `<match><test name="family"><string>${name}</string></test><edit name="family" mode="assign" binding="strong"><string>${font}</string></edit></match></fontconfig>`,
         );
-        const env = { FONTCONFIG_FILE: join(folder, 'fonts.conf') };
+        // The pages of Firefox may otherwise read fonts only from the folders of the system.
+        const env = { FONTCONFIG_FILE: join(folder, 'fonts.conf'), MOZ_DISABLE_CONTENT_SANDBOX: '1' };
         const ids = ['add-caption', 'batch-watermark', 'placeholder-image', 'x-header-image', 'text-favicon', 'pdf-redact', 'pdf-color-adjust'];
         const right = await verify(origin, ids, { env });
         for (const id of ids) passed(right, id);

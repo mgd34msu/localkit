@@ -61,6 +61,7 @@ export const cannotWork = [
   ['webkit', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
   ['webkit', 'recorders-trackers', 'LK-136', noRecorder],
   ['webkit', 'recorders-trackers', 'LK-487 a recorder that makes MP4', noRecorder],
+  ['webkit', 'screens', 'files with pictures are the same on a screen with another', 'A screen of WebKit on Linux has a size and a place, but no color profile.'],
   ['webkit', 'widgets-use', 'a recording has a length', noRecorder],
   ['webkit', 'leftovers-test-programs', 'when a tab crashes', crashes],
   ['webkit', 'leftovers-widgets', 'while a recording runs', noRecorder],
@@ -91,7 +92,8 @@ export const cannotWork = [
 ];
 // Starts this browser for launchBrowser(). Every context has a profile on disk, because a private window keeps no files. On a
 // Playwright server the contexts are private windows.
-export async function launchOther() {
+// `prefs` are more settings of Firefox.
+export async function launchOther(prefs) {
   if (onDevice) return launchDevice(engine);
   const type = { firefox: 1, webkit: 1 }[engine] && (await import('playwright'))[engine];
   if (!type) throw new Error(`ENGINE must be firefox, webkit, ${devices.join(', ')}, not "${engine}".`);
@@ -99,21 +101,22 @@ export async function launchOther() {
   // WebKit, that name has to be in the hosts file.
   // The settings that Playwright gives Firefox show every picture without its color profile. These are Firefox's own.
   // The clock of its sound starts only with a sound output. In a container or on GitHub, PULSE_SERVER names a PulseAudio with a silent one.
-  const settings = engine === 'firefox' ? { firefoxUserPrefs: { 'gfx.color_management.mode': 2, 'gfx.color_management.rendering_intent': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'network.dns.localDomains': 'lan.test' } } : {};
+  const settings = engine === 'firefox' ? { firefoxUserPrefs: { 'gfx.color_management.mode': 2, 'gfx.color_management.rendering_intent': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'network.dns.localDomains': 'lan.test', ...prefs } } : {};
   if (process.env.ENGINE_SERVER) return type.connect(process.env.ENGINE_SERVER, { headers: { 'x-playwright-launch-options': JSON.stringify(settings) }, timeout: 90000 });
-  const contexts = new Set();
-  return {
-    isConnected: () => true, on() {}, once() {}, off() {}, version: () => engine,
+  const contexts = new Set(), browser = {
+    isConnected: () => true, on() {}, once() {}, off() {}, version: () => engine, browserType: () => type,
     contexts: () => [...contexts],
     async newContext(options = {}) {
       const profile = mkdtempSync(join(tmpdir(), 'localkit-profile-')), context = await type.launchPersistentContext(profile, { ...options, ...settings });
       contexts.add(context);
+      context.browser = () => browser; // Each one has a process of its own.
       context.on('close', () => { contexts.delete(context); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); });
       return context;
     },
     async newPage(options) { return (await this.newContext(options)).newPage(); },
     async close() { await Promise.all([...contexts].map((context) => context.close().catch(() => {}))); },
   };
+  return browser;
 }
 // The options of a context without what this browser refuses. WebKit gets its service workers from prepareOther(), because the
 // script with which Playwright blocks them ends with an error in frames that have none.
