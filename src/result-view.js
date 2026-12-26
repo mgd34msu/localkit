@@ -11,6 +11,7 @@ import { esc } from './shared/studio.js';
 import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './shared/results.js';
 import { loadProblem } from './shared/loading.js';
 import { prepareFilm } from './shared/film-player.js';
+import { filmAddress } from './shared/touch-safari.js';
 import { showDirection } from './shared/direction.js';
 import { fitDrawing, revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { say } from './shared/spoken.js';
@@ -282,7 +283,7 @@ export function showResult(pane, value) {
     if (live) node.querySelector('[data-live]').replaceWith(live);
   }
   node.querySelectorAll(':scope > .download-list > div').forEach((row, i) => { const picture = row.querySelector(':scope > img'); if (picture) fitDrawing(picture, result.files[i].blob, pane.urls); });
-  node.querySelectorAll(':scope > .download-list > div').forEach((row, i) => { const video = row.querySelector(':scope > video'); if (video) { prepareFilm(video, { type: result.files[i].blob.type, name: result.files[i].name }); video.src = row.querySelector('.download-link').href; } });
+  node.querySelectorAll(':scope > .download-list > div').forEach((row, i) => { const video = row.querySelector(':scope > video'); if (video) { prepareFilm(video, { type: result.files[i].blob.type, name: result.files[i].name }); video.src = filmAddress(row.querySelector('.download-link').href); } });
   const textNode = node.querySelector(':scope > .text-output'), diffNode = node.querySelector(':scope > .diff-output');
   if (textNode) showText(textNode, String(result.text));
   if (diffNode) showDirection(diffNode, diffNode.textContent);
@@ -382,16 +383,19 @@ export function presentationControls(panel, form, goToPage) {
   }
   previous.addEventListener('click', () => jump(current.page - 1));
   next.addEventListener('click', () => jump(current.page + 1));
+  const fills = () => document.fullscreenElement === panel || panel.classList.contains('fills-window');
+  const showFills = () => { fullscreen.textContent = fills() ? 'Exit full screen' : 'Full screen'; };
+  // iPhones show only videos on the full screen. There the page fills the window instead.
+  const fillWindow = isOn => { panel.classList.toggle('fills-window', isOn); showFills(); };
   fullscreen.addEventListener('click', async () => {
-    try {
-      if (document.fullscreenElement === panel) await document.exitFullscreen();
-      else { await panel.requestFullscreen(); panel.focus(); }
-    } catch { toast('This browser could not enter full screen.'); }
+    if (document.fullscreenElement === panel) { await document.exitFullscreen().catch(() => {}); return; }
+    if (fills()) { fillWindow(false); return; }
+    try { await panel.requestFullscreen(); } catch { fillWindow(true); }
+    panel.focus();
   });
-  panel.addEventListener('fullscreenchange', () => {
-    fullscreen.textContent = document.fullscreenElement === panel ? 'Exit full screen' : 'Full screen';
-  });
+  panel.addEventListener('fullscreenchange', showFills);
   panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && panel.classList.contains('fills-window')) { event.preventDefault(); fillWindow(false); return; }
     if (!current || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === ' ' && event.target.closest('button')) return;
     const target = {

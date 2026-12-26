@@ -71,7 +71,7 @@ export function toast(message, duration = Math.min(Math.max(3800, String(message
   notifier = setTimeout(() => { node.hidden = true; }, duration);
 }
 // A notice that stays until it is dismissed. A newer one with the same id takes its place.
-export function showNotice(id, role, text, control) {
+export function showNotice(id, role, text, control = '') {
   document.getElementById(id)?.remove();
   const node = document.createElement('div');
   node.id = id;

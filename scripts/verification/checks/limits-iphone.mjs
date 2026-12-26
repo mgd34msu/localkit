@@ -1,0 +1,160 @@
+// What an iPhone does otherwise: it zooms in on fields with small letters, shows only videos on the full screen, sends a text
+// that is dropped on its bars to a search engine, and has its own words when there is no camera.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+
+// What LocalKit goes by to recognize an iPhone or iPad
+const asIphone = () => { window.GestureEvent ??= class {}; Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 }); };
+const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
+const box = (locator) => locator.evaluate((node) => { const { left, top, width, height } = node.getBoundingClientRect(); return [left, top, width, height].map(Math.round); });
+// What a drag of this element would give to another program
+const carried = (locator) => locator.evaluate((node) => {
+  const dataTransfer = new DataTransfer();
+  node.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
+  node.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+  return [...dataTransfer.types].map((type) => [type, dataTransfer.getData(type)]);
+});
+
+// 45 seconds of noise in 16 bits, 8 MB
+function longSound() {
+  const samples = 48000 * 45 * 2, file = Buffer.alloc(44 + samples * 2);
+  file.write('RIFF', 0); file.writeUInt32LE(36 + samples * 2, 4); file.write('WAVEfmt ', 8); file.writeUInt32LE(16, 16);
+  file.writeUInt16LE(1, 20); file.writeUInt16LE(2, 22); file.writeUInt32LE(48000, 24); file.writeUInt32LE(192000, 28);
+  file.writeUInt16LE(4, 32); file.writeUInt16LE(16, 34); file.write('data', 36); file.writeUInt32LE(samples * 2, 40);
+  for (let i = 0, value = 1; i < samples; i++) { value = value * 16807 % 2147483647; file.writeInt16LE(value % 20000 - 10000, 44 + i * 2); }
+  return file;
+}
+
+export const checks = [
+  {
+    tool: 'word-counter',
+    name: 'an iPhone does not zoom in on a field, and other browsers keep their zoom with two fingers',
+    async run({ open }) {
+      for (const isPhone of [true, false]) {
+        const session = await open(isPhone && { init: asIphone });
+        if (!isPhone && await session.page.evaluate(() => 'GestureEvent' in window && navigator.maxTouchPoints > 1)) continue;
+        await session.openTool('word-counter');
+        assert.equal(await session.page.locator('meta[name=viewport]').getAttribute('content'), 'width=device-width, initial-scale=1' + (isPhone ? ', maximum-scale=1' : ''));
+        await session.close();
+      }
+    },
+  },
+  {
+    tool: 'pdf-presentation',
+    name: 'without a full screen for pages, the slide fills the window, and the button and Escape end that',
+    async run({ open, fixtures }) {
+      const session = await open({ init: () => { delete Element.prototype.requestFullscreen; }, viewport: { width: 390, height: 760 } }), page = await session.openTool('pdf-presentation');
+      await page.locator('#tool-form [name=files]').setInputFiles(join(await fixtures(), 'document.pdf'));
+      await page.locator('#tool-form #run').click();
+      const controls = page.getByRole('group', { name: 'PDF presentation controls' }), panel = page.locator('.output-panel'), before = await box(panel);
+      await controls.getByRole('button', { name: 'Full screen', exact: true }).click();
+      const leave = controls.getByRole('button', { name: 'Exit full screen' });
+      await leave.waitFor();
+      const size = await page.evaluate(() => [innerWidth, innerHeight]);
+      assert.deepEqual(await box(panel), [0, 0, ...size]);
+      // The whole slide is there, and nothing of the page lies above it.
+      const [left, top, width, height] = await box(panel.locator('canvas'));
+      assert.ok(left >= 0 && top >= 0 && left + width <= size[0] && top + height <= size[1] && width > size[0] * 0.8, `The slide is at ${[left, top, width, height]}`);
+      assert.ok(await page.evaluate(([width, height]) => [[8, 8], [width - 8, 8], [8, height - 8], [width - 8, height - 8]].every(([x, y]) => document.elementFromPoint(x, y).closest('.output-panel')), size));
+      await page.keyboard.press('ArrowRight');
+      await controls.getByText('Page 2 of 3').waitFor();
+      await leave.click();
+      assert.deepEqual(await box(panel.locator('.panel-heading')).then(([, , width]) => width <= before[2]), true);
+      await controls.getByRole('button', { name: 'Full screen', exact: true }).click();
+      await leave.waitFor();
+      await page.keyboard.press('Escape');
+      await controls.getByRole('button', { name: 'Full screen', exact: true }).waitFor();
+      assert.equal(await panel.evaluate((node) => getComputedStyle(node).position === 'fixed'), false);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'kanban-board',
+    name: 'a card that is dropped outside of the page gives its text to nobody, and moves inside of it',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('kanban-board');
+      const types = await carried(page.locator('.kanban-card').first());
+      assert.deepEqual(types.map(([type]) => type), ['application/x-localkit-card']);
+      await page.locator('[data-column-id=todo] .kanban-card').dragTo(page.locator('[data-column-id=done]'));
+      await page.locator('[data-column-id=done] .kanban-card').waitFor();
+      assert.match(await page.locator('#tool-widget [role=status]').textContent(), /^Card moved: Done, 1 of 1\.$/);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'a clip that is dropped outside of the page gives its name to nobody',
+    async run({ open, fixtures }) {
+      const session = await open(), page = await session.openTool('video-suite');
+      await page.locator('[data-add-clips]').setInputFiles(join(await fixtures(), 'video.mp4'));
+      const card = page.locator('.clip-card').first();
+      await card.waitFor();
+      assert.deepEqual(await carried(card), [['application/x-localkit-clip', '0']]);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'webcam-photo',
+    name: 'a recorder that does not start says why in plain words, whatever the browser calls it',
+    async run({ open }) {
+      const session = await open({ init: () => { if (window.MediaDevices) MediaDevices.prototype.getUserMedia = () => Promise.reject(Object.assign(new Error('Invalid constraint'), { name: window.why })); } });
+      const says = async (tool, why, words) => {
+        const page = await session.openTool(tool);
+        await page.evaluate((why) => { window.why = why; }, why);
+        await page.locator('#tool-widget [data-start]').click();
+        await page.locator('#tool-widget [role=status]').filter({ hasText: words }).waitFor({ timeout: 10000 });
+        assert.equal(await page.locator('#tool-widget [data-start]').isEnabled(), true);
+      };
+      await says('webcam-photo', 'OverconstrainedError', /^No camera was found on this device\.$/);
+      await says('webcam-recorder', 'NotFoundError', /^No camera or microphone was found on this device\.$/);
+      await says('voice-recorder', 'NotAllowedError', /^The browser did not allow access to the microphone\. Allow it in the settings of the browser for this page, then try again\.$/);
+      await says('voice-recorder', 'NotReadableError', /^The microphone does not answer\. Another program may be using it\.$/);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'voice-recorder',
+    name: 'an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded',
+    async run({ open }) {
+      const session = await open({ init: asIphone }), page = await session.openTool('voice-recorder'), notice = page.locator('#keep-open-notice');
+      // Your Files has no room, so the recording is only on this page.
+      await page.evaluate(() => { StorageManager.prototype.getDirectory = () => Promise.reject(new DOMException('', 'QuotaExceededError')); IDBObjectStore.prototype.put = () => { throw new DOMException('', 'QuotaExceededError'); }; });
+      await page.locator('#tool-widget [data-start]').click();
+      await page.locator('#tool-widget [role=status]').filter({ hasText: 'Recording…' }).waitFor();
+      await page.waitForTimeout(2500); // It is plain that a recording runs.
+      assert.equal(await notice.count(), 0);
+      await page.locator('#tool-widget [data-stop]').click();
+      await notice.waitFor();
+      assert.match(await notice.textContent(), /^Something on this page is not saved yet\. Keep the page open, or it is lost\./);
+      await Promise.all([page.waitForEvent('download'), page.locator('#tool-widget [data-output] a').click()]);
+      await notice.waitFor({ state: 'detached' });
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'an iPhone says that the page has to stay open while a Studio stores a large file, and not after it',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        window.GestureEvent ??= class {};
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+        // A device that needs its time to store a large file
+        const isLarge = (part) => part?.size > 6e6 || part?.byteLength > 6e6 || Boolean(part?.data) && isLarge(part.data);
+        for (const name of ['put', 'add']) {
+          const store = IDBObjectStore.prototype[name];
+          IDBObjectStore.prototype[name] = function (...given) {
+            const request = store.apply(this, given);
+            if (window.isSlow && given.some(isLarge)) { const again = () => { if (window.isSlow) this.count().onsuccess = again; }; again(); }
+            return request;
+          };
+        }
+      }, plainHttp: true }), page = await session.openTool('audio-suite'), notice = page.locator('#keep-open-notice');
+      await page.evaluate(() => { window.isSlow = true; });
+      await page.locator('[data-add-tracks]').setInputFiles({ name: 'long.wav', mimeType: 'audio/wav', buffer: longSound() });
+      await notice.waitFor();
+      await page.evaluate(() => { window.isSlow = false; });
+      await notice.waitFor({ state: 'detached' });
+      assert.deepEqual(errors(session), []);
+    },
+  },
+];

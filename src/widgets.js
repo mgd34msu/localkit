@@ -12,7 +12,8 @@ import { characters, countCharacters, countWords, fileName } from './shared/word
 import { loadProblem, showLoading, showLoadProblem, workerProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
 import { afterOlderTab, afterOwnChange, boardParts, dayParts, emptyNote, lineParts, listParts, withoutBack, withoutMissing } from './shared/older-tab.js';
-import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
+import { askBeforeLeaving } from './shared/leaving.js';
+import { downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, openSound, waveform } from './shared/sound.js';
@@ -27,6 +28,7 @@ import { showEncodings } from './shared/encoding-choice.js';
 import { fieldFit, typesInFile } from './shared/file-routing.js';
 import { inTurns } from './shared/turns.js';
 import { prepareFilm } from './shared/film-player.js';
+import { filmAddress } from './shared/touch-safari.js';
 import { withLength } from './shared/webm-length.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
@@ -318,7 +320,7 @@ function mountTimer(host, app, widget, mount) {
       app.say(`${name}: ${text}`, 60000);
       setTimeout(() => { if (awayTimers.includes(timer) && !timer.running()) timer.close(); }, 2000); // when it has rung
     }));
-    askBeforeLeaving(timer.running);
+    askBeforeLeaving(timer.running, () => false);
   }
   host.replaceChildren(timer.panel);
   return () => {
@@ -576,6 +578,13 @@ function fillTimer(host, alarm, widget) {
   return { running: () => Boolean(timer) && !ticks, close: () => { stop(); bell.close(); } };
 }
 
+// Browsers have different names and words for the same reason. Safari says "Invalid constraint" when there is no camera.
+function whyNotRecorded(error, device) {
+  if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') return `The browser did not allow access to the ${device}. Allow it in the settings of the browser for this page, then try again.`;
+  if (error?.name === 'NotFoundError' || error?.name === 'OverconstrainedError') return `No ${device} was found on this device.`;
+  if (error?.name === 'NotReadableError' || error?.name === 'AbortError') return `The ${device} does not answer. Another program may be using it.`;
+  return error.message;
+}
 function mountRecorder(host, widget, app) {
   const screen = widget === 'screen-recorder';
   const camera = widget.startsWith('webcam');
@@ -616,7 +625,7 @@ function mountRecorder(host, widget, app) {
     entry.dataset.slot = slot;
     entry.append(media, link);
     if (media.localName === 'video') prepareFilm(media, blob);
-    media.src = link.href;
+    media.src = media.localName === 'video' ? filmAddress(link.href) : link.href;
     // What could not be kept stays here beside the new one.
     for (const older of [...output.children]) if (!keeper.open(older.querySelector('a'))) { older.remove(); links.release(Number(older.dataset.slot)); }
     output.prepend(entry);
@@ -659,7 +668,7 @@ function mountRecorder(host, widget, app) {
       handOver(start, end);
       start.disabled = true;
       status.textContent = snapshot ? 'Camera ready.' : 'Recording…';
-    } catch (error) { stop(); status.textContent = error.message; } finally { release(); }
+    } catch (error) { stop(); status.textContent = screen ? error.message : whyNotRecorded(error, camera ? snapshot ? 'camera' : 'camera or microphone' : 'microphone'); } finally { release(); }
   });
   end.addEventListener('click', async () => {
     if (!snapshot) { stop(); return; }
@@ -2229,7 +2238,7 @@ function mountTrimWidget(host, kind) {
     if (file !== chosen) return;
     objectUrl = URL.createObjectURL(played);
     if (!audio) prepareFilm(preview, file);
-    preview.src = objectUrl;
+    preview.src = audio ? objectUrl : filmAddress(objectUrl);
     try {
       let length = 0;
       if (audio) {
@@ -2322,6 +2331,7 @@ function mountTrimWidget(host, kind) {
 }
 function mountAudioTrim(host) { return mountTrimWidget(host, 'audio'); }
 function mountVideoTrim(host) { return mountTrimWidget(host, 'video'); }
+const KANBAN_CARD = 'application/x-localkit-card';
 function mountKanban(host) {
   const columns = [['todo', 'To do'], ['doing', 'Doing'], ['done', 'Done']];
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-card placeholder="New card text" aria-label="New card text"><select data-column aria-label="Column">${columns.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select><button class="button primary-button" data-start>Add card</button><button class="button secondary-button" data-export>Export JSON</button></div><div class="kanban">${columns.map(([id, label]) => `<section class="kanban-col" data-column-id="${id}"><h3>${label}</h3><div data-cards></div></section>`).join('')}</div><p role="status">Drag cards between columns. Stored only in this browser.</p></div>`;
@@ -2357,7 +2367,8 @@ function mountKanban(host) {
         card.draggable = true;
         card.innerHTML = '<span></span><button type="button" data-delete title="Delete card">×</button><div></div>';
         card.firstChild.textContent = text;
-        card.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', JSON.stringify({ column: id, index, text })));
+        // Not as text: Safari sends a text that is dropped on its bars to a search engine.
+        card.addEventListener('dragstart', event => event.dataTransfer.setData(KANBAN_CARD, JSON.stringify({ column: id, index, text })));
         const remove = card.querySelector('[data-delete]');
         remove.setAttribute('aria-label', 'Delete card ' + text);
         remove.addEventListener('click', () => mayDelete('card', text) && change(stored => {
@@ -2408,7 +2419,7 @@ function mountKanban(host) {
       if (event.dataTransfer.files.length) return;
       event.preventDefault();
       try {
-        const card = JSON.parse(event.dataTransfer.getData('text/plain'));
+        const card = JSON.parse(event.dataTransfer.getData(KANBAN_CARD));
         if (columns.some(([id]) => id === card.column)) move(card, columnEl.dataset.columnId, placeAt(columnEl, event.clientY));
       } catch { /* Ignore foreign drops. */ }
     });
@@ -2690,6 +2701,7 @@ function mountBubbleLevel(host) {
     const ask = () => DeviceOrientationEvent.requestPermission().then(answer => {
       allow.hidden = answer === 'granted';
       if (allow.hidden) { window.removeEventListener('deviceorientation', onOrientation); if (host.contains(canvas)) listen(); }
+      else status.textContent = 'Motion access was not allowed. Dragging on the pad moves the bubble. Reload the page to be asked again.';
     }).catch(() => { allow.hidden = false; });
     allow.addEventListener('click', ask);
     void ask();

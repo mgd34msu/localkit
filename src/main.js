@@ -46,6 +46,8 @@ import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
 import { playStream } from './shared/stream-video.js';
+import { KEEP_OPEN } from './shared/leaving.js';
+import { isTouchSafari } from './shared/touch-safari.js';
 import { CHANGED_SINCE, fitDrawing, fromDisk, freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
 import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, openedBy, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
@@ -194,6 +196,9 @@ const state = {
   mobileNav: false, pending: null,
   runHistory: [], pinned: null,
 };
+// Safari on an iPhone zooms in on every field with letters below 16 pixels and stays that way, so that the page is cut off
+// at the right. This keeps it from doing that, and two fingers still zoom. Other browsers would also stop the fingers.
+if (isTouchSafari) document.querySelector('meta[name=viewport]').content += ', maximum-scale=1';
 const hotkey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 let dropState = null;
 let lastCountedTool = null;
@@ -291,6 +296,11 @@ async function exportProfile(passphrase) {
 onSaveProblem(message => {
   if (!message) { document.querySelector('#storage-notice')?.remove(); return; }
   showNotice('storage-notice', 'alert', `${message} Your last change or file copy was not saved.`, '<a class="button secondary-button" href="#/settings">Open Settings</a>');
+});
+// An iPhone does not ask before it closes a page.
+addEventListener(KEEP_OPEN, ({ detail: isUnsaved }) => {
+  if (isUnsaved) showNotice('keep-open-notice', 'status', 'Something on this page is not saved yet. Keep the page open, or it is lost.');
+  else document.querySelector('#keep-open-notice')?.remove();
 });
 // Changes preferences and stores them. If that fails, the user is told, and the change is taken back. With `keep` it
 // stays in use until the page closes.

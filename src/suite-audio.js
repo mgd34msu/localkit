@@ -8,7 +8,8 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
-import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
+import { askBeforeLeaving } from './shared/leaving.js';
+import { downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, openSound, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
 import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
@@ -193,7 +194,7 @@ export function mountAudioStudio(host, app) {
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let actx = null;
   let left = false;
-  const endAsking = askBeforeLeaving(() => Boolean(recording || unsaved));
+  const endAsking = askBeforeLeaving(() => Boolean(recording || unsaved), () => Boolean(unsaved));
   const audioCtx = () => actx ||= new (window.AudioContext || window.webkitAudioContext)();
   let tracks = [];
   let selected = -1;
@@ -359,7 +360,7 @@ export function mountAudioStudio(host, app) {
       ctx.fillStyle = '#cfd6c8';
       ctx.font = '13px sans-serif';
       ctx.textAlign = isLater ? 'right' : 'left';
-      ctx.fillText(isLater ? `Begins at ${fmtT(spanOf(t)[0])} ▶` : `◀ Ends at ${fmtT(spanOf(t)[1])}`, isLater ? shown - 10 : 10, h / 2 + 5);
+      ctx.fillText(isLater ? `Begins at ${fmtT(spanOf(t)[0])} ▶\ufe0e` : `◀\ufe0e Ends at ${fmtT(spanOf(t)[1])}`, isLater ? shown - 10 : 10, h / 2 + 5);
       ctx.restore();
     }
   };

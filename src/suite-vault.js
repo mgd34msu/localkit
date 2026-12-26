@@ -9,7 +9,7 @@ import { saveSoon } from './autosave.js';
 import { changeStored, fullKey, LEFT, leftKeys, load, saveProblem, saveText, sealer, VAULT_LEFT, VAULT_PASSED, vaultCopy, watchStored } from './storage.js';
 import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, webCrypto } from './shared/crypto.js';
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
-import { askBeforeLeaving } from './shared/recordings.js';
+import { askBeforeLeaving } from './shared/leaving.js';
 import { loadProblem } from './shared/loading.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, goneNote, isGone, makeDialog, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
 import { answerDoubts, doubtsOf, isOfOldTab, joinOldTab, markOf, mergeVaults, newMark, NotAVault, onlyChanges, readVault, sameVault, vaultText, withEntry, withSeen, withSteps } from './shared/vault-data.js';

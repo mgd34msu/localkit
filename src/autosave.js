@@ -15,7 +15,8 @@
 // a page that closes leaves the description and the missing files in localStorage, under 'localkit-leaving:<profile>:<slot>', and
 // the next page of LocalKit that is shown turns them into files, whatever tool it shows, because other tools need the room.
 // localStorage has room for 5 MB, so larger content is handed over to the database as soon as it is there, and the browser asks
-// before the page closes earlier than that. Files from disk are not handed over there. They are stored as files at once, because Safari reads a file from the database through the entry that it had
+// before the page closes earlier than that. An iPhone asks nothing, so the page says there that it has to stay open, when that
+// takes longer than a moment. Files from disk are not handed over there. They are stored as files at once, because Safari reads a file from the database through the entry that it had
 // first, for as long as the page holds it. When the next visit stored such a file once more and deleted '<slot>-leaving', its
 // content could not be read any more until the page was loaded again. Firefox ends a closing tab before the database has taken more
 // than a little, so it uses localStorage as well, but it takes files from disk.
@@ -34,6 +35,7 @@
 import { icon } from './icons.js';
 import { describeFile, fitsDescription } from './shared/changed-files.js';
 import { pngOf } from './shared/png.js';
+import { NEVER_ASKS, sayKeepOpen } from './shared/leaving.js';
 import { usablePart } from './shared/stored.js';
 import { changeBetween, describeAs, restOf, studioFiles, wholeText } from './shared/studio-files.js';
 import { characters } from './shared/words.js';
@@ -683,6 +685,8 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
   let project = null;
   let isOpen = true;
+  let isAtRisk = false; // where the browser never asks: a page that closes now would lose something
+  const endSaying = sayKeepOpen(() => isAtRisk);
   let isStopped = false; // by stopAutosave()
   let session = null; // while a project is being restored
   let restoring = false, unfinished = null; // the state whose restore has not ended
@@ -863,6 +867,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     }
     // What leave() has stored needs no files of before.
     else if (project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
+    if (timer === null) isAtRisk = false; // otherwise there is something newer
     // Once the Studio is left, nobody can undo any more, so the files kept for Undo go too.
     if (!isOpen && project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
   };
@@ -965,7 +970,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
         const transaction = writeLeft(slot, { ...description, over: of.over, by: id, files });
         // Until it has ended, either record can be the one that stays.
         Object.assign(of, { leftAt: job.savedAt, leftBody: job.body, isLeft: false, leftFiles: new Set([...of.leftFiles].filter(id => ids.has(id))) });
-        transaction.addEventListener?.('complete', () => { if (of.slot === slot && of.leftAt === job.savedAt && of.leftBody === job.body) Object.assign(of, { isLeft: true, leftFiles: ids }); });
+        transaction.addEventListener?.('complete', () => { if (of.slot === slot && of.leftAt === job.savedAt && of.leftBody === job.body) { Object.assign(of, { isLeft: true, leftFiles: ids }); isAtRisk = false; } });
       } catch { isSafe = false; /* the older project stays */ }
     }
     return isSafe;
@@ -995,6 +1000,8 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     waitsForPointer = false;
     lastEarly = Date.now();
     await connect();
+    const most = NEVER_ASKS ? Math.max(0, ...unsaved().map(job => missingBytes(job) + missingBytes(job, 'onDisk'))) : 0;
+    isAtRisk = most > HERE_BYTES; // localStorage has no room for it
     if (timer !== null) await storeFromDisk();
     if (timer === null) return; // it was stored meanwhile, or is being stored
     const bytes = Math.max(0, ...unsaved().map(job => missingBytes(job)));
@@ -1168,7 +1175,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       interrupt();
       isOpen = false;
       if (job) jobs.push(job);
-      flush().then(() => { clearMark(project.slot, id); if (release()) void deleteUnheld(); savers.delete(saver); noteOwn(); });
+      flush().then(() => { clearMark(project.slot, id); if (release()) void deleteUnheld(); savers.delete(saver); endSaying(); noteOwn(); });
     },
   };
   use(first.slot);

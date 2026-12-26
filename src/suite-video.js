@@ -22,6 +22,7 @@ import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 import { needsCanvas, prepareFilm } from './shared/film-player.js';
 import { withLength } from './shared/webm-length.js';
+import { filmAddress } from './shared/touch-safari.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 // 64.5 gives 1:04.5. Whole seconds come without the tenths unless `tenths` asks for them.
 const clock = (seconds, tenths = false) => {
@@ -274,11 +275,11 @@ export function mountVideoStudio(host) {
     if (!played.has(file)) played.set(file, await withLength(file).catch(() => file));
     return played.get(file);
   };
-  const showFile = file => {
+  const showFile = (file, from) => {
     if (file === shown) return;
     shown = file;
     shownAt = null;
-    if (file) { prepareFilm(video, file); video.src = links.url(played.get(file) || file, 'clip'); return; }
+    if (file) { prepareFilm(video, file); video.src = filmAddress(links.url(played.get(file) || file, 'clip'), from); return; }
     video.removeAttribute('src');
     video.load();
     links.release('clip');
@@ -447,7 +448,7 @@ export function mountVideoStudio(host) {
       done();
     };
     v.onerror = () => { reject(new Error('probe')); done(); };
-    playedAs(file).then(blob => { v.src = url = URL.createObjectURL(blob); });
+    playedAs(file).then(blob => { url = URL.createObjectURL(blob); v.src = filmAddress(url); });
   });
   // When the browser shows the first picture of a file. Parts that were cut out of a recording can begin at any time.
   const firstPictures = new WeakMap();
@@ -515,7 +516,7 @@ export function mountVideoStudio(host) {
         watch();
         v.muted = true;
         v.preload = 'auto';
-        v.src = url;
+        v.src = filmAddress(url);
         await event('loadedmetadata', 15000);
         if (v.videoWidth) await picture(undefined, most);
         const before = shown, at = Math.min(length * 0.25, Math.max(0, length - 0.2)), beginning = await beginningOf(file), list = beginning?.times.length > 1 ? beginning : await listOf(file);
@@ -658,7 +659,7 @@ export function mountVideoStudio(host) {
     selected = clampN(i, -1, clips.length - 1);
     const c = clip();
     if (c?.key !== before) typing = null;
-    showFile(c?.file || null);
+    showFile(c?.file || null, c && startOf(c));
     if (c) {
       recent.delete(c.key);
       recent.add(c.key);
@@ -737,7 +738,7 @@ export function mountVideoStudio(host) {
     showFile(null);
     if (playing && selected < clips.length - 1) { goOn(); return; }
     setPlaying(false);
-    showFile(c.file);
+    showFile(c.file, startOf(c));
     goTo(startOf(c));
   };
   video.addEventListener('error', stopped);
@@ -1023,7 +1024,8 @@ export function mountVideoStudio(host) {
     if (!card) return;
     setPlaying(false);
     dragged = clips[card.dataset.clip].key;
-    event.dataTransfer.setData('text/plain', card.querySelector('strong').textContent);
+    // Not as text: dropped on the address field, that would go to a search engine.
+    event.dataTransfer.setData('application/x-localkit-clip', card.dataset.clip);
     event.dataTransfer.effectAllowed = 'move';
   });
   timeline.addEventListener('dragend', () => { dragged = null; });

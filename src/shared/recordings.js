@@ -1,5 +1,6 @@
 // What happens to recordings and photos: their names, and where they go when the user leaves.
 import { localDate } from '../tools/schema.js';
+import { askBeforeLeaving } from './leaving.js';
 
 const ENDINGS = [[/mp4/, 'mp4'], [/ogg/, 'ogg'], [/matroska/, 'mkv'], [/png/, 'png']];
 // A file name with the local date and time and the ending that belongs to the type, such as
@@ -7,13 +8,6 @@ const ENDINGS = [[/mp4/, 'mp4'], [/ogg/, 'ogg'], [/matroska/, 'mkv'], [/png/, 'p
 export function recordingName(what, type, time = new Date()) {
   const ending = /^audio\/mp4/.test(type) ? 'm4a' : ENDINGS.find(([pattern]) => pattern.test(type))?.[1] || 'webm';
   return `${what}-${localDate(time)}T${[time.getHours(), time.getMinutes(), time.getSeconds()].map(part => String(part).padStart(2, '0')).join('-')}.${ending}`;
-}
-
-// Lets the browser ask before the page is reloaded or closed while `unsaved()` is true. Returns a function that ends it.
-export function askBeforeLeaving(unsaved) {
-  const ask = event => { if (unsaved()) { event.preventDefault(); event.returnValue = true; } };
-  addEventListener('beforeunload', ask);
-  return () => removeEventListener('beforeunload', ask);
 }
 
 export function downloadFile(blob, name) {
@@ -40,7 +34,7 @@ export async function rescue(app, blob, name) {
 export function recordingKeeper(app, busy = () => false) {
   const files = new Map(); // link -> { blob, name, refused }
   let left = false;
-  const endAsking = askBeforeLeaving(() => busy() || files.size > 0);
+  const endAsking = askBeforeLeaving(() => busy() || files.size > 0, () => files.size > 0);
   return {
     open: link => files.has(link),
     async add(link, blob, name) {

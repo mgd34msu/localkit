@@ -1,4 +1,7 @@
 /* Colors, page frame, pages, tool pages and their results, settings. */
+/* Without it, Safari on iPhones shows these arrows, boxes and the triangle of <details> as colored emoji. Menlo comes with
+   every Apple system. Elsewhere the font is not there, and the browser goes on with the next one. */
+@font-face { font-family: 'Plain Signs'; src: local('Menlo-Regular'), local('Menlo'); unicode-range: U+2194-2199, U+21A9-21AA, U+25AA-25AB, U+25B6, U+25C0, U+25FB-25FC, U+2611, U+2709; }
 :root {
   --bg: #131615;
   --rail: #181b19;
@@ -24,9 +27,9 @@
   --dvh: calc(1dvh / var(--ui-zoom));
   --added: #86d7a0;
   --removed: #f3aaa9;
-  --font: 'Manrope Variable', sans-serif;
-  --display: 'Space Grotesk Variable', sans-serif;
-  --mono: 'JetBrains Mono Variable', monospace;
+  --font: 'Manrope Variable', 'Plain Signs', sans-serif;
+  --display: 'Space Grotesk Variable', 'Plain Signs', sans-serif;
+  --mono: 'JetBrains Mono Variable', 'Plain Signs', monospace;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -434,11 +437,13 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .placement-canvas { cursor: crosshair; }
 .presentation-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 10px 12px 0; }
 .presentation-controls span { color: var(--muted); }
-.output-panel:fullscreen { display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--bg); }
-.output-panel:fullscreen .result { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; }
-.output-panel:fullscreen .result .stats { display: none; }
-.output-panel:fullscreen .canvas-output { display: grid; place-items: center; min-height: 0; width: 100%; height: 100%; }
-.output-panel:fullscreen .canvas-output canvas { max-width: 100%; max-height: 100%; width: auto; height: auto; }
+.output-panel:is(:fullscreen, .fills-window) { display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--bg); }
+.output-panel.fills-window { position: fixed; inset: 0; z-index: 40; height: calc(100 * var(--dvh)); margin: 0; border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
+html:has(.fills-window) { overflow: hidden; }
+.output-panel:is(:fullscreen, .fills-window) .result { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; }
+.output-panel:is(:fullscreen, .fills-window) .result .stats { display: none; }
+.output-panel:is(:fullscreen, .fills-window) .canvas-output { display: grid; place-items: center; min-height: 0; width: 100%; height: 100%; }
+.output-panel:is(:fullscreen, .fills-window) .canvas-output canvas { max-width: 100%; max-height: 100%; width: auto; height: auto; }
 .preset-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; }
 .preset-bar label { display: flex; flex-wrap: wrap; align-items: center; column-gap: .2em; max-width: 100%; }
 .preset-bar select { min-width: 0; max-width: 240px; min-height: 41px; background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font-size: .88rem; }
