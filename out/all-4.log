@@ -237,3 +237,133 @@
 15:39:30 begins 12479 playgrounds.mjs / LK-225 a failure in an async function is reported unless something handles it
 15:39:34 begins 12478 playgrounds.mjs / LK-219 the script works on a real page: innerHTML, createElement, styles, events, forms and timers
 15:39:35 begins 12479 playgrounds.mjs / LK-219 localStorage works like that of a browser
+15:39:40 begins 12479 playgrounds.mjs / LK-222 empty cells do not count in averages
+15:39:40 begins 12478 playgrounds.mjs / LK-634 an endless query can be stopped and ends with the page
+15:39:43 begins 12479 playgrounds.mjs / LK-224 graph.svg keeps labels and links, and a very tall graph is saved as a PNG
+15:39:48 begins 12478 psd.mjs / LK-300 keeps the blend mode of a group when layers are clipped to it, also hidden ones and adjustments
+15:39:48 begins 12479 psd.mjs / LK-466 opens a 16-bit PSD and says that it uses 8 bits
+15:39:55 begins 12479 quoting.mjs / LK-159 follows the quoting rules of a shell
+15:39:57 begins 12478 quoting.mjs / LK-252 reads every kind of option and names what it left out
+15:40:03 begins 12479 quoting.mjs / LK-566 applies merge keys
+15:40:03 begins 12478 reach.mjs / on a phone, the page moves to the result of a run, but not away from what the user does meanwhile
+15:40:09 begins 12479 reach.mjs / the list of further tools and the QR code of a result keep a distance from the edges, and text boxes of widgets look like other fields
+15:40:11 begins 12478 recipes.mjs / LK-053 theme, sidebar and other tabs leave the input, files and result of Recipes alone
+15:40:13 begins 12479 recipes.mjs / LK-734 Stop ends a step that cannot be interrupted, and a new run starts right after
+15:40:16 begins 12478 recipes.mjs / Edit and New recipe ask before they replace what is not saved in the builder
+15:40:18 begins 12479 recipes.mjs / Run in the list of recipes goes to the result, unless the user goes elsewhere meanwhile
+15:40:23 begins 12479 recipes.mjs / a recipe that ends with an empty text says so and offers nothing to copy
+15:40:23 begins 12478 recorders-trackers.mjs / LK-137 two tabs of budget-tracker keep each other's entries
+15:40:27 begins 12479 recorders-trackers.mjs / LK-257 a stroke in a tab of version 1.1.0 can be undone
+15:40:29 begins 12478 recorders-trackers.mjs / LK-488 a half-typed secure note stays when another is deleted, and is back after locking, never as plain text
+15:40:29 begins 12479 render.mjs / LK-016 clearing Your Files and changing the server password ask first
+15:40:33 begins 12479 render.mjs / LK-248 converts the Markdown and takes the title from it
+15:40:36 begins 12478 render.mjs / LK-481 the generated page is shown apart from the app
+15:40:39 begins 12479 render.mjs / LK-668 keeps the headline and reads pages wrapped in a form
+15:40:39 begins 12478 results.mjs / LK-462 no empty Root line under several records
+15:40:42 begins 12478 results.mjs / LK-744 a table without rows in a shown document has nothing to sort
+15:40:46 begins 12478 results.mjs / LK-744 result tables can be sorted with the keyboard
+15:40:49 begins 12479 results.mjs / the next tool gets the text of unpacked files, not the list of their names
+15:40:49 begins 12478 results.mjs / files of an archive keep their date in the next tool
+15:40:53 begins 12478 running-tools.mjs / LK-042 recipe passwords are hidden, never stored, and asked for when the recipe runs
+15:40:53 begins 12479 running-tools.mjs / LK-305 what a password tool passes on is not stored by the next tool either
+15:40:58 begins 12478 running-tools.mjs / LK-329 a preset can be chosen again right after it was saved
+15:40:59 begins 12479 running-tools.mjs / LK-321 in a custom tool only a number with a default value has to be filled in
+15:41:01 begins 12478 running-tools.mjs / LK-324 Save chain as recipe keeps the options chosen in each tool
+15:41:04 begins 12479 scanners-ciphers.mjs / LK-231 hides cards whose groups are all round numbers, and leaves sizes and fractions
+15:41:04 begins 12478 scanners-ciphers.mjs / LK-229 hides a quoted value on the next line, two ordinary words, and signs in the password of an address
+15:41:08 begins 12479 scanners-ciphers.mjs / LK-230 reads positions north, south, east and west from JPEG and WebP
+15:41:12 begins 12479 scanners-ciphers.mjs / LK-929 decrypts copied text with empty lines around it
+15:41:17 begins 12479 search.mjs / the search dialog puts the tool that is meant first for file types and everyday words
+15:41:19 begins 12478 security.mjs / keys in Base64 with short lines or in parts, and both logins of a curl command over several lines, are hidden
+15:41:23 begins 12478 security.mjs / the author of an article thread that only a link or a part without its name leads to is removed and named
+15:41:24 begins 12479 security.mjs / a cut line with the IV in the text is named, and what stands behind a complete one does not matter
+15:41:28 begins 12478 server.mjs / LK-281 a refused change is shown with its reason and not as a restart
+15:41:31 begins 12478 server.mjs / LK-303 in a container, the choices that would cut LocalKit off are closed
+15:41:34 begins 12478 shared-controls.mjs / LK-096 Ctrl+B and Ctrl+I in Text Studio format while the editor is visible, and change nothing in preview and diff
+15:41:38 begins 12479 shared-controls.mjs / LK-096 e works in vector-suite while the page itself has the focus
+15:41:39 begins 12478 shared-controls.mjs / LK-830 Space still starts and stops playback when no button has the focus
+15:41:41 begins 12479 shared-controls.mjs / LK-296 dialogs and menus of document-suite close with Escape and keep the Tab key inside
+15:41:42 begins 12478 shared-controls.mjs / LK-135 a file from Your Files opens once in social-suite
+15:41:46 begins 12479 shared-controls.mjs / LK-091 item descriptions in Document Studio keep & after other items change
+15:41:48 begins 12478 shared-controls.mjs / LK-334 text-suite opens the same file again after it was changed on disk
+15:41:49 begins 12479 shared-controls.mjs / LK-489 features that need localhost or HTTPS say so over plain HTTP
+15:41:51 begins 12478 shared-controls.mjs / LK-724 of two pictures the one chosen last stays in Social Studio, PDF Studio and the Colorblind Simulator
+15:41:58 begins 12478 shared-controls.mjs / LK-724 the file pickers of the Studios and widgets offer no whole families of files
+15:42:01 begins 12479 social-studio.mjs / LK-431 choosing a headline is no undo step and keeps Redo, moving it is one
+15:42:04 begins 12479 social-studio.mjs / LK-407 the caption line counts what is copied, with the limits of Social Character Counter
+15:42:07 begins 12478 spreadsheets-maps.mjs / LK-072 the Excel export holds numbers and formulas, also on sheets that are not selected
+15:42:11 begins 12478 spreadsheets-maps.mjs / LK-374 a workbook that version 1.1.0 stored with a missing header opens with a blank one
+15:42:13 begins 12479 spreadsheets-maps.mjs / LK-509 a sheet name in other letter case works, and an unknown one is an error
+15:42:16 begins 12478 spreadsheets-maps.mjs / LK-866 a search table with an unknown tokenizer does not hide the other tables
+15:42:20 begins 12479 start-size.mjs / 001 a part that only a run needs is loaded by the first run that uses it
+15:42:21 begins 12478 storage.mjs / LK-007 switching off "copies" deletes only the copies of recent files
+15:42:23 begins 12479 storage.mjs / LK-039 a large encrypted backup over plain HTTP: 45 MB are restored, the next 10 MB are left out and named
+15:42:31 begins 12478 storage.mjs / LK-054 no control stays out of reach under the storage notice in a window 1280 pixels wide
+15:42:39 begins 12478 storage.mjs / LK-054 words typed just before a profile switch stay in a document of 400,000 characters
+15:42:45 begins 12478 storage.mjs / LK-054 a restored timeline can be reordered, changed and exported, and every clip keeps its own file
+15:42:56 begins 12478 storage.mjs / LK-056 "Erase local data" deletes the stored files, also those that version 1.1.0 left behind
+15:43:01 begins 12478 storage.mjs / LK-057 AES, known hosts, torrent and checksum tools give the same results over plain HTTP
+15:43:19 begins 12478 storage.mjs / LK-742 a profile that drops a copy leaves the copy of another profile alone
+15:43:24 begins 12478 storage.mjs / an import that does not fit leaves the list and the open Vault that other tabs have just changed
+15:43:39 begins 12478 studio-social.mjs / designs a post with a picture and a headline, undoes, exports it and restores the design after a reload
+15:43:52 begins 12478 test-programs.mjs / when a tool blocks its page right after its result, verify says so at the next tool and names both
+15:44:25 begins 12479 text-studio.mjs / LK-087 text that was undone before new typing can be brought back
+15:44:29 begins 12479 text-studio.mjs / LK-409, LK-415 the outline and typewriter scroll find their line below wrapped ones
+15:44:33 begins 12479 text-studio.mjs / LK-808 the statistics count sentences, words and characters of every script
+15:44:35 begins 12478 text-studios.mjs / a go.mod file that is dropped opens, although its type is that of a sound, and a film with that ending does not
+15:44:36 begins 12479 text-studios.mjs / Hex colors lists no characters written as numbers and no ends of addresses, and each color once
+15:44:39 begins 12478 text-studios.mjs / the Find bar moves with the width of the window and keeps the focus and what was typed
+15:44:42 begins 12479 text-studios.mjs / the rows of the Find bar stand 8 pixels apart or more in windows of every width
+15:44:42 begins 12478 text-tools.mjs / LK-650 a link that touches Chinese text stays whole
+15:44:45 begins 12479 text-tools.mjs / LK-652 a link keeps the part behind "#"
+15:44:49 begins 12478 text-tools.mjs / LK-672 every line stays on a page with 120 lines per page
+15:44:49 begins 12479 text-tools.mjs / LK-677 JSON strings are valid and lose their quotes again
+15:44:54 begins 12479 text.mjs / extract-phone-numbers says when there is nothing to find
+15:44:59 begins 12479 text.mjs / semicolons can be chosen
+15:44:59 begins 12478 text.mjs / code words with signs between them and spoken digits
+15:45:03 begins 12479 text.mjs / a recipe does not take the message that nothing was found for data
+15:45:03 begins 12478 timers-planners.mjs / LK-267 a deck that is being typed survives a reload
+15:45:06 begins 12478 timers-planners.mjs / LK-956 a rest of 0 is no rest, and other values are not replaced in silence
+15:45:08 begins 12479 timers-planners.mjs / LK-957 the prefilled time is the local time of day a week from now
+15:45:12 begins 12478 utilities.mjs / Code 128 with letters such as ü is read as it was typed, and other text is refused
+15:45:17 begins 12479 utilities.mjs / an unknown country or a wrong length is no valid IBAN, and the check digits are judged on their own
+15:45:20 begins 12478 utilities.mjs / common signs are drawn, letters lose only their accent, and what has no drawing is named
+15:45:21 begins 12479 values.mjs / keeps links in JSON whole, and stars that are no emphasis
+15:45:25 begins 12479 values.mjs / the calendar button takes 24:00 as midnight of the next day
+15:45:26 begins 12478 values.mjs / shows the texts and addresses of links as Markdown Preview does
+15:45:30 begins 12479 values.mjs / hides accounts whole behind another text, in brackets at the start of a line and behind %
+15:45:34 begins 12479 vault-studio.mjs / LK-089 typing goes on while another tab changes and deletes entries, and undo leaves the other tab's work alone
+15:45:39 begins 12478 vault-studio.mjs / LK-092 text that is still being typed is stored when the page reloads or another page opens, plain HTTP
+15:45:43 begins 12479 vault-studio.mjs / two changes in a row are both stored when the first encryption takes longer
+15:45:49 begins 12478 vector-studio-drawing.mjs / LK-428 text ends at the edge it is aligned to
+15:45:49 begins 12479 vector-studio-drawing.mjs / LK-816 Undo and Redo go on with the shape that is being drawn
+15:45:54 begins 12478 vector-studio-files.mjs / LK-093 reads every path command, several parts, holes and compact numbers
+15:45:56 begins 12479 vector-studio-files.mjs / LK-100 keeps reused shapes, pictures, gradients, round corners, open lines, inner drawings and centered text
+15:46:00 begins 12479 vector-studio-files.mjs / LK-819 a line keeps its color, width and ends as a path
+15:46:01 begins 12478 vector-studio-files.mjs / LK-817 many kept parts are drawn once when they come back, not again for each of them
+15:46:06 begins 12479 vector.mjs / anchors are chosen, moved, added and deleted with the keyboard
+15:46:08 begins 12478 vector.mjs / the frame around the artboard with the keyboard can be seen at every zoom, also on a phone
+15:46:10 begins 12479 vector.mjs / the tabs of the New dialog say which one is chosen
+15:46:13 begins 12478 vector.mjs / a border of the svg element looks as in the browser, with every kind of line, round corners and uneven sides
+15:46:13 begins 12479 verifier.mjs / LK-272 other words in a picture, other loudness and another kind of noise make a tool fail
+15:46:25 begins 12478 verifier.mjs / LK-701 a stopped run names the tool it was at and keeps the results
+15:46:34 begins 12479 video-studio.mjs / LK-104 values of a clip and export settings come back after a reload
+15:46:41 begins 12478 video-studio.mjs / LK-443 the same with a clip that is rotated, flipped and cropped
+15:46:42 begins 12479 video-studio.mjs / LK-825 nothing of the last clip stays after it was removed
+15:46:47 begins 12479 video-studio.mjs / on a phone the cards are in one row, and text and crop are set with a finger
+15:46:49 begins 12478 widgets-use.mjs / Enter adds an entry to each list and puts the cursor in its first field
+15:46:55 begins 12479 widgets-use.mjs / the field for the note is in view beside the month, and below it on a phone
+15:46:56 begins 12478 widgets.mjs / a long file name stays inside of the download button on a phone
+15:46:58 begins 12479 widgets.mjs / a file that breaks off early is named, unless the selection lies in front of that
+15:47:02 begins 12478 words.mjs / LK-019 redactor accepts names with a hyphen
+15:47:07 begins 12478 words.mjs / LK-238 sentence case keeps the letters of a list in capitals
+15:47:11 begins 12478 words.mjs / LK-244 summarizer keeps decimals and abbreviations
+15:47:15 begins 12478 words.mjs / LK-485 counts whole values
+15:47:16 begins 12479 words.mjs / LK-656 links with brackets
+15:47:20 begins 12478 words.mjs / LK-658 phone numbers next to list numbers and decimals, 011 numbers
+15:47:21 begins 12479 words.mjs / LK-661 syllables of hundred and naked, table
+15:47:23 begins 12478 words.mjs / LK-932 struck-through emoji
+15:47:25 begins 12479 your-files.mjs / "Open" uses the tool of the home page when no Studio opens the file, and downloads nothing
+15:47:33 begins 58180 leftovers-app-2.mjs / importing a profile with a sheet of 26,000 rows does not freeze the page
+15:47:37 358 of 456 checks passed, 98 cannot work in webkit and were left out
+15:47:37 exit 0

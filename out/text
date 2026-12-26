@@ -1,6 +1,6 @@
-Sat Dec 26 15:39:39 UTC 2026
-== part 4: 239 begun
-15:39:34 begins 12478 playgrounds.mjs / LK-219 the script works on a real page: innerHTML, createElement, styles, events, forms and timers
-15:39:35 begins 12479 playgrounds.mjs / LK-219 localStorage works like that of a browser
-15:37:49 frames in 3 s: 165 17.04 17.69 17.35
-15:38:54 frames in 3 s: 161 17.03 17.39 17.25
+Sat Dec 26 15:51:11 UTC 2026
+== part 4: 367 begun
+15:47:37 358 of 456 checks passed, 98 cannot work in webkit and were left out
+15:47:37 exit 0
+15:50:01 frames in 3 s: 174 1.95 8.97 13.11
+15:51:05 frames in 3 s: 178 1.19 7.36 12.20
