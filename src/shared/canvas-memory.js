@@ -10,3 +10,4 @@ if (canvas && ('oncontextlost' in canvas || 'GestureEvent' in globalThis)) { // 
     return getContext.call(this, kind, kind === '2d' ? { willReadFrequently: true, ...options } : options);
   };
 }
+if (canvas && 'GestureEvent' in globalThis) import('./canvas-brackets.js');

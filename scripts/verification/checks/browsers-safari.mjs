@@ -303,4 +303,24 @@ export const checks = [
       await until(async () => after.test(await shown(page)));
     },
   },
+  {
+    name: 'brackets in a line with Hebrew and English words stand on a canvas where they belong',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin + '/');
+      await page.locator('.hero').waitFor();
+      const same = () => page.evaluate(() => {
+        const drawn = (text, direction) => {
+          const ctx = Object.assign(document.createElement('canvas'), { width: 500, height: 60 }).getContext('2d');
+          Object.assign(ctx, { font: '40px Arial, sans-serif', direction, textAlign: 'left', fontKerning: 'none' }).fillText(text, 10, 45);
+          return ctx.canvas.toDataURL();
+        };
+        // The other lines are written from left to right as they should look.
+        return [['\u05d0\u05d1 (cd) 12', 'rtl', '12 (cd) \u05d1\u05d0'], ['ab {\u05d0\u05d1}', 'ltr', 'ab {\u05d1\u05d0}'], ['\u05d0\u05d1 {\u05d2}', 'ltr', '{\u05d2} \u05d1\u05d0']].map(([line, direction, look]) => drawn(line, direction) === drawn('\u202d' + look, 'ltr')).join();
+      });
+      let seen;
+      await until(async () => (seen = await same()) === 'true,true,true').catch(() => {});
+      assert.equal(seen, 'true,true,true');
+    },
+  },
 ];
