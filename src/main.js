@@ -45,6 +45,7 @@ import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from '
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
+import { playStream } from './shared/stream-video.js';
 import { CHANGED_SINCE, fitDrawing, fromDisk, freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, pageStart, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
 import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, openedBy, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
@@ -2567,15 +2568,16 @@ app.addEventListener('click', async event => {
       try {
         toast('Choose a screen or window to OCR…');
         const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, srcObject: stream });
+        const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true });
         // Safari draws an empty picture of a video that is not in the page, or that could not be seen there.
         video.setAttribute('aria-hidden', 'true');
         video.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none';
         let picture;
         try {
           document.body.append(video);
-          await video.play().catch(() => {});
+          await playStream(video, stream);
           await new Promise(resolve => { video.onloadedmetadata = resolve; setTimeout(resolve, 1500); });
+          if (!video.videoWidth) throw new Error('No picture of the screen arrived. Try again, or choose another window.');
           picture = videoPicture(video);
         } finally {
           stream.getTracks().forEach(track => track.stop());
@@ -2878,7 +2880,7 @@ app.addEventListener('click', async event => {
       overlay.innerHTML = '<video autoplay playsinline muted></video><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture photo</button><button type="button" class="button secondary-button" data-cancel>Cancel</button></div>';
       document.body.append(overlay);
       const video = overlay.querySelector('video');
-      video.srcObject = stream;
+      void playStream(video, stream);
       const camera = makeDialog(overlay, { closer: '[data-cancel]', first: '[data-capture]', onClose() { stream.getTracks().forEach(track => track.stop()); overlay.remove(); } });
       camera.open();
       addEventListener('hashchange', camera.close, { once: true });
