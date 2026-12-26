@@ -1,7 +1,7 @@
 // Social Studio and Content Calendar. The Vector Studio checks are here because both Studios had the same faults.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { boxOnScreen } from '../browser.mjs';
+import { boxOnScreen, until } from '../browser.mjs';
 
 const SIZES = [[1080, 1080], [1080, 1920], [1600, 900], [1500, 500], [1200, 627], [1584, 396], [1280, 720], [2560, 1440], [1200, 630], [512, 512]];
 const LONG = 'We are opening our new store in Berlin next Friday, come and say hello to the whole team';
@@ -263,12 +263,9 @@ export const checks = [
       }
       const before = await fits(page);
       await page.setViewportSize({ width: 1280, height: 500 });
-      await page.waitForTimeout(250);
-      const small = await fits(page);
-      assert.ok(small.inside && small.height < before.height - 50);
+      await until(() => fits(page), (small) => small.inside && small.height < before.height - 50, 'the drawing fits into the smaller window');
       await page.setViewportSize({ width: 1280, height: 800 });
-      await page.waitForTimeout(250);
-      assert.equal((await fits(page)).height, before.height);
+      await until(() => fits(page), (now) => now.height === before.height, 'the drawing is as large as before');
     },
   },
   social('LK-407 the caption line counts what is copied, with the limits of Social Character Counter', async (page, session) => {

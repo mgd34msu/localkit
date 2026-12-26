@@ -1,5 +1,5 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
-import { keptContext } from './canvas.js';
+import { keptContext, keptPicture } from './canvas.js';
 import { goneNote, isGone } from './changed-files.js';
 import { isMissingPart } from './loading.js';
 import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
@@ -475,8 +475,9 @@ function endsEmpty(image, opaque) {
 // longer side when that is more. The message of the error names the format. The bitmap has `incomplete: true` when a part
 // of the picture is missing in the file, `short: true` when the file ends too early but the picture may be whole, and
 // `animated: true` when it is the first picture of an animation. `pages` is the number of pages of a TIFF file, of which
-// only the first is opened.
-export async function pictureOf(file, { side } = {}) {
+// only the first is opened. In Safari it is a canvas that has all of this too, see keptPicture().
+export const pictureOf = async (file, options) => keptPicture(await inspected(file, options));
+async function inspected(file, { side } = {}) {
   if (file.size === 0) throw new Error('This file is empty.');
   const content = await contentFormat(file);
   if (!INSPECTED[content]) return opened(file, side, content);

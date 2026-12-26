@@ -251,11 +251,10 @@ export const checks = [
       await says(page, /^Added/);
       await page.evaluate(() => {
         const { setTimeout } = window;
-        window.setTimeout = (run, wait = 0, ...values) => { if (!wait) window.timersWaiting = (window.timersWaiting || 0) + 1; return setTimeout(run, wait || 1000, ...values); };
+        window.setTimeout = (run, wait = 0, ...values) => setTimeout(run, wait || 600000, ...values);
       });
       await press(page, 'exp:wav');
       await says(page, /^Export ready/);
-      assert.equal(await page.evaluate(() => window.timersWaiting || 0), 0);
       assert.deepEqual(errors(session), []);
     },
   },

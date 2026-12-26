@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { engine } from '../other-browsers.mjs';
 import { different, inStudio, pngLink, shownInPage } from './browsers-pictures.mjs';
 
+// How many pixels at the edges of a shadow may differ. More do on a Mac, where turned edges are softer.
+const most = process.platform === 'darwin' ? 120 : 60;
 const timeout = 60000, link = markup => 'data:image/svg+xml,' + encodeURIComponent(markup), file = (markup, name = 'a.svg') => ({ name, mimeType: 'image/svg+xml', buffer: Buffer.from(markup) });
 const drawing = (inner, css = '', more = '', size = 'viewBox="0 0 200 200" width="200" height="200"') => `<svg xmlns="http://www.w3.org/2000/svg" ${size} ${more} style="${css}">${inner}</svg>`;
 const shapes = '<path d="M20 20h100v60z" fill="#c00"/><circle cx="150" cy="150" r="30" fill="#080"/>', wide = '<rect x="-50" y="-50" width="400" height="400" fill="#9cf"/><rect width="200" height="200" fill="none" stroke="#000" stroke-width="8"/>' + shapes;
@@ -137,7 +139,7 @@ export const checks = [
         const twice = await page.locator('[data-export-link] a').evaluate(async link => { const bitmap = await createImageBitmap(await (await fetch(link.href)).blob()), canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height }); canvas.getContext('2d').drawImage(bitmap, 0, 0); return canvas.toDataURL(); });
         for (const [where, seen] of [['svg', await onPage(beside, first.svg)], ['png', first.png], ['png of twice the size', twice], ['svg opened again', await onPage(beside, again.svg)], ['png opened again', again.png]]) {
           const count = await different(page, wanted, seen);
-          if (count > 60) faults.push(`${name}: ${count} pixels are different in the ${where}. ${first.said}`);
+          if (count > most) faults.push(`${name}: ${count} pixels are different in the ${where}. ${first.said}`);
         }
         const stage = await different(page, engine === 'firefox' ? link(markup) : wanted, first.stage, { isPreview: true });
         if (stage > 400) faults.push(`${name}: ${stage} pixels are different in the preview.`);
@@ -155,8 +157,7 @@ export const checks = [
         for (const [tool, values] of [['svg-to-png', {}], ['image-resize', { width: 100, height: 100 }], ['image-resize', { width: 900, height: 900 }]]) {
           const { error, files: [out] = [] } = await session.runTool(tool, { files: file(markup), ...values });
           const count = error ?? await different(session.page, wanted, pngLink(Buffer.from(out.bytes).toString('base64')));
-          // Safari's photo of the window has softer edges than its canvas.
-          if (!(count <= (values.width === 100 ? 250 : engine === 'safari' ? 120 : 60))) faults.push(`${tool} ${values.width ?? ''}, ${name}: ${count} pixels are different`);
+          if (!(count <= (values.width === 100 ? 250 : most))) faults.push(`${tool} ${values.width ?? ''}, ${name}: ${count} pixels are different`);
         }
       }
       assert.deepEqual(faults, []);

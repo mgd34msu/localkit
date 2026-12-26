@@ -122,6 +122,16 @@ export const checks = [
     },
   },
   {
+    name: 'every canvas is kept in the memory of the page, unless it asks for something else',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin + '/');
+      await page.locator('.hero').waitFor();
+      const kept = await page.evaluate(() => [undefined, { alpha: false }, { willReadFrequently: false }].map((options) => document.createElement('canvas').getContext('2d', options).getContextAttributes().willReadFrequently));
+      assert.deepEqual(kept, [true, true, false]);
+    },
+  },
+  {
     tool: 'whiteboard',
     name: 'what is on a canvas stays when the process of the browser for graphics starts again',
     async run({ origin }) {

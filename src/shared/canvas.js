@@ -20,21 +20,21 @@ function anyCanvas(width, height) {
 // example after the computer slept. Where that would make drawing slow, the canvas is drawn anew on 'contextrestored'.
 export const keptContext = canvas => canvas.getContext('2d', { willReadFrequently: true });
 const isSafari = 'GestureEvent' in globalThis;
-// The same for a bitmap that stays open. Safari has all of them in its graphics process.
+// The same for a bitmap, with what is noted on it. Safari has all of them in its graphics process, so there it becomes a canvas.
 export function keptPicture(bitmap) {
-  if (!isSafari) return bitmap;
+  if (!isSafari || bitmap instanceof HTMLCanvasElement) return bitmap;
   const canvas = anyCanvas(bitmap.width, bitmap.height), ctx = keptContext(canvas);
   if (!canvasWorks(canvas)) return bitmap;
   ctx.drawImage(bitmap, 0, 0);
   bitmap.close();
-  return canvas;
+  return Object.assign(canvas, bitmap, { close: () => { canvas.width = canvas.height = 0; } });
 }
 // Safari sends no 'contextrestored', and iPhones and iPads can end the graphics process while another app is in front. So when the
 // page is back, a canvas that is empty only then tells it. It has this size because small ones are not on the graphics card.
 if (isSafari && globalThis.document) {
   let sign = null;
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { sign ??= anyCanvas(512, 512).getContext('2d'); sign.fillRect(0, 0, 512, 512); return; }
+    if (document.hidden) { sign ??= anyCanvas(512, 512).getContext('2d', { willReadFrequently: false }); sign.fillRect(0, 0, 512, 512); return; }
     if (!sign || sign.getImageData(0, 0, 1, 1).data[3]) return;
     for (const canvas of document.querySelectorAll('canvas')) canvas.dispatchEvent(new Event('contextrestored'));
   });
