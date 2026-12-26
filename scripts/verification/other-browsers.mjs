@@ -110,10 +110,13 @@ export async function launchOther(prefs) {
     isConnected: () => true, on() {}, once() {}, off() {}, version: () => engine, browserType: () => type,
     contexts: () => [...contexts],
     async newContext(options = {}) {
-      const profile = mkdtempSync(join(tmpdir(), 'localkit-profile-')), context = await type.launchPersistentContext(profile, { ...options, ...settings });
+      // Firefox writes a few files again after it was closed, and WebKit leaves files of 5 MB and more in the folder for temporary files.
+      const profile = mkdtempSync(join(tmpdir(), 'localkit-profile-')), remove = () => rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+      process.once('exit', remove);
+      const context = await type.launchPersistentContext(profile, { ...options, ...settings, ...(process.platform === 'linux' && { env: { ...process.env, TMPDIR: profile } }) });
       contexts.add(context);
       context.browser = () => browser; // Each one has a process of its own.
-      context.on('close', () => { contexts.delete(context); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); });
+      context.on('close', () => { contexts.delete(context); remove(); });
       return context;
     },
     async newPage(options) { return (await this.newContext(options)).newPage(); },
