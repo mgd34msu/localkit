@@ -107,6 +107,7 @@ export const cannotWork = [
   ['mac', 'av-studios', 'rest-34 024 The line says at once', noCamera],
   ['mac', 'av-studios', 'rest-34 032 Names of files do not count', noCamera],
   ['mac', 'av-studios', 'rest-34 032 Recordings go on from those', noCamera],
+  ['mac', 'business-documents', 'LK-384 LK-791 Undo takes back one step', 'All keys that Playwright sends are one undo step of macOS. With those of a keyboard, Safari goes back step by step.'],
   ['mac', 'leftovers-data-vector-sound', 'Properties and Elements show a polygon', wholePixels],
   ['mac', 'recipes', 'LK-053 a changed setting', closedList],
   ['mac', 'running-tools', 'LK-006 choosing tools under Send output', closedList],

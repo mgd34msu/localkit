@@ -7,9 +7,8 @@ const OTHERS = { 'ʼ': "'", '’': "'", 'ı': 'i' };
 const plain = text => text.normalize('NFC').replace(/[^\0-\x7f]/g, letter => OTHERS[letter] || letter.normalize('NFD')[0]);
 const languages = ['en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'da', 'nb', 'sv', 'pl', 'cs', 'hu', 'ro', 'tr', 'ru', 'uk', 'nn', 'fi', 'is'];
 // The Russian, Ukrainian, Hungarian, Romanian, Turkish, Danish, Norwegian, Swedish, Finnish and Icelandic words were compared with
-// CLDR, the locales of glibc and the translations of programs such as KDE, Chromium, Steam and util-linux: "%1 tarihinden %2 tarihine
-// kadar", "Din %1 până în %2", "Voimassa $1 asti". No source was at hand for каникулы, канікули, munkaszünet, zile libere, pînă, f.o.m.,
-// fra og med, fridag, heilagdag, frá og með, pyhäpäivä, hétfőtől, maanantaista and perjantaihin, which follow the grammar.
+// CLDR, the locales of glibc, the translations of programs such as KDE, Chromium, Steam and util-linux ("%1 tarihinden %2 tarihine
+// kadar", "Din %1 până în %2", "Voimassa $1 asti"), Wiktionary, and pages of ministries, schools and newspapers.
 // All of them are written here as plain() leaves them.
 // Short names of months. Those with a point are other words without it, such as "des" in French and "лист", a leaf.
 const MONTHS = 'янв фев|февр мар апр мая июн июл авг сен|сент окт ноя|нояб дек,січ лют бер квіт трав черв лип серп вер. жовт лист. груд,jan febr marc. apr maj jun jul aug szept okt nov dec,ian feb mar. apr mai iun iul aug sept oct noi dec,oca sub mar. nis may haz tem. agu eyl eki kas. ara.,jan feb mars apr mai juni juli aug sep okt nov des.';

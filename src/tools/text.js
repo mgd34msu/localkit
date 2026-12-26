@@ -275,9 +275,11 @@ for (const [id, description] of Object.entries({
 
 tools['text-redactor'] = tool('Replace names you list, emails, phone, card and bank account numbers in text with markers. Names match as whole words, in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true), uncertainField], async ({ input, names, emails, phones, cards, uncertain }) => {
   await needExtract();
-  const { findPossible, hiddenNote } = uncertain ? await import('../shared/possible-numbers.js') : {};
-  const { text, possible } = hidePersonal(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards, findPossible });
-  return uncertain ? { text, stats: { 'Uncertain numbers': possible }, note: hiddenNote(possible, '[number]') } : text;
+  const { findPossible, hiddenNote, openNote, openOffer } = await import('../shared/possible-numbers.js');
+  const { text, possible } = hidePersonal(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards, findPossible, onlyCount: !uncertain });
+  if (uncertain) return { text, stats: { 'Uncertain numbers': possible }, note: hiddenNote(possible, '[number]') };
+  // Who keeps phone numbers or cards knows that numbers stay.
+  return possible && phones && cards ? { text, note: openNote(possible), offer: openOffer(possible, { uncertain: true }) } : text;
 }, { live: true });
 
 tools['character-metrics'] = tool('Count graphemes, code points, UTF-16 units, and UTF-8 bytes.', [input], ({ input: value }) => {

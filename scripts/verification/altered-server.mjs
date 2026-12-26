@@ -23,11 +23,13 @@ function selfSigned() {
 export async function alteredServer(origin, { script = '', host = '127.0.0.1', secure = false, password, onRequest } = {}) {
   const upstream = new URL(origin);
   const wanted = password && 'Basic ' + Buffer.from('localkit:' + password).toString('base64');
+  // One such server can stand in front of another.
+  const own = () => `/altered-${server.address().port}.js`;
   const handler = (request, response) => {
     onRequest?.(request.url);
     if (wanted && request.headers.authorization !== wanted)
       return response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="LocalKit"' }).end();
-    if (request.url === '/altered.js') return response.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }).end(typeof script === 'function' ? script() : script);
+    if (request.url === own()) return response.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }).end(typeof script === 'function' ? script() : script);
     const headers = { ...request.headers, host: upstream.host, 'accept-encoding': 'identity' };
     const call = serverRequest(origin, request.url, { method: request.method, headers }, (answer) => {
       if (!script || !/text\/html/.test(answer.headers['content-type'] || '')) {
@@ -38,7 +40,7 @@ export async function alteredServer(origin, { script = '', host = '127.0.0.1', s
       answer.setEncoding('utf8').on('data', (part) => (page += part));
       answer.on('end', () => {
         const { 'content-length': length, etag, ...rest } = answer.headers;
-        response.writeHead(answer.statusCode, rest).end(page.replace('<head>', '<head><script src="/altered.js"></script>'));
+        response.writeHead(answer.statusCode, rest).end(page.replace('<head>', `<head><script src="${own()}"></script>`));
       });
     });
     call.on('error', () => response.destroy());

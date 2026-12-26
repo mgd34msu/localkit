@@ -81,11 +81,12 @@ export function lengthInFront(...texts) {
 // Replaces addresses, bank accounts, cards and phone numbers first and names last, so that a name never splits an address or a marker.
 export const redact = (text, options) => hidePersonal(text, options).text;
 // The same with the count of the numbers that only `findPossible` has found (see possible-numbers.js). Without it they stay.
-export function hidePersonal(text, { names = [], emails = true, cards = true, phones = true, findPossible } = {}) {
+export function hidePersonal(text, { names = [], emails = true, cards = true, phones = true, findPossible, onlyCount } = {}) {
   let pieces = [{ text }], possible = 0;
   // A finder reads the whole text, because a label counts for the lines of a list below it. What has been found already is \0 there.
+  const open = () => pieces.map(({ text, value }) => value === undefined ? text : '\0'.repeat(value.length)).join('');
   const mark = (find, marker) => {
-    const found = find(pieces.map(({ text, value }) => value === undefined ? text : '\0'.repeat(value.length)).join(''));
+    const found = find(open());
     let next = 0, start = 0;
     pieces = pieces.flatMap(piece => {
       const { text, value } = piece, end = start + (value ?? text).length, result = [];
@@ -115,14 +116,15 @@ export function hidePersonal(text, { names = [], emails = true, cards = true, ph
   if (findPossible) {
     // The digits beside a mail address have nothing to do with it, and those in one that the person keeps stay.
     const addresses = new Set(pieces.filter(({ value, text }) => value !== undefined && text === '[email]').map(({ value }) => value));
-    mark(plain => {
+    const look = plain => {
       let at = 0, own = '';
       for (const { text, value } of pieces) { const { length } = value ?? text; own += value !== undefined && addresses.has(value) ? '\x01'.repeat(length) : plain.slice(at, at + length); at += length; }
       if (!emails) for (const { index, text: address } of findEmails(own)) own = own.slice(0, index) + '\x01'.repeat(address.length) + own.slice(index + address.length);
       const found = findPossible(own);
       possible = found.length;
       return found;
-    }, '[number]');
+    };
+    if (onlyCount) look(open()); else mark(look, '[number]');
   }
   if (names.length) {
     const pattern = namePattern(names);

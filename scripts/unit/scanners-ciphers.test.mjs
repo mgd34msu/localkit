@@ -10,6 +10,11 @@ import { processorTime } from './processor-time.mjs';
 
 const run = (id, values) => tools[id].run({ files: [], ...values }, { progress() {} });
 const textOf = async (id, values) => (await run(id, values)).text;
+// The tool returns only a text when it has nothing to say about it.
+const redacted = async (input, options) => {
+  const { tools: texts } = await import('../../src/tools/text.js'), result = await texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true, ...options });
+  return result.text ?? result;
+};
 
 test('LK-234 A1Z26 joins the numbers of a word with hyphens and reads its own output', async () => {
   const encode = (input) => textOf('a1z26-codec', { input, mode: 'Letters to Numbers' });
@@ -171,7 +176,7 @@ test('LK-231 LK-232 PII Scanner finds every listed value and hides all of it', a
 });
 test('LK-231 LK-232 phone numbers side by side are not taken for a card, and cards next to them are found', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
-  const redactor = (input) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true });
+  const redactor = redacted;
   for (const row of phoneRows) {
     const { stats, text } = await scan(row);
     assert.match(text, /^\[PHONE\](?: \[PHONE\])+$/, row);
@@ -198,7 +203,7 @@ test('LK-231 LK-232 phone numbers side by side are not taken for a card, and car
 });
 test('LK-231 LK-232 phone numbers of many countries are hidden next to house numbers, postcodes and dates, and cards of 18 digits', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
-  const redactor = (input) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true });
+  const redactor = redacted;
   let state = 77;
   const digit = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
   const fill = (shape) => shape.replace(/#/g, () => digit(10)).replace(/N/g, () => 2 + digit(8));
@@ -292,7 +297,7 @@ test('LK-231 PII Scanner finds cards of 13 to 19 digits in every layout, whateve
 test('LK-232 a phone number keeps its country code, and an amount in the next cell takes nothing from it', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
   const { tools: security } = await import('../../src/tools/security.js');
-  const extract = (input) => texts['extract-phone-numbers'].run({ input }), redactor = (input) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true });
+  const extract = (input) => texts['extract-phone-numbers'].run({ input }), redactor = redacted;
   const abroad = ['+49 151 6468 3312', '+49 171 1234 5678', '+49 (0)160 9876 5432', '+20 150 4595 3676', '+44 131 4960 1234', '+61 131 1234 5679', '+86 139 1234 5678', '0049 151 1234 5678', '0086 138 1234 5678', '+90 0 532 410 14 81'];
   assert.equal(await extract(abroad.map((phone) => `Ada ${phone}`).join('\n')), abroad.join('\n'));
   for (const phone of abroad) {
@@ -352,7 +357,7 @@ test('LK-232 PII Scanner takes ten or eleven digits without separators for a pho
 });
 test('LK-231 LK-232 the Text Redactor hides whole cards behind other digits and written line breaks', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
-  const redactor = (input) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true });
+  const redactor = redacted;
   for (const [text, wanted] of Object.entries({
     '866-61-7507 6304 3317 1246 07008': '[phone] [card]', '7507 6304 3317 1246 07008': '7507 [card]', '66-6212 0837 3261 1375 190 x': '66-[card] x', '312-555-4123 4111 1111 1111 1112': '[phone] [card]', '08/20/2013\\n6759-7725-3848-4980-88:85.234': '08/20/2013\\n[card]:85.234', '9792591700219307 GB72 WEST': '[card] GB72 WEST',
     '5384 1991-06-10 14': '5384 1991-06-10 14', '138 0013 0800 100000': '[phone] 100000',
@@ -385,7 +390,7 @@ const besideNumbers = [
 ];
 test('LK-232 LK-658 amounts, row numbers, postcodes and years beside a phone number take none of its digits', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
-  const redactor = (input, options) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true, ...options });
+  const redactor = redacted;
   for (const [text, phones, hidden, scanned = hidden.replaceAll('[phone]', '[PHONE]')] of besideNumbers) {
     const found = await texts['extract-phone-numbers'].run({ input: text });
     assert.equal(found.text ?? found, phones, text);
@@ -412,7 +417,7 @@ test('LK-232 LK-658 amounts, row numbers, postcodes and years beside a phone num
 });
 test('LK-231 LK-658 a phone number that has the check digit of a card together with other digits is hidden whole', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
-  const redactor = (input, options) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true, ...options });
+  const redactor = redacted;
   for (const [text, wanted] of Object.entries({
     '61 412 345 678 2024': '[card]', '+44 7318 739771 2024': '[phone] 2024', 'Fax 512 345 610 98765 43432': 'Fax [card]', '9123 4552 07700 905129 10115 Berlin': '[card] 10115 Berlin', '44 7700 943363 68049': '[card]',
     // Those with the first digits and the layout of a card take nothing along.

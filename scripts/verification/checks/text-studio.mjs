@@ -142,7 +142,7 @@ check('012 087 810 812', 'every command is one step that brings back text and se
     if (start) await menu(page, 'undo');
     assert.equal(await valueOf(page), text, `back to the start after ${name}`);
   }
-});
+}, { plainTab: true });
 
 check('087', 'undo steps: pasting, deleting words, long pauses, and the browser’s own undo', async (page) => {
   await editorOf(page).click();

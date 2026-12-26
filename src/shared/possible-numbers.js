@@ -89,4 +89,7 @@ export function findPossible(written) {
   });
 }
 
+// What a tool says about the numbers that stay readable, its button that hides them with these settings, and what it says when they are hidden.
+export const openNote = count => `${count === 1 ? 'One number that could be a phone number, card, postcode or ID stays' : `${count.toLocaleString('en')} numbers that could be phone numbers, cards, postcodes or IDs stay`} readable. Switch on “Hide uncertain numbers too” to hide ${count === 1 ? 'it' : 'them'}.`;
+export const openOffer = (count, values) => ({ values, label: count === 1 ? 'Hide the uncertain number too' : `Hide the ${count.toLocaleString('en')} uncertain numbers too` });
 export const hiddenNote = (count, marker) => `${count === 1 ? 'One uncertain number was' : `${count ? count.toLocaleString('en') : 'No'} uncertain numbers were`} ${count ? `hidden as ${marker}` : 'found'}. Full dates, times, sizes such as 1024x768, amounts with a currency or unit, figures such as 1,234 or 12.50, and numbers of up to three digits stay, unless a word such as “ID” is in front of them.`;

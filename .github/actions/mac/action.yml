@@ -17,6 +17,9 @@ runs:
         for name in openssl@3 imagemagick-full ffmpeg-full; do echo "$(brew --prefix)/opt/$name/bin" >> "$GITHUB_PATH"; export PATH="$(brew --prefix)/opt/$name/bin:$PATH"; done
         echo "$(brew --prefix)/opt/gnu-tar/libexec/gnubin" >> "$GITHUB_PATH"
         for p in magick ffmpeg ffprobe qpdf pdftotext pdftoppm pdfinfo ssh-keygen ssh openssl gpg tar gtar bsdtar zbarimg rsvg-convert; do command -v "$p" || echo "missing: $p"; done
+        # ImageMagick from Homebrew knows no font by itself.
+        mkdir -p ~/.config/ImageMagick
+        echo '<?xml version="1.0"?><typemap><type name="Helvetica" fullname="Helvetica" family="Helvetica" weight="400" style="normal" stretch="normal" format="ttf" glyphs="/System/Library/Fonts/Helvetica.ttc"/></typemap>' > ~/.config/ImageMagick/type.xml
         magick -size 200x60 xc:white -pointsize 30 -annotate +10+40 'A font' /tmp/font.png && echo 'ImageMagick writes text.'
     - uses: actions/download-artifact@v8
       with:

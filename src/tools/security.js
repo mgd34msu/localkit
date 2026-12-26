@@ -719,7 +719,7 @@ tools['gps-map-plot'] = tool('Plot GPS coordinates from photos on a static offli
   };
 });
 tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SSN, IBAN, IP) and optionally redact it.', [text('input', 'Text to scan', 'Contact Ada Lovelace at ada@example.local or +1 312-555-0147.\nPayment card: 4111 1111 1111 1111\nSSN 078-05-1120, server 192.168.1.20'), toggle('redact', 'Redact matches', true), uncertainField], async ({ input, redact, uncertain }) => {
-  const [{ findDoubtful, findPersonalData, personalDataTypes }, { findPossible, hiddenNote }] = await Promise.all([import('../shared/personal-data.js'), import('../shared/possible-numbers.js')]);
+  const [{ findDoubtful, findPersonalData, personalDataTypes }, { findPossible, hiddenNote, openNote, openOffer }] = await Promise.all([import('../shared/personal-data.js'), import('../shared/possible-numbers.js')]);
   let found = findPersonalData(input), rest = '', end = 0;
   // Digits beside a phone number or card may belong to it, those beside an address do not.
   for (const item of found) { rest += input.slice(end, item.start) + (/^(?:Email|IP address)$/.test(item.type) ? '\x01' : '\0').repeat(item.end - item.start); end = item.end; }
@@ -736,11 +736,11 @@ tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SS
   return {
     notes: [
       doubtful.length && `Not counted as personal data, but possibly ${doubtful.length === 1 ? 'a phone number or card' : 'phone numbers or cards'}: ${doubtful.length > 8 ? `${shown.join(', ')} and ${doubtful.length - 8} more` : new Intl.ListFormat('en').format(shown)}.`,
-      !uncertain && possible.length && `${possible.length === 1 ? 'One number that could be a phone number, card, postcode or ID stays' : `${possible.length.toLocaleString('en')} numbers that could be phone numbers, cards, postcodes or IDs stay`} readable. Switch on “Hide uncertain numbers too” to hide ${possible.length === 1 ? 'it' : 'them'}.`,
+      !uncertain && possible.length && openNote(possible.length),
       uncertain && (redact || !possible.length ? hiddenNote(possible.length, '[NUMBER]') : `The table lists ${possible.length === 1 ? 'one uncertain number' : `${possible.length.toLocaleString('en')} uncertain numbers`} as well. Switch on “Redact matches” to hide them.`),
       uncertain ? 'Names, street addresses and dates of birth are not recognised, and unusual spellings can be missed. Read the text yourself before you share it.' : 'Names, street addresses, dates of birth and other ID numbers are not recognised, and unusual spellings can be missed. Read the text yourself before you share it.',
     ].filter(Boolean),
-    ...(!uncertain && possible.length ? { offer: { values: { uncertain: true, redact: true }, label: possible.length === 1 ? 'Hide the uncertain number too' : `Hide the ${possible.length.toLocaleString('en')} uncertain numbers too` } } : {}),
+    ...(!uncertain && possible.length ? { offer: openOffer(possible.length, { uncertain: true, redact: true }) } : {}),
     stats, table: found.length ? { headers: ['Type', 'Value', 'Index'], rows: found.map(item => [item.type, redact ? label[item.type] : item.value, item.start]) } : undefined, text: redact ? redacted : input,
   };
 });

@@ -5,9 +5,10 @@ import * as X from '../../src/shared/extract.js';
 import { tools } from '../../src/tools/text.js';
 import { processorTime } from './processor-time.mjs';
 
-const run = (id, input, values = {}) => {
+const run = async (id, input, values = {}) => {
   const fields = Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value]));
-  return tools[id].run({ ...fields, input, ...values });
+  const result = await tools[id].run({ ...fields, input, ...values });
+  return id === 'text-redactor' ? result.text ?? result : result;
 };
 const list = async (id, input) => {
   const result = await run(id, input);

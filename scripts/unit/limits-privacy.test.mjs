@@ -60,7 +60,12 @@ test('the result says how many numbers were hidden because of the choice, and of
   assert.match(on.notes[0], /^2 uncertain numbers were hidden as \[NUMBER\]\./);
   assert.deepEqual((await scanner(input, { uncertain: true, redact: false })).table.rows.filter(([type]) => type === 'Uncertain number').map(([, value]) => value), ['171 2431424', '10115']);
   // Without the field, as in links and recipes of 1.2.0
-  assert.equal(await redactor(input), 'Order [phone], 10115 Berlin, [email], [phone]');
+  const left = await redactor(input);
+  assert.equal(left.text, 'Order [phone], 10115 Berlin, [email], [phone]');
+  assert.equal(left.note, 'One number that could be a phone number, card, postcode or ID stays readable. Switch on “Hide uncertain numbers too” to hide it.');
+  assert.deepEqual(left.offer, { values: { uncertain: true }, label: 'Hide the uncertain number too' });
+  // Who keeps the phone numbers knows that numbers stay.
+  assert.equal(await redactor(input, { phones: false }), 'Order 171 2431424, 10115 Berlin, [email], +49 171 2345678');
   const hidden = await redactor(input, { uncertain: true, emails: false, names: 'Berlin' });
   assert.equal(hidden.text, 'Order [phone], [number] [redacted], ada1234@example.org, [phone]');
   assert.deepEqual([hidden.stats, /^One uncertain number was hidden as \[number\]\./.test(hidden.note)], [{ 'Uncertain numbers': 1 }, true]);

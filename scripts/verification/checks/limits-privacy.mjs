@@ -16,6 +16,20 @@ export const checks = [
     assert.equal(all.text, 'Order [phone] for 12 kg, [number] Berlin');
     assert.equal(all.stats['Uncertain numbers'], '1');
   }),
+  check('text-redactor', 'says how many uncertain numbers stay readable, and its button hides them', async (session) => {
+    const { page } = session, input = 'Anna, 10115 Berlin, 2431424, anna@example.com, 030 1234567, 12.50 EUR';
+    const left = await session.runTool('text-redactor', { input, names: 'Anna' });
+    assert.equal(left.text, '[redacted], 10115 Berlin, 2431424, [email], [phone], 12.50 EUR');
+    assert.equal(left.note, '2 numbers that could be phone numbers, cards, postcodes or IDs stay readable. Switch on “Hide uncertain numbers too” to hide them.');
+    const button = page.locator('[data-action="take-offer"]');
+    assert.equal(await button.innerText(), 'Hide the 2 uncertain numbers too');
+    await button.click();
+    await page.waitForFunction(() => document.querySelector('.result .text-output')?.textContent.includes('[number]'));
+    assert.equal(await page.locator('.result .text-output').innerText(), '[redacted], [number] Berlin, [number], [email], [phone], 12.50 EUR');
+    // Who keeps phone numbers readable needs no word about it, and neither does a text without such numbers.
+    assert.equal((await session.runTool('text-redactor', { input, phones: false, uncertain: false })).note, undefined);
+    assert.equal((await session.runTool('text-redactor', { input: 'Anna, 030 1234567, 12.50 EUR', phones: true })).note, undefined);
+  }),
   check('pii-scanner', 'the button below the notes hides the uncertain numbers in one step and keeps the text', async (session) => {
     const { text } = await session.runTool('pii-scanner', { input, redact: true });
     assert.equal(text, input);
