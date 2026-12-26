@@ -3,6 +3,7 @@
 import { bytesOf, requireFile } from '../tools/schema.js';
 import { goneFiles } from './changed-files.js';
 import { loadProblem, ofEngine, startEngine } from './loading.js';
+import { unstatedLength } from './webm-length.js';
 
 const limit = 512 * 1024 ** 2;
 export const extension = file => file.name.split('.').at(-1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
@@ -504,10 +505,11 @@ export async function lengthFrom(job, start, kind) {
 }
 
 // Length of the file in a video or audio element, or 0 when it cannot be found out. Browser recordings report Infinity
-// until the player has seen their end, and 0 or nothing in Safari on a Mac. When the end does not come within `wait`
-// milliseconds, the media engine measures the file.
-export async function playableDuration(media, wait = 10000) {
-  if (media.duration === Infinity) {
+// until the player has seen their end, 0 or nothing in Safari on a Mac, and in WebKit on Linux only the part that is read.
+// When the end does not come within `wait` milliseconds and the file does not say it either, the media engine measures it.
+export async function playableDuration(media, file, wait = 10000) {
+  const isEndless = media.duration === Infinity;
+  if (isEndless) {
     await new Promise(resolve => {
       const finish = () => { if (Number.isFinite(media.duration)) done(); };
       const timer = setTimeout(done, wait);
@@ -521,9 +523,11 @@ export async function playableDuration(media, wait = 10000) {
     });
     media.currentTime = 0;
   }
-  if (Number.isFinite(media.duration) && media.duration > 0) return media.duration;
+  const played = Number.isFinite(media.duration) ? media.duration : 0;
+  if (isEndless && played > 0) return played;
+  const measured = Math.max(played, await unstatedLength(file).catch(() => 0));
+  if (measured > 0) return measured;
   try {
-    const recording = await (await fetch(media.currentSrc || media.src)).blob();
-    return await engineTask([new File([recording], 'recording.webm')], job => job.duration());
+    return await engineTask([new File([file], 'recording.webm')], job => job.duration());
   } catch (error) { if (loadProblem(error)) throw error; return 0; }
 }

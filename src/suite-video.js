@@ -430,7 +430,7 @@ export function mountVideoStudio(host) {
           fromStart = Math.abs(await told(next(), 300) - v.currentTime - list.begin) < 0.005;
           v.currentTime = 0;
         }
-        resolve({ duration: await playableDuration(v) || 0, w, h, start: list ? list.times[0] + shiftOf(list, shown, fromStart) : shown, sure: Boolean(isPlain) || shown !== undefined });
+        resolve({ duration: await playableDuration(v, file) || 0, w, h, start: list ? list.times[0] + shiftOf(list, shown, fromStart) : shown, sure: Boolean(isPlain) || shown !== undefined });
       } catch (error) { reject(error); }
       done();
     };

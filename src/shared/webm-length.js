@@ -1,5 +1,5 @@
 // Writes the length into a WebM or Matroska recording, and a list of places to jump to. Browsers write such a file while
-// they record, so neither is in it, and players show no total time. No page access.
+// they record, so neither is in it, and players show no total time or a wrong one. No page access.
 //
 // The parts of the file are elements: a number that names the element, the size of its content, and the content.
 
@@ -48,15 +48,14 @@ function* elementsIn(bytes) {
   }
 }
 
-// Resolves to a file with the length, or to the same file when it has one already or is of another kind. `recorded` is how
-// many milliseconds were recorded: a screen without sound gives no pictures while nothing moves on it.
-export async function withLength(blob, recorded = 0) {
+// What a file without its length holds, or null when it has one already or is of another kind. Times are in units of `second`.
+async function survey(blob) {
   const file = reader(blob);
   const head = async at => headOf(await file.at(at, 12));
   const first = await head(0);
-  if (first?.id !== EBML) return blob;
+  if (first?.id !== EBML) return null;
   const segment = await head(first.begin + first.size);
-  if (segment?.id !== SEGMENT) return blob;
+  if (segment?.id !== SEGMENT) return null;
   const segmentAt = first.begin + first.size;
 
   // What stands before the pictures and the sound. Lists of places are left out, because everything moves.
@@ -64,18 +63,18 @@ export async function withLength(blob, recorded = 0) {
   let at = begin, scale = 1e6, info = null;
   for (;;) {
     const next = await head(at);
-    if (!next) return blob;
+    if (!next) return null;
     if (next.id === CLUSTER) break;
     const from = at, to = at + next.begin + next.size;
-    if (!(to <= last)) return blob;
+    if (!(to <= last)) return null;
     at = to;
     if ([SEEK_HEAD, CUES, VOID].includes(next.id)) continue;
     const content = (await file.at(from + next.begin, next.size)).slice();
     if (next.id === INFO) {
-      if (info) return blob;
+      if (info) return null;
       const kept = [];
       for (const { id, start, end, content: value } of elementsIn(content)) {
-        if (id === DURATION && value.some(Boolean)) return blob;
+        if (id === DURATION && value.some(Boolean)) return null;
         if (id === TIME_SCALE) scale = plain(value);
         if (id !== DURATION) kept.push(...content.subarray(start, end));
       }
@@ -89,7 +88,7 @@ export async function withLength(blob, recorded = 0) {
     }
     parts.push([...bytesFor(next.id), ...sizeOf(content.length), ...content]);
   }
-  if (!info) return blob;
+  if (!info) return null;
   const clusters = at, second = 1e9 / scale, hasVideo = [...tracks.values()].some(({ video }) => video);
 
   // The time of each block, and the clusters where a player can begin.
@@ -119,9 +118,24 @@ export async function withLength(blob, recorded = 0) {
     at = content + next.size;
   }
   // The last picture or piece of sound lasts as long as the one before, but at most a tenth of a second.
-  let length = Math.max(...[...tracks.values()].map(({ last, step }) => last + Math.min(step, second / 10)));
-  if (!(length > 0)) return blob;
-  const seconds = recorded / 1000;
+  const length = Math.max(...[...tracks.values()].map(({ last, step }) => last + Math.min(step, second / 10)));
+  if (!(length > 0)) return null;
+  return { segment, segmentAt, parts, info, tracks, clusters, cues, end, length, second };
+}
+
+// How many seconds a recording lasts that does not state it, or 0 for every other file.
+export async function unstatedLength(blob) {
+  const found = await survey(blob);
+  return found ? found.length / found.second : 0;
+}
+
+// Resolves to a file with the length, or to the same file when it has one already or is of another kind. `recorded` is how
+// many milliseconds were recorded: a screen without sound gives no pictures while nothing moves on it.
+export async function withLength(blob, recorded = 0) {
+  const found = await survey(blob);
+  if (!found) return blob;
+  const { segment, segmentAt, parts, info, tracks, clusters, cues, end, second } = found, seconds = recorded / 1000;
+  let { length } = found;
   if ([...tracks.values()].every(({ video }) => video) && seconds > length / second + .5) length = seconds * second;
 
   const listOf = shift => element(CUES, cues.flatMap(({ time, track, cluster }) => element(CUE, [

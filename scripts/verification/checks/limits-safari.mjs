@@ -115,7 +115,7 @@ export const checks = [
     name: 'a film that the browser cannot play is named, together with the tool that converts it',
     async run({ open }) {
       const film = join(folder, 'old film.mkv');
-      toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=25:d=2', '-c:v', 'mpeg2video', film]);
+      toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=25:d=2', '-c:v', 'cinepak', film]); // WebKit on Linux plays most others.
       const session = await open(), page = await session.openTool('video-trim-widget');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles(film);
       await page.getByText('This browser cannot play old film.mkv. Video Converter can turn many other formats into MP4.').waitFor();

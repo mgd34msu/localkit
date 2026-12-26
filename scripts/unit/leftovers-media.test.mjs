@@ -170,7 +170,7 @@ test('letters in a list box fit the box, and the chosen option is in sight', () 
 
 test('a recording whose length stays unknown has the length 0, not Infinity', async () => {
   const media = (values) => ({ addEventListener() {}, removeEventListener() {}, currentTime: 0, src: 'blob:gone', ...values });
-  assert.equal(await playableDuration(media({ duration: 3 }), 1), 3);
-  assert.equal(await playableDuration(media({ duration: Infinity }), 1), 0);
-  assert.equal(await playableDuration(media({ duration: NaN }), 1), 0);
+  assert.equal(await playableDuration(media({ duration: 3 }), new Blob([]), 1), 3);
+  assert.equal(await playableDuration(media({ duration: Infinity }), new Blob([]), 1), 0);
+  assert.equal(await playableDuration(media({ duration: NaN }), new Blob([]), 1), 0);
 });

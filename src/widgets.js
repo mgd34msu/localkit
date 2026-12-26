@@ -2235,7 +2235,7 @@ function mountTrimWidget(host, kind) {
           preview.addEventListener('loadedmetadata', ready, { once: true });
           preview.addEventListener('error', () => reject(new Error(`This browser cannot play ${chosen.name}. Video Converter can turn many other formats into MP4.`)), { once: true });
         });
-        length = await playableDuration(preview);
+        length = await playableDuration(preview, chosen);
         if (file !== chosen) return;
       }
       if (!Number.isFinite(length) || length <= 0) throw new Error('The media duration could not be read.');
