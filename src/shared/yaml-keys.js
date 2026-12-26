@@ -7,7 +7,7 @@ import { emptyObject } from './key-order.js';
 // 1 is a BigInt while reading and 1.0 is not, but both give the key "1". A list, a mapping, an alias and "not a number"
 // equal nothing else.
 const keyValue = value => typeof value === 'number' && Number.isInteger(value) ? BigInt(value) : value;
-export function addRepeatedKeys({ visit, isScalar, YAMLParseError }, documents, source, lineCounter) {
+export function addRepeatedKeys({ visit, isScalar, YAMLParseError }, documents) {
   for (const document of documents) {
     const found = [];
     visit(document, {
@@ -21,13 +21,16 @@ export function addRepeatedKeys({ visit, isScalar, YAMLParseError }, documents, 
         }
       },
     });
-    const { errors } = document;
+    if (!found.length) continue;
+    // Both lists stay in their order.
+    const others = document.errors, errors = [];
     let at = 0;
     for (const error of found.sort((a, b) => a.pos[0] - b.pos[0])) {
-      pointOut(error, source, lineCounter);
-      while (at < errors.length && errors[at].pos[0] <= error.pos[0]) at++;
-      errors.splice(at++, 0, error);
+      while (at < others.length && others[at].pos[0] <= error.pos[0]) errors.push(others[at++]);
+      errors.push(error);
     }
+    for (; at < others.length; at++) errors.push(others[at]);
+    document.errors = errors;
   }
 }
 // Makes toJS() keep the order of keys such as 200, which would otherwise come before all others.
@@ -91,10 +94,15 @@ export function readAliases({ visit, isAlias, isPair, isSeq, isCollection }, doc
     return toJS.call(this, { ...options, maxAliasCount: -1 });
   };
 }
-// Adds the place to a message as the yaml package does. A long line is cut to 80 characters around the place.
-function pointOut(error, source, lineCounter) {
+// Adds the place to a message as the yaml package does. A long line is cut to 80 characters around the place. The package does so
+// for every error and warning, and reads the whole line each time: a line with 50,000 brackets too many took more than a second.
+// Only the first error is ever shown, so readYAML() in numbers.js asks for the first few.
+export function pointOut(error, source, lineCounter) {
+  // Instead of "Maximum call stack size exceeded"
+  if (error.code === 'RESOURCE_EXHAUSTION') error.message = 'Lists and mappings are nested too deeply here,';
+  if (error.pos[0] < 0) return;
   error.linePos = error.pos.map(position => lineCounter.linePos(position));
-  const [{ line, col }] = error.linePos, start = lineCounter.lineStarts;
+  const [{ line, col }, end] = error.linePos, start = lineCounter.lineStarts;
   error.message += ` at line ${line}, column ${col}`;
   let text = source.slice(start[line - 1], start[line]).replace(/(?<![\n\r])[\n\r]+$/, ''), before = col - 1;
   if (before >= 60 && text.length > 80) {
@@ -107,5 +115,6 @@ function pointOut(error, source, lineCounter) {
     const previous = source.slice(start[line - 2], start[line - 1]);
     text = (previous.length > 80 ? previous.slice(0, 79) + '…\n' : previous) + text;
   }
-  if (/[^ ]/.test(text)) error.message += `:\n\n${text}\n${' '.repeat(before)}^\n`;
+  const count = end?.line === line && end.col > col ? Math.max(1, Math.min(end.col - col, 80 - before)) : 1;
+  if (/[^ ]/.test(text)) error.message += `:\n\n${text}\n${' '.repeat(before)}${'^'.repeat(count)}\n`;
 }

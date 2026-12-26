@@ -5,7 +5,7 @@ import { linePoints, strokeLine } from '../shared/chart-line.js';
 import { areaMarks, drawKey, fittingText, fromRight, lookAlikes, shortNames, wrapText, writeText } from '../shared/chart-names.js';
 import { withFileText } from '../shared/decode.js';
 import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
-import { uniqueNames } from '../shared/file-names.js';
+import { nameCounter, uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
 import { emptyObject, objectFrom, packOrder } from '../shared/key-order.js';
 import { pieceReader } from '../shared/pieces.js';
@@ -266,10 +266,12 @@ function rowObjects({ headers, rows }) {
   return rows.map(row => objectFrom(headers.map((key, i) => [key, row[i] ?? ''])));
 }
 // A column by its name as typed, or as shown, without the spaces around it.
-function columnIndex(headers, name) {
-  const exact = headers.indexOf(name);
-  return exact >= 0 ? exact : headers.findIndex(header => header.trim() === name.trim());
+function columnFinder(headers) {
+  const exact = new Map(), trimmed = new Map();
+  headers.forEach((header, i) => { if (!exact.has(header)) exact.set(header, i); if (!trimmed.has(header.trim())) trimmed.set(header.trim(), i); });
+  return name => exact.get(name) ?? trimmed.get(name.trim()) ?? -1;
 }
+const columnIndex = (headers, name) => columnFinder(headers)(name);
 const filledCells = (rows, index) => rows.map(row => row[index]?.trim()).filter(Boolean);
 // The text of a cell without commas between thousands and with a point before the decimals.
 const plainCell = (cell, marks) => withoutGroups(withPoint(cell.trim(), marks));
@@ -353,18 +355,18 @@ tools['csv-duplicates'] = csvTool('Find repeated rows and download a deduplicate
 tools['csv-split-column'] = csvTool('Split one CSV column into several at a separator, such as full names into first and last names.', (table, { column, separator }) => {
   const index = columnIndex(table.headers, column);
   if (index < 0 || !separator) throw new Error('Enter an existing column and a separator.');
-  const parts = table.rows.map(row => (row[index] || '').split(separator)), others = table.headers.filter((_, i) => i !== index), added = [];
+  const parts = table.rows.map(row => (row[index] || '').split(separator)), used = new Set(table.headers.filter((_, i) => i !== index)), added = [], freeName = nameCounter();
   const count = parts.reduce((max, value) => Math.max(max, value.length), 1);
-  for (let i = 1; i <= count; i++) added.push(freeName(`${column}_${i}`, [...others, ...added]));
+  for (let i = 1; i <= count; i++) { added.push(freeName(`${column}_${i}`, name => used.has(name))); used.add(added.at(-1)); }
   const headers = [...table.headers.slice(0, index), ...added, ...table.headers.slice(index + 1)];
   const rows = table.rows.map((row, i) => [...row.slice(0, index), ...Array.from({ length: count }, (_, j) => parts[i][j] || ''), ...row.slice(index + 1)]);
   const renamed = added.filter((name, i) => name !== `${column}_${i + 1}`);
   return csvResult({ ...table, headers, rows }, table.format, { note: renamed.length ? `The table has columns with these names already, so the new ones are called ${renamed.join(', ')}.` : undefined });
 }, [field('column', 'Column name'), field('separator', 'Split on', ' ')], { extra: 'refuse' });
 tools['csv-merge-columns'] = csvTool('Join selected columns into a new column.', (table, { columns, separator, title }) => {
-  const indexes = columns.split(',').map(name => columnIndex(table.headers, name.trim()));
+  const find = columnFinder(table.headers), indexes = columns.split(',').map(name => find(name.trim()));
   if (!title || indexes.some(index => index < 0)) throw new Error('Enter existing column names and a name for the result.');
-  const name = freeName(title, table.headers);
+  const name = nameCounter()(title, name => table.headers.includes(name));
   return csvResult({ ...table, headers: [...table.headers, name], rows: table.rows.map(row => [...row, indexes.map(index => row[index] ?? '').join(separator)]) }, table.format, { note: name === title ? undefined : `The table has a column "${title}" already, so the new one is called ${name}.` });
 }, [field('columns', 'Column names, separated by commas'), field('separator', 'Join with', ' '), field('title', 'New column name', 'Combined')], { extra: 'refuse' });
 tools['csv-to-json'] = csvTool('Convert CSV records to a JSON array.', table => jsonOutput(rowObjects(table)), [], { extra: 'refuse' });
@@ -621,13 +623,13 @@ tools['csv-transpose'] = csvTool('Swap the rows and the columns of a CSV table.'
 }, [], { extra: 'refuse' });
 tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pairs (melt).', (table, { keep }) => {
   const keepNames = keep.split(',').map(value => value.trim()).filter(Boolean);
-  const kept = new Map(keepNames.map(name => {
-    const index = columnIndex(table.headers, name);
+  const find = columnFinder(table.headers), kept = new Map(keepNames.map(name => {
+    const index = find(name);
     if (index < 0) throw new Error(`Keep column "${name}" is not in the headers.`);
     return [index, name];
   }));
-  const keepIndexes = [...kept.keys()], ids = [...kept.values()], added = ['variable', 'value'].map(name => freeName(name, ids));
-  const valueIndexes = table.headers.map((_, index) => index).filter(index => !keepIndexes.includes(index));
+  const keepIndexes = [...kept.keys()], ids = [...kept.values()], added = ['variable', 'value'].map(name => nameCounter()(name, name => ids.includes(name)));
+  const valueIndexes = table.headers.map((_, index) => index).filter(index => !kept.has(index));
   if (!valueIndexes.length) throw new Error('Add at least one value column to unpivot.');
   const rows = table.rows.flatMap(row => valueIndexes.map(index => [...keepIndexes.map(keepIndex => row[keepIndex] ?? ''), table.headers[index], row[index] ?? '']));
   return csvResult({ Papa: table.Papa, headers: [...ids, ...added], rows, marks: table.marks }, table.format, {
@@ -636,13 +638,6 @@ tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pa
   });
 }, [field('keep', 'Keep ID columns (comma-separated)', 'Name')], { extra: 'refuse' });
 
-// The name itself, or name_2, name_3 and so on when it is used already.
-function freeName(name, used, others = []) {
-  if (!used.includes(name)) return name;
-  let number = 2;
-  while (used.includes(`${name}_${number}`) || others.includes(`${name}_${number}`)) number++;
-  return `${name}_${number}`;
-}
 tools['csv-join'] = tool('Join two CSV tables on a shared key column.', [
   text('first', 'First table (CSV)', csvSample), text('second', 'Second table (CSV)', 'Name,City\nAda,Paris\nMo,Rome\nZed,Oslo'), field('key', 'Join key column', 'Name'), choice('how', 'Join type', ['Left', 'Inner', 'Right', 'Full']),
 ], async ({ first, second, key, how }) => {
@@ -655,8 +650,12 @@ tools['csv-join'] = tool('Join two CSV tables on a shared key column.', [
   }
   const leftKey = columnIndex(left.headers, key), rightKey = columnIndex(right.headers, key);
   if (leftKey < 0 || rightKey < 0) throw new Error(`Key column "${key}" must exist in both tables.`);
-  const headers = [...left.headers];
-  for (const [i, name] of right.headers.entries()) if (i !== rightKey) headers.push(freeName(name, headers, right.headers));
+  // A number leads to no name that the second table has further on.
+  const headers = [...left.headers], taken = new Set(headers), others = new Set(right.headers), freeName = nameCounter();
+  for (const [i, name] of right.headers.entries()) if (i !== rightKey) {
+    headers.push(freeName(name, free => taken.has(free) || free !== name && others.has(free)));
+    taken.add(headers.at(-1));
+  }
   const otherCells = row => row.filter((_, i) => i !== rightKey);
   const matches = new Map();
   for (const row of right.rows) {
@@ -682,12 +681,12 @@ tools['csv-to-ddl'] = csvTool('Generate a CREATE TABLE statement with inferred c
   const numeric = table.headers.map((_, index) => numericColumn(filledCells(table.rows, index), table.marks) !== null);
   // Databases compare column names without regard to case.
   const wanted = table.headers.map((header, i) => isBlank(header) ? `column_${i + 1}` : header);
-  const names = [], used = [], lower = wanted.map(name => name.toLowerCase());
-  for (const [i, name] of wanted.entries()) {
-    const suffix = freeName(lower[i], used, lower).slice(lower[i].length);
-    names.push(name + suffix);
-    used.push(lower[i] + suffix);
-  }
+  const lower = wanted.map(name => name.toLowerCase()), used = new Set(), others = new Set(lower), freeName = nameCounter();
+  const names = wanted.map((name, i) => {
+    const free = freeName(lower[i], other => used.has(other) || other !== lower[i] && others.has(other));
+    used.add(free);
+    return name + free.slice(lower[i].length);
+  });
   const renamed = names.filter((name, i) => name !== table.headers[i]);
   const columns = names.map((name, i) => `  ${sqlIdentifier(name)} ${numeric[i] ? 'DOUBLE PRECISION' : 'TEXT'}`).join(',\n');
   const literal = (cell, i) => !numeric[i] ? sqlLiteral(cell) : isBlank(cell) ? 'NULL' : plainCell(cell, table.marks).replace(/^\+/, '').replace(/\.(?=e|$)/i, '');

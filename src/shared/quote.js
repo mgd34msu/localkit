@@ -32,16 +32,27 @@ export function ansiText(source) {
   return out;
 }
 const unclosed = mark => new Error(`The command has an opening ${mark} without a closing one.`);
-// The end of a $(...) or ${...} that starts at `from`, with nested brackets and quotes skipped.
-function closing(source, from, open, close) {
-  for (let i = from, depth = 0; i < source.length; i++) {
+// For each place of a text, the next closing bracket that belongs to one opened in front of that place. Quoted parts and what stands
+// behind a backslash are skipped. The table is made once from the end of the text, because a text can have thousands of opening
+// brackets, and none of them needs to have an end.
+function closingPlaces(source, open, close) {
+  const none = source.length, places = new Int32Array(none + 2).fill(none), quotes = { "'": none, '"': none };
+  for (let i = none - 1; i >= 0; i--) {
     const char = source[i];
-    if (char === '\\') i++;
-    else if (open === '(' && (char === "'" || char === '"')) { i = source.indexOf(char, i + 1); if (i < 0) break; }
-    else if (char === open) depth++;
-    else if (char === close && !--depth) return i + 1;
+    if (char === '\\') places[i] = places[i + 2];
+    else if (open === '(' && char in quotes) { places[i] = quotes[char] < none ? places[quotes[char] + 1] : none; quotes[char] = i; }
+    else if (char === open) places[i] = places[i + 1] < none ? places[places[i + 1] + 1] : none;
+    else places[i] = char === close ? i : places[i + 1];
   }
-  throw unclosed(source[from - 1] + open);
+  return places;
+}
+let latest = { source: null };
+// The end of a $(...) or ${...} whose bracket stands at `from`, with nested brackets and quotes skipped.
+function closing(source, from, open, close) {
+  if (latest.source !== source) latest = { source };
+  const end = (latest[open] ??= closingPlaces(source, open, close))[from + 1];
+  if (end >= source.length) throw unclosed(source[from - 1] + open);
+  return end + 1;
 }
 function shellPart(source, at) {
   if (source[at] !== '`' && source[at] !== '$') { const end = closing(source, at + 1, '(', ')'); return { text: source.slice(at, end), end }; } // <(...) and >(...)

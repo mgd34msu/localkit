@@ -1,5 +1,5 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex, usedWith } from './schema.js';
-import { pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
+import { nameCounter, pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
 import { areaMarks, drawKey, shortNames, wrapText, writeText } from '../shared/chart-names.js';
 import { isMissingPart } from '../shared/loading.js';
 import { checkStop } from '../shared/stop.js';
@@ -24,11 +24,13 @@ function withinLimit(entries) {
 // that is the one other programs leave behind when they unpack the archive.
 function numberCopies(paths) {
   const taken = new Set(paths), last = new Map(paths.map((path, index) => [path, index]));
+  const freeName = nameCounter({ first: 1, write(path, number) {
+    const [, stem, extension] = path.match(/^(.*?[^/])(\.[^./]*)?$/s) || [null, path, ''];
+    return `${stem} (${number})${extension || ''}`;
+  } });
   return paths.map((path, index) => {
     if (last.get(path) === index) return path;
-    const [, stem, extension] = path.match(/^(.*?[^/])(\.[^./]*)?$/s) || [null, path, ''];
-    let name, number = 1;
-    do name = `${stem} (${number++})${extension || ''}`; while (taken.has(name));
+    const name = freeName(path, other => taken.has(other));
     taken.add(name);
     return name;
   });

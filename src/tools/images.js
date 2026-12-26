@@ -1,4 +1,5 @@
 import { canvasOf, drawFiltered, drawSmooth, flattenCanvas, flattened, flattenPixels, imageBlob, sizeInFile } from '../shared/canvas.js';
+import { nameCounter } from '../shared/file-names.js';
 import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
 import { readyImage } from '../shared/ready-image.js';
 import { rememberNote, rememberRemoved, removedNote } from '../shared/removed-notes.js';
@@ -1378,7 +1379,7 @@ tools['ico-extractor'] = tool('Extract every image stored inside an .ico file as
   await needIcons();
   const icons = iconImages(await bytesOf(requireFile(files, 'ICO file')));
   if (!icons.length) throw new Error('This file holds no icons.');
-  const outputs = [], rows = [], names = new Set();
+  const outputs = [], rows = [], names = new Set(), freeName = nameCounter({ write: (name, number) => `${name}-${number}` });
   for (const { width, height, size, png, depth, data, problem } of icons) {
     const shape = width ? `${width}x${height}` : '—';
     rows.push([shape, problem || (png ? 'PNG' : `Bitmap, ${depth}-bit`), size]);
@@ -1391,8 +1392,7 @@ tools['ico-extractor'] = tool('Extract every image stored inside an .ico file as
     }
     // Older files hold the same size several times, with 16, 256 and more colors.
     const plain = `icon-${shape}`, name = names.has(plain) ? `${plain}-${png ? 'png' : `${depth}-bit`}` : plain;
-    let unique = name;
-    for (let count = 2; names.has(unique); count++) unique = `${name}-${count}`;
+    const unique = freeName(name, other => names.has(other));
     names.add(unique);
     outputs.push(download(`${unique}.png`, blob, 'image/png'));
   }

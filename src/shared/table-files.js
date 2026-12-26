@@ -1,4 +1,5 @@
 // Reads CSV, TSV, JSON and JSONL files as tables whose column types follow the data. No page access.
+import { nameCounter } from './file-names.js';
 import { encodingNote, readFileText } from './decode.js';
 import { evenLineEnds, namedSeparator } from './delimited.js';
 import { decimalMarks, decimalNote, exactNumber, ExactNumber, groupsRead, isBlank, isNested, jsonRecords, readAmounts, readNumber, stringifyJSON, withoutGroups, withPoint } from './numbers.js';
@@ -33,10 +34,9 @@ const jsonValue = value => typeof value === 'bigint' || value instanceof ExactNu
  * stay in their order. An empty third header is col3, as in columnNames(). `marks` is what decimalMarks() gives.
  */
 export function recordsText(headers, rows, marks) {
-  const names = headers.map((name, i) => name.trim() ? name : 'col' + (i + 1)), taken = new Set(names), used = new Set();
+  const names = headers.map((name, i) => name.trim() ? name : 'col' + (i + 1)), taken = new Set(names), used = new Set(), freeName = nameCounter();
   const keys = names.map(name => {
-    let key = name;
-    for (let i = 2; used.has(key); i++) if (!taken.has(`${name}_${i}`)) { key = `${name}_${i}`; taken.add(key); }
+    const key = freeName(name, other => used.has(other) || other !== name && taken.has(other));
     used.add(key);
     return JSON.stringify(key);
   });
@@ -45,12 +45,10 @@ export function recordsText(headers, rows, marks) {
 /** Gives repeated and empty names a number: name, name_2. Databases do not tell upper from lower case. */
 export function columnNames(names, fallback = i => 'col' + (i + 1)) {
   const wanted = names.map((name, i) => String(name ?? '').trim() || fallback(i));
-  const taken = new Set(wanted.map(name => name.toLowerCase())), used = new Set();
+  const taken = new Set(wanted.map(name => name.toLowerCase())), used = new Set(), freeName = nameCounter();
   return wanted.map(name => {
-    let unique = name;
-    for (let i = 2; used.has(unique.toLowerCase()); i++) if (!taken.has(`${name}_${i}`.toLowerCase())) unique = `${name}_${i}`;
+    const unique = freeName(name, other => used.has(other.toLowerCase()) || other !== name && taken.has(other.toLowerCase()), name.toLowerCase());
     used.add(unique.toLowerCase());
-    taken.add(unique.toLowerCase());
     return unique;
   });
 }

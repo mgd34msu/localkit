@@ -25,6 +25,21 @@ export function uniqueNames(names, { ignoreCase = false } = {}) {
     return result;
   });
 }
+/**
+ * Returns a function that gives a name back as it is, or with a number behind it when isTaken(name) is true: name_2, name_3. It
+ * remembers how far it has counted for each name, so that the thousandth equal name does not begin at 2 again. What is taken
+ * once has to stay taken. Names with the same `key` are counted together.
+ */
+export function nameCounter({ first = 2, write = (name, number) => `${name}_${number}` } = {}) {
+  const next = new Map();
+  return (name, isTaken, key = name) => {
+    if (!isTaken(name)) return name;
+    let number = next.get(key) ?? first, free;
+    do free = write(name, number++); while (isTaken(free));
+    next.set(key, number);
+    return free;
+  };
+}
 // Paths of files inside the one folder that all of them come from, without the name of that folder.
 // Returns null when they come from several folders or were chosen one by one.
 export function pathsInFolder(files) {

@@ -417,10 +417,13 @@ export async function parseYAML(text, options = {}) {
 }
 // `read` is the name of the function of the yaml package.
 async function readYAML(read, text, { uniqueKeys = true, ...options }) {
-  const [yaml, { addRepeatedKeys, keepKeyOrder, readAliases }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
+  const [yaml, { addRepeatedKeys, keepKeyOrder, pointOut, readAliases }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
   const lineCounter = new yaml.LineCounter();
-  const found = yaml[read](text, { lineCounter, ...options, uniqueKeys: false, intAsBigInt: true });
-  if (uniqueKeys) addRepeatedKeys(yaml, [found].flat(), text, options.lineCounter ?? lineCounter);
+  const found = yaml[read](text, { lineCounter, ...options, uniqueKeys: false, intAsBigInt: true, prettyErrors: false });
+  if (uniqueKeys) addRepeatedKeys(yaml, [found].flat());
+  // The callers report the first error and use nothing of a file that has one.
+  const mistakes = [found].flat().flatMap(({ errors }) => errors.slice(0, 20)).slice(0, 20);
+  if (mistakes.length) { mistakes.forEach(error => pointOut(error, text, options.lineCounter ?? lineCounter)); return found; }
   for (const document of [found].flat()) { keepKeyOrder(yaml, document); if (text.includes('*')) readAliases(yaml, document); }
   return found;
 }

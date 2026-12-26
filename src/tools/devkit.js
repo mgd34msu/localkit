@@ -1,5 +1,6 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, withRepeatedNote } from './schema.js';
 import { parseJSON, isNested, shortIntegers, ExactNumber } from '../shared/numbers.js';
+import { nameCounter } from '../shared/file-names.js';
 import { objectFrom } from '../shared/key-order.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -484,16 +485,10 @@ const withPrefixes = (outer, own) => own.size ? new Map([...outer, ...own]) : ou
 function xmlNames(entries, prefixes, renamed, nameOf = (key, value) => key.includes(':') ? xmlName(key, withPrefixes(prefixes, declaredByAll(value))) : localName(key)) {
   const names = new Map(entries.map(([key, value]) => [key, nameOf(key, value)]));
   const used = new Set([...names].filter(([key, name]) => key === name).map(([key]) => key));
-  // The next number to try for each name, so that thousands of keys with one name are not counted through again.
-  const next = new Map();
+  const freeName = nameCounter();
   for (const [key, name] of names) {
     if (name === key) continue;
-    let free = name;
-    if (used.has(free)) {
-      let n = next.get(name) || 2;
-      while (used.has(free = `${name}_${n}`)) n++;
-      next.set(name, n + 1);
-    }
+    const free = freeName(name, other => used.has(other));
     used.add(free);
     names.set(key, free);
     renamed.set(key, free);
@@ -510,14 +505,13 @@ function attributeXmlNames(attributes, prefixes, renamed) {
     const plain = localName(name.replaceAll(':', '_'));
     return plain === 'xmlns' ? '_xmlns' : plain;
   });
-  const taken = new Set(names.values()), written = new Set();
+  const taken = new Set(names.values()), written = new Set(), freeName = nameCounter();
   for (const [key, name] of names) {
     const [prefix, local] = name.split(':');
     if (!local || prefix === 'xmlns') continue;
     const expanded = JSON.stringify([scope.get(prefix), local]);
     if (!written.has(expanded)) { written.add(expanded); continue; }
-    let free = `${prefix}_${local}`;
-    for (let n = 2; taken.has(free); n++) free = `${prefix}_${local}_${n}`;
+    const free = freeName(`${prefix}_${local}`, other => taken.has(other));
     taken.add(free);
     names.set(key, free);
     renamed.set(key, free);

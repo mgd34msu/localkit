@@ -16,6 +16,7 @@
 //
 // Documents and pages are those of pdf-lib. Nothing here needs a browser, except the fonts for form values with letters
 // outside Western European.
+import { nameCounter } from './file-names.js';
 import { loadProblem } from './loading.js';
 import { hasRight, isRight, mirrored, paragraph, runs } from './bidi.js';
 import { missingNote, pdfText, PICTURES_NOTE } from './pdf-text.js';
@@ -1088,7 +1089,7 @@ function moveNote({ PDFName, PDFNumber, PDFArray }, note, matrix) {
 
 function mergeForms(job, copiers) {
   const { context } = job;
-  const names = new Set();
+  const names = new Set(), freeName = nameCounter();
   let form = null, needLooks = false;
   const fields = [], order = [];
   for (const copier of copiers) {
@@ -1102,8 +1103,7 @@ function mergeForms(job, copiers) {
         for (const root of roots) {
           const name = plain(source.get(root.dict, 'T'));
           if (!name) continue;
-          let free = name;
-          for (let i = 2; names.has(free); i++) free = `${name}_${i}`;
+          const free = freeName(name, other => names.has(other));
           if (free !== name) { set.renamed.set(name, free); job.report.renamed++; }
         }
       }
@@ -1317,9 +1317,9 @@ function mergeBookmarks(job, copiers, catalog) {
 function mergeNames(job, copiers, catalog, { part, form, names: keepPlaces, single }) {
   const { context } = job;
   const places = new Map(), old = new Map(), scripts = new Map(), files = new Map(), linked = [];
+  const counters = new Map([places, old, scripts, files].map(map => [map, nameCounter()]));
   const add = (map, name, value, { PDFString }) => {
-    let free = rawText(name);
-    for (let i = 2; map.has(free); i++) free = `${rawText(name)}_${i}`;
+    const free = counters.get(map)(rawText(name), other => map.has(other));
     map.set(free, [free === rawText(name) ? name.clone() : PDFString.of(free.replace(/[\\()]/g, '\\$&')), value]);
   };
   for (const copier of copiers) {
@@ -1962,10 +1962,14 @@ export async function attachedFiles(document) {
 }
 
 // A file name that is not in `taken` yet: notes.txt, notes (2).txt. Adds it there, in small letters.
+const fileCounters = new WeakMap(); // for each `taken`
 export function freeFileName(name, taken) {
   const [, stem, ending] = name.match(/^(.+?)((?:\.tar)?\.[^.]*)?$/s) || ['', name, ''];
-  let free = name;
-  for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${stem} (${i})${ending || ''}`;
+  if (!fileCounters.has(taken)) fileCounters.set(taken, new Map());
+  const next = fileCounters.get(taken), key = name.toLowerCase();
+  let free = name, number = next.get(key) ?? 2;
+  while (taken.has(free.toLowerCase())) free = `${stem} (${number++})${ending || ''}`;
+  next.set(key, number);
   taken.add(free.toLowerCase());
   return free;
 }

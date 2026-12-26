@@ -2,6 +2,7 @@
 // CSV, JSON and other text files that hold tables.
 // No page access, so Node can test it.
 import { decodeChosen, decodeText, encodingNote } from './decode.js';
+import { nameCounter } from './file-names.js';
 import { dayOrder, isInDigits, readMoment } from './dates.js';
 import { exactNumber, extent, readColumn, readNumber, withPoint } from './numbers.js';
 import { withoutOpen } from './pieces.js';
@@ -347,17 +348,18 @@ export function excelFormula(text, down = 1) {
 // Sheet names that Excel accepts, all different: at most 31 characters, without [ ] / \ ? * : and outer apostrophes.
 export function sheetNames(names) {
   const taken = new Set();
+  const cut = (text, length) => {
+    if (text.length <= length) return text;
+    const short = text.slice(0, length);
+    return (/[\ud800-\udbff]$/.test(short) ? short.slice(0, -1) : short).trim();
+  };
+  const freeName = nameCounter({ write: (name, number) => cut(name, 31 - ` (${number})`.length) + ` (${number})` });
   return names.map(name => {
     const clean = String(name ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}\ufffe\uffff]/gu, ' ').replaceAll('[', '(').replaceAll(']', ')').replace(/(?:(?<!\s)\s+)?[/\\?*:]+\s*/g, '-').trim();
-    const cut = (text, length) => {
-      if (text.length <= length) return text;
-      const short = text.slice(0, length);
-      return (/[\ud800-\udbff]$/.test(short) ? short.slice(0, -1) : short).trim();
-    };
     const base = cut(clean, 31).replace(/^'+|'+$/g, '').trim() || 'Sheet';
     // Excel keeps the name History for itself.
-    let result = base.toLowerCase() === 'history' ? base + '_' : base;
-    for (let number = 2; taken.has(result.toLowerCase()); number++) result = cut(base, 31 - ` (${number})`.length) + ` (${number})`;
+    const wanted = base.toLowerCase() === 'history' ? base + '_' : base;
+    const result = taken.has(wanted.toLowerCase()) ? freeName(base, name => name === base || taken.has(name.toLowerCase()), base.toLowerCase()) : wanted;
     taken.add(result.toLowerCase());
     return result;
   });
