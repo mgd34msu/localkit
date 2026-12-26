@@ -1,45 +1,74 @@
-1 av slice 200 for 300 {"parts":[128782,26226],"video":1.2988662131519275,"decoded":1.2988541666666666}
-1 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
-1 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-1 a slice 200 for 2000 {"parts":[1804,749,677,573,713,1497,631,590,683,1497],"video":2.065,"decoded":2.0172291666666666}
-1 a slice 0 for 2000 {"parts":[9112],"video":2.065,"decoded":2.0172291666666666}
-1 av slice 200 for 2000 {"parts":[184389,145832],"video":2.0651247165532878,"decoded":2.0651041666666665}
-1 av slice 200 for 300 {"parts":[182872,29959],"video":1.1595464852607709,"decoded":1.1595416666666667}
-1 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
-1 a slice 0 for 300 {"parts":[2439],"video":0.3233333333333333,"decoded":0.2757291666666667}
-2 av slice 200 for 300 {"parts":[127921,30260],"video":1.1595464852607709,"decoded":1.1595416666666667}
-2 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
-2 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-2 a slice 200 for 2000 {"parts":[1869,684,677,573,713,1434,637,647,683,1497],"video":2.065,"decoded":2.0172291666666666}
-2 a slice 0 for 2000 {"parts":[8665],"video":2.0416666666666665,"decoded":1.994}
-2 av slice 200 for 2000 {"parts":[181101,143767],"video":2.0651247165532878,"decoded":2.0651041666666665}
-2 av slice 200 for 300 {"parts":[183526,30218],"video":1.182766439909297,"decoded":1.18275}
-2 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
-2 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-3 av slice 200 for 300 {"parts":[129752,26207],"video":1.2292063492063492,"decoded":1.2291875}
-3 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
-3 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-3 a slice 200 for 2000 {"parts":[1869,684,677,573,1041,1169,631,590,683,1497],"video":2.065,"decoded":2.0172291666666666}
-3 a slice 0 for 2000 {"parts":[8158],"video":2.0416666666666665,"decoded":1.994}
-3 av slice 200 for 2000 {"parts":[181188],"video":1.0434467120181405,"decoded":1.0434375}
-3 av slice 200 for 300 {"parts":[179576,30247],"video":1.1595464852607709,"decoded":1.1595416666666667}
-3 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
-3 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-4 av slice 200 for 300 {"parts":[131310,26234],"video":1.182766439909297,"decoded":1.18275}
-4 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
-4 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-4 a slice 200 for 2000 {"parts":[1869,804,618,628,1082,1074,569,720,689,1361],"video":2.065,"decoded":2.0172291666666666}
-4 a slice 0 for 2000 {"parts":[8720],"video":2.065,"decoded":2.0172291666666666}
-4 av slice 200 for 2000 {"parts":[183130],"video":1.0666666666666667,"decoded":1.0666666666666667}
-4 av slice 200 for 300 {"parts":[181708,430],"video":1.1595464852607709,"decoded":1.1595416666666667}
-4 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
-4 a slice 0 for 300 {"parts":[2439],"video":0.3233333333333333,"decoded":0.2757291666666667}
-5 av slice 200 for 300 {"parts":[128218,30166],"video":1.1131065759637189,"decoded":1.1131041666666666}
-5 a slice 200 for 300 {"parts":[1869,759],"video":0.3466666666666667,"decoded":0.2989375}
-5 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
-5 a slice 200 for 2000 {"parts":[1804,749,677,573,713,1434,637,647,683,1497],"video":2.065,"decoded":2.0172291666666666}
-5 a slice 0 for 2000 {"parts":[8158],"video":2.0416666666666665,"decoded":1.994}
-5 av slice 200 for 2000 {"parts":[181802],"video":1.0666666666666667,"decoded":1.0666666666666667}
-5 av slice 200 for 300 {"parts":[183087,30204],"video":1.205986394557823,"decoded":1.2059791666666666}
-5 a slice 200 for 300 {"parts":[1804,824],"video":0.3466666666666667,"decoded":0.2989375}
-5 a slice 0 for 300 {"parts":[2524],"video":0.3466666666666667,"decoded":0.2989375}
+next part 1700     lost -49 | {"ended":2179,"film":2228,"at":[1068,2179,2194],"late":0,"ok":true,"waited":477}
+next part 1700     lost -59 | {"ended":2262,"film":2321,"at":[1159,2262,2269],"late":0,"ok":true,"waited":559}
+next part 1700 pre lost -74 | {"ended":2200,"film":2274,"at":[1103,2200,2208],"late":0,"ok":true,"waited":499}
+next part 1700 pre lost -75 | {"ended":2199,"film":2274,"at":[1105,2199,2207],"late":0,"ok":true,"waited":498}
+next part 2400     lost -61 | {"ended":3397,"film":3458,"at":[1114,2242,3397,3403],"late":0,"ok":true,"waited":995}
+next part 2400     lost -69 | {"ended":3320,"film":3389,"at":[1082,2179,3320,3327],"late":0,"ok":true,"waited":919}
+next part 2400 pre lost -87 | {"ended":3395,"film":3482,"at":[1097,2201,3394,3399],"late":0,"ok":true,"waited":1001}
+next part 2400 pre lost -91 | {"ended":3344,"film":3435,"at":[1103,2199,3344,3356],"late":0,"ok":true,"waited":946}
+next part 3100     lost -92 | {"ended":3297,"film":3389,"at":[1098,2195,3297,3306],"late":0,"ok":true,"waited":195}
+next part 3100 pre lost -101 | {"ended":3334,"film":3435,"at":[1101,2199,3334,3339],"late":0,"ok":true,"waited":238}
+next part 3100 pre lost -77 | {"ended":3405,"film":3482,"at":[1164,2265,3405,3407],"late":0,"ok":true,"waited":305}
+noslice   1700     lost -38 | {"ended":1702,"film":1740,"at":[1719],"late":0,"ok":true,"waited":1}
+noslice   1700     lost -61 | {"ended":1702,"film":1763,"at":[1711],"late":0,"ok":true,"waited":0}
+noslice   1700 pre lost -63 | {"ended":1700,"film":1763,"at":[1709],"late":0,"ok":true,"waited":0}
+noslice   1700 pre lost -64 | {"ended":1699,"film":1763,"at":[1709],"late":0,"ok":true,"waited":0}
+noslice   2400     lost -59 | {"ended":2401,"film":2460,"at":[2415],"late":0,"ok":true,"waited":0}
+noslice   2400 pre lost -84 | {"ended":2399,"film":2483,"at":[2409],"late":0,"ok":true,"waited":0}
+noslice   2400 pre lost 450 | {"ended":2399,"film":1949,"at":[2408],"late":0,"ok":true,"waited":0}
+noslice   3100     lost 430 | {"ended":3099,"film":2669,"at":[3115],"late":0,"ok":true,"waited":0}
+noslice   3100 pre lost 408 | {"ended":3100,"film":2692,"at":[3114],"late":0,"ok":true,"waited":0}
+noslice   3100 pre lost 428 | {"ended":3097,"film":2669,"at":[3106],"late":0,"ok":true,"waited":0}
+pause     1700     lost 26 | {"ended":1859,"film":1833,"at":[1142,1866],"late":0,"ok":true,"waited":156}
+pause     1700     lost 35 | {"ended":1868,"film":1833,"at":[1168,1875],"late":0,"ok":true,"waited":160}
+pause     1700 pre lost 18 | {"ended":1851,"film":1833,"at":[1202,1857],"late":0,"ok":true,"waited":152}
+pause     1700 pre lost 21 | {"ended":1854,"film":1833,"at":[1166,1861],"late":0,"ok":true,"waited":153}
+pause     2400     lost 23 | {"ended":2553,"film":2530,"at":[1105,2264,2560],"late":0,"ok":true,"waited":153}
+pause     2400 pre lost 21 | {"ended":2551,"film":2530,"at":[1153,2296,2554],"late":0,"ok":true,"waited":151}
+pause     2400 pre lost 23 | {"ended":2553,"film":2530,"at":[1103,2204,2562],"late":0,"ok":true,"waited":153}
+pause     3100     lost 13 | {"ended":3262,"film":3249,"at":[1070,2211,3272],"late":0,"ok":true,"waited":158}
+pause     3100 pre lost 29 | {"ended":3255,"film":3226,"at":[1109,2227,3102,3262],"late":0,"ok":true,"waited":156}
+pause     3100 pre lost 4 | {"ended":3253,"film":3249,"at":[1250,2342,3270],"late":0,"ok":true,"waited":152}
+request   1700     lost -39 | {"ended":2003,"film":2042,"at":[1066,2007],"late":0,"ok":true,"waited":301}
+request   1700     lost -39 | {"ended":2003,"film":2042,"at":[1167,2014],"late":0,"ok":true,"waited":302}
+request   1700 pre lost -61 | {"ended":2004,"film":2065,"at":[1065,2012],"late":0,"ok":true,"waited":304}
+request   1700 pre lost -65 | {"ended":2000,"film":2065,"at":[1062,2005],"late":0,"ok":true,"waited":302}
+request   2400     lost -55 | {"ended":2707,"film":2762,"at":[1075,2215,2719],"late":0,"ok":true,"waited":302}
+request   2400     lost -56 | {"ended":2706,"film":2762,"at":[1159,2244,2719],"late":0,"ok":true,"waited":304}
+request   2400 pre lost -62 | {"ended":2700,"film":2762,"at":[1106,2267,2710],"late":0,"ok":true,"waited":301}
+request   2400 pre lost -81 | {"ended":2704,"film":2785,"at":[1082,2264,2716],"late":0,"ok":true,"waited":302}
+request   3100     lost -83 | {"ended":3329,"film":3412,"at":[1150,2288,3328,3375],"late":0,"ok":true,"waited":228}
+request   3100 pre lost -105 | {"ended":3330,"film":3435,"at":[1102,2195,3330,3339],"late":0,"ok":true,"waited":234}
+request   3100 pre lost -81 | {"ended":3377,"film":3458,"at":[1101,2196,3376,3382],"late":0,"ok":true,"waited":278}
+slice1000 1700     lost -36 | {"ended":1704,"film":1740,"at":[1718],"late":0,"ok":true,"waited":0}
+slice1000 1700     lost -39 | {"ended":1701,"film":1740,"at":[1712],"late":0,"ok":true,"waited":0}
+slice1000 1700 pre lost -40 | {"ended":1700,"film":1740,"at":[1714],"late":0,"ok":true,"waited":0}
+slice1000 1700 pre lost -62 | {"ended":1701,"film":1763,"at":[1710],"late":0,"ok":true,"waited":0}
+slice1000 2400     lost 431 | {"ended":2403,"film":1972,"at":[2069,2414],"late":0,"ok":true,"waited":0}
+slice1000 2400 pre lost -62 | {"ended":2398,"film":2460,"at":[2045,2405],"late":0,"ok":true,"waited":0}
+slice1000 2400 pre lost 428 | {"ended":2400,"film":1972,"at":[2037,2403],"late":0,"ok":true,"waited":0}
+slice1000 3100     lost -54 | {"ended":3102,"film":3156,"at":[2037,3096,3109],"late":0,"ok":true,"waited":0}
+slice1000 3100 pre lost -57 | {"ended":3099,"film":3156,"at":[2036,3043,3103],"late":0,"ok":true,"waited":0}
+slice1000 3100 pre lost -80 | {"ended":3100,"film":3180,"at":[2046,3084,3113],"late":0,"ok":true,"waited":1}
+stop      1700     lost -35 | {"ended":1705,"film":1740,"at":[1077,1708],"late":0,"ok":true,"waited":0}
+stop      1700     lost -40 | {"ended":1700,"film":1740,"at":[1102,1706],"late":0,"ok":true,"waited":0}
+stop      1700 pre lost -42 | {"ended":1698,"film":1740,"at":[1068,1710],"late":0,"ok":true,"waited":0}
+stop      1700 pre lost 370 | {"ended":1669,"film":1299,"at":[1577,1675],"late":0,"ok":true,"waited":0}
+stop      2400     lost -53 | {"ended":2407,"film":2460,"at":[1102,2263,2414],"late":0,"ok":true,"waited":0}
+stop      2400     lost -57 | {"ended":2403,"film":2460,"at":[1067,2268,2412],"late":0,"ok":true,"waited":0}
+stop      2400 pre lost -61 | {"ended":2399,"film":2460,"at":[1061,2264,2410],"late":0,"ok":true,"waited":1}
+stop      2400 pre lost -62 | {"ended":2398,"film":2460,"at":[1100,2220,2405],"late":0,"ok":true,"waited":0}
+stop      3100     lost -79 | {"ended":3101,"film":3180,"at":[1107,2210,3106],"late":0,"ok":true,"waited":0}
+stop      3100 pre lost -81 | {"ended":3099,"film":3180,"at":[1167,2301,3109],"late":0,"ok":true,"waited":0}
+stop      3100 pre lost 501 | {"ended":3100,"film":2599,"at":[1689,2783,3108],"late":0,"ok":true,"waited":1}
+tracks    1700     lost 595 | {"ended":1710,"film":1115,"at":[1146],"late":0,"ok":true,"waited":9}
+tracks    1700     lost 640 | {"ended":1707,"film":1067,"at":[1103],"late":0,"ok":true,"waited":6}
+tracks    1700 pre lost 578 | {"ended":1714,"film":1136,"at":[1165],"late":0,"ok":true,"waited":15}
+tracks    1700 pre lost 595 | {"ended":1708,"film":1113,"at":[1143],"late":0,"ok":true,"waited":7}
+tracks    2400     lost 187 | {"ended":2415,"film":2228,"at":[1090,2271],"late":0,"ok":true,"waited":6}
+tracks    2400     lost 84 | {"ended":2406,"film":2322,"at":[1162,2321],"late":0,"ok":true,"waited":4}
+tracks    2400 pre lost 200 | {"ended":2404,"film":2204,"at":[1101,2199],"late":0,"ok":true,"waited":7}
+tracks    2400 pre lost 201 | {"ended":2405,"film":2204,"at":[1106,2211],"late":0,"ok":true,"waited":5}
+tracks    3100     lost 1003 | {"ended":3116,"film":2113,"at":[1069,2122],"late":0,"ok":true,"waited":8}
+tracks    3100 pre lost 831 | {"ended":3106,"film":2275,"at":[1163,2283],"late":0,"ok":true,"waited":7}
+tracks    3100 pre lost 948 | {"ended":3106,"film":2158,"at":[1099,2173],"late":0,"ok":true,"waited":6}
