@@ -20,7 +20,7 @@ import { showEncodings } from './shared/encoding-choice.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
-import { placeWhenRead } from './shared/film-start.js';
+import { needsCanvas, prepareFilm } from './shared/film-player.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 // 64.5 gives 1:04.5. Whole seconds come without the tenths unless `tenths` asks for them.
 const clock = (seconds, tenths = false) => {
@@ -270,7 +270,7 @@ export function mountVideoStudio(host) {
     if (file === shown) return;
     shown = file;
     shownAt = null;
-    if (file) { placeWhenRead(video, file); video.src = links.url(file, 'clip'); return; }
+    if (file) { prepareFilm(video, file); video.src = links.url(file, 'clip'); return; }
     video.removeAttribute('src');
     video.load();
     links.release('clip');
@@ -490,6 +490,7 @@ export function mountVideoStudio(host) {
       const v = document.createElement('video'), url = URL.createObjectURL(file);
       v.setAttribute('aria-hidden', 'true');
       v.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none';
+      v.toggleAttribute('data-drawn', needsCanvas(file)); // no place on the page
       document.body.append(v);
       const event = (name, most) => new Promise(resolve => { v['on' + name] = resolve; v.onerror = resolve; setTimeout(resolve, most); });
       // On a busy computer the picture comes only some time after `seeked`, and until then the one from before the jump can
@@ -503,7 +504,6 @@ export function mountVideoStudio(host) {
         watch();
         v.muted = true;
         v.preload = 'auto';
-        placeWhenRead(v, file);
         v.src = url;
         await event('loadedmetadata', 15000);
         if (v.videoWidth) await picture(undefined, most);
@@ -521,6 +521,8 @@ export function mountVideoStudio(host) {
           const isThere = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 === 3 ? shown !== undefined && value > 0 : value > 4);
           draw();
           if (!isThere()) { await picture(undefined, most * 3); draw(); }
+          // WebKit on Linux names the picture of a video without a place a moment before it can be drawn.
+          for (let i = 0; i < 20 && shown !== undefined && !isThere(); i++) { await new Promise(done => setTimeout(done, 50)); draw(); }
           if (isThere()) thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
           showCards(clips);
         }

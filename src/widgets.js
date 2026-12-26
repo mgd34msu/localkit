@@ -26,7 +26,7 @@ import { decodeText, encodingNote, readFileText } from './shared/decode.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { fieldFit, typesInFile } from './shared/file-routing.js';
 import { inTurns } from './shared/turns.js';
-import { placeWhenRead } from './shared/film-start.js';
+import { prepareFilm } from './shared/film-player.js';
 import { withLength } from './shared/webm-length.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
@@ -611,12 +611,12 @@ function mountRecorder(host, widget, app) {
     const media = document.createElement(snapshot ? 'img' : camera || screen ? 'video' : 'audio');
     const slot = ++made, link = links.link(blob, name, slot);
     link.textContent = 'Download ' + name; link.className = 'button secondary-button';
-    if (media.localName === 'video') placeWhenRead(media, blob);
-    media.src = link.href;
     if (!snapshot) media.controls = true;
     const entry = document.createElement('div');
     entry.dataset.slot = slot;
     entry.append(media, link);
+    if (media.localName === 'video') prepareFilm(media, blob);
+    media.src = link.href;
     // What could not be kept stays here beside the new one.
     for (const older of [...output.children]) if (!keeper.open(older.querySelector('a'))) { older.remove(); links.release(Number(older.dataset.slot)); }
     output.prepend(entry);
@@ -2220,7 +2220,7 @@ function mountTrimWidget(host, kind) {
     showSelection();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
-    if (!audio) placeWhenRead(preview, file);
+    if (!audio) prepareFilm(preview, file);
     preview.src = objectUrl;
     status.textContent = 'Loading preview…';
     try {

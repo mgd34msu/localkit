@@ -69,7 +69,9 @@
 /* Keeps what gets the focus or is scrolled to clear of the sticky top bar and of the storage notice. */
 html { scroll-padding: calc(var(--header-height) * var(--ui-zoom) + 8px) 0 calc(var(--notice-room) * var(--ui-zoom)); }
 [hidden] { display: none !important; }
-video[data-unread] { display: none !important; } /* see src/shared/film-start.js */
+video[data-drawn] { display: none !important; } /* see src/shared/film-player.js */
+.film-picture { display: block; max-width: 100%; object-fit: contain; }
+.film-bar input[type=range] { flex: 1 1 140px; width: auto; min-width: 0; }
 body { margin: 0; min-width: calc(300px / var(--ui-zoom)); background: var(--bg); color: var(--ink); font: 500 16px/1.5 var(--font); }
 button, input, select, textarea { font: inherit; }
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
@@ -268,7 +270,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .diff-output .added { color: var(--added); background: #15733b40; }
 .diff-output .removed { color: var(--removed); background: #9b262644; text-decoration: line-through; }
 .download-list { display: grid; gap: 8px; }
-.download-list img, .download-list video, .canvas-output canvas, .chart { display: block; max-width: 100%; height: auto; }
+.download-list img, .download-list video, .download-list .film-picture, .canvas-output canvas, .chart { display: block; max-width: 100%; height: auto; }
 .chart-tip { position: fixed; z-index: 1000; max-width: min(360px, calc(100vw - 16px)); padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); box-shadow: 0 6px 20px rgb(0 0 0 / .35); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
 .chart-tip[hidden] { display: none; }
 .chart-names { margin: 6px 0 10px; min-width: 0; font-size: 13px; }
@@ -276,7 +278,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .chart-names ol { max-height: 220px; margin: 6px 0 0; padding-left: 3em; overflow: auto; }
 .chart-names bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chart-names .chart-title { margin: 6px 0 0; font-weight: 700; }
-.download-list img, .download-list video, .canvas-output canvas { max-height: 480px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); margin-bottom: 8px; }
+.download-list img, .download-list video, .download-list .film-picture, .canvas-output canvas { max-height: 480px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); margin-bottom: 8px; }
 .download-list audio { display: block; width: 100%; margin-bottom: 8px; }
 .download-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .download-link { max-width: 100%; text-align: left; }
@@ -374,7 +376,7 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .widget-panel input[type="color"] { height: 30px; padding: 2px; }
 /* The label stands above its field, so a button in the middle of the row would stand higher than the field. */
 .widget-controls:has(> label > input) > .button { align-self: flex-end; }
-.widget-panel audio, .widget-panel video { display: block; max-width: 100%; margin: 10px 0; }
+.widget-panel audio, .widget-panel video, .widget-panel .film-picture { display: block; max-width: 100%; margin: 10px 0; }
 .widget-panel img { display: block; max-width: 100%; max-height: 400px; margin-bottom: 10px; }
 
 @media (max-width: 1170px) {

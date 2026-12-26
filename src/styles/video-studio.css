@@ -8,7 +8,7 @@
 .video-zoombox { margin: 0 auto; width: min(100%, (62 * var(--vh) - 2px) * var(--ratio, 1.78)); }
 .video-stage { position: relative; overflow: hidden; background: #000; }
 .video-picture { position: absolute; overflow: hidden; }
-.video-picture video { position: absolute; left: 50%; top: 50%; max-width: none; margin: 0; object-fit: fill; }
+.video-picture video, .video-picture .film-picture { position: absolute; left: 50%; top: 50%; max-width: none; margin: 0; object-fit: fill; }
 .transport-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .clip-card.is-drop { outline: 2px solid var(--accent); outline-offset: 2px; }
 .video-side .editor-group label { display: block; margin: 8px 0; }

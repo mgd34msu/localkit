@@ -12,44 +12,69 @@ const film = () => {
   if (!made) toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=10:d=2', '-f', 'lavfi', '-i', 'sine=d=2', '-c:v', 'libvpx', '-c:a', 'libopus', '-shortest', made = join(folder, 'film.webm')]);
   return made;
 };
-// Notes for every video of the page whether it had a place there while the browser read its beginning.
-const watchStarts = () => {
-  window.starts = [];
-  document.addEventListener('loadedmetadata', ({ target }) => { if (target.localName === 'video') window.starts.push(target.checkVisibility()); }, true);
+// Makes the page take the browser for Safari 27, which stops a tab for good as soon as a WebM film has a place on the page.
+const asSafari = () => {
+  Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' });
+  Object.defineProperty(Navigator.prototype, 'userAgent', { get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15' });
+  window.placed = 0;
+  const look = () => { for (const video of document.querySelectorAll('video')) if (/^blob:/.test(video.src) && video.checkVisibility()) window.placed++; requestAnimationFrame(look); };
+  look();
 };
-const placedLater = async (page) => {
-  const starts = await page.evaluate(() => window.starts.splice(0));
-  assert.ok(starts.length > 0, 'No video of the page was read');
-  assert.ok(starts.every((shown) => !shown), 'A video stood on the page before its beginning was read');
-};
+const neverPlaced = async (page) => assert.equal(await page.evaluate(() => window.placed), 0, 'A WebM film had a place on the page');
+// What the canvas shows, as the number of its colors and a sum over its pixels
+const picture = (canvas) => canvas.evaluate((node) => {
+  const { data } = node.getContext('2d').getImageData(0, 0, node.width, node.height), pixels = new Uint32Array(data.buffer);
+  return { colors: new Set(pixels).size, sum: pixels.reduce((sum, pixel) => (sum * 31 + pixel) | 0, 0) };
+});
+const until = async (test) => { for (const end = Date.now() + 30000; !(await test()); await new Promise((done) => setTimeout(done, 50))) if (Date.now() > end) throw new Error('Never: ' + test); };
 
 export const checks = [
   {
     tool: 'video-converter',
-    name: 'a WebM film gets its place on the page when it is read, because Safari can stop for good before',
+    name: 'in Safari 27 a WebM film is shown on a canvas that plays, stops and goes to a place',
     async run({ open }) {
-      const session = await open({ init: watchStarts }), { page } = session;
+      const session = await open({ init: asSafari }), { page } = session;
       await session.runTool('video-converter', { files: film(), format: 'WebM' });
-      const shown = page.locator('#result video');
-      await shown.waitFor();
-      await placedLater(page);
-      assert.ok((await shown.boundingBox()).width > 100);
-      await session.openTool('video-trim-widget');
-      await page.locator('#tool-widget [data-file]').setInputFiles(film());
-      await page.getByText('Loaded film.webm').waitFor();
-      await page.locator('#tool-widget video').waitFor();
-      await placedLater(page);
+      const canvas = page.locator('#result .film-picture'), play = page.locator('#result [data-film-play]'), place = page.locator('#result .film-bar input');
+      await canvas.waitFor();
+      await until(async () => (await picture(canvas)).colors > 50);
+      assert.deepEqual(await canvas.evaluate((node) => [node.width, node.height]), [320, 180]);
+      const first = await picture(canvas);
+      await place.evaluate((node) => { node.value = 1; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      await until(async () => { const now = await picture(canvas); return now.sum !== first.sum && now.colors > 50; });
+      assert.match(await page.locator('#result .film-bar').innerText(), /0:01 \/ 0:0[12]/);
+      const before = await picture(canvas);
+      await page.locator('#result [data-film-sound]').click();
+      assert.equal(await page.locator('#result video').evaluate((node) => node.muted), true);
+      await play.click();
+      await until(async () => (await picture(canvas)).sum !== before.sum);
+      await until(async () => (await play.textContent()) === 'Play');
+      await neverPlaced(page);
+      // A film of another kind keeps the player of the browser.
+      await session.runTool('video-converter', { files: film(), format: 'MP4' });
+      await page.locator('#result video').waitFor();
+      assert.equal(await canvas.count(), 0);
     },
   },
   {
     tool: 'video-suite',
-    name: 'a WebM clip gets its place in Video Studio when it is read, and the player shows it',
+    name: 'in Safari 27 Video Trim and Video Studio show the pictures of a WebM film on a canvas',
     async run({ open }) {
-      const session = await open({ init: watchStarts }), page = await session.openTool('video-suite');
+      const session = await open({ init: asSafari });
+      let page = await session.openTool('video-trim-widget');
+      await page.locator('#tool-widget [data-file]').setInputFiles(film());
+      await page.getByText('Loaded film.webm').waitFor();
+      await until(async () => (await picture(page.locator('#tool-widget .film-picture'))).colors > 50);
+      await neverPlaced(page);
+      page = await session.openTool('video-suite');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles(film());
-      await page.locator('#tool-widget [data-clip]').first().waitFor();
-      await page.waitForFunction(() => { const video = document.querySelector('#tool-widget [data-preview]'); return video.videoWidth === 320 && video.checkVisibility(); });
-      await placedLater(page);
+      const canvas = page.locator('#tool-widget [data-picture] .film-picture');
+      await canvas.waitFor();
+      await until(async () => (await picture(canvas)).colors > 50);
+      const shown = await canvas.boundingBox(), stage = await page.locator('#tool-widget [data-stage]').boundingBox();
+      for (const side of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(shown[side] - stage[side]) < 2, `The picture does not fill the stage: ${side} ${shown[side]} and ${stage[side]}`);
+      await page.locator('#tool-widget [data-clip] img, #tool-widget [data-clip] canvas').first().waitFor();
+      await neverPlaced(page);
     },
   },
 ];
