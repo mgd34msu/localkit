@@ -53,6 +53,19 @@ export function recordingEnd(recorder) {
   };
 }
 
+// Calls `act` when the recording has begun, so that nothing is missing of what is said from then on. Firefox opens the microphone only
+// after start(), and it can send its event `start` two seconds before the first sound arrives. So there the first piece of the
+// recording says it. Safari gives that only after a second or later, and there and in Chromium `start` is right.
+const isFirefox = 'mozInnerScreenX' in globalThis;
+export function whenRecording(recorder, act) {
+  const type = isFirefox ? 'dataavailable' : 'start';
+  recorder.addEventListener(type, function begun({ data }) {
+    if (data && !data.size) return;
+    recorder.removeEventListener(type, begun);
+    if (recorder.state === 'recording') act();
+  });
+}
+
 // Keeps what a page has recorded and offers as download links. add() stores a file in Your Files and resolves to whether
 // that worked. What was neither kept nor downloaded is open(): the browser asks before a reload, and leave() downloads it.
 export function recordingKeeper(app, busy = () => false) {

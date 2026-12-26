@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving } from './shared/leaving.js';
-import { downloadFile, recordingEnd, recordingName, rescue } from './shared/recordings.js';
+import { downloadFile, recordingEnd, recordingName, rescue, whenRecording } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, openSound, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
 import { keptContext } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showPresets, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
@@ -689,12 +689,11 @@ export function mountAudioStudio(host, app) {
       if (left) { microphoneOff(stream); return; }
       const recorder = new MediaRecorder(stream), end = recordingEnd(recorder), parts = [], { signal } = reading;
       recorder.ondataavailable = event => parts.push(event.data);
-      // Firefox opens the microphone after start(), and that can take two seconds. What was said before this event is not in the file.
-      recorder.onstart = () => {
-        if (recording?.recorder !== recorder || recorder.state !== 'recording') return;
+      whenRecording(recorder, () => {
+        if (recording?.recorder !== recorder) return;
         recording.hasBegun = true;
         if (status.textContent.includes(STARTING)) say(status.textContent.replace(STARTING, RECORDING));
-      };
+      });
       recorder.onstop = async () => {
         microphoneOff(stream);
         recording = null;

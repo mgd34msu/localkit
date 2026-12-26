@@ -15,7 +15,7 @@ import { loadProblem, showLoading, showLoadProblem, workerProblem } from './shar
 import { mergeText } from './shared/merge-text.js';
 import { afterOlderTab, afterOwnChange, boardParts, dayParts, emptyNote, lineParts, listParts, withoutBack, withoutMissing } from './shared/older-tab.js';
 import { askBeforeLeaving } from './shared/leaving.js';
-import { downloadFile, recordingEnd, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
+import { downloadFile, recordingEnd, recordingKeeper, recordingName, rescue, whenRecording } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, openSound, waveform } from './shared/sound.js';
@@ -641,8 +641,8 @@ function mountRecorder(host, widget, app) {
         const chunks = [], own = recorder = new MediaRecorder(stream);
         endRecording = recordingEnd(own);
         let startedAt = 0;
-        // Firefox opens the devices after start(), and that can take two seconds. What was said before this event is not in the file.
-        own.onstart = () => { startedAt = performance.now(); if (recorder === own) status.textContent = 'Recording…'; };
+        own.onstart = () => { startedAt = performance.now(); };
+        whenRecording(own, () => { if (recorder === own) status.textContent = 'Recording…'; });
         own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
         own.onstop = async () => {
           if (!chunks.length) { sayDone('Nothing was recorded.'); return; }

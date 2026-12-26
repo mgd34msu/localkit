@@ -261,7 +261,8 @@ export const checks = [
       const media = page.locator(widget + ' :is(audio, video)[controls]');
       await media.evaluate((node) => new Promise((done) => { if (node.readyState) done(); else node.onloadedmetadata = done; }));
       const seen = await media.evaluate((node) => [node.duration, node.seekable.end(0)]);
-      for (const seconds of seen) assert.ok(seconds > 1.5 && seconds < longest, `The player shows ${seen}`);
+      // Nothing is missing of what was said after "Recording…".
+      for (const seconds of seen) assert.ok(seconds > 2.2 && seconds < longest, `The player shows ${seen}`);
       assert.equal(await media.evaluate((node) => new Promise((done) => { node.onseeked = () => done(node.currentTime); node.currentTime = 1; })), 1);
       const download = page.waitForEvent('download');
       await page.click(widget + ' a[download]');
@@ -273,10 +274,13 @@ export const checks = [
     tool,
     name: 'a recorder says that it records when the browser has begun, not before',
     async run({ open }) {
-      // Firefox opens the microphone after start(), which took 1.7 seconds on a busy computer.
+      // Firefox opens the microphone after start(), and on a busy computer its event `start` came two seconds before the first sound. So
+      // there the first piece of the recording counts, which comes after `start`.
       const session = await open({ init: () => {
-        const { set } = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstart');
-        Object.defineProperty(MediaRecorder.prototype, 'onstart', { configurable: true, set(act) { set.call(this, (event) => { window.begin = () => act.call(this, event); }); } });
+        const sign = 'mozInnerScreenX' in window ? 'dataavailable' : 'start', { addEventListener } = EventTarget.prototype, held = [];
+        MediaRecorder.prototype.addEventListener = function (type, act, ...more) {
+          addEventListener.call(this, type, type === sign ? (event) => { held.push(() => act.call(this, event)); window.begin = () => { for (const tell of held.splice(0)) tell(); }; } : act, ...more);
+        };
       } });
       const page = await session.openTool(tool), status = page.locator(widget + ' [role=status]').first();
       await page.click(tool === 'audio-suite' ? '[data-record]' : '[data-start]');
