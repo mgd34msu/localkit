@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { inWebKit } from '../other-browsers.mjs';
 import { EDITS, LEAVE, descriptions, editor, filesOf, looks, picker, picture, says, setField, settled, statusOf, wait } from './autosave.mjs';
 
 // Closes the tab and returns a new one with the same Studio.
@@ -46,6 +47,23 @@ const standsStill = () => {
   const { postMessage } = BroadcastChannel.prototype;
   window.isStill = false;
   BroadcastChannel.prototype.postMessage = function (data) { if (!(window.isStill && data?.here)) postMessage.call(this, data); };
+};
+// Counts the files that came out of the database and are stored in it once more, as they are or in another File.
+const countsTied = () => {
+  const { get, put, add } = IDBObjectStore.prototype, { slice } = Blob.prototype, tied = new WeakSet();
+  window.tied = 0;
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    request.addEventListener('success', () => { if (request.result instanceof Blob) tied.add(request.result); });
+    return request;
+  };
+  for (const [name, own] of Object.entries({ put, add })) IDBObjectStore.prototype[name] = function (value, ...key) { if (tied.has(value)) window.tied++; return own.call(this, value, ...key); };
+  Blob.prototype.slice = function (...place) { const part = slice.apply(this, place); if (tied.has(this)) tied.add(part); return part; };
+  for (const name of ['Blob', 'File']) window[name] = new Proxy(window[name], { construct(target, values, made) {
+    const file = Reflect.construct(target, values, made);
+    if (Array.isArray(values[0]) && values[0].some((part) => tied.has(part))) tied.add(file);
+    return file;
+  } });
 };
 
 export const checks = [
@@ -257,7 +275,7 @@ export const checks = [
     name: `the clips of a tab that stood still can be read and stored after another tab has deleted them${plainHttp ? ' over plain HTTP' : ''}`,
     timeout: 90000,
     async run({ open, fixtures }) {
-      const session = await open({ plainHttp, init: standsStill }), buffer = await readFile(join(await fixtures(), 'video.mp4'));
+      const session = await open({ plainHttp, init: `(${standsStill})(); (${countsTied})();` }), buffer = await readFile(join(await fixtures(), 'video.mp4'));
       const first = await session.openTool('video-suite'), clips = async (page) => (await page.locator('[data-clip] strong').allTextContents()).map((name) => name.slice(3, -4));
       await picker(first, '[data-add-clips]').setInputFiles(['one', 'two'].map((name) => ({ name: name + '.mp4', mimeType: 'video/mp4', buffer })));
       await says(first, /^Added/);
@@ -285,6 +303,8 @@ export const checks = [
       await says(first, /Another tab has changed the saved project/);
       await until(async () => (await descriptions(first, 'video2')).includes('one.mp4'), 'the first tab should store its own copy');
       assert.equal(await first.locator('#storage-notice').count(), 0);
+      // In WebKit, such a file can be read only for as long as its first entry is there, and that one is about to go.
+      if (inWebKit) assert.equal(await first.evaluate(() => window.tied), 0, 'files that are tied to another entry');
       await first.reload();
       await says(first, /^Restored/);
       assert.deepEqual(await clips(first), ['one', 'two']);

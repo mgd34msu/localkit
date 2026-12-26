@@ -1,5 +1,5 @@
 import { toBase64, fromBase64 } from './tools/schema.js';
-import { hasChanged } from './shared/changed-files.js';
+import { hasChanged, isWatched } from './shared/changed-files.js';
 import { aesDecrypt, aesEncrypt, DecryptError, pbkdf2 } from './shared/crypto.js';
 import { markOfText, usablePart } from './shared/stored.js';
 import { isOwnName } from './shared/studio-files.js';
@@ -468,8 +468,13 @@ export const takesBlobs = database => new Promise(resolve => {
   } catch (error) { resolve(isStorageFull(error)); }
 });
 // WebKit takes no Blob in a private window, but it takes bytes. Such a file is { type, bytes } in the database.
+// A file that came out of the database and is stored under another name stays tied to its first entry in WebKit. When that is
+// deleted, both are gone for good. So there the database gets a copy of everything that is not a file from disk.
 // With 'add' as `action`, a file that another tab has stored under this name meanwhile stays, and the result is false.
-async function putInDatabase(id, file, action) {
+const TIES_FILES = 'GestureEvent' in globalThis;
+async function putInDatabase(id, given, action) {
+  const copy = TIES_FILES && given instanceof Blob && !isWatched(given) ? await copyOf(given).catch(() => null) : null;
+  const file = !copy ? given : given instanceof File ? new File([copy], given.name, { type: given.type, lastModified: given.lastModified }) : copy;
   const isThere = error => action === 'add' && error?.name === 'ConstraintError';
   try { await cachedFileIdb(action, id, file); }
   catch (error) {
