@@ -11,6 +11,7 @@ import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
+import { keptContext } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, showPresets, undoKeys } from './shared/studio.js';
 import { repeatedNote } from './shared/repeated-keys.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
@@ -1209,7 +1210,7 @@ export function mountDataStudio(host) {
     $('[data-chart-panel]').hidden = false;
     // On a narrow screen the picture is shown smaller, so its letters are larger.
     const canvas = $('[data-chart]'), size = clampN(Math.round(11 * canvas.width / (canvas.clientWidth || canvas.width)), 11, 20);
-    const slices = paintChart(canvas.getContext('2d'), { type, labels, values, title, color, write: own.write, size });
+    const slices = paintChart(keptContext(canvas), { type, labels, values, title, color, write: own.write, size });
     const said = `${type} of ${headers[valC]} by ${headers[catC]}`, filled = values.flatMap((value, r) => value === null ? [] : [`${labels[r]} ${own.write(value)}`]), left = values.length - filled.length;
     canvas.setAttribute('aria-label', `Chart: ${title && title + ', '}${said}. ${filled.slice(0, 30).join(', ')}${filled.length > 30 ? ` and ${filled.length - 30} more` : ''}`);
     readableChart(canvas);
@@ -1232,7 +1233,7 @@ export function mountDataStudio(host) {
   const forgetChart = () => {
     const canvas = $('[data-chart]');
     chart = null;
-    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    keptContext(canvas).clearRect(0, 0, canvas.width, canvas.height);
     canvas.height = canvas.baseHeight ?? canvas.height;
     canvas.chartMarks = null;
     readableChart(canvas);

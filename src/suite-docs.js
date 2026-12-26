@@ -11,7 +11,7 @@ import { packageFiles } from './tools/files.js';
 import { load, save, saveProblem, saveText } from './storage.js';
 import { makeAutosaver, storedAs } from './autosave.js';
 import { fromBase64, localDate, toBase64 } from './tools/schema.js';
-import { imageBlob } from './shared/canvas.js';
+import { imageBlob, keptContext } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, ENTRIES, entryValue, moneyText, PAPERS, priceText, readEntry, readItems, settleItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
@@ -540,7 +540,7 @@ export function mountDocumentStudio(host) {
       if (run !== previewRun) return false;
       preview.width = drawn.width;
       preview.height = drawn.height;
-      preview.getContext('2d').drawImage(drawn, 0, 0);
+      keptContext(preview).drawImage(drawn, 0, 0);
       preview.hidden = false;
       previewed = { state, info: `Page 1 of ${doc.numPages} · ${(pdf.byteLength / 1024).toFixed(0)} KB · ${state.spec.paper}${state.spec.landscape ? ' landscape' : ''}` };
       syncPreview();

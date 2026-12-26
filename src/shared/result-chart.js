@@ -1,12 +1,12 @@
 // The chart of a result, { mode, points: [[name, value]], label }, in the colours of the page.
-import { imageBlob } from './canvas.js';
+import { imageBlob, keptContext } from './canvas.js';
 import { LISTABLE, columnMarks, drawKey, headingLines, layoutNames, lookAlikes, wrapText, writeText } from './chart-names.js';
 import { extent } from './numbers.js';
 
 // Draws over the whole canvas, on `background` if there is one. The canvas grows downwards when the label or the names need
 // more lines, or when names are listed with their full text. canvas.chartMarks then says which name stands where.
 export function drawResultChart(canvas, { mode, points, label }, background) {
-  const ctx = canvas.getContext('2d');
+  const ctx = keptContext(canvas);
   const width = canvas.width, height = canvas.baseHeight ??= canvas.height;
   const color = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
   const foreground = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();

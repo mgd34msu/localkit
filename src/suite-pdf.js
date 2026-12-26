@@ -9,7 +9,7 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { makeAutosaver, storedAs } from './autosave.js';
-import { canvasOf, drawSmooth, imageBlob, isOpaque } from './shared/canvas.js';
+import { canvasOf, drawSmooth, imageBlob, isOpaque, keptContext } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
 import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
@@ -464,7 +464,7 @@ export function mountPdfStudio(host) {
   const putInto = (canvas, picture) => {
     canvas.width = picture.width;
     canvas.height = picture.height;
-    canvas.getContext('2d').drawImage(picture, 0, 0);
+    keptContext(canvas).drawImage(picture, 0, 0);
   };
   // Browsers draw nothing on a larger canvas, and a page can be very long.
   const widestFor = ({ w, h }) => Math.max(1, Math.floor(Math.min(2600, 16000 * w / h, Math.sqrt(6e7 * w / h))));
@@ -770,6 +770,7 @@ export function mountPdfStudio(host) {
     for (const stroke of anno.ink) paintStroke(ctx, stroke, scale);
     if (dragState?.stroke) paintStroke(ctx, dragState.stroke, scale);
   };
+  $('[data-scribble]').addEventListener('contextrestored', () => { if (shown) drawInk(); });
   // What the fields say about the text on every page. An empty 'Start at' is 1, and 0 is a number like any other.
   const stampFields = () => {
     const text = name => $(`[data-stamp-${name}]`).value.trim(), number = (name, otherwise) => Number($(`[data-stamp-${name}]`).value) || otherwise;
@@ -796,7 +797,7 @@ export function mountPdfStudio(host) {
     canvas.style.left = `${(100 + l - r) / 2}%`;
     canvas.style.top = `${(100 + t - b) / 2}%`;
     canvas.style.transform = `translate(-50%, -50%) rotate(${-item.rot}deg)`;
-    const ctx = canvas.getContext('2d');
+    const ctx = keptContext(canvas);
     for (const { text, x, y, size, ...look } of pageStamps({ width: w, height: h }, { ...fields, number: fields.start + selected, last: fields.start + order.length - 1 })) {
       paintText(ctx, text, { ...look, x: x * scale, y: (h - y) * scale, size: size * scale });
     }

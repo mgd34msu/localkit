@@ -1,5 +1,5 @@
 import { canvasOf, imageBlob } from './tools/images.js';
-import { canvasWorks, drawFiltered, drawSmooth } from './shared/canvas.js';
+import { canvasWorks, drawFiltered, drawSmooth, keptContext } from './shared/canvas.js';
 import { FULL_COLORS_FROM, keepColors, pictureColors } from './shared/film-colors.js';
 import { filmToShow } from './shared/stated-film.js';
 import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSizeOf, needTrack, openChapters, playableDuration, tracksOf, videoArgs, wavCodec } from './shared/media.js';
@@ -755,11 +755,11 @@ function mountScratchpad(host) {
 function mountWhiteboard(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" role="img" aria-label="Drawing board" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. The board is kept in this browser and stays in sync across open tabs.</p></div>`;
   const canvas = host.querySelector('canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = keptContext(canvas);
   const undoButton = host.querySelector('[data-undo]'), noRedo = document.createElement('button'); // the board has Undo only
   const picture = () => canvas.toDataURL('image/png');
   const wipe = () => { ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
-  const copy = () => { const same = canvasOf(canvas.width, canvas.height); same.getContext('2d').drawImage(canvas, 0, 0); return same; };
+  const copy = () => { const same = canvasOf(canvas.width, canvas.height); keptContext(same).drawImage(canvas, 0, 0); return same; };
   const paint = image => { wipe(); ctx.drawImage(image, 0, 0); };
   function draw({ color, width, points }, from = 1) {
     ctx.strokeStyle = ctx.fillStyle = color;
@@ -1665,7 +1665,7 @@ function mountEasingEditor(host) {
   const handle = i => `<button type="button" data-handle="${i}" style="position:absolute;width:26px;height:26px;min-width:0;min-height:0;margin:-13px 0 0 -13px;padding:0;border:0;border-radius:50%;background:transparent;pointer-events:none"></button>`;
   host.innerHTML = `<div class="widget-panel"><div style="position:relative;width:100%;max-width:560px"><canvas width="560" height="320" style="display:block;width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none" role="img" aria-label="Easing curve with its two handles"></canvas>${handle(0)}${handle(1)}</div><div class="widget-controls">${names.flatMap(name => [name + ' x', name + ' y']).map((name, i) => `<label>${name} <input type="number" data-value="${i}" ${i % 2 ? '' : 'min="0" max="1"'} step="0.01"></label>`).join('')}</div><div class="widget-controls"><label>Preset <select data-preset><option value="custom">Custom</option>${EASINGS.map(([name, value]) => `<option value="${value}">${name}</option>`).join('')}</select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles, move them with the arrow keys, or type their positions.</p></div>`;
   const canvas = host.querySelector('canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = keptContext(canvas);
   const output = host.querySelector('[data-output]');
   const status = host.querySelector('[role=status]');
   const preset = host.querySelector('[data-preset]');
@@ -2181,7 +2181,7 @@ function mountTrimWidget(host, kind) {
   const drawWave = () => {
     if (!audio) return;
     const canvas = query('[data-wave]');
-    const ctx = canvas.getContext('2d');
+    const ctx = keptContext(canvas);
     ctx.fillStyle = '#101512';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     if (!peaks) return;
@@ -2656,7 +2656,7 @@ function mountSerialConsole(host) {
 function mountBubbleLevel(host) {
   host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" role="img" aria-label="Bubble level"></canvas><div class="widget-controls" style="justify-content:center"><button type="button" class="button secondary-button" data-allow hidden>Allow motion access</button></div><p role="status"></p></div>`;
   const canvas = host.querySelector('canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = keptContext(canvas);
   const status = host.querySelector('[role=status]');
   const allow = host.querySelector('[data-allow]');
   let tiltX = 0, tiltY = 0, sideways = 0, forward = 0, shown = false, dragging = false;
@@ -3123,7 +3123,7 @@ function mountSnake(host) {
     <div class="dpad"><button data-dir="up" aria-label="Up">↑</button><button data-dir="left" aria-label="Left">←</button><button data-dir="down" aria-label="Down">↓</button><button data-dir="right" aria-label="Right">→</button></div>
     <p role="status">Arrow keys or WASD. Eat the dots.</p></div>`;
   const canvas = host.querySelector('canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = keptContext(canvas);
   const status = host.querySelector('[role=status]');
   const cell = 20, cells = 20;
   let snake, food, direction, pending, score, timer = null, alive = false;
@@ -3627,9 +3627,9 @@ function mountColorblind(host) {
     const scale = Math.min(1, maxWidth / sourceImage.width);
     const width = Math.max(1, Math.round(sourceImage.width * scale)), height = Math.max(1, Math.round(sourceImage.height * scale));
     for (const canvas of [original, simulated]) { canvas.width = width; canvas.height = height; }
-    const octx = original.getContext('2d', { willReadFrequently: true });
+    const octx = keptContext(original);
     drawSmooth(octx, sourceImage, 0, 0, width, height);
-    const sctx = simulated.getContext('2d', { willReadFrequently: true });
+    const sctx = keptContext(simulated);
     drawSmooth(sctx, sourceImage, 0, 0, width, height);
     if (select.value !== 'Normal') {
       const image = sctx.getImageData(0, 0, width, height);
@@ -3739,7 +3739,7 @@ function mountGifEditor(host) {
     </style>
   </div>`;
   const preview = host.querySelector('[data-preview]');
-  const pctx = preview.getContext('2d');
+  const pctx = keptContext(preview);
   const filmstrip = host.querySelector('.filmstrip');
   const status = host.querySelector('[role=status]');
   const playButton = host.querySelector('[data-playpause]');
@@ -3771,7 +3771,6 @@ function mountGifEditor(host) {
   let turn = Promise.resolve(); // pictures are added in the order they were chosen, after a GIF chosen before them
   const links = fileLinks(), result = fileOffer(links, host.querySelector('[data-export-link]'));
   const stopPlay = () => { playing = false; clearTimeout(playTimer); playButton.textContent = 'Play'; };
-  const contextOf = canvas => canvas.getContext('2d', { willReadFrequently: true }); // of a frame: saving and exporting read it
   const drawFrame = index => {
     const frame = frames[index];
     if (!frame) return;
@@ -3832,7 +3831,7 @@ function mountGifEditor(host) {
         if (session.stopped || own !== gifs) return;
         if (!bitmap) continue;
         const canvas = canvasOf(bitmap.width, bitmap.height);
-        contextOf(canvas).drawImage(bitmap, 0, 0);
+        keptContext(canvas).drawImage(bitmap, 0, 0);
         bitmap.close();
         session.link(canvas, name);
         found.set(name, canvas);
@@ -3872,7 +3871,7 @@ function mountGifEditor(host) {
       const scale = Math.min(96 / width, 216 / height);
       thumb.width = Math.max(1, Math.round(width * scale));
       thumb.height = Math.max(1, Math.round(height * scale));
-      drawSmooth(thumb.getContext('2d'), frame.canvas, 0, 0, thumb.width, thumb.height);
+      drawSmooth(keptContext(thumb), frame.canvas, 0, 0, thumb.width, thumb.height);
     });
     filmstrip.querySelectorAll('[data-delay]').forEach(input => input.addEventListener('change', () => {
       const { delay, note } = delayIn(input);
@@ -3889,7 +3888,7 @@ function mountGifEditor(host) {
     filmstrip.querySelectorAll('[data-duplicate]').forEach(button => button.addEventListener('click', () => {
       const i = Number(button.dataset.duplicate);
       const copy = canvasOf(frames[i].canvas.width, frames[i].canvas.height);
-      contextOf(copy).drawImage(frames[i].canvas, 0, 0);
+      keptContext(copy).drawImage(frames[i].canvas, 0, 0);
       frames.splice(i + 1, 0, { canvas: copy, delay: frames[i].delay });
       renderFilmstrip(`[data-duplicate="${i}"]`); summary();
     }));
@@ -3906,7 +3905,7 @@ function mountGifEditor(host) {
   };
   const frameCanvas = (bitmap, targetW, targetH) => {
     const canvas = canvasOf(targetW, targetH);
-    const fctx = contextOf(canvas);
+    const fctx = keptContext(canvas);
     const scale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
     const w = bitmap.width * scale, h = bitmap.height * scale, left = (targetW - w) / 2, top = (targetH - h) / 2;
     drawSmooth(fctx, bitmap, left, top, w, h);
@@ -3944,7 +3943,7 @@ function mountGifEditor(host) {
       const { width, height, loop, cut, frames: list, pictures } = readGif(bytes);
       const complete = await eachFrame(pictures(), (data, i) => {
         const canvas = canvasOf(width, height);
-        contextOf(canvas).putImageData(new ImageData(data, width, height), 0, 0);
+        keptContext(canvas).putImageData(new ImageData(data, width, height), 0, 0);
         found.push({ canvas, delay: list[i].delay });
       });
       return complete ? { found, loop, cut } : null;
@@ -3955,7 +3954,7 @@ function mountGifEditor(host) {
       for (const entry of entries) {
         const bitmap = await createImageBitmap(new Blob([await job.ffmpeg.readFile(entry.name)], { type: 'image/png' }));
         const canvas = canvasOf(bitmap.width, bitmap.height);
-        contextOf(canvas).drawImage(bitmap, 0, 0);
+        keptContext(canvas).drawImage(bitmap, 0, 0);
         bitmap.close();
         found.push({ canvas, delay: 100 });
       }
@@ -4054,7 +4053,7 @@ function mountGifEditor(host) {
         const h = heightIn || Math.max(1, Math.round(widthIn * old.height / old.width));
         const canvas = canvasOf(w, h);
         if (w * h > old.width * old.height && w * h * before.length > MOST_PIXELS) throw new Error(`${w} × ${h} pixels are too much for ${countOf(before.length)}. Choose a smaller size or delete frames.`);
-        drawSmooth(contextOf(canvas), old, 0, 0, w, h);
+        drawSmooth(keptContext(canvas), old, 0, 0, w, h);
         resized.push(canvas);
       });
       if (!complete) return;
@@ -4072,7 +4071,7 @@ function mountGifEditor(host) {
     if (document.activeElement?.matches('[data-delay]')) document.activeElement.blur();
     exporting = true;
     const list = frames.map(frame => ({ ...frame })), repeat = repeats(), before = result.changes;
-    const pixelsOf = ({ canvas }) => contextOf(canvas).getImageData(0, 0, canvas.width, canvas.height).data;
+    const pixelsOf = ({ canvas }) => keptContext(canvas).getImageData(0, 0, canvas.width, canvas.height).data;
     status.textContent = 'Encoding GIF…';
     try {
       const module = await import('gifenc');

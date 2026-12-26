@@ -155,7 +155,7 @@ export async function steadyBitmap(blob) {
   if (!change) return bitmap;
   const canvas = document.createElement('canvas'), { width, height } = bitmap, step = Math.max(1, Math.floor(2 ** 22 / width));
   [canvas.width, canvas.height] = [width, height];
-  const context = canvas.getContext('2d');
+  const context = canvas.getContext('2d', { willReadFrequently: true });
   for (let y = 0; y < height; y += step) {
     const part = pixelsOf(bitmap, y, Math.min(step, height - y));
     change(part.data);

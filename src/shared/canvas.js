@@ -15,6 +15,10 @@ function anyCanvas(width, height) {
   canvas.height = Math.max(1, Math.round(height));
   return canvas;
 }
+// The context of a canvas with something that the user has drawn, or that is drawn once and then stays on the page. It is
+// kept in memory. A canvas on the graphics card is empty when the browser has to start its graphics process again, for
+// example after the computer slept. Where that would make drawing slow, the canvas is drawn anew on 'contextrestored'.
+export const keptContext = canvas => canvas.getContext('2d', { willReadFrequently: true });
 // A canvas above the browser's limit accepts all drawing calls but stays empty. In Firefox every call on it is an error.
 // Call this before drawing.
 export function canvasWorks(canvas) {

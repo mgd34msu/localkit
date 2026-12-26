@@ -1730,6 +1730,7 @@ function wireForm(pane, pending) {
       }
       if (!preview) await feedNextPane(pane, { pressed, keep, typed });
       if ((preview || !pressed) && output?.visual) attachVisual(output);
+      output?.canvas?.addEventListener('contextrestored', () => { if (current()) void run({ preview }); });
       if (output?.placement) {
         const canvas = output.canvas;
         canvas.classList.add('placement-canvas');

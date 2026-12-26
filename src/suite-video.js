@@ -676,6 +676,7 @@ export function mountVideoStudio(host) {
       label.className = 'sr-only';
       label.textContent = text.str;
       marker.append(canvas, label);
+      canvas.addEventListener('contextrestored', showPreview);
       setBox(marker, box, frame);
       setBox(canvas, { ...drawn, x: drawn.x - box.x, y: drawn.y - box.y }, box);
     }

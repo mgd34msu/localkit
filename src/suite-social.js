@@ -584,6 +584,7 @@ export function mountSocialStudio(host) {
   const observer = new ResizeObserver(refit);
   observer.observe(wrap);
   window.addEventListener('resize', refit);
+  stage.addEventListener('contextrestored', renderPreview);
   $('[data-zoom-slider]').addEventListener('input', e => setZoom(+e.target.value / 100));
   $('[data-zoom-fit]').addEventListener('click', () => setZoom(null));
 

@@ -1,7 +1,7 @@
 import { showEncodings } from './shared/encoding-choice.js';
 import { icon } from './icons.js';
 import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from './autosave.js';
-import { canvasWorks, drawFiltered, drawSmooth, imageBlob, isOpaque, sizeInFile } from './shared/canvas.js';
+import { canvasWorks, drawFiltered, drawSmooth, imageBlob, isOpaque, keptContext, sizeInFile } from './shared/canvas.js';
 import { around, aroundPoints, cutPixels, mixPixels, overlap, pastePixels } from './shared/pixels.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
@@ -2091,7 +2091,7 @@ export function mountImageEditor(host) {
     const mw = mini.width, mh = mini.height;
     const sc = Math.min(mw / Math.max(1, doc.w), mh / Math.max(1, doc.h));
     const dw = doc.w * sc, dh = doc.h * sc;
-    const mx = mini.getContext('2d');
+    const mx = keptContext(mini);
     mx.fillStyle = '#10130f';
     mx.fillRect(0, 0, mw, mh);
     if (outdated) drawSmall(sc, (mw - dw) / 2, (mh - dh) / 2);

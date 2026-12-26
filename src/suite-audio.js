@@ -11,6 +11,7 @@ import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving } from './shared/leaving.js';
 import { downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, openSound, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
+import { keptContext } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showPresets, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { nextTurn } from './shared/turns.js';
@@ -322,7 +323,7 @@ export function mountAudioStudio(host, app) {
   const spanOf = t => [t.offset, t.offset + (t.trimEnd - t.trimStart) / t.speed];
   const isOutside = t => { const [from, to] = spanOf(t); return from >= viewFrom + viewLen() || to <= viewFrom; };
   const drawWave = (canvas, t) => {
-    const ctx = canvas.getContext('2d');
+    const ctx = keptContext(canvas);
     const { width: w, height: h } = canvas;
     const vl = viewLen();
     ctx.clearRect(0, 0, w, h);
@@ -368,7 +369,7 @@ export function mountAudioStudio(host, app) {
     const canvas = $('[data-ruler]');
     if (!canvas) return;
     if (canvas.clientWidth && canvas.width !== canvas.clientWidth) canvas.width = canvas.clientWidth; // readable on a phone too
-    const ctx = canvas.getContext('2d');
+    const ctx = keptContext(canvas);
     const { width: w, height: h } = canvas;
     const vl = viewLen();
     ctx.clearRect(0, 0, w, h);
@@ -928,7 +929,7 @@ export function mountAudioStudio(host, app) {
   const drawMeter = level => {
     const canvas = $('[data-meter]');
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = keptContext(canvas);
     ctx.fillStyle = '#10130f';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const w = Math.min(canvas.width, level * canvas.width);

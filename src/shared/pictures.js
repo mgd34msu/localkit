@@ -1,4 +1,5 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
+import { keptContext } from './canvas.js';
 import { goneNote, isGone } from './changed-files.js';
 import { isMissingPart } from './loading.js';
 import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
@@ -183,7 +184,7 @@ async function throughElement(blob, { size, cutOff } = {}) {
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(size?.width || image.naturalWidth));
     canvas.height = Math.max(1, Math.round(size?.height || image.naturalHeight));
-    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    keptContext(canvas).drawImage(image, 0, 0, canvas.width, canvas.height); // The bitmap is kept in the same place as the canvas.
     return await createImageBitmap(canvas);
   } finally { URL.revokeObjectURL(url); }
 }

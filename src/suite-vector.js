@@ -1631,6 +1631,7 @@ export function mountVectorStudio(host) {
   const observer = new ResizeObserver(refit);
   window.addEventListener('resize', refit); // A higher window gives the box more room without changing its size.
   observer.observe($('[data-stage-wrap]'));
+  stage.addEventListener('contextrestored', render);
   history.reset();
   setTool('select');
   renderElements();
