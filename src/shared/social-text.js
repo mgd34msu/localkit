@@ -15,7 +15,7 @@ const shortCountry = new RegExp(`^[a-z0-9-]+\\.(?!(?:ai|co|io|me|tv|ly|gg|sh)$)(
 const WIDE = `${UNSPACED}\\u3000-\\u303f\\uff00-\\uffef`;
 const unspaced = new RegExp(`[${WIDE}]`, 'u');
 // An ending such as ".com" with such text directly behind it: "example.com再见".
-const endingBeforeText = new RegExp(`\\.(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\\d+)?(?=[${WIDE}])(?![^/?#]*\\.[a-z]{2})`, 'iu');
+const endingBeforeText = new RegExp(`\\.(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\\d+)?(?=[${WIDE}])(?![^/?#]*?\\.[a-z]{2})`, 'iu');
 // Where X ends a link. It reads no such text as part of an address, except in the name of a site: "https://例え.jp/x".
 function linkEnd(link) {
   const host = link.match(/^https?:\/\/[^/?#]*/i)[0];
@@ -122,7 +122,7 @@ export function limitsUsed(text) {
 const insideWord = `(?<!(?![${UNSPACED}\\ufe00-\\ufe0f\\u20e3])[\\p{L}\\p{M}\\p{N}_]|[#&/?=])`;
 const tagBody = '[\\p{L}\\p{N}_][\\p{L}\\p{M}\\p{N}_]*(?:[\\u200c\\u200d][\\p{L}\\p{M}\\p{N}_]+)*';
 const tagRun = new RegExp(`${insideWord}#+${tagBody}(?:#+${tagBody})*`, 'gu');
-const oneTag = new RegExp(`#+(${tagBody})`, 'gu');
+const oneTag = new RegExp(`(?<!#)#+(${tagBody})`, 'gu');
 // Every hashtag as { index, length, text }. The place includes doubled "#" signs, the text has one.
 export function findHashtags(text) {
   if (!text.includes('#')) return [];

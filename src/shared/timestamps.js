@@ -82,7 +82,7 @@ export function readTimestamp(source) {
   const time = /(?:(?<=\d{4}:)|(?<![\d:]))(\d{1,2}):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?![\d:])(?: ?([ap])(?:m\b|\. ?m\b\.?))?/i.exec(text);
   let dayText = text, zone = '';
   if (time) {
-    dayText = text.slice(0, time.index).replace(/(?:(?<=\d)[T:]|,| (?:at|um|om|kl\.?|à|às|alle|a las)|(?<! ))? *$/i, '');
+    dayText = text.slice(0, time.index).replace(/(?:(?<=\d)[T:]|,| (?:at|um|om|kl\.?|à|às|alle|a las)|(?<! )) *$/i, '');
     // Behind the time stand the zone and sometimes the year, or the whole date.
     for (const word of text.slice(time.index + time[0].length).replace(/^ ?(?:Uhr|h)\b/i, '').split(' ').filter(Boolean)) {
       if (/^(?:[a-z]+(?:[+-]\d[\d:]*)?|[+-]\d[\d:]*|[a-z]+\/[\w/+-]+)$/i.test(word) && !monthOf(word) && !/^(?:mon|tue|wed|thu|fri|sat|sun)/i.test(word)) zone += word;

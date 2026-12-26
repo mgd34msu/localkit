@@ -4,6 +4,7 @@
 // readCommand(..., { variables: true }) and pathWords() return words in which the parts a shell
 // fills in ($HOME, $(pwd), a leading ~, *) are enclosed in two characters that text never contains.
 // shellQuote() and composeQuote() keep those parts working, and typed() gives the plain text back.
+import { pieceReader } from './pieces.js';
 const OPEN = '\uFDD0', CLOSE = '\uFDD1';
 const live = text => OPEN + text + CLOSE;
 const pieces = word => String(word).split(/(\uFDD0[^\uFDD1]*\uFDD1)/).filter(Boolean)
@@ -55,7 +56,7 @@ function shellPart(source, at) {
   return end > at + 1 ? { text: source.slice(at, end), end } : null;
 }
 // `#optional` and $( ) hold no command, so a shell puts nothing in their place.
-const runsNothing = ({ text }) => text.startsWith('$(') && !text.slice(2, -1).replace(/^\s*#.*$/gm, '').trim();
+const runsNothing = ({ text }) => text.startsWith('$(') && !text.slice(2, -1).replace(/^[^\S\r\n\u2028\u2029]*#.*$/gm, '').trim();
 // What a shell replaces with file names, and the {a,b} and {1..3} forms, which it does itself for any text.
 export const braces = /\{(?:(?=[\w.*?/-]*,)[\w.,*?/-]*|\w+\.\.\w+)\}/;
 export const wildcards = new RegExp(`[*?]+|\\[[!^]?(?:\\[:\\w+:\\]|[\\w.,-])+\\]|${braces.source}`);
@@ -293,8 +294,8 @@ export function envQuote(value) {
 }
 /** Free text in a unit file. A % that starts no specifier such as %h is doubled. */
 export const systemdText = value => value.replace(/%(?![A-Za-z%])/g, '%%');
-const systemdQuoted = /"((?:[^"\\]|\\[^])*)"|'((?:[^'\\]|\\[^])*)'/g;
-const systemdPlain = text => ansiText(text.replace(systemdQuoted, (_, double, single) => double ?? single).replace(/\\([\\s])/g, (pair, char) => char === 's' ? ' ' : pair));
+const systemdQuoted = pieceReader(closed => `${closed(String.raw`"((?:[^"\\]|\\[^])*)`, '"')}|${closed(String.raw`'((?:[^'\\]|\\[^])*)`, "'")}`);
+const systemdPlain = text => ansiText(systemdQuoted.replace(text, (_, double, single) => double ?? single).replace(/\\([\\s])/g, (pair, char) => char === 's' ? ' ' : pair));
 /**
  * The right side of Environment= for a line KEY=value. Spaces belong to the value. A line that is
  * written for systemd, such as "A=1" "B=2 3" or A=1 B=2, keeps its separate variables.
@@ -305,7 +306,7 @@ export function systemdEnvironment(line) {
   const names = parts.map(part => /^([A-Za-z_]\w*)=/.exec(systemdPlain(part))?.[1]);
   // Lower-case names after the first word are more likely part of the value, as in DSN=host=db port=5432.
   const several = parts.length > 1 && !between.trim() && names.every(Boolean) && (/^(?:\w+=)?["']/.test(parts[0]) || names.every(name => name === name.toUpperCase()));
-  const unwrap = part => new RegExp(`^(?:${systemdQuoted.source})$`).test(part) ? systemdPlain(part) : part;
+  const unwrap = part => /^(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*')$/.test(part) ? systemdPlain(part) : part;
   const one = part => {
     const match = /^([A-Za-z_]\w*)=([^]*)$/.exec(several ? systemdPlain(part) : unwrap(part));
     if (!match) throw new Error(`"${text}" is not an environment line. Write KEY=value.`);

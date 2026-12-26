@@ -38,7 +38,7 @@ function behindPort(port, after) {
   const [, words, place] = /^([^]*?)(?:(?<!\s)\s+((?:from|to)\s+(?:any|[\da-f]*[.:])[^]*))?$/i.exec(rest), remark = words.replace(/^[\s(\[:–—-]+/, '').replace(/(?<![\s)\]])[\s)\]]+$/, '');
   const typed = typedAction(words.split(/\s+/)), act = typed !== 'allow' || /^\W*allow\b/i.test(rest) ? typed : '';
   if (/^comment$/i.test(rest)) return 'The text of the remark is missing behind "comment".';
-  const wrong = /^\d[\d,:-]*(?:\/\w+)?$/.test(port) && portFault(port.replace(/(?<!,),*(?:\/.*)?$/, ''), 'tcp');
+  const wrong = /^\d[\d,:-]*(?:\/\w+)?$/.test(port) && portFault(port.replace(/(?<!,),*(?:\/\w*)?$/, ''), 'tcp');
   if (wrong) return wrong;
   if (/^(?:(?:and|or|&+|\+|;|,)\s*)?(?:tcp|udp)(?:\/(?:tcp|udp))?$/i.test(rest)) return 'Write one line for tcp and one for udp.';
   if (service.test(port) && /^\d[\d,:-]*(?:\/(?:tcp|udp))?$/i.test(rest)) return `Write the port first: ${shown(`${rest} comment ${port}`)}.`;
@@ -185,7 +185,7 @@ function placeAndPort(typed) {
   return place ? { host: place.replace(/[[\]]/g, ''), ports: ['port', portText(list)], proto } : null;
 }
 // Whether one word looks like an address, also like a wrong one, but not like ports such as 22:80:443.
-const looksLikePlace = word => (/^(?:\d+(?:\.\d+)+|[\da-f]*(?::[\da-f]*){2,}(?:\d*(?:\.\d+){3})?(?:%[^\s/]+)?)(?:\/[\d.]+)?$/i.test(word) && (!/^\d+(?::\d+){2,}$/.test(word) || isPlace(word)));
+const looksLikePlace = word => (/^(?:\d+(?:\.\d+)+|[\da-f]*(?::[\da-f]*){2,}(?:(?:\.\d+){3})?(?:%[^\s/]+)?)(?:\/[\d.]+)?$/i.test(word) && (!/^\d+(?::\d+){2,}$/.test(word) || isPlace(word)));
 // What is wrong with a rule whose address stands without from or to, or with its port as in 192.168.1.10:22, and how to write
 // the whole rule, or ''. The rule that is advised keeps the action, the interface, the ports and the protocol that were typed.
 function addressFault(rule, given) {

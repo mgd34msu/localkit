@@ -524,6 +524,7 @@ tools['conventional-commit'] = tool('Compose a Conventional Commit message.', [c
 tools['git-branch-name'] = tool('Convert an issue title into a Git branch name.', [field('title', 'Issue title'), choice('prefix', 'Prefix', ['feature', 'fix', 'chore', 'docs', 'none'])], ({ title, prefix }) => {
   let name = slug(title.replace(/[ßẞ]/g, 'ss'));
   // A file system allows 255 bytes for the file that Git keeps a branch in, so very long titles are shortened.
+  if (name.length > 240) name = name.slice(0, 241);
   while (utf8(name).length > 240) name = name.includes('-') ? name.slice(0, name.lastIndexOf('-')) : [...name].slice(0, -1).join('');
   if (!name) throw new Error('Enter a title with letters or digits to name the branch after.');
   return (prefix === 'none' ? '' : prefix + '/') + name;
@@ -1758,7 +1759,7 @@ function regexEscape(rest) {
 }
 // Without these flags, JavaScript reads such a character as two halves. A quantifier then repeats only the second one, and
 // a class matches a half. \p{L} and \u{61} are then the letters p{L} and u{61}.
-const emoji = /[\u{10000}-\u{10ffff}]/u, wholeEscape = /(?<!\\)(?:\\\\)*\\(?:[pP]\{[^}]*\}|u\{[\da-fA-F]+\})/;
+const emoji = /[\u{10000}-\u{10ffff}]/u, wholeEscape = /(?<!\\)(?:\\\\)*\\(?:[pP]\{(?<!(?<!\\)(?:\\\\)*\\[pP]\{[^}]*?\{)[^}]*\}|u\{[\da-fA-F]+\})/;
 tools['regex-explainer'] = tool('Explain a regular expression token by token in plain words.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
   const { pattern, flags, note = '' } = regexLiteral(input);
   const rows = [], whole = /[uv]/.test(flags);

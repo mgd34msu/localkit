@@ -2,9 +2,12 @@ import Papa from 'papaparse';
 import initSqlJs from 'sql.js';
 import { columnNames, readTable, tableName } from '../shared/table-files.js';
 import { chooseEncoding, readingOf } from '../shared/decode.js';
+import { pieceReader } from '../shared/pieces.js';
 import { asHex } from './schema.js';
 
 const ROWS = 1000000;
+// Texts, comments and names in quotes
+const quotedParts = pieceReader(closed => `'(?:[^']|'')*'|--.*|${closed('/\\*[^*]*(?:\\*(?!/)[^*]*)*', '\\*/')}|${closed('\\[[^\\]]*', '\\]')}|\`[^\`]*\`|"((?:[^"]|"")*)"`);
 const quoted = name => '"' + name.replaceAll('"', '""') + '"';
 const cell = value => value === null || value === undefined ? '' : value instanceof Uint8Array ? '0x' + asHex(value) : String(value);
 // Up to version 1.1.0 the column "first name" was called first_name, in every table. Stored queries may still use such
@@ -45,7 +48,7 @@ function acceptEarlierNames(db, query, tables, notes) {
   };
   // In double quotes, SQLite takes an unknown name for text, without an error. In backticks it does not.
   const ticks = name => '`' + name.replaceAll('`', '``') + '`', guarded = new Map(changes.flatMap(({ old, names }) => [old, ...names]).map(name => [name.toLowerCase(), name]));
-  const strict = query.replace(/'(?:[^']|'')*'|--.*|\/\*[^]*?\*\/|\[[^\]]*\]|`[^`]*`|"((?:[^"]|"")*)"/g, (whole, name) => name !== undefined && guarded.has(name.replaceAll('""', '"').toLowerCase()) ? ticks(name.replaceAll('""', '"')) : whole);
+  const strict = quotedParts.replace(query, (whole, name) => name !== undefined && guarded.has(name.replaceAll('""', '"').toLowerCase()) ? ticks(name.replaceAll('""', '"')) : whole);
   const spelled = (text, name, to) => text.replace(new RegExp(ticks(name).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'gi'), () => to);
   // Without an error, a query inside another one would take a missing name for a column of the outer query, and
   // NATURAL JOIN would find nothing in common. A statement may also ask for such a query through a view.

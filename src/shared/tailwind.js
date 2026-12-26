@@ -47,7 +47,7 @@ const CORNERS = { '': '', s: '-start', e: '-end', t: '-top', r: '-right', b: '-b
 const sides = (names, make) => Object.entries(names).map(([side, name]) => make(side, name));
 const LENGTH = String.raw`\[(?:(?:length|percentage|number|absolute-size|relative-size):.+|(?:-?[\d.]|calc\(|clamp\(|min\(|max\().*)\]`;
 // The size of a shadow, and not its color: md, lg/20, [0_1px_2px_#000], (--my-shadow)
-const SHADOW = String.raw`(?:\d?xs|sm|md|lg|\d?xl|inner|none|\[(?:-?(?:inset|\.?\d)|var\(|[^(]*_).*\]|\((?!color:).+\))(?:/.+)?`;
+const SHADOW = String.raw`(?:\d?xs|sm|md|lg|\d?xl|inner|none|\[(?:-?(?:inset|\.?\d)|var\(|[^(_]*_).*\]|\((?!color:).+\))(?:/[^]+)?`;
 const STOP = String.raw`(?:[\d.]+%?|\[(?:[\d.]|calc\(|(?:length|percentage|position):).*\])`, MASK_SIDES = { t: ['top'], r: ['right'], b: ['bottom'], l: ['left'], x: ['right', 'left'], y: ['top', 'bottom'] };
 const ALIGN = '(?:normal|center(?:-safe)?|start|end(?:-safe)?|between|around|evenly|baseline(?:-last)?|stretch|auto)';
 // Each line is a pattern for the whole class and the properties it sets. The first pattern that fits decides. A name at the

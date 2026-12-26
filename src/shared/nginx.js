@@ -70,11 +70,27 @@ const parameters = /^(?:hostnames|volatile|ranges|proxy_recursive)$/;
 
 // The end of the Lua code of a *_by_lua_block that starts after its {.
 function luaEnd(source, from) {
-  const skip = /--\[(=*)\[[^]*?\]\1\]|--[^\n]*|\[(=*)\[[^]*?\]\2\]|"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'|[{}]/g;
-  skip.lastIndex = from;
-  for (let depth = 1, match; (match = skip.exec(source));) {
-    if (match[0] === '{') depth++;
-    else if (match[0] === '}' && !--depth) return match.index;
+  const signs = /--(?:\[(=*)\[)?|\[(=*)\[|["'{}]/g, quoted = { '"': /"(?:[^"\\\n]|\\[^])*("?)/y, "'": /'(?:[^'\\\n]|\\[^])*('?)/y };
+  // Where one text or bracket has no end, those that begin in it have none either.
+  const open = { '"': 0, "'": 0 }, unclosed = new Set();
+  signs.lastIndex = from;
+  for (let depth = 1, match; (match = signs.exec(source));) {
+    const { 0: sign, 1: comment, 2: bracket = comment, index } = match;
+    if (sign === '{') depth++;
+    else if (sign === '}') { if (!--depth) return index; }
+    else if (quoted[sign]) {
+      if (index < open[sign]) continue;
+      quoted[sign].lastIndex = index;
+      if (quoted[sign].exec(source)[1]) signs.lastIndex = quoted[sign].lastIndex; else open[sign] = quoted[sign].lastIndex;
+    } else {
+      const end = bracket === undefined || unclosed.has(bracket) ? -1 : source.indexOf(`]${bracket}]`, signs.lastIndex);
+      if (end >= 0) signs.lastIndex = end + bracket.length + 2;
+      else {
+        if (bracket !== undefined) unclosed.add(bracket);
+        if (sign[0] === '[') signs.lastIndex = index + 1;
+        else { const line = source.indexOf('\n', index); if (line < 0) break; signs.lastIndex = line; }
+      }
+    }
   }
   return source.length;
 }

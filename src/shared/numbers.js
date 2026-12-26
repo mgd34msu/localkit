@@ -1,6 +1,7 @@
 // Numbers without silent changes: strict text to number, blank cells, JSON and YAML with whole numbers of any
 // length, and smallest, largest and total of long lists. No page access.
 import { emptyObject, objectFrom } from './key-order.js';
+import { pieceReader } from './pieces.js';
 
 // A JSON number that neither a Number nor a BigInt can hold, such as 1e400 or 0.12345678901234567890.
 // Only parseJSON(text, { exact: true }) creates it. String() gives the original digits.
@@ -170,7 +171,7 @@ const AMOUNT_PARTS = [
 function amountParts(input, plain) {
   let text = String(input).normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
   // 120.- and 120,-- are whole amounts: the dashes stand for the cents. In 1.200.- the first point stands between thousands.
-  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(?<=(?<![\d.,])[.,]*)(\d[\d.,]*)[.,]\s?--?(?![\d-])/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
+  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(?=\d)(?<=(?<![\d.,])[.,]*)(\d[\d.,]*)[.,]\s?--?(?![\d-])/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
   const found = {};
   for (let before; before !== text && !/^[\d.,]*$/.test(text);) {
     before = text;
@@ -460,8 +461,8 @@ export function comparableNumbers(data, path) {
   };
   mapNumbers(data, value => { if (typeof value !== 'number') long = true; key(value); return value; });
   if (!long) return { data, path };
-  const tokens = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-  const eachNumber = change => path.replace(tokens, token => /^-?\d/.test(token) ? change(token) : token);
+  const tokens = pieceReader(closed => String.raw`${closed("'(?:[^'\\\\]|\\\\[^])*", "'")}|${closed('"(?:[^"\\\\]|\\\\[^])*', '"')}|[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?`);
+  const eachNumber = change => tokens.replace(path, token => /^-?\d/.test(token) ? change(token) : token);
   eachNumber(token => { key(exactNumber(token)); return token; });
   const sorted = [...large].sort(([, a], [, b]) => a < b ? -1 : a > b ? 1 : 0);
   const ranks = new Map([

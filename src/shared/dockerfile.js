@@ -719,9 +719,23 @@ const howRun = lists => lists.some(list => list.piped) ? 'piped' : lists.some(li
  * set for the paths of saved files, for scripts that follow each other, and `folder` the one in which the script starts.
  */
 export const runsDownload = (script, files = new Set(), folder = '') => howRun(pipelines(script, 0, startOf(files, pathFrom('', folder))));
-const aptInstall = /(?:^|[\s(/])apt(?:-get)?(?:\s+(?:-[oct]\s+\S+|-(?![oct]\s)\S+))*\s+install(?=\s|$|\))/;
-const apkAdd = /(?:^|[\s(/])apk(?:\s+(?:(?:-X|--repository)\s+\S+|-(?!(?:X|-repository)\s)\S+))*\s+add(?=\s|$|\))/;
-const pipInstall = /(?<!\buv )(?:(?:^|[\s(/])pip3?(?:\.\d+)?|(?:^|[\s(])python[\d.]*\s+-m\s+pip)(?:\s+-\S+)*\s+install(?=\s|$|\))/;
+// Finds a program with its options in front of `command`. Options that lead to another word do so from every program among them.
+const runs = (program, option, command) => {
+  const starts = new RegExp(`${program}(?=\\s)`, 'g'), rest = new RegExp(`(?:\\s+${option})*(\\s+${command}(?=\\s|$|\\)))?`, 'y');
+  return text => {
+    let read = 0;
+    for (const { 0: name, index } of text.matchAll(starts)) {
+      if (index + name.length < read) continue;
+      rest.lastIndex = index + name.length;
+      if (rest.exec(text)[1]) return true;
+      read = rest.lastIndex;
+    }
+    return false;
+  };
+};
+const aptInstall = runs('(?:^|[\\s(/])apt(?:-get)?', '(?:-[oct]\\s+\\S+|-(?![oct]\\s)\\S+)', 'install');
+const apkAdd = runs('(?:^|[\\s(/])apk', '(?:(?:-X|--repository)\\s+\\S+|-(?!(?:X|-repository)\\s)\\S+)', 'add');
+const pipInstall = runs('(?<!\\buv )(?:(?:^|[\\s(/])pip3?(?:\\.\\d+)?|(?:^|[\\s(])python[\\d.]*\\s+-m\\s+pip)', '-\\S+', 'install');
 // The commands that empty a cache: rm and find, also after then, do or sudo, or the program's own command.
 const removes = (path, own) => new RegExp(`^(?:(?:then|do|else|sudo|\\(|\\{)\\s*)*(?:rm|find)\\s[^]*(?:${path})|\\b(?:${own})\\b`);
 // Where rm or find empties the cache: the folder itself, a folder above it, or a {a,b} list that names it.
@@ -737,9 +751,9 @@ function cacheIssues(commands, flags, env) {
   const later = (from, pattern) => (last.get(pattern) ?? last.set(pattern, commands.findLastIndex(command => pattern.test(command))).get(pattern)) > from;
   const issues = new Set();
   commands.forEach((command, at) => {
-    if (aptInstall.test(command) && !mounted(flags, /^\/var\/lib\/apt(?:\/lists)?$/) && !later(at, aptCleared)) issues.add('apt-get install without cleaning /var/lib/apt/lists.');
-    if (apkAdd.test(command) && !/--no-cache\b/.test(command) && !mounted(flags, /^(?:\/var\/cache\/apk|\/etc\/apk\/cache)$/) && !later(at, apkCleared)) issues.add('apk add without --no-cache.');
-    if (pipInstall.test(command) && !/--no-cache-dir\b|\bPIP_NO_CACHE_DIR=["']?(?:1|true|yes|on)\b/i.test(command) && !/^(?:1|true|yes|on)$/i.test(env.PIP_NO_CACHE_DIR ?? '') && !mounted(flags, /^(?:\/root\/\.cache(?:\/pip)?|\/root)$/) && !later(at, pipCleared)) issues.add('pip install without --no-cache-dir.');
+    if (aptInstall(command) && !mounted(flags, /^\/var\/lib\/apt(?:\/lists)?$/) && !later(at, aptCleared)) issues.add('apt-get install without cleaning /var/lib/apt/lists.');
+    if (apkAdd(command) && !/--no-cache\b/.test(command) && !mounted(flags, /^(?:\/var\/cache\/apk|\/etc\/apk\/cache)$/) && !later(at, apkCleared)) issues.add('apk add without --no-cache.');
+    if (pipInstall(command) && !/--no-cache-dir\b|\bPIP_NO_CACHE_DIR=["']?(?:1|true|yes|on)\b/i.test(command) && !/^(?:1|true|yes|on)$/i.test(env.PIP_NO_CACHE_DIR ?? '') && !mounted(flags, /^(?:\/root\/\.cache(?:\/pip)?|\/root)$/) && !later(at, pipCleared)) issues.add('pip install without --no-cache-dir.');
   });
   return [...issues];
 }

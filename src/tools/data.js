@@ -8,6 +8,7 @@ import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
 import { emptyObject, objectFrom, packOrder } from '../shared/key-order.js';
+import { pieceReader } from '../shared/pieces.js';
 import { needFiles, ofEngine, workerProblem } from '../shared/loading.js';
 import { sortedIndexes } from '../shared/tables.js';
 
@@ -167,13 +168,14 @@ async function jsonPath(source, input, signal) {
   const { paths } = await pathWorker({ value, orders, path }, signal);
   return paths.map(keys => keys.reduce((item, key) => item[key], source));
 }
+const rootSigns = pieceReader(closed => String.raw`${closed("'(?:[^'\\\\]|\\\\[^])*", "'")}|${closed('"(?:[^"\\\\]|\\\\[^])*', '"')}|\$`);
 // The indexes of the records in which the query finds something. $[?@.score > 8] tests the record itself, or each item
 // of a record that is a list. All other queries start inside the record.
 async function matchingRecords(records, input, signal, onProgress) {
   const { data, path } = comparableNumbers(records, typedPath(input)), packed = packOrder(data);
   const filter = /^\$\s*\[\s*\?/.test(path);
   // The worker puts each record into an object as `record`, so $ inside the filter has to point there.
-  const filterPath = filter ? '$' + path.slice(1).replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\$/g, token => token === '$' ? '$.record' : token) : '';
+  const filterPath = filter ? '$' + rootSigns.replace(path.slice(1), token => token === '$' ? '$.record' : token) : '';
   return (await pathWorker({ records: packed.data, orders: packed.orders, path, filterPath }, signal, onProgress)).kept;
 }
 tools['json-path'] = json('Query JSON with indexes, wildcards, recursive selections and filters.', async (data, { path }, signal) =>

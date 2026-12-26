@@ -92,12 +92,23 @@ export function sqlMistake(message, sql, dialect) {
 const clientLine = /^[ \t]*(?:GO(?:[ \t]+\d+)?[ \t]*(?:--.*)?$|DELIMITER\b|[.\\][A-Za-z!?])/i;
 // The rows that follow COPY ... FROM stdin, up to the line "\.", are data: tabs and every space count there.
 // psql's \copy is one line and needs no semicolon. With pstdin its rows do not come from the script.
-const copyInput = /(^[ \t]*\\copy\b[^\r\n]*?)\bFROM[ \t]+STDIN\b[^\r\n]*|\bFROM[ \t\r\n]+STDIN\b[^;']*(?:'[^']*'[^;']*)*;(?=[ \t]*(?:--[^\n]*)?\r?$)/gim;
+const copyInput = /(^[ \t]*\\copy\b[^\r\n]*?)\bFROM[ \t]+STDIN\b[^\r\n]*|\bFROM[ \t\r\n]+STDIN\b/gim;
+// The rest of such a statement with its semicolon, which has to be the last sign of its line
+const copyRest = /[^;']*(?:'[^']*'[^;']*)*(;(?=[ \t]*(?:--[^\n]*)?\r?$))?/my;
 export function minifySQL(sql, dialect = 'sql') {
   if (dialect !== 'sql' && dialect !== 'postgresql') return compactSQL(sql, dialect);
   let out = '', from = 0;
   copyInput.lastIndex = 0;
+  // Where one statement does not end, neither does one that begins in it, unless only one of the two begins in a quoted text.
+  const missed = [];
   for (let match; (match = copyInput.exec(sql));) {
+    if (match[1] === undefined) {
+      const at = copyInput.lastIndex;
+      if (missed.some(one => { for (; one.at < at; one.at++) if (sql[one.at] === "'") one.quoted = !one.quoted; return at < one.end && !one.quoted; })) continue;
+      copyRest.lastIndex = at;
+      if (!copyRest.exec(sql)[1]) { missed.push({ at, quoted: false, end: copyRest.lastIndex }); if (missed.length > 2) missed.shift(); copyInput.lastIndex = at; continue; }
+      copyInput.lastIndex = copyRest.lastIndex;
+    }
     const after = copyInput.lastIndex;
     if (!match[1] && !/\bCOPY\b/i.test(sql.slice(Math.max(from, sql.lastIndexOf(';', match.index) + 1), match.index))) continue;
     // The words may stand in a quoted text or in a comment, where they start nothing. In a \copy line only the place
@@ -287,7 +298,7 @@ export function minifyHTML(html) {
 // ---- XML ----
 
 // Runs of ordinary characters between the special ones here too, so that a tag or DOCTYPE of any length is matched.
-const xmlPieces = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<\?[^]*?\?>|<!DOCTYPE[^[\]>"']*(?:(?:"[^"]*"|'[^']*'|\[[^\]"'<]*(?:(?:<!--[^]*?-->|<\?[^]*?\?>|"[^"]*"|'[^']*'|<(?!!--|\?))[^\]"'<]*)*\])[^[\]>"']*)*>|<[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>|[^<]+/g;
+const xmlPieces = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<\?[^]*?\?>|<!DOCTYPE[^[\]>"']*(?:(?:"[^"]*"|'[^']*'|\[[^\]"'<]*(?:(?:<!--[^-]*(?:-(?!->)[^-]*)*-->|<\?[^?]*(?:\?(?!>)[^?]*)*\?>|"[^"]*"|'[^']*'|<(?!!--|\?))[^\]"'<]*)*\])[^[\]>"']*)*>|<[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*>|[^<]+/g;
 // One space between attributes and none around "=". Quoted values are not touched.
 const tidyTag = tag => tag.replace(/("[^"]*"|'[^']*')|[ \t\n]+(?:=[ \t\n]*)?|=[ \t\n]*/g, (found, quoted, at, all) => quoted ?? (found.includes('=') ? '=' : /^\/?>$/.test(all.slice(at + found.length)) ? '' : ' '));
 const preserves = tag => [...tag.matchAll(/[ \t\n]([^ \t\n=/>]+)[ \t\n]*=[ \t\n]*("[^"]*"|'[^']*')/g)].some(([, name, value]) => name === 'xml:space' && value.slice(1, -1) === 'preserve');

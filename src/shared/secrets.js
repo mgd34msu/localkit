@@ -233,7 +233,7 @@ function endBare(text, login) {
 // docker run --name curl-test -u 1000:1000 nginx: up to the name of the image or container the options belong to docker, where -u names a
 // user and a group. Options with a value, and options without one, also of podman and nerdctl:
 const dockerValues = /^--(?:add-host|annotation|arch|attach|authfile|blkio-weight(?:-device)?|cap-add|cap-drop|cert-dir|cgroup-(?:conf|parent)|cgroupns|cgroups|chrootdirs|cidfile|conmon-pidfile|cpu-(?:count|percent|period|quota|rt-period|rt-runtime|shares)|cpus|cpuset-(?:cpus|mems)|creds|decryption-key|detach-keys|device(?:-cgroup-rule|-(?:read|write)-(?:bps|iops))?|dns(?:-opt(?:ion)?|-search)?|domainname|entrypoint|env(?:-file|-from-file|-merge)?|expose|gidmap|gpus|group-(?:add|entry)|health-[a-z-]+|hostname|hosts-file|hostuser|image-volume|index|init-(?:ctr|path)|io-max(?:bandwidth|iops)|ip6?|ipc|isolation|kernel-memory|label(?:-file)?|link(?:-local-ip)?|log-(?:driver|opt)|mac-address|memory(?:-reservation|-swap|-swappiness)?|mount|name|net(?:work)?(?:-alias)?|oom-score-adj|os|passwd-entry|personality|pid(?:file|s-limit)?|platform|pod(?:-id-file)?|preserve-fds?|publish|pull|rdt-class|requires|restart|retry(?:-delay)?|runtime|sdnotify|seccomp-policy|secret|security-opt|shm-size(?:-systemd)?|stop-(?:signal|timeout)|storage-opt|sub[gu]idname|sysctl|systemd|timeout|tmpfs|tz|uidmap|ulimit|umask|unsetenv|user|userns|uts|variant|volume(?:-driver|s-from)?|workdir)$/;
-const dockerFlags = /^--(?:build|detach|disable-content-trust|env-host|help|http-proxy|init|interactive|latest|no-(?:deps|healthcheck|hostname|hosts|tty|TTY)|oom-kill-disable|passwd|privileged|publish-all|quiet(?:-build|-pull)?|read-only(?:-tmpfs)?|remove-orphans|replace|rm|rmi|rootfs|service-ports|sig-proxy|tls-verify|tty|unsetenv-all|use-aliases|use-api-socket|.*=.*)$/;
+const dockerFlags = /^--(?:build|detach|disable-content-trust|env-host|help|http-proxy|init|interactive|latest|no-(?:deps|healthcheck|hostname|hosts|tty|TTY)|oom-kill-disable|passwd|privileged|publish-all|quiet(?:-build|-pull)?|read-only(?:-tmpfs)?|remove-orphans|replace|rm|rmi|rootfs|service-ports|sig-proxy|tls-verify|tty|unsetenv-all|use-aliases|use-api-socket|[^=\r\n\u2028\u2029]*=.*)$/;
 function isDockerUser(text, login) {
   const before = text.slice(Math.max(0, login.index - 2000), login.index), from = [...before.matchAll(/\b(?:docker|podman|nerdctl)(?:-compose)?(?=[\s"'\\])/g)].at(-1)?.index;
   if (from === undefined) return false;
@@ -519,7 +519,7 @@ function valueAt(text, at, name, { sign, before, kind, line: optionLine = '', ga
   if (!spaced && sign) return [at, at + value.length];
   if (PROSE.has(first) && words.length > 1) return null;
   // In the middle of a sentence, a word behind "password: " has to look like one, unless the line is a list of such pairs.
-  const isList = /[:=]\s*[^\s,;]+\s*[,;|]?\s*$/.test(before) && !/\b(?:unexpected|invalid|missing|expected|illegal|unknown|expired|wrong|bad)\s+$/i.test(before);
+  const isList = /[:=](?:(?=\s)|(?<![:=]\s*[^\s,;]*?[:=]))\s*[^\s,;]+\s*(?!\s)[,;|]?\s*$/.test(before) && !/\b(?:unexpected|invalid|missing|expected|illegal|unknown|expired|wrong|bad)\s+$/i.test(before);
   if (kind || (starts && (words.length < 2 || !/^\p{Lu}\p{Ll}+$/u.test(name) || looksMadeUp(words[0]))) || isList || looksMadeUp(value)) return [at, at + value.length];
   return null;
 }

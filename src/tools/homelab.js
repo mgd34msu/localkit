@@ -1,5 +1,6 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, files, precision, asSecret, withRepeatedNote } from './schema.js';
 import { isNested, parseJSON, parseYAML, stringifyJSON, valueText } from '../shared/numbers.js';
+import { pieceReader } from '../shared/pieces.js';
 import { checkAddresses } from '../shared/requests.js';
 import { withFileText } from '../shared/decode.js';
 import { hmac } from '../shared/crypto.js';
@@ -149,7 +150,7 @@ tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.
   if (install?.trim() && !copyAll) {
     const needed = installFiles(install, workdir);
     out.push(...needed.map(names => 'COPY ' + names), 'RUN ' + install.trim());
-    notes.push(needed.length ? 'Only the files with the list of packages are copied before the install step, so Docker repeats it only when they change. If it needs other files, switch on COPY . . before install.' : 'The install step runs before COPY . ., so it finds none of your files' + (/--mount=(?!\S*\btype=(?:cache|tmpfs|secret|ssh)\b)/.test(install) ? ' except those that it mounts' : '') + '. If it needs some, switch on COPY . . before install.');
+    notes.push(needed.length ? 'Only the files with the list of packages are copied before the install step, so Docker repeats it only when they change. If it needs other files, switch on COPY . . before install.' : 'The install step runs before COPY . ., so it finds none of your files' + (/--mount=(?<!--mount=(?:(?!\btype=)\S)*?--mount=)(?!\S*\btype=(?:cache|tmpfs|secret|ssh)\b)/.test(install) ? ' except those that it mounts' : '') + '. If it needs some, switch on COPY . . before install.');
     out.push('COPY . .');
   } else {
     out.push('COPY . .');
@@ -630,6 +631,8 @@ const digRecord = /^([^;\s]\S*)(?:\s+(\d+|(?:\d+[wdhms])+))?(?:\s+(IN|CH|HS|CLAS
 // Where a column is missing, only these types make a line a record, because a sentence can look the same. They are all that dig
 // and resolvectl know. Any other is printed as TYPE and its number.
 const recordTypes = /^(?:A|A6|AAAA|AFSDB|AMTRELAY|APL|ATMA|AVC|BRID|CAA|CDNSKEY|CDS|CERT|CLA|CNAME|CSYNC|DHCID|DLV|DNAME|DNSKEY|DOA|DS|DSYNC|EID|EUI48|EUI64|GID|GPOS|HHIT|HINFO|HIP|HTTPS|IPN|IPSECKEY|ISDN|KEY|KX|L32|L64|LOC|LP|MB|MD|MF|MG|MINFO|MR|MX|NAPTR|NID|NIMLOC|NINFO|NS|NSAP|NSAP-PTR|NSEC|NSEC3|NSEC3PARAM|NULL|NXNAME|NXT|OPENPGPKEY|OPT|PTR|PX|RESINFO|RKEY|RP|RRSIG|RT|SIG|SINK|SMIMEA|SOA|SPF|SRV|SSHFP|SVCB|TA|TALINK|TKEY|TLSA|TSIG|TXT|UID|UINFO|UNSPEC|URI|WALLET|WKS|X25|ZONEMD|TYPE\d+)$/;
+const quotedPart = closed => closed(String.raw`"(?:[^"\\]|\\[^])*`, '"');
+const recordParts = pieceReader(closed => `${quotedPart(closed)}|;.*|([()])`), recordGaps = pieceReader(closed => `${quotedPart(closed)}|\\s+`);
 // Records as dig prints them. With +multiline a record goes on in ( ) over several lines, with comments.
 function digRows(input) {
   const rows = [], all = lines(input);
@@ -640,20 +643,20 @@ function digRows(input) {
     // resolvectl leaves out the TTL and the dot behind the name. It writes the network link behind the data.
     if (ttl === '—') {
       const link = /\s-- link: \S+$/.exec(data);
-      if (link && !data.slice(0, link.index).replace(/"(?:[^"\\]|\\.)*"/g, '').includes('"')) data = data.slice(0, link.index).trimEnd();
+      if (link && !data.slice(0, link.index).replace(/"(?:[^"\\]|\\.)*("?)/g, (text, end) => end ? '' : text).includes('"')) data = data.slice(0, link.index).trimEnd();
     }
     if (ttl === '—' || !recordClass) {
       if (!recordTypes.test(type) || (recordClass ? /^\d+[wdhms]?$/.test(name) : !name.endsWith('.'))) continue;
       if (type === 'A' && recordClass !== 'CH' && !/^\d+(?:\.\d+){3}(?!\S)/.test(data)) continue;
     }
-    const bare = text => text.replace(/"(?:[^"\\]|\\.)*"|;.*|([()])/g, (part, bracket) => bracket ? ' ' : part[0] === ';' ? '' : part);
+    const bare = text => recordParts.replace(text, (part, bracket) => bracket ? ' ' : part[0] === ';' ? '' : part);
     let depth = 0;
-    const count = text => { for (const [part] of text.matchAll(/"(?:[^"\\]|\\.)*"|;.*|[()]/g)) depth += part === '(' ? 1 : part === ')' ? -1 : 0; };
+    const count = text => { for (const [part] of recordParts.all(text)) depth += part === '(' ? 1 : part === ')' ? -1 : 0; };
     count(data);
     if (depth > 0) {
       data = bare(data);
       while (depth > 0 && i + 1 < all.length) { const next = all[++i].trim(); count(next); data += ' ' + bare(next); }
-      data = data.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (part, quoted) => quoted || ' ').trim();
+      data = recordGaps.replace(data, part => part[0] === '"' ? part : ' ').trim();
     }
     rows.push([name, type, ttl, data]);
   }
@@ -671,7 +674,7 @@ const straight = text => text.replace(/[“”„‟″]/g, '"');
 function dkimTags(typed) {
   const input = straight(typed);
   if (/PRIVATE KEY/.test(input)) throw new Error('This is the private key, which belongs only on the mail server. Paste the public key.');
-  const quotedParts = [...input.matchAll(/"((?:[^"\\]|\\[^])*)"/g)].map(([, part]) => part);
+  const quotedParts = [...input.matchAll(/"((?:[^"\\]|\\[^])*)("?)/g)].filter(([, , end]) => end).map(([, part]) => part);
   const source = (quotedParts.length ? quotedParts.join('') : input).replaceAll('\\;', ';'), start = source.search(/\bv\s*=\s*DKIM1\b|(?<![\w+/])[hknpst]\s*=\s*[^\s=]/i);
   const tags = start < 0 ? [] : source.slice(start).split(';').map(part => part.split(/=([^]*)/, 2).map(text => text.trim())).filter(([name, value]) => name && value !== undefined);
   const written = tags.length ? tags.find(([name]) => name === 'p')?.[1] : source.replace(/-----(?:BEGIN|END) (?:RSA )?PUBLIC KEY-----/g, '');
@@ -691,7 +694,7 @@ function spfAddress(text) {
 }
 // The place of a mail server is a full name, which can be put together from parts such as %{i} and then ends in one of them or
 // in a name with a dot.
-const isSpfPlace = text => /^(?:%\{[a-z]\d*r?[-.+,/_=]*\}|%[%_-]|[!-$&-~]|[^\0-\x7f])+$/i.test(text) && /(?:%\{[^}]*\}|\.[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?\.?)$/u.test(text) && !/\.\.|^\.|@|:/.test(text);
+const isSpfPlace = text => /^(?:%\{[a-z]\d*r?[-.+,/_=]*\}|%[%_-]|[!-$&-~]|[^\0-\x7f])+$/i.test(text) && /(?:%\{[^%}]*\}|\.[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?\.?)$/u.test(text) && !/\.\.|^\.|@|:/.test(text);
 function isSpf(entry) {
   const range = /^[-+~?]?ip[46]:([^]*)$/i.exec(entry)?.[1];
   if (range !== undefined) return spfAddress(range) > 0;
@@ -791,13 +794,24 @@ function spfRecord(input) {
 // The tags of a DMARC record. The reports go to typed addresses, or to those of rua= and ruf= in a part of a record or in a
 // whole one, which may also bring other settings.
 const dmarcSettings = { sp: /^(?:none|quarantine|reject)$/i, np: /^(?:none|quarantine|reject)$/i, adkim: /^[rs]$/i, aspf: /^[rs]$/i, fo: /^[01ds](?::[01ds])*$/i, rf: /^afrf$/i, ri: /^\d+$/, pct: /^(?:\d\d?|100)$/, psd: /^[ynu]$/i, t: /^[yn]$/i };
+// The parts between the semicolons that have an even number of quotation marks behind them
+function outsideQuotes(text) {
+  const parts = [], marks = part => part.split('"').length - 1;
+  let left = marks(text), isOpen = false;
+  for (const part of text.split(';')) {
+    if (isOpen) parts.push(parts.pop() + ';' + part); else parts.push(part);
+    left -= marks(part);
+    isOpen = left % 2 > 0;
+  }
+  return parts;
+}
 function dmarcTags(typedText, policy) {
   const addresses = { rua: [], ruf: [] }, others = new Map(), fail = (what, why) => { throw new Error(`"${what}" in DMARC reports to ${why}.`); };
   let list = 'rua', note, source = straight(typedText);
   // A whole record as a zone file or a DNS program shows it, with its name in front and its text in quotes.
   const start = source.search(/\bv\s*=\s*DMARC1\b/i);
   if (start >= 0) source = source.slice(start).replace(/"\s*"/g, '').replace(/"[^]*$/, '');
-  for (const part of source.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {
+  for (const part of outsideQuotes(source)) {
     const [, tag, value = part] = /^\s*([a-z]+)\s*=([^]*)$/i.exec(part) || [], name = tag?.toLowerCase(), text = value.trim();
     if (name === 'rua' || name === 'ruf') list = name;
     else if (name === 'v') { if (!/^DMARC1$/i.test(text)) fail(part.trim(), 'is not the start of a DMARC record, which is v=DMARC1'); continue; }
@@ -1311,7 +1325,7 @@ tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and de
 tools['rsync-builder'] = tool('Build an rsync command from source, destination, and sync options.', [field('source', 'Source path', '/home/ada/documents/'), field('dest', 'Destination user@host:/path', 'ada@nas.local:/volume1/backup/documents/'), toggle('archive', 'Archive mode (-a)', true), toggle('compress', 'Compress (-z)', true), toggle('delete', 'Delete extraneous files (--delete)', false), toggle('progress', 'Progress (--progress)', true), toggle('dryRun', 'Dry run (-n)', false), number('bwlimit', 'Bandwidth limit (KB/s, 0 = none)', 0, { min: 0, max: 1024000 })], async ({ source, dest, archive, compress, delete: del, progress, dryRun, bwlimit }) => {
   await needQuote();
   if (!source.trim() || !dest.trim()) throw new Error('Enter a source path and a destination.');
-  const host = /^(?:[^/:]*@)?\[[^\]/]*\]:|^(?!rsync:\/\/)[^/:]+:/i, places = pathWords(dest.trim());
+  const host = /^(?:[^/:]*@)?\[[^\]/@]*\]:|^(?!rsync:\/\/)[^/:]+:/i, places = pathWords(dest.trim());
   if (places.length > 1) throw new Error('Enter one destination.');
   // Wildcards work in the source. On another computer rsync fills them in over there, quoted or not.
   const first = typed(pathWords(source.trim())[0]);

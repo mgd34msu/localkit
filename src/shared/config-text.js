@@ -16,7 +16,8 @@ const indented = depth => '  '.repeat(depth);
 
 function readJSONC(source) {
   const tokens = [], pieces = [];
-  const gap = /[ \t\r\n]+/y, line = /\/\/[^\n]*/y, block = /\/\*[^]*?\*\//y, word = /"[^"\\\n]*(?:\\[^][^"\\\n]*)*"|[^\s{}[\],:"/]+|[^]/y;
+  const gap = /[ \t\r\n]+/y, line = /\/\/[^\n]*/y, block = /\/\*[^]*?\*\//y, word = /"[^"\\\n]*(?:\\[^][^"\\\n]*)*"|"[^]*|[^\s{}[\],:"/]+|[^]/y;
+  // A quotation mark without a second one is an error, so the rest is one word.
   const read = pattern => { pattern.lastIndex = at; return pattern.exec(source)?.[0]; };
   let at = 0, last, comma, afterComma, carried = 0;
   while (at < source.length) {

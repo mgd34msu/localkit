@@ -207,7 +207,7 @@ const unquotedParts = (text, stop) => text.match(new RegExp(`(?:"(?:\\\\.|[^"\\\
 
 function optionProblems(options) {
   const problems = [];
-  if (/^,|,,|,$/.test(options.replace(/"(?:\\.|[^"\\])*"/g, '""'))) problems.push('Options are separated by single commas, without spaces.');
+  if (/^,|,,|,$/.test(options.replace(/"(?:\\.|[^"\\])*("?)/g, (text, end) => end ? '""' : text))) problems.push('Options are separated by single commas, without spaces.');
   const list = unquotedParts(options, ',');
   if (list.some(option => /^principals=/i.test(option)) && !list.some(option => /^cert-authority$/i.test(option))) problems.push('principals= works only together with cert-authority, so sshd refuses this key.');
   for (const option of list) {
