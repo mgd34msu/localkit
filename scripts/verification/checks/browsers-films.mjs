@@ -153,6 +153,24 @@ const list = [
   },
   {
     tool: 'video-suite',
+    name: 'a film whose pictures the browser cannot decode is added, also when it says so only after the size',
+    async run({ open }) {
+      // Safari on a Mac without AV1 does this. The lists of the file are read slowly here, so that the error comes first.
+      const init = () => {
+        const { slice, arrayBuffer } = Blob.prototype;
+        Blob.prototype.slice = function (...area) { return Object.assign(slice.apply(this, area), { isPart: true }); };
+        Blob.prototype.arrayBuffer = async function () { if (this.isPart) await new Promise((done) => setTimeout(done, 200)); return arrayBuffer.call(this); };
+        const create = document.createElement;
+        document.createElement = function (name, ...more) { const node = create.call(this, name, ...more); if (name === 'video') node.addEventListener('loadedmetadata', () => { if (!node.isConnected) setTimeout(() => node.dispatchEvent(new Event('error')), 20); }); return node; };
+      };
+      const page = await (await open({ init })).openTool('video-suite'), film = file('plain.mp4', '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=30:d=3', '-f', 'lavfi', '-i', 'sine=440:d=3:r=48000', ...H264, '-c:a', 'aac');
+      await page.locator('[data-add-clips]').setInputFiles(film);
+      await page.waitForFunction(() => /^(?:Added|Could)/.test(document.querySelector('#tool-widget [role=status]').textContent));
+      assert.match(await page.locator('#tool-widget [role=status]').textContent(), /^Added 1 clip/);
+    },
+  },
+  {
+    tool: 'video-suite',
     name: 'a film whose times begin at 10 seconds is on the screen after it was added and after every jump',
     async run({ open }) {
       const page = await (await open()).openTool('video-suite'), film = file('plain.mp4', '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=30:d=3', '-f', 'lavfi', '-i', 'sine=440:d=3:r=48000', ...H264, '-c:a', 'aac');

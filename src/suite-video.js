@@ -441,9 +441,10 @@ export function mountVideoStudio(host) {
     const told = (picture, most) => Promise.race([picture, new Promise(late => { v.onerror = () => late(); setTimeout(late, most); })]);
     v.onloadedmetadata = async () => {
       const { videoWidth: w, videoHeight: h } = v;
+      v.onerror = null; // Safari without AV1 reports the missing decoder only now.
       try {
         // WebKit on Linux opens pictures as films without a length.
-        if (v.duration === 0) throw new Error('probe');
+        if (w && v.duration === 0 && !await listOf(file)) throw new Error('probe');
         // Most files begin at 0, and then there is nothing to ask. Browsers report no pictures while the tab is hidden, and
         // one that cannot be decoded is no reason to refuse the file.
         let list = w ? await beginningOf(file) : null;
