@@ -189,6 +189,7 @@ const settling = new Set(); // keys that are looked at in a moment
 const redoing = new Set(); // keys with a change that takes time
 const resets = new Map(); // key -> { text, mark, old } of a value that was erased or imported in the last moment
 const watchers = new Map(); // key -> set of listeners
+const reporters = new Map(); // key -> what onReported() has got
 const followers = new Map(); // key -> what followStored() has got
 let changes = 0;
 // Tells two texts apart. The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
@@ -382,9 +383,10 @@ channel?.addEventListener('message', ({ data }) => {
   checkChanges(key);
 });
 globalThis.addEventListener?.('storage', ({ key: name, newValue, oldValue }) => {
-  if (name === null) { [...ownChanges.keys()].forEach(key => resetHere(key, null)); [...watchers.keys()].forEach(tellWatchers); return; }
+  if (name === null) { reporters.forEach(listener => listener(null, null)); [...ownChanges.keys()].forEach(key => resetHere(key, null)); [...watchers.keys()].forEach(tellWatchers); return; }
   if (!name.startsWith('localkit:') || splitKey(name).profile !== profileName) return;
   const key = splitKey(name).name;
+  reporters.get(key)?.(oldValue, newValue);
   if (newValue === ERASED_AGAIN) return;
   if (newValue === null || isImported(newValue)) resetElsewhere(key, newValue, oldValue);
   else if (ownChanges.has(key)) {
@@ -398,6 +400,10 @@ globalThis.addEventListener?.('storage', ({ key: name, newValue, oldValue }) => 
 export const isStored = key => textOf(key) !== null;
 // There is no time to wait when the page closes.
 globalThis.addEventListener?.('pagehide', () => { for (const key of [...settling]) repairChanges(key); });
+// Calls `listener` with the text before and after each time the browser reports that another tab has stored or deleted the
+// value, before the listeners of watchStored() hear of it. A listener of its own on the window can come too late: Chromium
+// calls those in the order in which they were added, also the ones with `capture`.
+export function onReported(key, listener) { reporters.set(key, listener); }
 // Calls `listener` each time changeStored() has stored something in this page and each time another tab has stored or
 // deleted the value. Returns a function that ends it.
 export function watchStored(key, listener) {

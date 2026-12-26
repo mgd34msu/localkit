@@ -6,7 +6,7 @@
 // Every change is stored at once, joined with what other tabs have stored (shared/vault-data.js). The key is ready while the
 // vault is open, so storing needs no waiting and also works while the page closes or locks.
 import { saveSoon } from './autosave.js';
-import { changeStored, fullKey, LEFT, leftKeys, load, saveProblem, saveText, sealer, VAULT_LEFT, VAULT_PASSED, vaultCopy, watchStored } from './storage.js';
+import { changeStored, fullKey, LEFT, leftKeys, load, onReported, saveProblem, saveText, sealer, VAULT_LEFT, VAULT_PASSED, vaultCopy, watchStored } from './storage.js';
 import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, webCrypto } from './shared/crypto.js';
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
 import { askBeforeLeaving } from './shared/leaving.js';
@@ -57,15 +57,14 @@ try {
   // While nobody was listening, other tabs can have stored more than the last one.
   if (handed && (handed === list || Math.abs(Date.now() - time) < 10000)) passed = handed;
 } catch { /* storage is blocked */ }
-addEventListener('storage', ({ key, oldValue, newValue }) => {
-  if (key !== null && key !== fullKey(STORED)) return;
+onReported(STORED, (oldValue, newValue) => {
   const old = parsed(oldValue), next = parsed(newValue);
   if (!next) { passed = []; return; }
   if (isImported(newValue) || (next.line && next.line !== old?.line)) { passed = [next]; return; }
   if (old && passed.at(-1)?.data !== old.data) passed.push(old);
   passed.push(next);
   while (passed.length > 100 || (passed.length > 2 && passed.reduce((sum, { data }) => sum + data.length, 0) > 2e7)) passed.splice(1, 1);
-}, true); // before the listener in storage.js, which reads the vault at once
+});
 const LEAVING = ['pagehide', 'beforeunload']; // Safari sends only the second one when the user quits it.
 addEventListener('pagehide', () => {
   const list = leadingHere(passed);
@@ -446,10 +445,11 @@ export function mountVaultSuite(host) {
   // The vaults that this page has read, stored or joined, by the beginning of their data.
   const shortOf = ({ data }) => `${data?.length} ${data?.slice(0, 40)}`;
   function take(sealed) { taken = [...taken, shortOf(sealed)].slice(-200); }
-  // The vaults of other tabs that this page has not taken over before it has stored its own in their place.
+  // The vaults of other tabs that this page has not taken over before it has stored its own in their place. While the own one is
+  // what is stored, all others came before it, also those that the browser reports only now.
   function missedBefore() {
-    const at = passed.findLastIndex(({ data }) => data === known.data);
-    return (at < 0 && storedVault()?.data !== known.data ? [] : passed.slice(0, at < 0 ? undefined : at)).filter(sealed => !taken.includes(shortOf(sealed)));
+    const isLast = storedVault()?.data === known.data, at = passed.findLastIndex(({ data }) => data === known.data);
+    return passed.slice(0, isLast ? undefined : Math.max(at, 0)).filter(sealed => !taken.includes(shortOf(sealed)));
   }
   // The vaults that other tabs have stored after the one with this data and before `sealed`.
   const passedSince = (data, sealed) => passed.slice(passed.findLastIndex(old => old.data === data) + 1).filter(old => old.data !== sealed.data && !taken.includes(shortOf(old)));

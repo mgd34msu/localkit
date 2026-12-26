@@ -1,6 +1,7 @@
 // Tabs that still run version 1.1.0 beside Vault Studio and other tools: what is deleted there.
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { until as untilRead } from '../browser.mjs';
 
 export const PASSWORD = 'correct horse';
 const status = '#tool-widget [role=status]';
@@ -87,18 +88,21 @@ export const until = async (page, wanted, doubts) => {
   }, [[...wanted].sort(), doubts], { timeout: 15000 }).catch(async () => assert.deepEqual([await titles(page), await asked(page)], [[...wanted].sort(), doubts]));
 };
 // Whether everything that the page shows is stored.
-export const settled = (page) => page.waitForFunction(() => new Promise((done) => {
+export const settled = (page) => untilRead(() => page.evaluate(() => new Promise((done) => {
   const text = localStorage.getItem('localkit:vault-suite-blob');
   setTimeout(() => done(text === localStorage.getItem('localkit:vault-suite-blob')), 700);
-}));
+})), Boolean, 'the vault stays as it is stored');
 // So long that a page that closes or locks makes no note about its last changes, which would bring them back too. Where another
 // window has covered this one meanwhile, there is a note from that moment. It goes at the next unlocking.
 export const rested = (page) => page.waitForFunction(() => Object.keys(localStorage).every((key) => !key.startsWith('localkit-left:') || JSON.parse(localStorage.getItem(key)).time < Date.now() - 6000));
 export const vaultCheck = (name, run, options) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp, ...options })); } }));
 // Runs in the page: keeps the reports of other tabs in `reports` while `isHeld`. release(type) hands over the next one of this
-// type, 'storage' or 'message', and says whether there was one.
+// type, 'storage' or 'message', and says whether there was one. The page can also read a stored text late: it gets the texts in
+// `before` until it has stored something there itself.
 const holdReports = () => {
-  const reports = window.reports = [];
+  const reports = window.reports = [], { getItem, setItem } = Storage.prototype;
+  Storage.prototype.getItem = function (name) { return reports.before?.[name] ?? getItem.call(this, name); };
+  Storage.prototype.setItem = function (name, value) { if (reports.before) delete reports.before[name]; return setItem.call(this, name, value); };
   let isReleasing = false;
   const hold = (event) => {
     if (!reports.isHeld || isReleasing) return;
@@ -173,6 +177,17 @@ export const checks = [
     await unlock(page);
     await until(page, ['Bank', 'Only here'], []);
   }, { init: `(${holdReports})()` }),
+  ...vaultCheck('what a tab of 1.1.0 has deleted right before this page stores its own, and is reported only after that, is asked about', async (session) => {
+    const page = await create(session);
+    await add(page, 'Bank');
+    await settled(page);
+    const old = await oldTab(session);
+    await page.evaluate((name) => { window.reports.isHeld = true; window.reports.before = { [name]: localStorage.getItem(name) }; }, 'localkit:vault-suite-blob');
+    await old.remove('Bank');
+    await add(page, 'Later');
+    await page.evaluate(() => { while (window.reports.release('storage') || window.reports.release('message')); window.reports.isHeld = false; });
+    await until(page, ['Bank', 'Later'], ['Bank']);
+  }, { init: `(${holdReports})()` }),
   ...vaultCheck('"Delete" for what a tab of 1.1.0 has emptied counts in every tab, and Undo takes it back', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
@@ -186,7 +201,7 @@ export const checks = [
     await unlock(other);
     for (const name of ['Mail', 'Bank', 'note.txt']) await old.remove(name);
     // While something is left, it says what the old tab has read, so nobody is asked.
-    for (const tab of [page, other]) await until(tab, [], []);
+    for (const tab of [page, other]) { await tab.waitForFunction(() => /· 0 files ·/.test(document.querySelector('[data-vault-summary]').textContent)); await until(tab, [], []); }
     await old.remove('Signing key');
     for (const tab of [page, other]) await until(tab, [], ['Signing key']);
     assert.equal(await page.locator('[data-key-row]').count(), 1);
