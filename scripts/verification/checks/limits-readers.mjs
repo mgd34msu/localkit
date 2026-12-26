@@ -1,19 +1,38 @@
 // What a screen reader is given to say: the outcome of a run, the title of a new page, the menus of the Studios, and one name
 // for each button. NVDA and VoiceOver have read these pages themselves for version 1.2.1.
 import assert from 'node:assert/strict';
+import { engine } from '../other-browsers.mjs';
+import { create, open as openStudio, PASSWORD } from './limits-vault.mjs';
 
-// Notes from the start of the page on what the line for spoken words says.
+// Notes from the start of the page on what the lines for spoken words say: `heard` the results, `messages` the short messages.
+// A screen reader reads out only a line that was there before, and most of them no words that the same line has just said.
 const listener = () => {
-  window.heard = [];
+  Object.assign(window, { heard: [], messages: [], silent: [] });
+  const last = new WeakMap(), there = new WeakSet(); // `last` holds the line of each pair that spoke last, and its words
   const start = () => {
-    const line = document.querySelector('#spoken');
-    if (!line) { setTimeout(start, 5); return; }
-    new MutationObserver(() => { if (line.textContent) window.heard.push(line.textContent); }).observe(line, { childList: true, characterData: true, subtree: true });
+    if (!document.body) { setTimeout(start, 5); return; }
+    setInterval(() => { for (const line of document.querySelectorAll('[data-says] > p')) there.add(line); }, 5);
+    new MutationObserver((records) => {
+      for (const line of new Set(records.map(({ target }) => target).filter((node) => node.matches?.('[data-says] > p')))) {
+        const words = line.textContent;
+        if (!words) continue;
+        window[line.parentElement.dataset.says === 'result' ? 'heard' : 'messages'].push(words);
+        const before = last.get(line.parentElement);
+        if (!there.has(line) || before?.line === line && before.words === words) window.silent.push(words);
+        last.set(line.parentElement, { line, words });
+      }
+    }).observe(document.body, { childList: true, subtree: true });
   };
   start();
 };
 const init = `(${listener})();`;
 const heard = (page) => page.evaluate(() => window.heard.splice(0));
+const messages = (page) => page.evaluate(() => window.messages.splice(0));
+// Waits for one more message and returns all of them.
+async function hearMessage(page) {
+  await page.waitForFunction(() => window.messages.length, null, { timeout: 60000 });
+  return messages(page);
+}
 // Waits for words and returns all of them.
 async function hear(page) {
   await page.waitForFunction(() => window.heard.length, null, { timeout: 60000 });
@@ -169,6 +188,7 @@ export const checks = [
       await page.locator('#recipe-input').fill('alpha beta');
       await page.locator('.recipe-row', { hasText: 'Shout' }).first().locator('[data-recipe-run]').click();
       assert.deepEqual(await hear(page), ['Result: ALPHA BETA.']);
+      assert.deepEqual(await hearMessage(page), ['Recipe finished: Shout']);
       assert.match(await page.locator('#notice').innerText(), /Recipe finished: Shout/);
     },
   },
@@ -267,4 +287,205 @@ export const checks = [
       assert.equal(await page.evaluate(() => document.activeElement.id), 'beside');
     },
   },
+  {
+    tool: 'word-counter',
+    name: 'the same result and the same short message are said every time, also the first one of the page',
+    async run({ open }) {
+      const session = await open({ init, plainHttp: true }), page = await session.openTool('word-counter');
+      await field(page, 'input').fill('one two three');
+      await shows(page, 'Words 3');
+      await page.waitForTimeout(1500);
+      await heard(page);
+      for (let i = 0; i < 3; i++) {
+        await page.locator('#run').click();
+        assert.deepEqual(await hear(page), ['Result: Words 3, Characters 13, Sentences 1, Reading time 1 min.']);
+      }
+      const star = page.locator('.tool-heading [data-star]');
+      for (const words of ['Saved to favorites.', 'Removed from favorites.', 'Saved to favorites.']) {
+        await star.click();
+        assert.deepEqual(await hearMessage(page), [words]);
+        assert.equal(await page.locator('#notice').innerText(), words);
+      }
+      await page.evaluate(() => { document.execCommand = () => true; if (navigator.clipboard) navigator.clipboard.writeText = async () => {}; });
+      const said = [];
+      for (let i = 0; i < 2; i++) { await page.locator('[data-action="copy-link"]').click(); said.push(...await hearMessage(page)); }
+      assert.ok(said.length === 2 && said[0] && said[0] === said[1], said.join(' | '));
+      assert.deepEqual(await page.evaluate(() => window.silent), [], 'said in a line that was not there, or in one that just had the same words');
+    },
+  },
+  {
+    tool: 'json-formatter',
+    name: 'an offer to open a result and the note that autosave is off are said, and a missing entry only as an alert',
+    async run({ open }) {
+      const session = await open({ init });
+      let page = await session.openTool('csv-to-json');
+      await field(page, 'input').fill('name,city\nAda,London');
+      await page.locator('#run').click();
+      await page.waitForSelector('#result .download-link');
+      await messages(page);
+      await page.selectOption('[data-send-output]', 'data-suite');
+      await page.waitForSelector('.result-offer button');
+      assert.deepEqual(await hearMessage(page), [(await page.locator('.result-offer').textContent())]);
+      page = await session.openTool('password-generator?chain=text-suite');
+      await page.waitForSelector('#tool-widget [data-editor]');
+      await page.locator('#run').first().click();
+      const note = page.locator('.not-kept', { hasText: 'Autosave is off' });
+      await note.waitFor();
+      const off = await note.textContent();
+      await page.waitForFunction((words) => window.messages.includes(words), off);
+      assert.equal((await messages(page)).filter((words) => words === off).length, 1);
+      assert.deepEqual(await page.evaluate(() => [window.silent, document.querySelectorAll('.result-offer[role], .not-kept[role], #notice[role]').length]), [[], 0]);
+      // The result says what is missing as an alert. The short message is for those who do not see the result.
+      await page.setViewportSize({ width: 360, height: 420 });
+      page = await session.openTool('password-generator');
+      await page.locator('#tool-form input[type=number]').first().fill('');
+      await page.locator('#run').evaluate((node) => node.click());
+      await page.waitForFunction(() => document.querySelector('#notice')?.textContent);
+      const [alert, notice] = [await page.locator('#result [role=alert]').innerText(), await page.locator('#notice').innerText()];
+      assert.ok(/^Enter a value for /.test(notice) && alert.includes(notice), `${alert} | ${notice}`);
+      await page.waitForTimeout(500);
+      assert.deepEqual(await messages(page), []);
+    },
+  },
+  {
+    tool: 'vault-suite',
+    name: 'Vault Studio says a second time that the password is wrong, and the keyboard keeps its place',
+    async run({ open }) {
+      const session = await open({ init, plainHttp: true });
+      await create(session);
+      const page = await openStudio(session, 'vault-suite');
+      const active = () => page.evaluate(() => Object.keys(document.activeElement.dataset)[0] ?? document.activeElement.localName);
+      // Firefox reads out a status line that gets the same words again.
+      const again = async (words) => assert.deepEqual(engine === 'firefox' ? [words] : await hearMessage(page), [words]);
+      const status = page.locator('#tool-widget [role=status]').first();
+      const says = (words) => page.waitForFunction((words) => document.querySelector('#tool-widget [role=status]').textContent.startsWith(words), words);
+      for (const [i, press] of ['[data-master]', '[data-master]', '[data-unlock]', '[data-unlock]'].entries()) {
+        await page.fill('[data-master]', `wrong ${i}`);
+        await page.focus(press);
+        await page.keyboard.press('Enter');
+        if (i) await again('Wrong master password.'); else await says('Wrong');
+        await page.waitForSelector('[data-unlock]:not([aria-disabled])');
+        assert.equal(await active(), press.slice(6, -1));
+      }
+      assert.equal(await status.textContent(), 'Wrong master password.');
+      for (const press of ['[data-master]', '[data-unlock]']) {
+        await page.fill('[data-master]', PASSWORD);
+        await page.focus(press);
+        await page.keyboard.press('Enter');
+        await says('Vault unlocked');
+        assert.equal(await active(), 'entrySearch', 'the part that had the focus is hidden');
+        await page.evaluate(() => document.querySelector('[data-lock-top]').click());
+        await says('Locked');
+        assert.equal(await active(), 'master');
+      }
+      // The buttons of the menu stay, so the focus does, too.
+      await page.fill('[data-master]', PASSWORD);
+      await page.keyboard.press('Enter');
+      await says('Vault unlocked');
+      await page.focus('[data-lock-top]');
+      await page.keyboard.press('Enter');
+      await says('Locked');
+      assert.equal(await active(), 'lockTop');
+    },
+  },
+  {
+    tool: 'vault-suite',
+    name: 'after a vault is made, the keyboard is in it, and what a dialog says again is said inside it',
+    async run({ open }) {
+      const session = await open({ init });
+      const page = await openStudio(session, 'vault-suite');
+      const active = () => page.evaluate(() => Object.keys(document.activeElement.dataset)[0] ?? document.activeElement.localName);
+      await page.click('[data-create-open]');
+      await page.fill('[data-new-master]', PASSWORD);
+      await page.fill('[data-confirm-master]', 'something else');
+      for (let i = 0; i < 3; i++) {
+        await page.focus('[data-create]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => /do not match/.test(document.querySelector('#tool-widget [role=status]').textContent));
+        if (i && engine !== 'firefox') {
+          assert.deepEqual(await hearMessage(page), ['Passwords do not match.']);
+          assert.equal(await page.evaluate(() => [...document.querySelectorAll('[data-says] > p')].find((line) => line.textContent).closest('[role=dialog]') !== null), true);
+        }
+      }
+      assert.deepEqual(await page.evaluate(() => window.silent), []);
+      await page.fill('[data-confirm-master]', PASSWORD);
+      await page.focus('[data-create]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('[data-add-entry]');
+      assert.equal(await active(), 'entrySearch');
+      // Of two keys, the one that stays gets the focus, and after the last one the list says that it is empty.
+      for (let i = 0; i < 2; i++) { await page.click('[data-gen-key]'); await page.waitForFunction((count) => document.querySelectorAll('[data-key-del]').length === count, i + 1); }
+      await page.locator('[data-key-del]').nth(1).focus();
+      for (const left of [1, 0]) {
+        await page.keyboard.press('Enter');
+        await page.waitForFunction((count) => document.querySelectorAll('[data-key-del]').length === count, left);
+        assert.equal(await active(), left ? 'keyDel' : 'keyList');
+      }
+    },
+  },
+  {
+    tool: 'secure-notes',
+    name: 'the line for messages of Secure Notes stays in the page, so that it is read out',
+    async run({ open }) {
+      const session = await open({ init }), page = await session.openTool('secure-notes');
+      await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').isFirst = true; });
+      const line = () => page.evaluate(() => { const [node, ...others] = document.querySelectorAll('#tool-widget [role=status]'); return [node.isFirst, others.length, node.textContent]; });
+      const press = async (words, button) => { await page.fill('[data-pass]', words); await page.focus(button); await page.keyboard.press('Enter'); };
+      await press('short', '[data-create]');
+      assert.deepEqual(await line(), [true, 0, 'Use at least 8 characters.']);
+      await press('shorter', '[data-create]');
+      if (engine !== 'firefox') assert.deepEqual(await hearMessage(page), ['Use at least 8 characters.']);
+      await press(PASSWORD, '[data-create]');
+      await page.waitForSelector('[data-body]');
+      assert.deepEqual(await line(), [true, 0, '']);
+      await page.fill('[data-body]', 'half typed');
+      await page.click('[data-lock]');
+      await page.waitForSelector('[data-unlock]');
+      await press('wrong horse', '[data-unlock]');
+      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent === 'Wrong passphrase.');
+      assert.deepEqual(await line(), [true, 0, 'Wrong passphrase.']);
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'a menu that opens with Enter gives the focus to its first entry, and from menu to menu no button has it in between',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('text-suite');
+      await page.waitForSelector('#tool-widget [data-menu]');
+      await page.evaluate(() => { window.went = []; document.addEventListener('focusin', ({ target }) => window.went.push(target.dataset.menu ? `[${target.dataset.menu}]` : target.textContent.trim())); });
+      const went = async (key) => { await page.evaluate(() => { window.went = []; }); await page.keyboard.press(key); return page.evaluate(() => window.went); };
+      const first = (menu) => page.evaluate((menu) => document.querySelector(`#tool-widget [data-menu="${menu}"]`).parentElement.querySelector('.menu-list [data-menu-action]').textContent.trim(), menu);
+      const [one, two] = await page.locator('#tool-widget [data-menu]').evaluateAll((nodes) => nodes.map((node) => node.dataset.menu));
+      await page.focus(`#tool-widget [data-menu="${one}"]`);
+      for (const key of ['Enter', 'Space']) {
+        assert.deepEqual(await went(key), [await first(one)], key);
+        assert.deepEqual(await went('ArrowRight'), [await first(two)]);
+        assert.deepEqual(await went('ArrowLeft'), [await first(one)]);
+        assert.equal(await page.locator('#tool-widget .menu-list:visible').count(), 1);
+        assert.deepEqual(await went('Escape'), [`[${one}]`]);
+        assert.equal(await page.locator('#tool-widget .menu-list:visible').count(), 0);
+      }
+      // A click with the mouse leaves the focus on the button.
+      await page.click(`#tool-widget [data-menu="${two}"]`);
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.menu), two);
+    },
+  },
+  ...Object.entries({ 'image-editor': '[data-start-create]', 'pdf-suite': '[data-create-open]', 'data-suite': '[data-create-open]', 'document-suite': '[data-create-open]', 'video-suite': '[data-create-open]', 'audio-suite': '[data-create-open]', 'vector-suite': '[data-create-open]', 'text-suite': '[data-create-open]' }).map(([id, opener]) => ({
+    tool: id,
+    name: `the presets for a new project in ${id} keep the focus and say which one is chosen`,
+    async run({ open }) {
+      const session = await open(), page = await session.openTool(id);
+      await page.waitForSelector('#tool-widget [data-menu]');
+      await page.locator(opener).first().evaluate((node) => node.click());
+      const presets = page.locator('.create-preset:visible');
+      await presets.first().waitFor();
+      const count = await presets.count();
+      assert.ok(count > 1);
+      for (const at of [count - 1, 0]) {
+        await presets.nth(at).focus();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await presets.evaluateAll((nodes) => nodes.map((node) => [node.getAttribute('aria-pressed'), node === document.activeElement])), Array.from({ length: count }, (_, i) => [String(i === at), i === at]));
+      }
+    },
+  })),
 ];

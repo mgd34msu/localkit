@@ -241,15 +241,18 @@ export function bindMenus(bar, choose) {
     head.setAttribute('aria-expanded', 'false');
     done();
   }
+  // `at` is the place of the entry that gets the focus. It has it before another menu closes. The button of that one would
+  // have it for a moment otherwise, and VoiceOver would read out the button and not the entry.
   function open(head, at) {
+    const list = listOf(head);
+    list.hidden = false;
+    if (at !== undefined) focusableIn(list).at(at)?.focus();
     close();
     rested = null;
     current = head;
-    listOf(head).hidden = false;
     head.setAttribute('aria-expanded', 'true');
-    leave = addLayer({ element: listOf(head), close, opener: head, extra: [head] });
+    leave = addLayer({ element: list, close, opener: head, extra: [head] });
     document.addEventListener('pointerdown', outside, true);
-    if (at !== undefined) focusableIn(listOf(head)).at(at)?.focus();
   }
   for (const head of heads) {
     const list = listOf(head);
@@ -261,7 +264,8 @@ export function bindMenus(bar, choose) {
   }
   bar.addEventListener('click', event => {
     const head = event.target.closest('[data-menu]');
-    if (head) { if (current === head) close(); else open(head); return; }
+    // Enter and Space go on to the first entry. VoiceOver says nothing about a menu that opens while the focus stays where it is.
+    if (head) { if (current === head) close(); else open(head, event.detail ? undefined : 0); return; }
     const item = event.target.closest('[data-menu-action]');
     if (item) { const opened = current; close(); rested = event.detail && document.activeElement === opened ? opened : null; choose(item.dataset.menuAction, item); }
   });
@@ -708,24 +712,55 @@ export function sameState(a, b) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameState(a[key], b[key]));
 }
 
-// Shows on the Undo and Redo buttons whether there is something to undo or redo. A disabled button would lose the focus to
-// the page, and a screen reader would begin at the top again. So one that has the focus is only marked as unavailable: it
-// keeps the focus, and another press says that nothing is left. Leaving it disables it.
+// For a button that has got the focus from one that Enter has pressed. Enter held down on that one does not press this one, too.
+export const ignoreHeld = event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
+// Shows new rows and leaves the keyboard focus at the same place: on the nearest button of the same kind, such as Delete, or
+// on another one that can be pressed.
+export function showRows(list, rows) {
+  const place = [...list.querySelectorAll('button')].indexOf(document.activeElement), kindOf = button => Object.keys(button.dataset)[0], kind = place < 0 ? '' : kindOf(document.activeElement);
+  if (typeof rows === 'string') list.innerHTML = rows; else list.replaceChildren(...rows);
+  if (place < 0) return;
+  const [next] = [...list.querySelectorAll('button')].map((button, i) => ({ button, isOther: kindOf(button) !== kind, away: Math.abs(i - place) })).filter(({ button }) => !button.disabled)
+    .sort((a, b) => a.isOther - b.isOther || a.away - b.away);
+  if (!next) list.tabIndex = -1; // It says that nothing is left.
+  next?.button.addEventListener('keydown', ignoreHeld);
+  (next?.button || list).focus({ preventScroll: true });
+}
+// Shows the presets in the dialog for a new project. The one that is pressed keeps the focus, and screen readers hear which one
+// is chosen.
+export function showPresets(grid, html) {
+  showRows(grid, html);
+  for (const button of grid.children) button.setAttribute('aria-pressed', String(button.classList.contains('is-active')));
+}
+// While its work goes on, a button takes no clicks. It is not disabled, because the page would get the focus then, and a
+// keyboard or screen reader would begin at the top again. Returns what ends that.
+export function holdButton(button, answers = false) {
+  const ignore = event => { if (!answers) event.stopImmediatePropagation(); };
+  button.setAttribute('aria-disabled', 'true');
+  button.addEventListener('click', ignore, true);
+  return () => { button.removeAttribute('aria-disabled'); button.removeEventListener('click', ignore, true); };
+}
+
+// Switches a button off or on. A disabled button would lose the focus to the page, and a screen reader would begin at the top
+// again. So one that has the focus is only marked as unavailable, and leaving it disables it. Until then it takes no clicks,
+// unless it `answers` them by saying that nothing is left to do.
+const marked = new WeakMap();
+export function setDisabled(button, isDisabled, { answers = false } = {}) {
+  const end = marked.get(button);
+  if (!isDisabled || button !== document.activeElement) { end?.(); button.disabled = isDisabled; return; }
+  if (end) return;
+  const release = holdButton(button, answers);
+  const leave = () => {
+    // Changing to another window leaves the focus where it is.
+    if (button !== document.activeElement) setDisabled(button, true);
+  };
+  button.addEventListener('blur', leave);
+  marked.set(button, () => { release(); button.removeEventListener('blur', leave); marked.delete(button); });
+}
+// Shows on the Undo and Redo buttons whether there is something to undo or redo.
 export function showUndoButtons(undo, redo, { canUndo, canRedo }) {
-  for (const [button, can] of [[undo, canUndo], [redo, canRedo]]) {
-    const focused = !can && button === document.activeElement;
-    button.disabled = !can && !focused;
-    if (!focused) { button.removeAttribute('aria-disabled'); continue; }
-    if (button.hasAttribute('aria-disabled')) continue;
-    button.setAttribute('aria-disabled', 'true');
-    const leave = () => {
-      // Changing to another window leaves the focus where it is.
-      if (button === document.activeElement) return;
-      button.removeEventListener('blur', leave);
-      if (button.hasAttribute('aria-disabled')) { button.removeAttribute('aria-disabled'); button.disabled = true; }
-    };
-    button.addEventListener('blur', leave);
-  }
+  setDisabled(undo, !canUndo, { answers: true });
+  setDisabled(redo, !canRedo, { answers: true });
 }
 
 // Undo and redo for one document. It stores the state after each finished action:

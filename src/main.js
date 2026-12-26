@@ -34,10 +34,10 @@ import { setDirection } from './shared/direction.js';
 import { withRemovedNotes } from './shared/removed-notes.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
-import { activeShortcuts, esc, followFieldSteps, layerOpen, makeDialog, onBackButton, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
+import { activeShortcuts, esc, followFieldSteps, layerOpen, makeDialog, onBackButton, onFiles, setDisabled, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
-import { say, resultInWords } from './shared/spoken.js';
+import { say, sayMessage, sayRepeated, resultInWords } from './shared/spoken.js';
 import { forgetReading } from './shared/decode.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
@@ -296,11 +296,11 @@ async function exportProfile(passphrase) {
 // Also goes when everything is saved again.
 onSaveProblem(message => {
   if (!message) { document.querySelector('#storage-notice')?.remove(); return; }
-  showNotice('storage-notice', 'alert', `${message} Your last change or file copy was not saved.`, '<a class="button secondary-button" href="#/settings">Open Settings</a>');
+  showNotice('storage-notice', true, `${message} Your last change or file copy was not saved.`, '<a class="button secondary-button" href="#/settings">Open Settings</a>');
 });
 // An iPhone does not ask before it closes a page.
 addEventListener(KEEP_OPEN, ({ detail: isUnsaved }) => {
-  if (isUnsaved) showNotice('keep-open-notice', 'status', 'Something on this page is not saved yet. Keep the page open, or it is lost.');
+  if (isUnsaved) showNotice('keep-open-notice', false, 'Something on this page is not saved yet. Keep the page open, or it is lost.');
   else document.querySelector('#keep-open-notice')?.remove();
 });
 // Changes preferences and stores them. If that fails, the user is told, and the change is taken back. With `keep` it
@@ -1089,7 +1089,7 @@ function refreshPresets(id, keep = false) {
     const chosen = select.value;
     select.innerHTML = presetOptions(pane.item);
     if (keep && Object.hasOwn(state.presets[id] || {}, chosen)) select.value = chosen;
-    pane.root.querySelector('[data-action="delete-preset"]').disabled = select.options.length < 2;
+    setDisabled(pane.root.querySelector('[data-action="delete-preset"]'), select.options.length < 2);
   }
 }
 // Labels of the filled-in fields that are not stored, for telling the user.
@@ -1490,7 +1490,11 @@ function wireWidget(pane, files) {
     const opened = given.length > 0 && canReceive(pane.item) && await module.feedWidget(host, given, { closed: () => pane.closed, stopSaving: pane.secretInput ? pane.item.widget : '', isResult, restored: pane.cleanup?.restored });
     if (opened && opened !== true && opened.length < given.length) toast(`${pane.item.name} uses ${amount(opened)} of the ${given.length} files.`);
     if (opened && pane.secretInput && pane.item.group === 'studios' && !pane.root.querySelector('.not-kept')) {
-      host.insertAdjacentHTML('beforebegin', `<p class="muted not-kept" role="status">Autosave is off, because ${esc(pane.item.name)} was given the result of a tool for passwords, keys or encrypted data. Download your work to keep it.</p>`);
+      const note = document.createElement('p');
+      note.className = 'muted not-kept';
+      note.textContent = `Autosave is off, because ${pane.item.name} was given the result of a tool for passwords, keys or encrypted data. Download your work to keep it.`;
+      host.before(note);
+      sayMessage(note.textContent);
     }
     return opened;
   }
@@ -1510,7 +1514,6 @@ function wireWidget(pane, files) {
     next.line = document.createElement('p');
     next.line.className = 'result-offer';
     next.line.dataset.offer = usable;
-    next.line.setAttribute('role', 'status');
     next.line.innerHTML = usable
       ? `<span>The result of ${esc(next.from)} is not open here yet. ${pane.item.widget === 'data-suite' ? 'Data Studio adds it as a new sheet.' : `Opening it can replace what is in ${esc(pane.item.name)}.`}</span> <button type="button" class="button secondary-button">Open it here</button>`
       : `<span>${esc(pane.item.name)} cannot open the result of ${esc(next.from)}.</span>`;
@@ -1522,6 +1525,7 @@ function wireWidget(pane, files) {
       host.focus({ preventScroll: true });
     });
     host.before(next.line);
+    sayMessage(next.line.textContent);
   }
   if (pane.secretInput && files?.length) void open(files, true);
   return {
@@ -1676,7 +1680,7 @@ function wireForm(pane, pending) {
         if (pressed) controlOf(form, unusable)?.focus();
         if (pressed && invalid) invalid.reportValidity();
         pane.refocus = false;
-        if (pressed && !invalid && isBelow(pane)) toast(missing.map(entry => entry.message).join(' '));
+        if (pressed && !invalid && isBelow(pane)) toast(missing.map(entry => entry.message).join(' '), undefined, { quiet: true });
         throw new Error(invalid ? `${label ? label + ': ' : ''}${invalid.validationMessage}` : missing.map(entry => entry.message).join(' '));
       }
       given = Object.values(values).flat().filter(value => value instanceof Blob);
@@ -3502,6 +3506,7 @@ try {
   });
 } catch { /* BroadcastChannel unavailable */ }
 void joinWatching();
+sayRepeated();
 const placeAtStart = placeInHistory();
 render();
 if (placeAtStart) goTo(placeAtStart);

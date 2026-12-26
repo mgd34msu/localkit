@@ -36,7 +36,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { storage: { getDirector
 const listeners = {};
 const listen = (type, run) => { (listeners[type] ||= []).push(run); };
 globalThis.addEventListener = listen;
-const node = () => ({ isConnected: true, dataset: {}, setAttribute() {}, append() {}, after() {}, replaceChildren(...children) { this.children = children; }, addEventListener() {}, querySelector: () => null });
+const node = () => ({ isConnected: true, dataset: {}, setAttribute() {}, append() {}, after() {}, replaceChildren(...children) { this.children = children; }, addEventListener() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [] });
 globalThis.document = { visibilityState: 'visible', addEventListener: listen, createElement: node };
 
 const { makeAutosaver, prepareAutosave, finishAutosaves, stopAutosave, storedAs } = await import('../../src/autosave.js');

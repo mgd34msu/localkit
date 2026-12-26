@@ -7,6 +7,7 @@ import { fieldFit, typeOf, typesInFile } from './shared/file-routing.js';
 import { copyAndSay, esc, oneStop, reasonOf } from './shared/studio.js';
 import { loadProblem, pageBuild, serverBuild } from './shared/loading.js';
 import { currentId } from './shared/retired.js';
+import { sayMessage } from './shared/spoken.js';
 
 export const app = document.querySelector('#app');
 
@@ -55,38 +56,40 @@ function noticeArea() {
   }
   return area;
 }
-// Long messages need more time to read.
-export function toast(message, duration = Math.min(Math.max(3800, String(message).length * 60), 15000)) {
+// Long messages need more time to read. With `quiet`, screen readers get the same words from another place.
+export function toast(message, duration = Math.min(Math.max(3800, String(message).length * 60), 15000), { quiet = false } = {}) {
   clearTimeout(notifier);
   let node = document.querySelector('#notice');
   if (!node) {
     node = document.createElement('div');
     node.id = 'notice';
     node.className = 'toast';
-    node.setAttribute('role', 'status');
     noticeArea().prepend(node);
   }
   node.textContent = oneStop(message);
   node.hidden = false;
+  if (!quiet) sayMessage(node.textContent);
   notifier = setTimeout(() => { node.hidden = true; }, duration);
 }
-// A notice that stays until it is dismissed. A newer one with the same id takes its place.
-export function showNotice(id, role, text, control = '') {
+// A notice that stays until it is dismissed. A newer one with the same id takes its place. An `urgent` one interrupts
+// screen readers.
+export function showNotice(id, urgent, text, control = '') {
   document.getElementById(id)?.remove();
   const node = document.createElement('div');
   node.id = id;
   node.className = 'toast staying-notice';
-  node.setAttribute('role', role);
+  if (urgent) node.setAttribute('role', 'alert');
   node.innerHTML = `<p>${esc(oneStop(text))}</p><div class="widget-controls">${control}<button type="button" class="button secondary-button" data-dismiss>Dismiss</button></div>`;
   node.querySelector('[data-dismiss]').addEventListener('click', () => node.remove());
   noticeArea().append(node);
+  if (!urgent) sayMessage(oneStop(text));
   return node;
 }
 // The server has another version than this page. Loading the page again takes away chosen files and text that is not
 // stored, so that is left to the user. `isNeeded`: a part of the version of this page is gone from the server.
 export function offerReload(isNeeded) {
   if (!isNeeded && document.querySelector('#update-notice')) return;
-  const node = showNotice('update-notice', 'status', isNeeded
+  const node = showNotice('update-notice', false, isNeeded
     ? 'LocalKit was updated on the server, and this page needs a part that only its own version had. Copy text that you still need, then reload the page.'
     : 'LocalKit was updated. Reload the page to use the new version. Files that you chose have to be chosen again.', '<button type="button" class="button primary-button" data-reload>Reload</button>');
   node.querySelector('[data-reload]').addEventListener('click', () => location.reload());

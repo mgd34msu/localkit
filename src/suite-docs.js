@@ -15,7 +15,7 @@ import { imageBlob } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, ENTRIES, entryValue, moneyText, PAPERS, priceText, readEntry, readItems, settleItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, oneStop, reasonOf, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, oneStop, reasonOf, sameState, showPresets, showUndoButtons, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 
@@ -312,7 +312,7 @@ export function mountDocumentStudio(host) {
   const list = $('[data-items]');
   const renderItems = () => {
     const shown = priced(), focused = list.contains(document.activeElement) ? document.activeElement : null, part = itemPart(focused);
-    list.innerHTML = items.map((it, i) => `<div class="item-row" data-item-row="${i}">
+    list.innerHTML = items.map((it, i) => `<div class="item-row" data-item-row="${i}" role="group" aria-label="Item ${i + 1}">
       <input type="text" data-item-desc="${i}" value="${esc(it.description)}" placeholder="Description" aria-label="Description">
       <input type="text" inputmode="decimal" autocomplete="off" data-item-qty="${i}" value="${esc(it.qty)}" aria-label="Quantity">
       ${shown ? `<input type="text" inputmode="decimal" autocomplete="off" data-item-price="${i}" value="${esc(it.price)}" aria-label="Unit price"><span data-item-amount="${i}"></span>` : `<span>—</span><span data-item-amount="${i}"></span>`}
@@ -628,7 +628,7 @@ export function mountDocumentStudio(host) {
   const renderPresets = () => {
     const grid = $('[data-create-presets]');
     const tmpl = $('[data-create-template]').value;
-    grid.innerHTML = Object.entries(TEMPLATES).map(([key, v]) => `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${v.priced ? '▭' : '▯'}</span><strong>${v.label}</strong><small>${v.priced ? 'Priced lines and totals' : 'Quantities only'}</small></button>`).join('');
+    showPresets(grid, Object.entries(TEMPLATES).map(([key, v]) => `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${v.priced ? '▭' : '▯'}</span><strong>${v.label}</strong><small>${v.priced ? 'Priced lines and totals' : 'Quantities only'}</small></button>`).join(''));
     grid.querySelectorAll('[data-template-preset]').forEach(btn => btn.addEventListener('click', () => {
       $('[data-create-template]').value = btn.dataset.templatePreset;
       renderPresets(); updateCreateSummary();

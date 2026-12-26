@@ -3,7 +3,7 @@ import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, scrollsExcept, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, scrollsExcept, showPresets, undoKeys } from './shared/studio.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { innerPictures } from './shared/ready-image.js';
@@ -740,7 +740,9 @@ export function mountVectorStudio(host) {
     build();
     if (!key) return;
     const like = sameKind(), next = like.find(node => node.getAttribute(key) === value && value) ?? like[Math.min(place, like.length - 1)];
-    (next?.disabled ? null : next ?? all().find(node => !node.disabled))?.focus();
+    const other = next ?? all().find(node => !node.disabled);
+    if (!other) box.tabIndex = -1; // It says that nothing is left.
+    if (!other?.disabled) (other ?? box).focus();
   };
   // `shownId` is the element that has to be on the list, instead of the selected one.
   const renderElements = shownId => rebuild($('[data-element-list]'), 'data-el-', () => listElements(shownId));
@@ -1545,11 +1547,11 @@ export function mountVectorStudio(host) {
   const renderPresets = () => {
     const grid = $('[data-create-presets]');
     const wIn = $('[data-create-w]'), hIn = $('[data-create-h]');
-    grid.innerHTML = PRESETS.map(([name, w, h]) => {
+    showPresets(grid, PRESETS.map(([name, w, h]) => {
       const glyph = w === h ? '◼' : w > h ? '▭' : '▯';
       const active = Number(wIn.value) === w && Number(hIn.value) === h;
       return `<button type="button" class="create-preset ${active ? 'is-active' : ''}" data-board-preset="${w}x${h}"><span class="preset-glyph">${glyph}</span><strong>${name}</strong><small>${w} × ${h}</small></button>`;
-    }).join('');
+    }).join(''));
     grid.querySelectorAll('[data-board-preset]').forEach(btn => btn.addEventListener('click', () => {
       const [w, h] = btn.dataset.boardPreset.split('x').map(Number);
       wIn.value = String(w); hIn.value = String(h);

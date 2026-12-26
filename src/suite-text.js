@@ -9,7 +9,7 @@ import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
 import { findHexColors } from './shared/hex-colors.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
 import { cutLongTexts, easeLongWords } from './shared/shown-part.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, showPresets, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, markLines, markText, outdentLines, textEdit } from './shared/text-editing.js';
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
@@ -1148,7 +1148,7 @@ export function mountTextStudio(host) {
   const renderPresets = () => {
     const grid = $('[data-create-presets]');
     const tmpl = $('[data-create-template]').value;
-    grid.innerHTML = PRESETS.map(([name, key, detail]) => `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${key === 'blank' ? '▭' : key === 'notes' ? '☰' : key === 'letter' ? '✉' : key === 'readme' ? '≣' : key === 'changelog' ? '↻' : '☑'}</span><strong>${name}</strong><small>${detail}</small></button>`).join('');
+    showPresets(grid, PRESETS.map(([name, key, detail]) => `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${key === 'blank' ? '▭' : key === 'notes' ? '☰' : key === 'letter' ? '✉' : key === 'readme' ? '≣' : key === 'changelog' ? '↻' : '☑'}</span><strong>${name}</strong><small>${detail}</small></button>`).join(''));
     grid.querySelectorAll('[data-template-preset]').forEach(btn => btn.addEventListener('click', () => {
       $('[data-create-template]').value = btn.dataset.templatePreset;
       renderPresets(); updateCreateSummary();

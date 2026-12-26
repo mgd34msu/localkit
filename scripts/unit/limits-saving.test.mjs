@@ -67,7 +67,7 @@ globalThis.indexedDB = {
 Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true }); // plain HTTP: no private file storage, no Web Locks
 globalThis.GestureEvent = class {};
 globalThis.addEventListener = (type, run) => { const page = here(); if (page) (page.listeners[type] ||= []).push(run); };
-const node = () => ({ isConnected: true, dataset: {}, setAttribute() {}, append() {}, after() {}, replaceChildren(...children) { this.children = children; }, addEventListener() {}, querySelector: () => null });
+const node = () => ({ isConnected: true, dataset: {}, setAttribute() {}, append() {}, after() {}, replaceChildren(...children) { this.children = children; }, addEventListener() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [] });
 globalThis.document = { visibilityState: 'visible', addEventListener() {}, createElement: node };
 
 const wait = (time = 20) => new Promise((resolve) => setTimeout(resolve, time));

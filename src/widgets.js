@@ -17,7 +17,7 @@ import { downloadFile, recordingKeeper, recordingName, rescue } from './shared/r
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, openSound, waveform } from './shared/sound.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, goneNote, isGone, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, goneNote, holdButton, ignoreHeld, isGone, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, setDisabled, showRows, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
@@ -174,29 +174,8 @@ function makeBell() {
 
 // ---- Widgets that keep a list in browser storage ----
 
-// Shows new rows and leaves the keyboard focus at the same place: on the nearest button of the same kind, such as Delete, or on another one
-// that can be pressed. Enter held down does not press that one too.
-function showRows(list, rows) {
-  const place = [...list.querySelectorAll('button')].indexOf(document.activeElement), kindOf = button => Object.keys(button.dataset)[0], kind = place < 0 ? '' : kindOf(document.activeElement);
-  if (typeof rows === 'string') list.innerHTML = rows; else list.replaceChildren(...rows);
-  if (place < 0) return;
-  const [next] = [...list.querySelectorAll('button')].map((button, i) => ({ button, isOther: kindOf(button) !== kind, away: Math.abs(i - place) })).filter(({ button }) => !button.disabled)
-    .sort((a, b) => a.isOther - b.isOther || a.away - b.away);
-  if (!next) list.tabIndex = -1; // It says that nothing is left.
-  next?.button.addEventListener('keydown', ignoreHeld);
-  (next?.button || list).focus({ preventScroll: true });
-}
-// While its work goes on, a button takes no clicks. It is not disabled, because the page would get the focus then, and a
-// keyboard or screen reader would begin at the top again. Returns what ends that.
-function holdButton(button) {
-  const ignore = event => event.stopImmediatePropagation();
-  button.setAttribute('aria-disabled', 'true');
-  button.addEventListener('click', ignore, true);
-  return () => { button.removeAttribute('aria-disabled'); button.removeEventListener('click', ignore, true); };
-}
 // Gives the focus of a button that is about to be disabled to the one that takes its place, such as Stop after Start.
 // Enter held down on the first one does not press the second.
-const ignoreHeld = event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
 function handOver(from, to) {
   if (from !== document.activeElement) return;
   to.addEventListener('keydown', ignoreHeld);
@@ -1182,19 +1161,34 @@ function mountSecureNotes(host) {
   const onHidden = () => { if (document.visibilityState === 'hidden') void keepLast(); };
   document.addEventListener('visibilitychange', onHidden);
   const endAsking = askBeforeLeaving(() => closed || unsaved());
+  // The line for messages stays in the page while the rest is drawn anew: only then a screen reader reads out what it says.
+  host.innerHTML = '<div class="widget-panel" style="outline:none"><div></div><p role="status"></p><div></div></div>';
+  const panel = host.firstElementChild, [part, status, rows] = panel.children;
+  function draw(html, rowsHtml, message) {
+    view++;
+    part.innerHTML = html;
+    rows.innerHTML = rowsHtml;
+    status.before(part);
+    status.after(rows);
+    panel.removeAttribute('tabindex');
+    status.textContent = message;
+  }
   async function lock(message) {
     if (form && !form.ended && unsaved()) {
-      const own = form, panel = host.firstElementChild;
-      const focused = host.contains(document.activeElement);
-      host.innerHTML = '<div class="widget-panel" tabindex="-1" style="outline:none"><p role="status">Locking the vault…</p></div>';
-      if (focused) host.firstElementChild.focus({ preventScroll: true }); // until the field for the passphrase is there
+      const own = form;
+      panel.tabIndex = -1;
+      if (host.contains(document.activeElement)) panel.focus({ preventScroll: true }); // until the field for the passphrase is there
+      const others = [...panel.children].filter(node => node !== status);
+      for (const node of others) node.remove();
+      status.textContent = 'Locking the vault…';
       const problem = await keepLast();
       if (form !== own) return;
       if (problem) {
-        const kept = host.contains(document.activeElement);
-        host.replaceChildren(panel);
-        if (kept) host.querySelector('[data-lock]').focus();
-        if (!own.ended) host.querySelector('[role=status]').textContent = `The vault is still open, because the half-typed note could not be stored. ${problem} Copy or delete your text, then lock the vault.`;
+        status.before(...others.filter(node => node !== rows));
+        status.after(rows);
+        if (host.contains(document.activeElement)) host.querySelector('[data-lock]').focus();
+        panel.removeAttribute('tabindex');
+        if (!own.ended) status.textContent = `The vault is still open, because the half-typed note could not be stored. ${problem} Copy or delete your text, then lock the vault.`;
         return;
       }
     }
@@ -1205,12 +1199,11 @@ function mountSecureNotes(host) {
   }
   // `typed` stays in the field when the passphrase is not the reason.
   function showLocked(message = '', typed = '') {
-    view++;
     const focused = host.contains(document.activeElement);
-    const exists = Boolean(vault());
-    host.innerHTML = exists
-      ? `<div class="widget-panel" data-locked><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${esc(message)}</p></div>`
-      : `<div class="widget-panel" data-empty><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${esc(message)}</p></div>`;
+    draw(vault()
+      ? `<div data-locked><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div></div>`
+      : `<p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div>`, '', message);
+    box.show(questions = emptyNote()); // It names notes.
     host.querySelector('[data-pass]').value = typed;
     if (focused) host.querySelector('[data-pass]').focus();
     addOnEnter(host.querySelector('[data-create], [data-unlock]'), [host.querySelector('[data-pass]')]);
@@ -1251,11 +1244,9 @@ function mountSecureNotes(host) {
   }
   // `left` is a half-typed note that could not be stored when the tool was left.
   function showOpen(left) {
-    view++;
     const focused = host.contains(document.activeElement);
-    host.innerHTML = `<div class="widget-panel" data-open><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><p role="status"></p><div data-list></div></div>`;
-    const title = host.querySelector('[data-title]'), body = host.querySelector('[data-body]'), list = host.querySelector('[data-list]');
-    const status = host.querySelector('[role=status]'), add = host.querySelector('[data-add]');
+    draw(`<div data-open><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea></div>`, '<div data-list></div>', '');
+    const title = host.querySelector('[data-title]'), body = host.querySelector('[data-body]'), list = host.querySelector('[data-list]'), add = host.querySelector('[data-add]');
     if (focused) title.focus();
     const fill = draft => {
       title.value = draft?.title || '';
@@ -1278,7 +1269,7 @@ function mountSecureNotes(host) {
       form.ended = true;
       cache = { data: null, notes: [] };
       list.replaceChildren();
-      add.disabled = true;
+      setDisabled(add, true);
       status.textContent = message + ' Copy your text before you lock the vault.';
     };
     fill(left || cache.notes.find(note => note.draft));

@@ -361,7 +361,7 @@ export function mountSocialStudio(host) {
     // The control that has the focus is made again. The focus goes to its successor.
     const active = list.contains(document.activeElement) ? document.activeElement : null;
     const kind = active?.getAttributeNames().find(name => name.startsWith('data-text-')), at = kind && active.getAttribute(kind);
-    list.innerHTML = texts.map((t, i) => `<div class="social-panel" style="margin:6px 0;${i === selectedText ? 'outline:2px solid #ffb020' : ''}">
+    list.innerHTML = texts.map((t, i) => `<div class="social-panel" role="group" aria-label="Headline ${i + 1}" style="margin:6px 0;${i === selectedText ? 'outline:2px solid #ffb020' : ''}">
       <div class="widget-controls">
         <button type="button" class="button secondary-button" data-text-select="${i}" aria-pressed="${i === selectedText}">Select</button>
         <label style="flex:1 1 100%">Text <input type="text" data-text-str="${i}" value="${esc(t.str)}"></label>

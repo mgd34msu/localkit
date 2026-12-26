@@ -12,7 +12,7 @@ import { drawSmooth, imageBlob } from './shared/canvas.js';
 import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
 import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, reasonOf, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, reasonOf, sameState, showFiles, showPresets, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { burnSubtitles, readSubtitleFile as readSubtitles } from './shared/subtitles.js';
 import { chosenEncoding, convertFile, encodingNote } from './shared/decode.js';
@@ -1254,7 +1254,12 @@ export function mountVideoStudio(host) {
     exportStop.hidden = false;
     return controller = new AbortController();
   };
-  const endJob = run => { if (run === controller) { exportStop.hidden = true; exporting = false; } };
+  const endJob = run => {
+    if (run !== controller) return;
+    if (document.activeElement === exportStop) $('[data-export]').focus({ preventScroll: true });
+    exportStop.hidden = true;
+    exporting = false;
+  };
   // Loads the clips into the engine, every file once, and calls work(job, parts) with what timelineGraph() needs.
   const withEngine = async (list, frame, work, { picture = true, ...options }) => {
     const files = [...new Set(list.map(c => c.file))], letters = [];
@@ -1417,11 +1422,11 @@ export function mountVideoStudio(host) {
     const aw = Number($('[data-create-aw]').value) || 16;
     const ah = Number($('[data-create-ah]').value) || 9;
     const res = $('[data-create-res]').value;
-    grid.innerHTML = PRESETS.map(([name, w, h, r]) => {
+    showPresets(grid, PRESETS.map(([name, w, h, r]) => {
       const glyph = w === h ? '◼' : w > h ? '▭' : '▯';
       const active = r === 'orig' ? matchFirst : !matchFirst && aw === w && ah === h && res === r;
       return `<button type="button" class="create-preset ${active ? 'is-active' : ''}" data-project-preset="${w}x${h}:${r}"><span class="preset-glyph">${glyph}</span><strong>${name}</strong><small>${r === 'orig' ? 'Same shape and height' : `${w}:${h} · ${r}p`}</small></button>`;
-    }).join('');
+    }).join(''));
     grid.querySelectorAll('[data-project-preset]').forEach(btn => btn.addEventListener('click', () => {
       const [dims, r] = btn.dataset.projectPreset.split(':');
       const [w, h] = dims.split('x').map(Number);

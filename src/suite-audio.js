@@ -11,7 +11,7 @@ import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving } from './shared/leaving.js';
 import { downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, openSound, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
-import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showPresets, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { nextTurn } from './shared/turns.js';
 import { slug } from './shared/words.js';
@@ -448,12 +448,13 @@ export function mountAudioStudio(host, app) {
   const showRows = keptRows($('[data-track-list]'), {
     make({ key }) {
       const row = document.createElement('div');
+      row.setAttribute('role', 'group');
       row.innerHTML = `<div class="track-head">
         <input type="text" data-track-name aria-label="Track name">
         <small></small>
         <span class="track-btns">
-          <button type="button" data-track-mute title="Mute">M</button>
-          <button type="button" data-track-solo title="Solo">S</button>
+          <button type="button" data-track-mute title="Mute" aria-label="Mute">M</button>
+          <button type="button" data-track-solo title="Solo" aria-label="Solo">S</button>
           <button type="button" data-track-dup title="Duplicate track" aria-label="Duplicate track">⧉</button>
           <button type="button" data-track-del title="Remove track" aria-label="Remove track">✕</button>
         </span>
@@ -482,6 +483,7 @@ export function mountAudioStudio(host, app) {
       const input = row.querySelector('[data-track-name]'), wave = row.querySelector('canvas');
       row.className = `track-row ${i === selected ? 'is-active' : ''}`;
       row.dataset.trackRow = i;
+      row.setAttribute('aria-label', t.name);
       for (const name of ['name', 'mute', 'solo', 'dup', 'del']) row.querySelector(`[data-track-${name}]`).setAttribute('data-track-' + name, i);
       // A name that is being typed stays.
       if (input !== document.activeElement) input.value = t.name;
@@ -1135,7 +1137,7 @@ export function mountAudioStudio(host, app) {
   const renderPresets = () => {
     const grid = $('[data-create-presets]');
     const tmpl = $('[data-create-template]').value;
-    grid.innerHTML = PRESETS.map(([name, key, detail]) => `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${key === 'blank' ? '▦' : key === 'groove' ? '♫' : '♩'}</span><strong>${name}</strong><small>${detail}</small></button>`).join('');
+    showPresets(grid, PRESETS.map(([name, key, detail]) => `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${key === 'blank' ? '▦' : key === 'groove' ? '♫' : '♩'}</span><strong>${name}</strong><small>${detail}</small></button>`).join(''));
     grid.querySelectorAll('[data-template-preset]').forEach(btn => btn.addEventListener('click', () => {
       $('[data-create-template]').value = btn.dataset.templatePreset;
       renderPresets(); updateCreateSummary();

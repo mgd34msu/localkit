@@ -11,7 +11,7 @@ import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, showPresets, undoKeys } from './shared/studio.js';
 import { repeatedNote } from './shared/repeated-keys.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
 import { sortedIndexes } from './shared/tables.js';
@@ -1589,12 +1589,12 @@ export function mountDataStudio(host) {
   const renderPresets = () => {
     const grid = $('[data-create-presets]');
     const tmpl = $('[data-create-template]').value;
-    grid.innerHTML = Object.entries(TEMPLATES).map(([key, t]) => {
+    showPresets(grid, Object.entries(TEMPLATES).map(([key, t]) => {
       const name = key === 'blank' ? 'Blank grid' : key === 'sales' ? 'Sample sales' : 'Sample contacts';
       const detail = t ? `${countOf(t.rows.length, 'row')} · ${t.headers.join(', ')}` : 'Letter headers, your row and column counts';
       const glyph = key === 'blank' ? '▦' : key === 'sales' ? '▭' : '▯';
       return `<button type="button" class="create-preset ${tmpl === key ? 'is-active' : ''}" data-template-preset="${key}"><span class="preset-glyph">${glyph}</span><strong>${name}</strong><small>${detail}</small></button>`;
-    }).join('');
+    }).join(''));
     grid.querySelectorAll('[data-template-preset]').forEach(btn => btn.addEventListener('click', () => {
       $('[data-create-template]').value = btn.dataset.templatePreset;
       renderPresets(); updateCreateSummary();

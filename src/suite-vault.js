@@ -11,7 +11,7 @@ import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, webCrypto 
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
 import { askBeforeLeaving } from './shared/leaving.js';
 import { loadProblem } from './shared/loading.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, goneNote, isGone, makeDialog, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, goneNote, holdButton, isGone, makeDialog, onFiles, oneStop, sameState, showRows, undoKeys } from './shared/studio.js';
 import { answerDoubts, doubtsOf, isOfOldTab, joinOldTab, markOf, mergeVaults, newMark, NotAVault, onlyChanges, readVault, sameVault, vaultText, withEntry, withSeen, withSteps } from './shared/vault-data.js';
 import { slug } from './shared/words.js';
 import { fromBase64, localDateTime, toBase64 } from './tools/schema.js';
@@ -359,7 +359,7 @@ export function mountVaultSuite(host) {
   // A new text node anywhere in the page would also cut a run of typing for the browser's own undo.
   const put = (node, text) => { if (node.firstChild) { if (node.textContent !== text) node.firstChild.data = text; } else if (text) node.textContent = text; };
   const filled = new WeakMap();
-  const fill = (node, html) => { if (filled.get(node) === html) return false; node.innerHTML = html; filled.set(node, html); return true; };
+  const fill = (node, html) => { if (filled.get(node) === html) return false; showRows(node, html); filled.set(node, html); return true; };
   const links = fileLinks();
   // While the vault is open: `vault` is what the page shows, `known` the stored one, as { data, line, vault }.
   let vault = null, known = null, master = null;
@@ -719,12 +719,21 @@ export function mountVaultSuite(host) {
     generated = null;
     [createDialog, changeDialog, importDialog].forEach(dialog => dialog.close());
   }
+  // Shows the part of the page for an open or for a closed vault. If the other one had the focus, a field in this one gets
+  // it. On a phone that would open the keyboard, so there it is a button.
+  function showPart(isOpen, hadFocus) {
+    $('[data-vault-layout]').hidden = !isOpen;
+    $('[data-locked-panel]').hidden = isOpen;
+    if (!hadFocus || document.activeElement?.checkVisibility?.() && host.contains(document.activeElement)) return;
+    const [field, button] = isOpen ? ['[data-entry-search]', '[data-add-entry]'] : ['[data-master]', '[data-unlock]'];
+    $(matchMedia('(pointer: coarse)').matches ? button : field).focus({ preventScroll: true });
+  }
   function lockNow(message = 'Locked.') {
+    const hadFocus = host.contains(document.activeElement);
     storeNow();
     closeVault();
     restart();
-    $('[data-vault-layout]').hidden = true;
-    $('[data-locked-panel]').hidden = false;
+    showPart(false, hadFocus);
     syncSummary();
     showVaultState();
     say(message);
@@ -773,6 +782,7 @@ export function mountVaultSuite(host) {
     return !open.length ? '' : `this page still holds changes that are not stored. ${open.includes(held) ? 'Download an encrypted backup of the vault first.' : 'Download or discard them first.'}`;
   };
   function openVault({ sealed, line = storedVault()?.line, current, mine, kept = null, backed = null, earlier: before = {}, made, ring, password }) {
+    const hadFocus = host.contains(document.activeElement);
     closeVault();
     earlier = before;
     vault = mine || current;
@@ -790,8 +800,7 @@ export function mountVaultSuite(host) {
     if (sealed && !isByOldTab(sealed, current)) keepCopy({ ...sealed, ...(line && { line }) }, current);
     showKept();
     selectedEntryId = vault.entries[0]?.id || null;
-    $('[data-locked-panel]').hidden = true;
-    $('[data-vault-layout]').hidden = false;
+    showPart(true, hadFocus);
     render();
     bumpActivity();
     ticker = setInterval(tick, 1000);
@@ -803,9 +812,9 @@ export function mountVaultSuite(host) {
     say(`Vault unlocked. ${contents().join(', ')}.${open.length ? ' ' + askText(open) : ''}`);
   }
   // For the buttons that make a key from a password, which takes a moment. The button waits until that has ended.
-  const slowly = (selector, run) => $(selector).addEventListener('click', async ({ currentTarget: button }) => {
-    button.disabled = true;
-    try { await run(); } finally { button.disabled = false; }
+  const slowly = (selector, run) => $(selector).addEventListener('click', async ({ currentTarget }) => {
+    const release = holdButton(currentTarget);
+    try { await run(); } finally { release(); }
   });
   // Returns a sealer, or says why there is none.
   async function sealerOr(first, password) {
@@ -1184,7 +1193,7 @@ export function mountVaultSuite(host) {
   $('[data-totp-refresh]').addEventListener('click', showCodes);
 
   // ---- Files
-  const renderFiles = () => fill($('[data-file-list]'), vault.files.map(f => `<div class="layer-row" data-file-row="${esc(f.id)}">
+  const renderFiles = () => fill($('[data-file-list]'), vault.files.map(f => `<div class="layer-row" data-file-row="${esc(f.id)}" role="group" aria-label="${esc(f.name)}">
       <strong>${esc(f.name)}</strong><small>${(f.data.length / 1024).toFixed(1)} KB stored</small>
       <button type="button" class="button secondary-button" data-file-dl="${esc(f.id)}">Download</button>
       <button type="button" class="button secondary-button" data-file-del="${esc(f.id)}">Delete</button>
@@ -1251,7 +1260,7 @@ export function mountVaultSuite(host) {
   const dropSignature = () => { signing++; $('[data-sign-out]').value = ''; };
   const dropAnswer = () => { checking++; put($('[data-verify-out]'), TRIES_ALL); };
   function renderKeys(wanted) {
-    const other = fill($('[data-key-list]'), vault.keys.map(k => `<div class="layer-row" data-key-row="${esc(k.id)}">
+    const other = fill($('[data-key-list]'), vault.keys.map(k => `<div class="layer-row" data-key-row="${esc(k.id)}" role="group" aria-label="${esc(keyName(k))}">
       <strong>${esc(k.name)}</strong><small>${esc(k.type)} · ${esc(madeAt(k))}</small>
       <button type="button" class="button secondary-button" data-key-pub="${esc(k.id)}">Copy public key</button>
       <button type="button" class="button secondary-button" data-key-del="${esc(k.id)}">Delete</button>

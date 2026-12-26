@@ -1,14 +1,60 @@
 // What a screen reader says by itself while the user stays where they are.
 import { resultNotes } from './results.js';
 
-let timer;
-// Says `words` after `wait` milliseconds. Newer words take the place of those that still wait, and '' takes them back. The
-// line for them stands in index.html beside the pages, because only a line that was there before its text changes is read out.
-export function say(words, wait = 100) {
-  const line = document.querySelector('#spoken');
-  clearTimeout(timer);
-  line.textContent = ''; // So that the same words are a change, too.
-  if (words) timer = setTimeout(() => { line.textContent = words; }, wait);
+// The lines for it stand in index.html beside the pages, because only a line that was there before its text changes is read
+// out. Safari does not notice when a line gets the words back that it has just had, so two lines take turns. After half a
+// minute the words are gone, so that nobody finds them at the end of the page.
+function speaker(id) {
+  let timer, turn = 0;
+  return (words, wait = 100) => {
+    const clear = () => { for (const line of document.querySelectorAll(`[data-says="${id}"] > p`)) line.textContent = ''; };
+    clearTimeout(timer);
+    clear();
+    if (!words) return;
+    const lines = linesFor(id).children;
+    timer = setTimeout(() => {
+      turn = 1 - turn;
+      lines[turn].textContent = words;
+      timer = setTimeout(clear, 30000);
+    }, wait);
+  };
+}
+// VoiceOver does not read what changes behind an open dialog, so a dialog gets two lines of its own.
+function linesFor(id) {
+  const dialog = [...document.querySelectorAll('dialog[open], [aria-modal="true"]')].findLast(node => node.checkVisibility?.() ?? true);
+  const known = [...document.querySelectorAll(`[data-says="${id}"]`)].find(lines => dialog ? dialog.contains(lines) : lines.parentElement === document.body);
+  if (known) return known;
+  const lines = document.createElement('div');
+  lines.className = 'sr-only';
+  lines.dataset.says = id;
+  lines.innerHTML = '<p aria-live="polite"></p><p aria-live="polite"></p>';
+  dialog.append(lines);
+  return lines;
+}
+// Says `words` after `wait` milliseconds. Newer words take the place of those that still wait, and '' takes them back.
+export const say = speaker('result');
+// The same for messages that have nothing to do with the result of a tool, so that neither takes the place of the other.
+export const sayMessage = speaker('message');
+
+// A status line that gets the words back that it has is no change for a screen reader, for example "Wrong master password."
+// after a second try. If that follows a click, Enter or a shortcut, the words are said once more. Firefox does that by itself.
+export function sayRepeated() {
+  if (navigator.userAgent.includes('Firefox/')) return;
+  let asked = -Infinity;
+  const ask = event => { if (event.type === 'click' || event.key === 'Enter' || (event.ctrlKey || event.metaKey) && event.key.length === 1) asked = performance.now(); };
+  for (const type of ['click', 'keydown']) document.addEventListener(type, ask, true);
+  new MutationObserver(records => {
+    if (performance.now() - asked > 10000) return;
+    const before = new Map();
+    for (const { target, removedNodes } of records) {
+      if (!before.has(target) && target.matches('[role="status"]:not([data-says] > *)')) before.set(target, [...removedNodes].map(node => node.textContent).join(''));
+    }
+    for (const [line, words] of before) {
+      if (!line.textContent.trim()) continue;
+      asked = -Infinity;
+      if (line.textContent === words && line.checkVisibility()) sayMessage(words.trim());
+    }
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 const LONGEST = 200;

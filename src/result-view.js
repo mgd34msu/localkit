@@ -7,7 +7,7 @@ import { readableChart } from './shared/chart-reading.js';
 import { isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { diffTextLines } from './shared/diff.js';
-import { esc } from './shared/studio.js';
+import { esc, setDisabled } from './shared/studio.js';
 import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './shared/results.js';
 import { loadProblem } from './shared/loading.js';
 import { prepareFilm } from './shared/film-player.js';
@@ -445,8 +445,8 @@ export function presentationControls(panel, form, goToPage) {
     if (!current) return;
     if (restored) form.elements.namedItem('page').value = current.page;
     label.textContent = `Page ${current.page} of ${current.pages}`;
-    previous.disabled = current.page <= 1;
-    next.disabled = current.page >= current.pages;
+    setDisabled(previous, current.page <= 1);
+    setDisabled(next, current.page >= current.pages);
   };
 }
 // The buttons of a result.

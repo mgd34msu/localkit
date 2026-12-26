@@ -8,7 +8,7 @@ import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, joinCover, paintPixels, posterizePixels, similarPixels } from './shared/retouch.js';
 import { characters } from './shared/words.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, showPresets, undoKeys } from './shared/studio.js';
 import { loadProblem } from './shared/loading.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
@@ -2187,11 +2187,11 @@ export function mountImageEditor(host) {
   const renderPresets = () => {
     const grid = dialog.querySelector('[data-create-presets]');
     const wIn = dialog.querySelector('[data-create-w]'), hIn = dialog.querySelector('[data-create-h]');
-    grid.innerHTML = PRESETS[createTab].map(([name, w, h]) => {
+    showPresets(grid, PRESETS[createTab].map(([name, w, h]) => {
       const glyph = w === h ? '◼' : w > h ? '▭' : '▯';
       const active = Number(wIn.value) === w && Number(hIn.value) === h;
       return `<button type="button" class="create-preset ${active ? 'is-active' : ''}" data-create-preset="${w}x${h}"><span class="preset-glyph">${glyph}</span><strong>${name}</strong><small>${w} × ${h} px</small></button>`;
-    }).join('');
+    }).join(''));
     grid.querySelectorAll('[data-create-preset]').forEach(btn => btn.addEventListener('click', () => {
       const [w, h] = btn.dataset.createPreset.split('x').map(Number);
       wIn.value = String(w); hIn.value = String(h);

@@ -17,7 +17,7 @@ import { boxShape, coveredNote, frameShapes, layUnder, lineShape } from './share
 import { placeOnPage, placeSeen, turnedSize } from './shared/pdf-places.js';
 import { barcodeNote, undrawnBarcodes, viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onePress, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onePress, onFiles, oneStop, sameState, setDisabled, showPresets, undoKeys } from './shared/studio.js';
 import { fileName } from './shared/words.js';
 import { checkEnd, isCutOff } from './shared/pdf-open.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, openPdf, pageView, pdfSource, removeUnused } from './shared/pdf-pages.js';
@@ -545,11 +545,7 @@ export function mountPdfStudio(host) {
     });
     const has = order.length > 0;
     $('[data-rail-count]').textContent = has ? `${count(order.length, 'page')}${selectedSet.size > 1 ? ` · ${selectedSet.size} selected` : ''}` : '';
-    host.querySelectorAll('[data-page-op]').forEach(b => b.disabled = !has);
-    $('[data-extract]').disabled = !has;
-    $('[data-split]').disabled = !has;
-    $('[data-export]').disabled = !has;
-    host.querySelectorAll('[data-add-mark]').forEach(b => b.disabled = !has);
+    for (const button of host.querySelectorAll('[data-page-op], [data-extract], [data-split], [data-export], [data-add-mark]')) setDisabled(button, !has);
     if (offered && offered !== targetIndices().join()) clearDownload();
   };
   const thumbWidth = ({ canvas, size }) => Math.min(widestFor(size), Math.max(150, Math.ceil(canvas.clientWidth * density())));
@@ -843,7 +839,7 @@ export function mountPdfStudio(host) {
       info.textContent = 'No pages yet. Create a document or open a PDF.';
       $('[data-page-panel-info]').textContent = '—';
       $('[data-page-count]').textContent = 'of 0';
-      $('[data-clear-anno]').disabled = true;
+      setDisabled($('[data-clear-anno]'), true);
       syncZoomReadout();
       return;
     }
@@ -896,9 +892,9 @@ export function mountPdfStudio(host) {
     $('[data-page-count]').textContent = `of ${order.length}`;
     if (!isJumpTyped && Number(jump.value) !== selected + 1) jump.value = selected + 1;
     jump.max = order.length;
-    $('[data-clear-anno]').disabled = !isMarked(anno);
+    setDisabled($('[data-clear-anno]'), !isMarked(anno));
     $('[data-apply-cropbox]').disabled = false;
-    $('[data-clear-cropbox]').disabled = !item.crop;
+    setDisabled($('[data-clear-cropbox]'), !item.crop);
     syncCropFields();
     syncZoomReadout();
     autosave.schedule();
@@ -1261,11 +1257,11 @@ export function mountPdfStudio(host) {
   const renderPresets = () => {
     const grid = $('[data-create-presets]');
     const wIn = $('[data-create-w]'), hIn = $('[data-create-h]');
-    grid.innerHTML = PRESETS.map(([name, w, h, display]) => {
+    showPresets(grid, PRESETS.map(([name, w, h, display]) => {
       const active = Number(wIn.value) === w && Number(hIn.value) === h;
       const glyph = w === h ? '◼' : w > h ? '▭' : '▯';
       return `<button type="button" class="create-preset ${active ? 'is-active' : ''}" data-preset="${w}x${h}" title="${w} × ${h} pt"><span class="preset-glyph">${glyph}</span><strong>${name}</strong><small>${display}</small></button>`;
-    }).join('');
+    }).join(''));
     grid.querySelectorAll('[data-preset]').forEach(btn => btn.addEventListener('click', () => {
       const [w, h] = btn.dataset.preset.split('x').map(Number);
       wIn.value = String(w); hIn.value = String(h);

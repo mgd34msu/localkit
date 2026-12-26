@@ -37,6 +37,7 @@ import { describeFile, fitsDescription } from './shared/changed-files.js';
 import { pngOf } from './shared/png.js';
 import { NEVER_ASKS, sayKeepOpen } from './shared/leaving.js';
 import { usablePart } from './shared/stored.js';
+import { showRows } from './shared/studio.js';
 import { changeBetween, describeAs, restOf, studioFiles, wholeText } from './shared/studio-files.js';
 import { characters } from './shared/words.js';
 import { cachedFile, currentProfile, DELETED_NOTE, deleteFiles, deleteUnheld, fileInfo, fileName, fingerprint, fullKey, heldKey, heldNotes, isStorageFull, LEAVING, leftKeys, listProfiles, openFiles, profileKeys, saveText, splitKey, storedFiles, takesBlobs, waitsForTab } from './storage.js';
@@ -1120,11 +1121,12 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     if (!bar.isConnected) host.querySelector('[role=status]')?.after(bar);
     // The list is made again only when it changes, so that the focus stays on its buttons.
     if (listed === (listed = JSON.stringify(list))) return;
-    const label = document.createElement('span');
+    const label = document.createElement('span'), hadFocus = bar.contains(document.activeElement);
     label.textContent = list.length < 2 ? 'Earlier project:' : list.length < EARLIER ? 'Earlier projects:' : `Earlier projects (the last ${EARLIER} are kept):`;
-    bar.replaceChildren(label, ...list.map(({ slot, savedAt, name }) => {
+    showRows(bar, [label, ...list.map(({ slot, savedAt, name }) => {
       const item = document.createElement('span'), open = document.createElement('button'), remove = document.createElement('button');
       open.type = remove.type = 'button';
+      open.dataset.openEarlier = remove.dataset.deleteEarlier = '';
       open.className = 'text-button';
       open.textContent = 'Open ' + name;
       if (savedAt) open.title = 'Saved ' + new Date(savedAt).toLocaleString();
@@ -1136,12 +1138,12 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
         if (!confirm(`Delete the earlier project “${name}”? This cannot be undone.`)) return;
         if (!await inUse(slot)) { await releaseFiles(true); await removeProject(slot); deleteWhenClosed(); }
         await showEarlier();
-        (bar.querySelector('button') || host.querySelector('button'))?.focus();
       });
       item.append(open, remove);
       return item;
-    }));
+    })]);
     bar.hidden = !list.length;
+    if (hadFocus && bar.hidden) host.querySelector('button')?.focus({ preventScroll: true });
   };
 
   const saver = {
