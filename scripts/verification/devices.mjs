@@ -9,7 +9,8 @@
 //                    the tools use.
 //
 // All of them have one browser with one profile. So every session opens LocalKit at an address of its own, whose storage is
-// empty at first. On an iPhone and in Safari the sessions take turns with the one tab. Run these with --jobs 1.
+// empty at first. On an iPhone and in Safari the sessions take turns with the one tab, and in Safari a second page of a session
+// gets a window of its own. Run these with --jobs 1.
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -452,11 +453,31 @@ class PhoneSession {
 // ---- Safari of this Mac
 
 const driver = () => process.env.ENGINE_SERVER || 'http://127.0.0.1:4723';
-async function ask(method, path, body) {
+async function send(method, path, body) {
   const answer = await fetch(driver() + path, { method, headers: { 'content-type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) });
   const { value } = await answer.json();
   if (value?.error) throw Object.assign(new Error(`${value.error}: ${value.message}`), { kind: value.error });
   return value;
+}
+// The driver has one session with one current window. A page puts the name of its window behind that of the session, as in
+// /session/12~page-3/url. While there are several windows, one question after another is sent, each to its own window.
+const windows = { open: [], current: null, last: Promise.resolve() };
+async function ask(method, path, body) {
+  const [, session, handle, rest] = /^(\/session\/[^/~]+)~([^/]+)(.*)$/.exec(path) ?? [];
+  if (!handle) return send(method, path, body);
+  if (windows.open.length < 2 && windows.current === handle) return send(method, session + rest, body);
+  const turn = windows.last.then(async () => {
+    if (windows.current !== handle) await send('POST', session + '/window', { handle });
+    windows.current = handle;
+    return send(method, session + rest, body);
+  });
+  windows.last = turn.catch(nothing);
+  return turn;
+}
+async function closeWindow(session, own) {
+  await ask('DELETE', `${session}~${own.handle}/window`);
+  windows.open = windows.open.filter((other) => other !== own);
+  windows.current = null;
 }
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 
@@ -709,6 +730,7 @@ class SafariLocator {
     };
     return { locator: (css) => ({ innerHTML: () => inside(`return document.querySelector(${JSON.stringify(css)}).innerHTML;`), innerText: () => inside(`return document.querySelector(${JSON.stringify(css)}).innerText;`), textContent: () => inside(`return document.querySelector(${JSON.stringify(css)}).textContent;`) }) };
   }
+  // Made by the page. A file that safaridriver chooses cannot be read by any page: "The I/O read operation failed."
   async setInputFiles(given) { return this.one(putFiles, filesFor(given)); }
 }
 
@@ -717,7 +739,7 @@ const keyOf = (name) => keys[name] ?? (/^Key[A-Z]$/.test(name) ? name[3].toLower
 
 class SafariPage {
   constructor(session, context, tab) {
-    Object.assign(this, { session: '/session/' + session, context_: context, tab, time: 60000, news: new EventEmitter() });
+    Object.assign(this, { session: `/session/${session}~${tab.handle}`, context_: context, tab, time: 60000, news: new EventEmitter() });
     this.downloads = new Downloads((told) => this.evaluate(savedFiles, told));
     const act = (actions) => ask('POST', this.session + '/actions', { actions });
     const pointer = (...steps) => act([{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: steps }]);
@@ -772,7 +794,7 @@ class SafariPage {
   }
   context() { return this.context_; }
   url() { return this.tab.address ?? 'about:blank'; }
-  isClosed() { return false; }
+  isClosed() { return Boolean(this.closed); }
   setDefaultTimeout(time) { this.time = time; }
   async goto(address) {
     const here = this.url(), there = new URL(address, here).href;
@@ -783,7 +805,7 @@ class SafariPage {
   evaluate(act, given) { return this.run_(typeof act === 'string' ? `async () => (${act})` : `async (given) => (${act})(given)`, [given]); }
   async waitForFunction(act, given, { timeout = this.time } = {}) {
     for (const end = Date.now() + timeout; ; await wait(60)) {
-      if (await this.run_(`async (given) => Boolean(await (${act})(given))`, [given])) return;
+      if (await this.run_(`async (given) => Boolean(await (${act})(given))`, [given])) return { jsonValue: () => this.evaluate(act, given) };
       if (Date.now() > end) throw new Error(`page.waitForFunction: Timeout ${timeout}ms exceeded.`);
     }
   }
@@ -810,11 +832,17 @@ class SafariPage {
   once(name, act) { (name === 'download' ? this.downloads : this.news).once(name, act); return this; }
   off(name, act) { (name === 'download' ? this.downloads : this.news).off(name, act); return this; }
   waitForEvent(name, { timeout = this.time } = {}) { return name === 'download' ? this.downloads.next(timeout) : new Promise((done) => this.news.once(name, done)); }
-  async screenshot() {
+  async screenshot({ clip } = {}) {
+    // Safari draws the shadow of its bar on the first line of the page and cuts the corners of the window.
+    const edge = clip && Math.min(clip.x, clip.y) < 20 ? 20 : 0, move = (padding) => this.run_('async (padding) => { document.documentElement.style.padding = padding; }', [padding]);
+    if (edge) await move(edge + 'px');
     await this.run_('async () => { const { requestAnimationFrame } = window.__pwClock?.builtins ?? window; for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame.call(window, done)); }');
-    return Buffer.from(await ask('GET', this.session + '/screenshot'), 'base64');
+    const picture = Buffer.from(await ask('GET', this.session + '/screenshot'), 'base64');
+    if (edge) await move('');
+    return clip ? execFileSync('magick', ['-', '-crop', `${clip.width}x${clip.height}+${clip.x + edge}+${clip.y + edge}`, '+repage', 'png:-'], { input: picture, maxBuffer: 1 << 26 }) : picture;
   }
   addInitScript(...script) { return this.context_.addInitScript(...script); }
+  addStyleTag({ content }) { return this.run_("async (text) => { document.head.append(Object.assign(document.createElement('style'), { textContent: text })); }", [content]); }
   setContent(html) { return this.goto('about:blank').then(() => this.run_('async (html) => { document.open(); document.write(html); document.close(); }', [html])).then(() => this.waitForLoadState()); }
   // The window has a bar above the page, whose height is only known from the difference.
   async setViewportSize({ width, height }) {
@@ -822,10 +850,13 @@ class SafariPage {
     await ask('POST', this.session + '/window/rect', { x: 0, y: 0, width: width + side, height: height + bar });
     await this.waitForFunction(([width, height]) => innerWidth === width && innerHeight === height, [width, height], { timeout: 5000 });
   }
+  // The last window stays for the next session.
   async close() {
-    if (!this.back) return;
-    await ask('DELETE', this.session + '/window');
-    await ask('POST', this.session + '/window', { handle: this.back });
+    if (this.closed || windows.open.length < 2) return;
+    this.closed = true;
+    await closeWindow(this.session.split('~')[0], this.tab);
+    this.context_.pages_ = this.context_.pages_.filter((page) => page !== this);
+    this.news.emit('close', this);
   }
 }
 
@@ -866,25 +897,31 @@ async function launchSafari() {
   });
   await ask('POST', `/session/${sessionId}/timeouts`, { script: 240000, pageLoad: 60000 });
   await ask('POST', `/session/${sessionId}/window/rect`, { x: 0, y: 0, width: 1300, height: 950 });
-  const tab = {}, session = '/session/' + sessionId, selectors = selectorScript();
+  const session = '/session/' + sessionId, selectors = selectorScript();
+  windows.current = await ask('GET', session + '/window');
+  windows.open = [{ handle: windows.current }];
+  const closeOthers = async () => { while (windows.open.length > 1) await closeWindow(session, windows.open.at(-1)); };
   return {
     isConnected: () => true, on() {}, once() {}, off() {}, version: () => 'safari', contexts: () => [],
     async newContext() {
       const context = {
         scripts: [[keepSaved], [keepErrors], [answerQuestions], [selectors]],
-        pages: () => [context.page],
-        // The first page of a session is the tab that is open. Another one gets a tab of its own, for as long as it is open.
+        pages_: [], pages: () => [...context.pages_],
+        // The first page of a session has the window that is open. Another one gets a window of its own.
         newPage: async () => {
-          if (!context.page) return (context.page = new SafariPage(sessionId, context, tab));
-          const back = await ask('GET', session + '/window'), { handle } = await ask('POST', session + '/window/new', { type: 'window' });
-          await ask('POST', session + '/window', { handle });
-          return Object.assign(new SafariPage(sessionId, context, {}), { back });
+          if (context.pages_.length) {
+            const { handle } = await ask('POST', `${session}~${context.pages_[0].tab.handle}/window/new`, { type: 'window' });
+            windows.open.push({ handle });
+          } else await closeOthers();
+          const page = new SafariPage(sessionId, context, windows.open.at(-1));
+          context.pages_.push(page);
+          return page;
         },
         // Scripts of a page run in the order in which they came.
         addInitScript: async (script, given) => { context.scripts.push([script, given]); },
-        setDefaultTimeout: (time) => context.page?.setDefaultTimeout(time),
+        setDefaultTimeout: (time) => { for (const page of context.pages_) page.setDefaultTimeout(time); },
         route: nothing, grantPermissions: nothing, on() {}, once() {}, off() {}, browser: () => null,
-        close: nothing,
+        close: closeOthers,
       };
       return context;
     },

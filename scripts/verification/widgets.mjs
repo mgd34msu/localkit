@@ -1,6 +1,7 @@
 // One real use of every tool without a form: act on it like a person, then compare what it shows, plays and saves.
 // The Studios have theirs in checks/studio-*.mjs, marked with flow: true. Each runs in a fresh browser profile.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,7 +137,9 @@ async function eventually(check) {
 }
 // Copying ends a moment after the click.
 async function copied(t, wanted) {
-  const read = () => t.page.evaluate(() => navigator.clipboard.readText());
+  // Over plain HTTP a page of Safari cannot read the clipboard, but the Mac can.
+  const isHidden = engine === 'safari' && !(await t.page.evaluate(() => Boolean(navigator.clipboard)));
+  const read = async () => (isHidden ? execFileSync('pbpaste', { env: { ...process.env, LANG: 'en_US.UTF-8' } }).toString() : t.page.evaluate(() => navigator.clipboard.readText()));
   for (let i = 0; i < 600 && (await read()) !== wanted; i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(await read(), wanted);
 }
