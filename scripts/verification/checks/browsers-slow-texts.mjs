@@ -157,11 +157,17 @@ export const checks = [
         await put(field(page, 'input'), text);
         await start(page);
         await ended(page);
-        assert.equal(await page.locator('#result > .text-output').evaluate(node => getComputedStyle(node).fontFamily), 'monospace', id);
+        assert.match(await page.locator('#result > .text-output').evaluate(node => node.style.fontFamily), /monospace$/, id);
       }
       const page = await session.openTool('text-suite');
       await put(page.locator('[data-editor]'), `${'='.repeat(60000)}\n${'\u0628'.repeat(50000)}\nend`);
       await page.locator('[role=status]', { hasText: 'Wrap is off' }).waitFor();
+      const font = () => page.locator('[data-editor]').evaluate(node => node.style.fontFamily);
+      assert.equal(await font(), '');
+      await put(page.locator('[data-editor]'), '\u{1d41a} '.repeat(200000));
+      assert.match(await font(), /Math/);
+      await put(page.locator('[data-editor]'), 'short');
+      assert.equal(await font(), '');
       assert.equal(await page.locator('[data-gutter-rows]').evaluate(node => node.offsetHeight > 0), true);
     },
   },

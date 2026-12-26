@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { parseYAML, readYAMLStream } from '../../src/shared/numbers.js';
 import { readCommand, takeVariables } from '../../src/shared/quote.js';
 import { frontmatterNote, splitFrontmatter } from '../../src/shared/frontmatter.js';
-import { cannotWrap, nextLongWord } from '../../src/shared/direction.js';
+import { cannotWrap, nextLongWord, steadyFont } from '../../src/shared/direction.js';
 import { checkCSS, checkMarkup } from '../../src/shared/markup-depth.js';
 import { wrapLines } from '../../src/shared/text-lines.js';
 import { tools as data } from '../../src/tools/data.js';
@@ -127,5 +127,7 @@ test('long words are found, and texts that a browser cannot wrap in time', async
   assert.ok(!nextLongWord('some short words', 20));
   assert.equal(Boolean(cannotWrap('\u0628'.repeat(6000))), true);
   assert.equal(cannotWrap('short\n' + 'слово '.repeat(9000)), true);
+  assert.deepEqual(['слово ', '\u{1d41a} ', '中文 word ', '😀 '].map(unit => steadyFont(unit.repeat(9000)).match(/Math|YaHei|Emoji|^monospace$/)?.[0]), ['monospace', 'Math', 'YaHei', 'Emoji']);
+  assert.equal(steadyFont('слово '.repeat(7000)), '');
   for (const other of ['a'.repeat(6000), '\u0628\u0628 '.repeat(6000), 'слово '.repeat(7000), 'слово\n'.repeat(20000), 'word '.repeat(100000), 'short']) assert.equal(Boolean(cannotWrap(other)), false);
 });
