@@ -19,7 +19,7 @@ function anyCanvas(width, height) {
 // kept in memory. A canvas on the graphics card is empty when the browser has to start its graphics process again, for
 // example after the computer slept. Where that would make drawing slow, the canvas is drawn anew on 'contextrestored'.
 export const keptContext = canvas => canvas.getContext('2d', { willReadFrequently: true });
-const isSafari = 'GestureEvent' in globalThis;
+export const isSafari = 'GestureEvent' in globalThis;
 // The same for a bitmap, with what is noted on it. Safari has all of them in its graphics process, so there it becomes a canvas.
 export function keptPicture(bitmap) {
   if (!isSafari || bitmap instanceof HTMLCanvasElement) return bitmap;

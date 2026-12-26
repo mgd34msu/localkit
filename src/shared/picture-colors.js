@@ -7,7 +7,7 @@
 //   const bitmap = await steadyBitmap(blob)      null where the browser does it right, or where the profile is not understood
 //   const markup = await steadyLinks(markup)      the same for the pictures inside of a drawing
 //   const { cmyk, icc, cicp } = await colorsIn(bytes)   what a PNG, JPEG, WebP, AVIF or BMP file says about its colors
-import { canvasWorks, keptContext } from './canvas.js';
+import { canvasWorks, isSafari, keptContext } from './canvas.js';
 import { linksIn, withoutLineEnds } from './ready-image.js';
 
 const SRGB = [[.4361, .2225, .0139], [.3851, .7169, .0971], [.1431, .0606, .7141]], WHITE = [.9642, 1, .8249], D65 = [.3127, .329];
@@ -272,9 +272,9 @@ const pixelsOf = (bitmap, y = 0, height = bitmap.height) => {
 };
 const screenChanges = () => changed ||= (async () => {
   if (!CSS.supports('-moz-appearance', 'none')) return false;
-  return pixelsOf(await sampleOf(SAMPLE)).data.filter((_, i) => i % 4 < 3).some((value, i) => Math.abs(value - COLORS[i]) > 1);
+  const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(SAMPLE), char => char.charCodeAt(0))], { type: 'image/png' }));
+  return pixelsOf(bitmap).data.filter((_, i) => i % 4 < 3).some((value, i) => Math.abs(value - COLORS[i]) > 1);
 })().catch(() => false);
-const sampleOf = text => createImageBitmap(new Blob([Uint8Array.from(atob(text), char => char.charCodeAt(0))], { type: 'image/png' }));
 
 export async function steadyBitmap(blob) {
   if (!await screenChanges()) return null;
@@ -315,15 +315,12 @@ export async function steadyLinks(markup) {
   return markup;
 }
 
-// 32 × 32 pixels of a gray PNG, one half white and one half black. iPhones and iPads give gray pictures a noise of one step when
-// they open them into a bitmap, so white is 254 here and there, and a scan saved as PNG gets many times larger.
-const GRAY = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQAAAABbAUdZAAAAEElEQVR42mP4/5+BgWHwEgAtjD/BjYA5EgAAAABJRU5ErkJggg==';
-let noisy = null;
-const addsNoise = () => noisy ||= (async () => 'GestureEvent' in globalThis && pixelsOf(await sampleOf(GRAY)).data.some(value => value % 255))().catch(() => false);
 const isGray = bytes => pictureKind(bytes) === 'image/png' ? !(bytes[25] & 3) : pictureKind(bytes) === 'image/jpeg' && [...segmentsOf(bytes)].some(({ channels }) => channels === 1);
-// A gray picture without this noise: an image that is drawn on a canvas in memory has none. Returns null for all others.
+// iPhones and iPads give gray pictures a noise of one or two steps when they open them into a bitmap: white is 254 here and there, and
+// a scan saved as PNG gets many times larger. Small pictures have none, so a small sample does not show it. An image drawn on a canvas in
+// memory is exact, and Safari opens gray files that way. Returns null for all others.
 async function quietBitmap(blob) {
-  if (!await addsNoise() || !isGray(new Uint8Array(await blob.arrayBuffer()))) return null;
+  if (!isSafari || !isGray(new Uint8Array(await blob.slice(0, 2 ** 20).arrayBuffer()))) return null;
   const image = new Image(), address = URL.createObjectURL(blob), canvas = document.createElement('canvas');
   try {
     image.src = address;
