@@ -78,15 +78,16 @@ const ends = new RegExp(`${word('ends|ending')}${MORE}$`, 'iu');
 // A word for the free day can stand before it: "2026-12-24 holiday until Monday", "2026-12-24 выходные до понедельника".
 const FREE = 'off|closed|break|vacation|holidays?|weekend\\p{L}*|(?:выходн|праздник|отпуск|каникул|вихідн|свят|відпустк|канікул|unnep|szabadsag|szabadnap|munkaszunet|hetveg|sarbato|concedi|vacant|tatil|bayram|izin|fridag|ferie|helligdag|heilagdag|helgdag|helg|ledig|loma|vapaa|pyhapaiv|viikonlo)\\p{L}*|(?:zi(?:le)? )?liber\\p{L}*|szunet|hafta sonu|fri|frí|semester|lov|lukket|stengt|stangt|roda? dag(?:ar)?';
 const rangeOpener = weekdays => new RegExp(`^\\s*(?:(?:${weekdays}|${FREE})(?!\\p{L})[\\s,.]{1,5}){0,4}${word(LIMITS)}`, 'iu');
-// Hungarian, Turkish and Finnish say it behind the date or the weekday: 2026-12-24-től, 2026-12-28-ig, 2026-12-28'e kadar,
-// 2026-12-24 ve 2026-12-28 arasında, 2026-12-28 asti, 2026-12-24:stä. "Asti" is also a town.
-const SUFFIX = `[-–]?(?:j?[ae])?(?:tol|ig)|'?[dt][ae]n|:(?:sta|lta|aan|een|iin)`;
+// Hungarian, Turkish, Finnish and Estonian say it behind the date or the weekday: 2026-12-24-től, 2026-12-28-ig, 2026-12-28'e kadar,
+// 2026-12-24 ve 2026-12-28 arasında, 2026-12-28 asti, 2026-12-24:stä, 2026-12-28ni. "Asti" is also a town.
+const SUFFIX = `[-–]?(?:j?[ae])?(?:tol|ig)|'?[dt][ae]n|:(?:sta|lta|aan|een|iin)|[-–]?ni`;
 const isBehind = new RegExp(`^\\.?(?:${SUFFIX}|\\s+(?:tarihi|gunu)nden|\\s+(?:kozott\\p{L}*|kozt|arasi(?:nda\\p{L}*)?|itibaren|alkaen|lahtien|valilla|valise\\p{L}+|valinen)|\\S{0,5}\\s+bezarolag)(?!\\p{L})`, 'iu');
 const endsBehind = new RegExp(`(?<!\\p{L})(?:(?:${HUNGARIAN_DAYS})(?:tol|ig)|(?:${TURKISH_DAYS})(?:'?[dt][ae]n|\\s+gununden)|(?:${FINNISH_DAYS})(?:sta|hin)|kadar|saakka|\\p{L}+[ae]\\s+(?:dek|degin)|bezarolag)(?!\\p{L})|^'?[ny]?[ae]\\s+(?:dek|degin)(?!\\p{L})`, 'iu'), lowerCase = /(?<!\p{L})(?:óta|asti)(?!\p{L})/u;
 // "From", "until" and the like in further languages, as they are typed: 2026-12-24から2026-12-28まで, 2026-12-24 έως 2026-12-28. Chinese,
-// Japanese, Korean, Arabic, Greek, Hebrew, Vietnamese, Indonesian and Malay, Thai, Hindi, Lithuanian, Latvian, Estonian and Bulgarian.
+// Japanese, Korean, Arabic, Greek, Hebrew, Vietnamese, Indonesian and Malay, Thai, Hindi, Lithuanian, Latvian, Estonian, Bulgarian, Albanian,
+// Bengali, Urdu, Persian, Tamil, Telugu, Marathi, Gujarati, Punjabi, Malayalam, Filipino, Swahili and Azerbaijani.
 // Where a word is also another one in a language above, only the note about single days tells.
-const FURTHER = word('から|より|まで|至|到|부터|까지|إلى|الى|حتى|لغاية|έως|εως|ως|μέχρι|μεχρι|עד|đến|tới|sampai|hingga|s/d|s\\.d\\.?|จนถึง|ถึง|से|तक|iki|līdz|lidz|kuni|докато');
+const FURTHER = word('から|より|まで|至|到|부터|까지|إلى|الى|حتى|لغاية|έως|εως|ως|μέχρι|μεχρι|עד|đến|tới|sampai|hingga|s/d|s\\.d\\.?|จนถึง|ถึง|से|तक|iki|līdz|lidz|kuni|докато|deri|gjer|থেকে|পর্যন্ত|سے|تک|تا|முதல்|வரை|నుండి|వరకు|पासून|पर्यंत|થી|સુધી|ਤੋਂ|ਤੱਕ|മുതൽ|വരെ|hanggang|mpaka|qədər');
 const furtherRange = new RegExp(`^\\s*(?:[(（][^()（）]{1,14}[)）]\\s*)?${FURTHER}|${FURTHER}\\s*$`, 'iu');
 // What parts a list. Without that, words between two dates could mean a range in a language that is not known here.
 const listed = new RegExp(`[,;|+&\\t、，；،؛]|${word('and|or|und|oder|et|ou|y|e|i|en|of|och|og|eller|и|і|та|или|або|es|vagy|si|sau|ve|veya|ja|tai|eða|a|και|및|和|と|dan|và')}\\s*$`, 'iu');
@@ -155,8 +156,10 @@ export function readHolidays(input) {
     const dates = new Set(matches.map(([, , month, day]) => `${Number(month)}-${Number(day)}`));
     // "Christmas - 2026-12-25, New Year - 2027-01-01" has no range.
     const nameFirst = /\p{L}.*[-–—]\s*$/u.test(beside[0]);
-    // "2026-12-24 deri më 2026-12-28". In a list, the names stand before every date or behind every date.
-    const isBetween = ![beside[0], beside.at(-1)].some(part => /\p{L}/u.test(part));
+    // "2026-12-24 go dtí 2026-12-28", "ó 2026-12-24 go 2026-12-28", "2026-12-24tik 2026-12-28ra". In a list, the names stand before
+    // every date or behind every date, and they are longer.
+    const isBetween = ![beside[0], beside.at(-1)].some(part => /\p{L}/u.test(part)) || matches.length === 2
+      && (beside.slice(1).every(part => /^[\p{Ll}\p{Lo}]/u.test(part)) || beside.slice(0, 2).every(part => /^\s*[\p{Ll}\p{Lo}\p{M}]{1,4}\s*$/u.test(part)));
     beside.forEach((typedPart, at) => {
       const part = typedPart.replace(PEOPLE, 'Name'), refused = 'write each day of a range as a date of its own.';
       if (at && (opensRange.test(plain(part)) || isBehind.test(plain(part)) || endsBehind.test(plain(part)) || lowerCase.test(part) || furtherRange.test(part))) throw wrong(refused);
