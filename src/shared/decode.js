@@ -86,19 +86,21 @@ const badCharacters = text => text.match(/[\p{Cn}\p{Co}\p{Cs}\ufffd]|(?![\t\n\f\
 const wrongCharacters = text => text.match(/[\p{Cn}\p{Co}\p{Cs}\ufffd]/gu)?.length ?? 0;
 const CONTROL = /(?![\t\n\f\r])\p{Cc}/gu;
 // Whether a text that was read with two or four bytes for each character is one. When more than a hundredth of it are control
-// characters, the rest has to be written text: at least half of it, with letters of one script and with words or numbers
-// between its signs. Lists of small numbers, as programs store them, look like random signs and control characters of many kinds.
-function isWritten(text) {
-  if (badCharacters(text) <= text.length / 100) return true;
+// characters, the rest has to be written text: at least half of it, with words or numbers between its signs. Lists of small
+// numbers, as programs store them, look like random signs and control characters of many kinds. `strictly` asks for that
+// however few control characters there are.
+function isWritten(text, strictly = false) {
+  if (badCharacters(text) <= (strictly ? 0 : text.length / 100)) return true;
   if (wrongCharacters(text) > text.length / 100) return false;
   const rest = text.replace(CONTROL, '\n').replace(/\n+/g, '\n').trim(), signs = rest.replace(/\n/g, '').length;
   const controls = text.match(CONTROL);
   if (signs < 2 || signs < controls.length || new Set(controls).size > 2 + signs / 6) return false;
   const letters = rest.match(/(?!\p{Extended_Pictographic})[^\0-\xff]/gu) ?? [], pictures = rest.match(/(?=\p{Extended_Pictographic})[^\0-\xff]/gu)?.length ?? 0, scripts = new Set(letters.filter(char => /\p{L}/u.test(char)).map(scriptOf));
-  if (scripts.size > 1 || letters.length && !scripts.size && letters.length > signs / 10) return false;
-  // Bits for each character: basic ones have about 4 in written text and 7 in a row of random signs.
-  const each = scripts.has('East Asian') || scripts.has('Korean') ? 14 : 7.5;
-  return oddness(rest, true) < 12 + 5.5 * (rest.length - letters.length - pictures) + each * letters.length + 14 * pictures;
+  if (scripts.size > 3 || letters.length && !scripts.size && letters.length > signs / 10) return false;
+  // Bits for each character: basic ones have about 4 in written text and 7 in a row of random signs. Letters of several scripts
+  // have to stand in words of their own, because each change inside of a word adds to what oddness() finds.
+  const many = letters.filter(char => ['East Asian', 'Korean'].includes(scriptOf(char))).length;
+  return oddness(rest, true) < 12 + 5.5 * (rest.length - letters.length - pictures) + 14 * (many + pictures) + 7.5 * (letters.length - many);
 }
 // Finds UTF-16 or UTF-32 without a mark. Returns { encoding, certain } or undefined. The right reading
 // has almost no unassigned or control characters and looks most like text. `certain` is false when
@@ -322,8 +324,9 @@ function guessWide(bytes) {
   return { possible };
 }
 const unmarkedWide = bytes => guessWide(bytes).wide;
-// Whether bytes without a mark are UTF-32, or UTF-16 of at least 16 characters, also when they hold control characters.
-export const isWide = bytes => { const { encoding = '' } = unmarkedWide(bytes) ?? {}; return encoding.startsWith('utf-32') || bytes.length > 31 && encoding.startsWith('utf-16'); };
+// Whether bytes without a mark are UTF-32, or UTF-16 of at least 16 characters, also when they hold control characters. Two
+// bytes of a program nearly always make some letter, so all of what is read as UTF-16 has to look like written text.
+export const isWide = bytes => { const { encoding = '' } = unmarkedWide(bytes) ?? {}; return encoding.startsWith('utf-32') || bytes.length > 31 && encoding.startsWith('utf-16') && isWritten(decodeAs(bytes, encoding), true); };
 // Only Japanese in UTF-16 without a blank or sign lacks zero and control bytes. There every second byte is 30, but that is the
 // digit 0 too.
 function onlyKana(bytes, sample) {
@@ -442,6 +445,15 @@ export function decodeChosen(file, bytes, read = decodeText) {
 export async function readFileText(file, read) {
   const bytes = await textBytes(file);
   return { ...decodeChosen(file, bytes, read), bytes };
+}
+// The encoding of a file for a tool that only changes the ends of lines. Every one with a single byte for a line break gives the same
+// result, so there is only something to ask or to say where UTF-16 or UTF-32 is one of the possible ones. The start tells enough:
+// a file can be longer than the longest text of a browser.
+export function readForLines(file, bytes) {
+  const found = decodeChosen(file, bytes.subarray(0, 65536 + bytes.length % 4));
+  const isOpen = (found.chosen || !found.certain) && [found.encoding, found.usual, ...found.others ?? []].some(encoding => WIDE_16.includes(encoding) || WIDE_32.includes(encoding));
+  if (!isOpen) readings.delete(file);
+  return { encoding: found.encoding, note: isOpen ? encodingNote({ ...found, lost: 0 }) : '' };
 }
 // A sentence for the user when characters were lost or the encoding was only assumed, else ''.
 export function encodingNote({ encoding, label, certain, lost, others = [], text = '' }) {

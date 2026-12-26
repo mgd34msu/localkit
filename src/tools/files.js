@@ -658,9 +658,9 @@ async function isTextFile(file) {
 tools['eol-fixer'] = tool('Set the line endings of a text file to LF, CRLF or CR and trim trailing spaces.', [files('.txt,.md,.js,.ts,.py,.rb,.sh,.csv,.json,.yaml,.yml,.xml,.html,.css', false, 'Choose a text file'), choice('eol', 'Line endings', ['LF', 'CRLF', 'CR']), toggle('trim', 'Trim trailing whitespace', true), toggle('finalNewline', 'End with a single newline', true)], async ({ files: chosen, eol, trim, finalNewline }) => {
   const file = requireFile(chosen, 'text file');
   if (!await isTextFile(file)) throw new Error(`${file.name} is not a text file.`);
-  const { decodeChosen, encodingNote, rewriteLines } = await import('../shared/decode.js');
-  const source = await bytesOf(file), found = decodeChosen(file, source), note = encodingNote(found);
-  const { bytes } = rewriteLines(source, { encoding: found.encoding, ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
+  const { readForLines, rewriteLines } = await import('../shared/decode.js');
+  const source = await bytesOf(file), { encoding, note } = readForLines(file, source);
+  const { bytes } = rewriteLines(source, { encoding, ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
   return { files: [download(file.name, bytes, 'text/plain')], ...(note ? { note } : {}) };
 });
 tools['folder-size-report'] = tool('Report the largest files, the folder tree, or a treemap of a dropped folder.', [{ ...files('', true, 'Choose a folder'), directory: true }, choice('mode', 'Report', ['Largest files', 'Tree', 'Treemap'])], ({ files, mode }) => {
@@ -826,13 +826,13 @@ tools['encoding-converter'] = tool('Convert a text file from UTF-16, Windows-125
 });
 tools['line-ending-converter'] = tool('Convert line endings to LF, CRLF, or CR and report the mix per file.', [multi, choice('target', 'Target ending', ['LF', 'CRLF', 'CR'])], async ({ files, target }) => {
   requireFile(files, 'file');
-  const { decodeChosen, encodingNote, rewriteLines } = await import('../shared/decode.js');
+  const { readForLines, rewriteLines } = await import('../shared/decode.js');
   const ending = { LF: '\n', CRLF: '\r\n', CR: '\r' }[target];
   const rows = [], outputs = [], others = [], notes = [];
   for (const file of files) {
     if (!await isTextFile(file)) { others.push(relativePath(file)); continue; }
-    const source = await bytesOf(file), found = decodeChosen(file, source), note = encodingNote(found);
-    const { bytes, lf, crlf, cr } = rewriteLines(source, { ending, encoding: found.encoding });
+    const source = await bytesOf(file), { encoding, note } = readForLines(file, source);
+    const { bytes, lf, crlf, cr } = rewriteLines(source, { ending, encoding });
     if (note) notes.push(`${relativePath(file)}: ${note}`);
     rows.push([relativePath(file), lf, crlf, cr]);
     outputs.push(download(namesOnly(relativePath(file)) || 'file', bytes, 'text/plain'));

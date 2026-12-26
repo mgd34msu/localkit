@@ -2385,7 +2385,7 @@ function mountM3uPlayer(host) {
     loadText(found.text);
     const note = encodingNote(found);
     if (note) status.textContent += ' ' + note;
-    showEncodings(host.querySelector('[data-encodings]'), [file], openPlaylist);
+    showEncodings(host.querySelector('[data-encodings]'), [file], ([file]) => openPlaylist(file));
   };
   onFiles(playlistInput, ([file]) => openPlaylist(file), { keep: true });
   area.addEventListener('change', () => loadText(area.value));

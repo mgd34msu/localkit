@@ -1501,7 +1501,7 @@ export function mountVectorStudio(host) {
   const openSvg = async (file, again) => {
     const drawing = await readFile(file);
     if (!drawing) return;
-    showEncodings($('[data-encodings]'), [file], file => openSvg(file, true));
+    showEncodings($('[data-encodings]'), [file], ([file]) => openSvg(file, true));
     endDrag();
     finishShaping();
     if (!again) autosave.startNew();

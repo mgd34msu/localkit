@@ -1507,7 +1507,7 @@ export function mountDataStudio(host) {
   };
   // The text file opened last, for the question about its encoding. `read` is that of `separated`.
   let opened = null;
-  const askEncoding = () => showEncodings($('[data-encodings]'), opened ? [opened.file] : [], file => openData(file, opened.isResult, true));
+  const askEncoding = () => showEncodings($('[data-encodings]'), opened ? [opened.file] : [], ([file]) => openData(file, opened.isResult, true));
   // Shows the sheet of a text file. After another answer about its encoding it takes the place of the one that was read before,
   // as long as nobody has changed that.
   const showText = (sheet, message, before) => {

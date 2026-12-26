@@ -306,7 +306,7 @@ export function mountTextStudio(host) {
   let opened = null;
   const askEncoding = () => {
     if (opened && editor.value !== opened.text) opened = null;
-    showEncodings($('[data-encodings]'), opened ? [opened.file] : [], file => openFile(file, true));
+    showEncodings($('[data-encodings]'), opened ? [opened.file] : [], ([file]) => openFile(file, true));
   };
   const afterChange = () => {
     offer.clear();

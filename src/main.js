@@ -1554,9 +1554,9 @@ function wireForm(pane, pending) {
     if (boxFile && boxFile.control.value !== boxFile.text) boxFile = null;
     // A run that still works has read the file in the encoding from before.
     const hasRun = () => item.live || running || pane.output || result.querySelector(':scope > .error');
-    showEncodings(root.querySelector('[data-encodings]'), [...chosenFiles(), ...boxFile ? [boxFile.file] : []], async file => {
-      if (file === boxFile?.file) await boxFile.again();
-      else if (openField && selected.get(openField.id)?.[0] === file) await fileChanged({ again: true });
+    showEncodings(root.querySelector('[data-encodings]'), [...chosenFiles(), ...boxFile ? [boxFile.file] : []], async files => {
+      if (files.includes(boxFile?.file)) await boxFile.again();
+      if (openField && files.includes(selected.get(openField.id)?.[0])) await fileChanged({ again: true });
       if (hasRun()) await run({ pressed: true });
       if (!pane.closed) askEncodings();
     });
@@ -1903,7 +1903,7 @@ function wireForm(pane, pending) {
     const { target } = event;
     if (target.type === 'file') return;
     // Whoever types or picks something wants it to be used. fill() sends this event to the form itself, with the choices of the user.
-    if (boxFile) askEncodings();
+    if (!root.querySelector('[data-encodings]').hidden) askEncodings();
     if (target !== form && target.value) chooseFor(item.fields.find(field => field.id === fieldOf(target)));
     if (pane.index === 0) dropLinkValues();
     clearTimeout(draftTimer);

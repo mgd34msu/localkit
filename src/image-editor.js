@@ -2443,7 +2443,7 @@ export function mountImageEditor(host) {
     const own = opens + 1, { problem } = await loadFile(file);
     if (own !== opens) return;
     if (problem) say(problem);
-    showEncodings($('[data-encodings]'), [file], openChosen);
+    showEncodings($('[data-encodings]'), [file], ([file]) => openChosen(file));
   };
   onFiles($('[data-open]'), ([file]) => openChosen(file));
   const listOf = files => files.map(file => file.name).join(', ');

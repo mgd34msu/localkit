@@ -923,7 +923,7 @@ export function mountVideoStudio(host) {
     askEncoding();
   };
   // The answer makes a copy of the file in UTF-8, which is stored with the project.
-  const askEncoding = () => showEncodings($('[data-encodings]'), subFile ? [subFile] : [], async file => {
+  const askEncoding = () => showEncodings($('[data-encodings]'), subFile ? [subFile] : [], async ([file]) => {
     const copy = await convertFile(file, chosenEncoding(file)).catch(() => null);
     if (file !== subFile) return;
     if (!copy) { say(goneNote('The subtitle file', { again: 'Choose' })); return; }
