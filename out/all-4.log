@@ -100,3 +100,27 @@
 15:28:09 begins 12478 leftovers-pdf.mjs / the preview shows the bars of a barcode, or the status line says that they are missing
 15:28:14 begins 12478 leftovers-pdf.mjs / a note between two lines of --- stays in the document, and settings with mistakes are named
 15:28:21 begins 12478 leftovers-pictures-files.mjs / a crop that is too large says its size and what to do
+15:28:35 begins 12478 leftovers-pictures.mjs / Stop ends the work before the next picture
+15:28:43 begins 12478 leftovers-pictures.mjs / a file without cues is named as the subtitle file, and a cue with a wrong time is left out with a note
+15:28:49 begins 12479 leftovers-pictures.mjs / style commands in an SRT file still work after the conversion to ASS
+15:28:56 begins 12479 leftovers-pictures.mjs / fine detail is averaged in a browser that skips pixels when it makes pictures smaller, as Firefox and Safari do
+15:29:00 begins 12478 leftovers-security.mjs / the sheet shows Japanese, Korean and Chinese words with the fonts of the device
+15:29:17 begins 12478 leftovers-start.mjs / whole francs and amounts with a sign and a code are read from a bank statement
+15:29:19 begins 12479 leftovers-start.mjs / recent files stay cleared when a file copy is finished afterwards: deleting the key in another tab
+15:29:21 begins 12478 leftovers-storage.mjs / work done with version 1.1.0 after a visit with this one stays, and an edit that takes its place does too
+15:29:25 begins 12479 leftovers-storage.mjs / the time limit and the time shown count from the start of a request, also with many addresses of one server
+15:29:33 begins 12478 leftovers-studio-files.mjs / A file that has changed on disk since it was chosen is not called damaged or impossible to play
+15:29:33 begins 12479 leftovers-studio-files.mjs / SQL over a table with one cell in column XFD leaves out the columns in between, which hold nothing
+15:29:36 begins 12478 leftovers-studio-files.mjs / The minimap shows fine lines as an even gray and follows each stroke, also in browsers that skip pixels, such as Firefox and Safari
+15:29:41 begins 12479 leftovers-studios.mjs / The preview repeats as often as Repetitions says
+15:29:46 begins 12479 leftovers-studios.mjs / One letter is one character in the caption count
+15:29:47 begins 12478 leftovers-test-programs.mjs / verify-checks.mjs reaches a server with HTTPS, a password and an IPv6 address
+15:29:49 begins 12479 leftovers-text-documents.mjs / A file that is outdated when it is ready reaches Your Files too, except for what a password tool passed on
+15:29:53 begins 12479 leftovers-text-documents.mjs / The Image Editor takes the link away as soon as the picture is changed
+15:29:57 begins 12479 leftovers-text-documents.mjs / Text Studio and the text tools give the same reading time
+15:30:04 begins 12479 leftovers-text.mjs / reads positions from WebP, AVIF and HEIC files
+15:30:07 begins 12479 leftovers-text.mjs / shows a sample that ended, one that ends soon and one that stays valid
+15:30:12 begins 12479 leftovers-vault.mjs / after the vault was erased while somebody types, its backup can be imported at once, localhost
+15:30:17 begins 12479 leftovers-vault.mjs / empty fields, missing titles, single things and a locked vault get their own sentences
+15:30:23 begins 12479 leftovers-vector.mjs / blend modes look the same in isolated groups, in groups with an opacity and in groups that stay as in the file
+15:30:30 begins 12479 leftovers-vector.mjs / long paths and pictures that are used often stay in the file once

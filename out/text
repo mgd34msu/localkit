@@ -1,6 +1,6 @@
-Sat Dec 26 15:28:24 UTC 2026
-== part 4: 102 begun
-15:28:14 begins 12478 leftovers-pdf.mjs / a note between two lines of --- stays in the document, and settings with mistakes are named
-15:28:21 begins 12478 leftovers-pictures-files.mjs / a crop that is too large says its size and what to do
-15:26:32 frames in 3 s: 141 20.72 19.97 17.59
-15:27:40 frames in 3 s: 166 16.21 18.93 17.38
+Sat Dec 26 15:30:39 UTC 2026
+== part 4: 126 begun
+15:30:23 begins 12479 leftovers-vector.mjs / blend modes look the same in isolated groups, in groups with an opacity and in groups that stay as in the file
+15:30:30 begins 12479 leftovers-vector.mjs / long paths and pictures that are used often stay in the file once
+15:28:47 frames in 3 s: 176 14.52 17.96 17.15
+15:29:56 frames in 3 s: 171 13.56 16.90 16.80
