@@ -1,6 +1,6 @@
 // The addresses of the pictures in a drawing that are in the file itself.
 const CLOSED = { '"': '"', "'": "'", '(': ')', ';': '&quot;' };
-function linksIn(markup) {
+export function linksIn(markup) {
   const found = new Set();
   for (let at = markup.indexOf('data:image/'), end; at > 0; at = markup.indexOf('data:image/', end)) {
     const close = CLOSED[markup[at - 1]];

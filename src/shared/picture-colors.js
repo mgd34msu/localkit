@@ -4,7 +4,10 @@
 //
 //   const bitmap = await bitmapOf(blob)          like createImageBitmap(blob), always in sRGB
 //   const bitmap = await steadyBitmap(blob)      null where the browser does it right, or where the profile is not understood
+//   const markup = await steadyLinks(markup)      the same for the pictures inside of a drawing
 //   const { cmyk, icc, cicp } = await colorsIn(bytes)   what a PNG, JPEG, WebP or AVIF file says about its colors
+import { linksIn } from './ready-image.js';
+
 const SRGB = [[.4361, .2225, .0139], [.3851, .7169, .0971], [.1431, .0606, .7141]], P3 = [[.5151, .2412, -.0011], [.292, .6922, .0419], [.1571, .0666, .7841]];
 const toLinear = x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4, fromLinear = x => x <= .0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - .055;
 const letters = (bytes, at, count = 4) => String.fromCharCode(...bytes.subarray(at, at + count));
@@ -160,5 +163,19 @@ export async function steadyBitmap(blob) {
   }
   bitmap.close();
   return createImageBitmap(canvas);
+}
+export async function steadyLinks(markup) {
+  if (!markup.includes('data:image/') || !await screenChanges()) return markup;
+  for (const link of linksIn(markup)) {
+    if (!/^data:image\/(?:png|jpe?g|webp|avif);base64,/i.test(link)) continue;
+    const bitmap = await fetch(link).then(found => found.blob()).then(steadyBitmap).catch(() => null);
+    if (!bitmap) continue;
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [bitmap.width, bitmap.height];
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    bitmap.close();
+    markup = markup.replaceAll(link, canvas.toDataURL());
+  }
+  return markup;
 }
 export const bitmapOf = async blob => await steadyBitmap(blob).catch(() => null) || createImageBitmap(blob);

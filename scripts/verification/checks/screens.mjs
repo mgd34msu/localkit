@@ -110,6 +110,7 @@ export const checks = [
       for (const kind of ['png', 'jpg']) plain[kind] = toolCommand('magick', ['-size', '120x80', 'gradient:#d43d34-#3479c0', '-type', 'TrueColor', kind + ':-']);
       const marked = withPngChunk(toolCommand('magick', ['-size', '40x40', 'xc:#f00', '-type', 'TrueColor', 'png:-']), 'sRGB', Buffer.from([0]));
       for (const [name, bytes] of [['p3.icc', colourProfile(DISPLAY_P3)], ['p3.png', withProfile(plain.png, colourProfile(DISPLAY_P3))], ['p3.jpg', withProfile(plain.jpg, colourProfile(DISPLAY_P3))], ['srgb.jpg', withProfile(plain.jpg, colourProfile(SRGB))]]) await writeFile(join(folder, name), bytes);
+      await writeFile(join(folder, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><image width="120" height="80" href="data:image/jpeg;base64,${withProfile(plain.jpg, colourProfile(DISPLAY_P3)).toString('base64')}"/></svg>`);
       const sample = (name) => fixtures().then((folder) => join(folder, name));
       const tools = [
         ['gradient-generator', {}],
@@ -120,12 +121,13 @@ export const checks = [
         // Pictures that name their colors, as most cameras and phones write them. Firefox opens these in the colors of the screen.
         ['image-resize', { files: join(folder, 'p3.jpg'), width: 60, height: 40, keep: false }],
         ['jpg-to-png', { files: join(folder, 'srgb.jpg') }],
+        ['svg-to-png', { files: join(folder, 'photo.svg') }],
         ['images-to-pdf', { files: join(folder, 'p3.png') }],
       ];
       // Firefox packs the same pixels in another way each time, and a PDF has its date.
       const made = async ({ runTool }) => {
         const files = {};
-        for (const [id, values] of tools) files[id] = (await runTool(id, values)).files.map(({ name, bytes }) => [name, name.endsWith('.pdf') ? Buffer.from(render(bytes, 1, 72).pixels) : pixelData(bytes)]);
+        for (const [id, values] of tools) files[id + ' ' + (values.files ?? '')] = (await runTool(id, values)).files.map(({ name, bytes }) => [name, name.endsWith('.pdf') ? Buffer.from(render(bytes, 1, 72).pixels) : pixelData(bytes)]);
         return files;
       };
       // On this screen a pure red has other numbers.
@@ -141,7 +143,7 @@ export const checks = [
         const [here, there] = await Promise.all([made(await open()), made(other)]);
         // LocalKit rounds a color in another way than Firefox.
         const apart = engine ? 2 : 0;
-        for (const [id] of tools) {
+        for (const id in here) {
           assert.ok(here[id].length, id);
           assert.deepEqual(there[id].map(([name]) => name), here[id].map(([name]) => name));
           here[id].forEach(([name, pixels], i) => assert.ok(pixels.every((value, at) => Math.abs(value - there[id][i][1][at]) <= apart), `${id} makes another ${name} on this screen: ${there[id][i][1].subarray(0, 3).join()} instead of ${pixels.subarray(0, 3).join()}`));

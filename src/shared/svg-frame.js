@@ -1,5 +1,6 @@
 // Asks the browser how it lays out the svg element of a file.
 import { pieceReader } from './pieces.js';
+import { steadyLinks } from './picture-colors.js';
 import { readyImage } from './ready-image.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -48,8 +49,10 @@ const framedPicture = (markup, width, height, clip) => `<svg xmlns="${SVG}" view
 // background of a picture outside of round corners, and no browser does that where the svg element stands in a page.
 // What cannot be written as shares, such as a path or the shapes of a clipPath or a mask in the drawing, needs the drawing as a
 // picture in a picture, which is longer.
+// Pictures in the drawing that name their colors become plain ones in Firefox on a screen with a profile, see picture-colors.js.
 // `size` is what the browser reports for the picture, as { width, height }, when that is known.
-export async function steadyDrawing(markup, size) {
+export async function steadyDrawing(given, size) {
+  const markup = await steadyLinks(given);
   if (!/\b(?:style|transform|clip-path|mask)\b/.test(markup)) return markup;
   const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement, styles = [...root.getElementsByTagNameNS(SVG, 'style')];
   // Most files have nothing of this, and asking the browser takes a while.
