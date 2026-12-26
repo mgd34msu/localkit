@@ -59,7 +59,7 @@ export async function editor(open, file = blocks(), options = {}) {
         document.querySelector('[data-export]').click();
         for (let i = 0; i < 3000 && !holder.querySelector('a'); i++) await new Promise((resolve) => setTimeout(resolve, 20));
         const bitmap = await createImageBitmap(await (await fetch(holder.querySelector('a').href)).blob());
-        const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+        const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true });
         ctx.drawImage(bitmap, 0, 0);
         const bytes = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
         let binary = '';
