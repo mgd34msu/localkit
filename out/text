@@ -1,0 +1,91 @@
+round 1
+round 2
+round 3
+round 4
+round 5
+HANGS audio-suite 2150 open
+ 1194   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Extensions/SafariLinkExtension.appex/Contents/MacOS/SafariLinkExtension
+ 6895   0.0 S    /System/Cryptexes/App/System/Library/CoreServices/SafariSupport.bundle/Contents/MacOS/SafariBookmarksSyncAgent
+ 9760   0.0 S    /System/Cryptexes/App/usr/libexec/com.apple.Safari.History
+ 9769   0.0 S    /System/Cryptexes/App/usr/libexec/SafariNotificationAgent
+ 9785   0.0 S    /System/Cryptexes/App/usr/libexec/SafariLaunchAgent
+13328   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/SafariFoundation.framework/Versions/A/XPCServices/SafariConfigurationSubscriber.xpc/Contents/MacOS/SafariC
+79368   2.1 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.We
+79551   0.8 S    /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari
+79596   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebPrivacy.framework/Versions/A/XPCServices/com.apple.WebPrivacy.Service.xpc/Contents/MacOS/com.apple.WebP
+79597   0.3 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.We
+79600   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Ne
+80023   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.We
+80024   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.SearchHelper.xpc/Contents/MacOS/com.apple.S
+80044   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+
+file:///Users/runner/work/localkit/new/scripts/verification/devices.mjs:840
+      if (Date.now() > end) throw new Error(`page.waitForFunction: Timeout ${timeout}ms exceeded.`);
+                                  ^
+
+Error: page.waitForFunction: Timeout 60000ms exceeded.
+    at SafariPage.waitForFunction (file:///Users/runner/work/localkit/new/scripts/verification/devices.mjs:840:35)
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Object.openTool (file:///Users/runner/work/localkit/new/scripts/verification/browser.mjs:384:5)
+    at async file:///Users/runner/work/localkit/new/app.mjs:7:750
+
+Node.js v22.24.0
+round 6
+round 7
+HANGS audio-suite 3150 open
+ 1194   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Extensions/SafariLinkExtension.appex/Contents/MacOS/SafariLinkExtension
+ 6895   0.0 S    /System/Cryptexes/App/System/Library/CoreServices/SafariSupport.bundle/Contents/MacOS/SafariBookmarksSyncAgent
+ 9760   0.0 S    /System/Cryptexes/App/usr/libexec/com.apple.Safari.History
+ 9769   0.0 S    /System/Cryptexes/App/usr/libexec/SafariNotificationAgent
+ 9785   0.0 S    /System/Cryptexes/App/usr/libexec/SafariLaunchAgent
+13328   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/SafariFoundation.framework/Versions/A/XPCServices/SafariConfigurationSubscriber.xpc/Contents/MacOS/SafariC
+86789   2.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.We
+87011   0.5 R    /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari
+87012   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebPrivacy.framework/Versions/A/XPCServices/com.apple.WebPrivacy.Service.xpc/Contents/MacOS/com.apple.WebP
+87013   0.5 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.We
+87016   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Ne
+87035   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.We
+87036   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.SearchHelper.xpc/Contents/MacOS/com.apple.S
+87047   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+
+file:///Users/runner/work/localkit/new/scripts/verification/devices.mjs:840
+      if (Date.now() > end) throw new Error(`page.waitForFunction: Timeout ${timeout}ms exceeded.`);
+                                  ^
+
+Error: page.waitForFunction: Timeout 60000ms exceeded.
+    at SafariPage.waitForFunction (file:///Users/runner/work/localkit/new/scripts/verification/devices.mjs:840:35)
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Object.openTool (file:///Users/runner/work/localkit/new/scripts/verification/browser.mjs:384:5)
+    at async file:///Users/runner/work/localkit/new/app.mjs:7:750
+
+Node.js v22.24.0
+round 8
+HANGS audio-suite 3150 open
+ 1194   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Extensions/SafariLinkExtension.appex/Contents/MacOS/SafariLinkExtension
+ 6895   0.0 S    /System/Cryptexes/App/System/Library/CoreServices/SafariSupport.bundle/Contents/MacOS/SafariBookmarksSyncAgent
+ 9760   0.0 S    /System/Cryptexes/App/usr/libexec/com.apple.Safari.History
+ 9769   0.0 S    /System/Cryptexes/App/usr/libexec/SafariNotificationAgent
+ 9785   0.0 S    /System/Cryptexes/App/usr/libexec/SafariLaunchAgent
+13328   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/SafariFoundation.framework/Versions/A/XPCServices/SafariConfigurationSubscriber.xpc/Contents/MacOS/SafariC
+91872   2.8 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebDriver.framework/Versions/A/XPCServices/com.apple.WebDriver.HTTPService.xpc/Contents/MacOS/com.apple.We
+91885   0.7 S    /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari
+91891   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebPrivacy.framework/Versions/A/XPCServices/com.apple.WebPrivacy.Service.xpc/Contents/MacOS/com.apple.WebP
+91892   0.8 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.We
+91895   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Ne
+91914   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.We
+91915   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/SafariShared.framework/Versions/A/XPCServices/com.apple.Safari.SearchHelper.xpc/Contents/MacOS/com.apple.S
+91917   0.0 Ss   /System/Volumes/Preboot/Cryptexes/App/System/Library/StagedFrameworks/Safari/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+
+164
+   9 "film":1183
+   2 "film":1206
+  19 "film":1229
+  14 "film":1252
+   8 "film":1276
+   2 "film":1299
+   1 "film":1322
+   1 "film":1345
+   1 "film":1415
+  26 "film":2181
+   2 "film":7158279942
+Sat Dec 26 13:54:30 UTC 2026
