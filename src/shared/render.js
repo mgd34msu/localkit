@@ -9,6 +9,7 @@ import { splitFrontmatter } from './frontmatter.js';
 import { longWork } from './long-work.js';
 import { checkMarkup } from './markup-depth.js';
 import { linkOf, PREFIX } from './shown-links.js';
+import { nextTurn } from './turns.js';
 import { displayWidth } from './words.js';
 
 const inert = (html, options) => { checkMarkup(html, options); return new DOMParser().parseFromString(html, 'text/html'); };
@@ -191,11 +192,28 @@ export function sanitize(purifier, source, options) {
   try { return purifier.sanitize(source, options); } finally { purifier.removeHook('uponSanitizeElement', move); }
 }
 
+// The same for the body of a long page, a few thousand elements at a time, so that the page can respond in between. Takes the content
+// out of `body`.
+const MOST_AT_ONCE = 5000;
+async function sanitizeInTurns(purifier, body, options, signal) {
+  if (body.getElementsByTagName('*').length < MOST_AT_ONCE * 2) return sanitize(purifier, body, options);
+  let whole;
+  while (body.firstChild) {
+    const part = body.cloneNode(false);
+    for (let count = 0; body.firstChild && count < MOST_AT_ONCE; part.append(body.firstChild)) count += 1 + (body.firstChild.getElementsByTagName?.('*').length ?? 0);
+    const clean = sanitize(purifier, part, options);
+    if (whole) while (clean.firstChild) whole.append(clean.firstChild); else whole = clean;
+    await nextTurn();
+    signal?.throwIfAborted();
+  }
+  return whole;
+}
+
 // source: HTML text or an element of an inert document, which is changed.
 // options.ids      prefix for this part's ids, needed when several parts are shown together
 // options.link     address => '#id' of a place in the shown document, or undefined
 // options.picture  address => data or blob address of a picture that travels with the document, or undefined
-export async function showHtml(source, { ids = '', link, picture } = {}) {
+export async function showHtml(source, { ids = '', link, picture, signal } = {}) {
   const { default: purifier } = await import('dompurify');
   const body = typeof source === 'string' ? inert(source).body : source;
   const doc = body.ownerDocument;
@@ -221,10 +239,10 @@ export async function showHtml(source, { ids = '', link, picture } = {}) {
   for (const select of body.querySelectorAll('select')) select.replaceWith((select.querySelector('option[selected]') || select.querySelector('option'))?.textContent.trim() || '');
   for (const node of body.querySelectorAll(AS_DIV)) rename(node, 'div');
 
-  const clean = sanitize(purifier, body, {
+  const clean = await sanitizeInTurns(purifier, body, {
     RETURN_DOM: true, ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRIBUTES, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, SANITIZE_DOM: false,
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|sms|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
-  });
+  }, signal);
   for (const node of [...clean.querySelectorAll('*')]) {
     const tag = name(node), id = node.getAttribute('id') || (tag === 'a' && node.getAttribute('name')) || '';
     node.removeAttribute('name');
@@ -267,19 +285,21 @@ export async function showMarkdown(source, options) {
   return showHtml(body, options);
 }
 
-async function exportBody(html, nextId) {
-  checkMarkup(html, { lines: false });
+async function exportBody(html, nextId, signal) {
   const { default: purifier } = await import('dompurify');
-  const body = sanitize(purifier, html, { RETURN_DOM: true, FORCE_BODY: true, SANITIZE_DOM: false });
+  // An element in front keeps comments and spaces at the start in the body.
+  const page = inert('<remove></remove>' + html, { lines: false }).body;
+  page.firstChild.remove();
+  const body = await sanitizeInTurns(purifier, page, { RETURN_DOM: true, SANITIZE_DOM: false }, signal);
   addHeadingIds(body, nextId);
   return body.innerHTML;
 }
-export const exportMarkdown = async (source, context) => exportBody(await markdownBody(source, context));
+export const exportMarkdown = async (source, context) => exportBody(await markdownBody(source, context), undefined, context?.signal);
 // For one document in several parts. Heading ids are unique across the parts, "[name]: address" lines count
 // for all of them, and parts that show nothing are left out.
 export async function exportMarkdownParts(parts, context) {
   const nextId = headingIds(), shown = [];
-  for (const html of await longWork('markdownParts', [parts.map(part => part.replace(/^\uFEFF/, ''))], context)) shown.push(await exportBody(html, nextId));
+  for (const html of await longWork('markdownParts', [parts.map(part => part.replace(/^\uFEFF/, ''))], context)) shown.push(await exportBody(html, nextId, context?.signal));
   return shown.filter(html => html.trim());
 }
 
