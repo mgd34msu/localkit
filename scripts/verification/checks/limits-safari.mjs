@@ -128,6 +128,80 @@ export const checks = [
     },
   },
   {
+    tool: 'json-formatter',
+    name: 'the lists with a frame are drawn by the page and not by the browser, and keep their arrow',
+    async run({ open }) {
+      // Safari gives a list that it draws itself a height and corners of its own.
+      const session = await open(), looks = [];
+      for (const [address, wanted] of [['#/tool/json-formatter', 3], ['#/tool/csv-to-json', 3], ['#/settings', 6], ['#/recipes', 1]]) {
+        const { page } = session;
+        await page.goto(`${session.origin}/${address}`);
+        await page.waitForFunction((count) => [...document.querySelectorAll('main select')].filter((list) => list.checkVisibility()).length >= count, wanted);
+        looks.push(...await page.evaluate((where) => [...document.querySelectorAll('main select:not([multiple], [size])')].filter((list) => list.checkVisibility() && getComputedStyle(list).borderTopWidth !== '0px').map((list) => {
+          const { appearance, backgroundImage, height, paddingRight } = getComputedStyle(list);
+          return { where, list: list.name || list.id || list.getAttribute('aria-label') || list.outerHTML.slice(0, 80), appearance, arrow: backgroundImage !== 'none', isTall: parseFloat(height) >= 34, room: parseFloat(paddingRight) >= 28 };
+        }), address));
+      }
+      assert.ok(looks.length > 6, `${looks.length} lists`);
+      for (const { where, list, ...look } of looks) assert.deepEqual(look, { appearance: 'none', arrow: true, isTall: true, room: true }, `${where} ${list}`);
+      const vault = await session.openTool('vault-suite');
+      assert.deepEqual(await vault.locator('[data-sign-key]').evaluate((list) => [getComputedStyle(list).appearance, getComputedStyle(list).backgroundImage !== 'none']), ['none', true]);
+    },
+  },
+  {
+    tool: 'sticker-maker',
+    name: 'a gray picture whose colors the browser mixes up to three steps apart becomes a gray GIF sticker',
+    async run({ open }) {
+      const gray = join(folder, 'gray.png');
+      toolCommand('magick', ['-size', '512x512', 'gradient:black-white', '-colorspace', 'Gray', gray]);
+      const session = await open({ init: () => {
+        const { getImageData } = CanvasRenderingContext2D.prototype;
+        CanvasRenderingContext2D.prototype.getImageData = function (...place) {
+          const picture = getImageData.apply(this, place);
+          for (let i = 0; i < picture.data.length; i += 4) picture.data[i + i / 4 % 3] += i / 4 % 4;
+          return picture;
+        };
+      } });
+      const { files } = await session.runTool('sticker-maker', { files: gray, format: 'GIF', seconds: 0.5 }), made = join(folder, 'sticker.gif');
+      writeFileSync(made, files[0].bytes);
+      const raw = toolCommand('ffmpeg', ['-v', 'error', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+      let colored = 0;
+      for (let i = 0; i < raw.length; i += 3) if (raw[i] !== raw[i + 1] || raw[i] !== raw[i + 2]) colored++;
+      assert.deepEqual([raw.length, colored], [512 * 512 * 3, 0]);
+    },
+  },
+  {
+    tool: 'image-convert',
+    name: 'a GIF file that the browser refuses is opened by the app, as far as it goes',
+    async run({ open }) {
+      const whole = join(folder, 'whole.gif'), cut = join(folder, 'cut.gif'), plain = join(folder, 'no-colors.gif'), broken = join(folder, 'broken.gif');
+      toolCommand('magick', ['-size', '120x80', 'gradient:red-blue', whole]);
+      const bytes = readFileSync(whole);
+      writeFileSync(cut, bytes.subarray(0, bytes.length / 2));
+      writeFileSync(plain, Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64'));
+      writeFileSync(broken, bytes.subarray(0, 40));
+      // Safari on a Mac refuses a GIF that is cut off or has no table of colors.
+      const session = await open({ plainHttp: true, init: () => {
+        const { createImageBitmap: make } = window, { createObjectURL } = URL;
+        const refused = new WeakSet(), { arrayBuffer } = Blob.prototype;
+        Blob.prototype.arrayBuffer = async function () { const all = await arrayBuffer.call(this); if (String.fromCharCode(...new Uint8Array(all, 0, Math.min(3, all.byteLength))) === 'GIF') refused.add(this); return all; };
+        window.createImageBitmap = async (source, ...more) => { if (refused.has(source)) throw new DOMException('Cannot decode the data in the argument to createImageBitmap', 'InvalidStateError'); return make(source, ...more); };
+        URL.createObjectURL = (source) => createObjectURL.call(URL, refused.has(source) ? new Blob(['no picture']) : source);
+      } });
+      const colors = (file) => toolCommand('magick', ['-', '-format', '%w×%h %[pixel:p{60,5}] %[pixel:p{60,75}]', 'info:'], file.bytes).toString();
+      const good = await session.runTool('image-convert', { files: whole }), half = await session.runTool('image-convert', { files: cut });
+      assert.equal(good.error, undefined);
+      assert.equal(good.note, undefined);
+      assert.match(half.note || half.error, /The file is cut off or damaged, so a part of the picture is missing\./);
+      const [first, second] = [colors(good.files[0]), colors(half.files[0])];
+      assert.match(first, /^120×80 /);
+      assert.equal(second.split(' ')[1], first.split(' ')[1], 'the upper part');
+      assert.notEqual(second.split(' ')[2], first.split(' ')[2], 'the lower part is not there');
+      assert.match((await session.runTool('image-convert', { files: broken })).error || '', /broken\.gif could not be opened\. This GIF file (?:could not be read\. It may be damaged|is cut off or damaged, and there is nothing to see)/);
+      assert.doesNotMatch((await session.runTool('image-convert', { files: plain })).error || '', /could not be read/);
+    },
+  },
+  {
     tool: 'image-editor',
     name: 'a TIFF file without any picture data is named as damaged where the browser would open an empty picture',
     async run({ open }) {

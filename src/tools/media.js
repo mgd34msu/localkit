@@ -1097,12 +1097,13 @@ tools['sticker-maker'] = tool('Turn a short clip or still image into a square st
     const scale = Math.max(512 / picture.width, 512 / picture.height);
     ctx.clearRect(0, 0, 512, 512);
     drawSmooth(ctx, picture, (512 - picture.width * scale) / 2, (512 - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
-    // Reading pixels back can move a value by one step, so gray does not mean exactly equal here.
+    // Reading pixels back can move a value by one step, and Safari mixes a gray picture of 16 bits from colors that are up to
+    // three steps apart. So gray does not mean exactly equal here.
     const { data } = ctx.getImageData(0, 0, 512, 512);
     for (let i = 0; i < data.length; i += 4) {
       faintest = Math.min(faintest, data[i + 3]);
       strongest = Math.max(strongest, data[i + 3]);
-      if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 2) colored = true;
+      if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 4) colored = true;
     }
     gray = !colored;
     // A GIF pixel is either solid or clear. Measured by the strongest one, a faint watermark does not vanish.

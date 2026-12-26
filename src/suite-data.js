@@ -663,7 +663,8 @@ export function mountDataStudio(host) {
     const { fontStyle, fontWeight, fontSize, fontFamily, paddingLeft, paddingRight } = getComputedStyle(input), before = [rooms, room, digitsWide].join();
     ruler.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
     digitsWide = ruler.measureText('-0123456789.e').width;
-    const padding = parseFloat(paddingLeft) + parseFloat(paddingRight) + .5;
+    // Safari keeps one more pixel free in a field, for the text cursor.
+    const padding = parseFloat(paddingLeft) + parseFloat(paddingRight) + 1.5;
     if (isWide()) [rooms, room] = [[], input.clientWidth - padding];
     else [rooms, room] = [fields.map(field => field.clientWidth - padding), Infinity];
     if ([rooms, room, digitsWide].join() !== before) refreshCells();

@@ -426,6 +426,12 @@ async function heic(file) {
   return heicTo({ blob: file, type: 'bitmap' });
 }
 
+// The first picture, as far as its data goes
+async function gif(file) {
+  const { readGif } = await import('./gif.js'), { width, height, pictures } = readGif(new Uint8Array(await file.arrayBuffer()));
+  return createImageBitmap(new ImageData(pictures().next().value, width, height));
+}
+
 // What to say about a bitmap of pictureOf(), or ''. The sentences also fit several files.
 export const pictureNote = ({ animated, incomplete, short, pages }) => [
   incomplete ? 'The file is cut off or damaged, so a part of the picture is missing.' : short && 'The file is cut off, so a part of the picture can be missing or blurred.',
@@ -506,6 +512,8 @@ async function opened(file, side, content) {
   const drawn = read ? null : await throughElement(file).catch(() => null);
   if (await isGone(file)) throw new Error(goneNote(file.name || 'The file', { again: 'Choose' }));
   if (drawn) return drawn;
+  // Safari refuses a GIF that is cut off or has no table of colors.
+  if (format === 'GIF') try { return await gif(file); } catch (error) { if (isMissingPart(error)) throw error; }
   throw new Error(refusal || (OPENED.includes(format) ? damaged
     : `${format || 'This kind of'} files cannot be opened here. Use ${OPENED.slice(0, -1).join(', ')} or ${OPENED.at(-1)}.`));
 }
