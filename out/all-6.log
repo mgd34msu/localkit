@@ -198,3 +198,58 @@
 15:11:25 begins 90553 leftovers-studio-files.mjs / A drawing with padding or a border on its svg element looks as in the browser
 15:11:26 begins 90551 leftovers-studios.mjs / A logo with a colour profile or in CMYK has its colours in the PDF, any other keeps its file
 15:11:29 begins 90553 leftovers-studios.mjs / The scanner says that it looks for codes in a photo
+15:11:32 begins 90553 leftovers-test-programs.mjs / advises to remove the position only when a photo has one, and names the tool for it
+15:11:33 begins 90551 leftovers-text-documents.mjs / A picture of a design that was changed meanwhile reaches Your Files too
+15:11:36 begins 90553 leftovers-text-documents.mjs / An opened picture is shown as a whole, and a picture put into it leaves the zoom alone
+15:11:37 begins 90551 leftovers-text-documents.mjs / After "Erase local data" in another tab the half-typed entry is not stored again
+15:11:41 begins 90552 leftovers-text.mjs / hides a phone number behind a room number and leaves the rows of od and hexdump
+15:11:43 begins 90553 leftovers-vault.mjs / a server that cannot be reached does not make a vault or a backup damaged, plain HTTP
+15:11:43 begins 90551 leftovers-vault.mjs / a new vault can be made after the kept changes were downloaded or discarded
+15:11:46 begins 90552 leftovers-vault.mjs / undo says so when another tab has changed the entry since
+15:11:51 begins 90551 leftovers-vector.mjs / a clip path stays when it cuts an outline, an arrowhead or a filter, and goes when it cuts nothing
+15:11:51 begins 90552 leftovers-vector.mjs / the artboard gets the size that is entered, within its limits
+15:11:52 begins 90553 leftovers-video.mjs / all clips of a restored timeline have pictures, and play after Clear timeline and Undo, over plain HTTP
+15:11:55 begins 90552 leftovers-video.mjs / trims, saved frames and exports have the pictures of the preview, in files whose times start at 10 seconds
+15:12:00 begins 90551 leftovers-video.mjs / files that cannot be added are described as what they are: empty, no video, or for Video Converter
+15:12:04 begins 90553 leftovers-widgets.mjs / the vault stays open while a half-typed note cannot be stored, and leaving keeps the note
+15:12:06 begins 90551 leftovers-widgets.mjs / resizing gives the page a turn, and does not undo what is changed meanwhile
+15:12:09 begins 90551 leftovers-widgets.mjs / a wrong answer names the interval in good English
+15:12:11 begins 90553 limits-android.mjs / the second tap of a double tap does not press what has moved under the finger
+15:12:13 begins 90551 limits-drawings.mjs / the picture of a design does not depend on the graphics process of Safari
+15:12:16 begins 90553 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:12:16 begins 90551 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:12:19 begins 90551 limits-encodings.mjs / tables, calendars, subtitles, checksum lists and SQL ask about a file in an old encoding and read it again
+15:12:20 begins 90553 limits-encodings.mjs / the question fits a phone and has names for a screen reader
+15:12:23 begins 90553 limits-files-words.mjs / a range in the words of ten languages is refused, and lists of single days in them are counted
+15:12:27 begins 90552 limits-iphone.mjs / menus without a style of their own have the text color of the page, not the blue of iOS 18, which is hard to read
+15:12:30 begins 90552 limits-phones.mjs / on a phone the design stays under the finger while another headline is chosen and moved
+15:12:31 begins 90551 limits-pdf-letters-review.mjs / the preview of a document from the right has its lines and tables where the PDF has them
+15:12:36 begins 90551 limits-plain-http.mjs / text that is encrypted over plain HTTP opens elsewhere, and the other way round
+15:12:41 begins 90553 limits-privacy.mjs / says how many uncertain numbers stay readable, and its button hides them
+15:12:47 begins 90553 limits-readers.mjs / the name of a chosen file is said, and the file that came out
+15:12:49 begins 90553 limits-readers.mjs / the menus of video-suite are menus with a name, and all they hold are menu items
+15:12:51 begins 90553 limits-readers.mjs / the tooltip of a button repeats its name, so that it is not read out as something else
+15:12:52 begins 90552 limits-readers.mjs / the line for messages of Secure Notes stays in the page, so that it is read out
+15:12:55 begins 90553 limits-readers.mjs / no two buttons that are shown together have the same name, or the row that they are in has one of its own
+15:12:57 begins 90552 limits-readers.mjs / the presets for a new project in audio-suite keep the focus and say which one is chosen
+15:12:57 begins 90551 limits-safari.mjs / Tab reaches every control in the dialogs of document-suite and stays there, also where the browser goes with it only to fields
+15:13:01 begins 90552 limits-safari.mjs / a recording whose length the browser gives as 0 is measured, in Video Trim and in Video Studio
+15:13:04 begins 90553 limits-vault-review.mjs / what a tab of 1.1.0 has dropped or brought back is asked about, in every tab and after a reload
+15:13:05 begins 90552 limits-vault-review.mjs / an entry stays when a tab of 1.1.0 stores while no vault page is open, localhost
+15:13:11 begins 90551 limits-vault.mjs / "Delete" for what a tab of 1.1.0 has emptied counts in every tab, and Undo takes it back, localhost
+15:13:13 begins 90552 limits-vault.mjs / what a tab of 1.1.0 deletes right after it was added here stays deleted
+15:13:14 begins 90553 linters.mjs / linters: short tables in UTF-16 without a mark are read in every alphabet, and of a film with the name of a table only the start is read
+15:13:20 begins 90551 main.mjs / an earlier picture from the run history does not stand beside another file without a note
+15:13:20 begins 90552 main.mjs / chosen files can be moved and added to, and are merged in the order of the list
+15:13:26 begins 90553 main.mjs / a preset brings back its own choice, whatever stands in the other fields
+15:13:26 begins 90552 main.mjs / classes that work together are no conflict, and classes for all axes come first
+15:13:26 begins 90551 main.mjs / header lines are read, 26-01-05 has a note, ranges of holidays are refused, and an empty key is named
+15:13:32 begins 90553 main.mjs / a refused file leaves the result for the text of an earlier visit
+15:13:36 begins 90552 main.mjs / a very short text with a stray zero byte is a text for the tools
+15:13:36 begins 90551 media-tools.mjs / LK-205 picture and sound of an MKV without default marks are switched on in MP4
+15:13:37 begins 90553 media-tools.mjs / LK-609 doubled braces, <> and a backslash before a tag stay in embedded subtitles
+15:13:41 begins 90552 media-tools.mjs / LK-614 transparent parts stay transparent in GIF stickers
+15:14:47 begins 90552 media.mjs / LK-206 a clip whose subtitle track has no cues does not remove those of the others: MP4
+15:14:57 begins 90551 media.mjs / LK-688 LK-689 further video tracks and the cover picture are kept
+15:15:28 begins 90553 media.mjs / LK-122 LK-470 the cover picture and further video tracks are kept: deinterlace-tool
+15:15:34 begins 90552 media.mjs / LK-119 a conversion has no time limit
