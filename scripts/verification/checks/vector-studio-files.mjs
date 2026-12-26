@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inWebKit, onMac, wholePixels } from '../other-browsers.mjs';
+import { engine, inWebKit, onMac, wholePixels } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'vector-studio-files-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -338,12 +338,14 @@ export const checks = [
       await setValue(page, '[data-text-value]', 'Banner text');
       const [at] = await onStage(page, [100, 200]);
       await page.mouse.click(...at);
-      const check = async () => { const png = rgba(await exported(page, 'png')), other = await inBrowser(page, await exported(page, 'svg'), [1600, 1200]); assert.ok(differing(png, png.map(() => 0)) > 2000); assert.ok(differing(png, other) < 60, `${differing(png, other)} pixels differ`); return png; };
+      // Firefox smooths the edges of the same letters a little differently each time. Another weight still differs by more than that.
+      const by = engine === 'firefox' ? 100 : 60;
+      const check = async () => { const png = rgba(await exported(page, 'png')), other = await inBrowser(page, await exported(page, 'svg'), [1600, 1200]); assert.ok(differing(png, png.map(() => 0)) > 2000); assert.ok(differing(png, other, by) < 60, `${differing(png, other, by)} pixels differ`); return png; };
       const bold = await check();
       assert.match(await exported(page, 'svg'), /font-weight="700"/);
       await page.locator('[data-pr-bold]').setChecked(false);
       const plain = await check();
-      assert.ok(differing(bold, plain) > 500, 'the box in Properties changes the weight');
+      assert.ok(differing(bold, plain, by) > 500, 'the box in Properties changes the weight');
       // Letters such as these stand closer to a space than others.
       await setValue(page, '[data-pr-text]', 'A Y To V A');
       await check();

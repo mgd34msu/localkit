@@ -175,16 +175,17 @@ export const checks = [
     name: 'a picture whose reader could not be loaded once goes into the PDF at the next try',
     async run({ open }) {
       const session = await open({ plainHttp: true });
-      // WebKit would take the reader from its cache at the next visit, where it cannot be held back.
-      await session.page.route(/assets\/UTIF.*\.js/, async (route) => { const response = await route.fetch(); await route.fulfill({ response, headers: { ...response.headers(), 'cache-control': 'no-store' } }); });
-      const page = await session.openTool('document-suite');
-      await page.locator('[data-logo-image]').setInputFiles(upload('l.tif', toolCommand('magick', ['-size', '60x20', 'xc:red', 'tif:-']), 'image/tiff'));
-      await documentSays(page, /is the logo/);
-      await page.waitForFunction(() => (localStorage.getItem('localkit:autosave-document') || '').includes('l.tif'));
-      await page.reload();
+      // WebKit would take the reader from its cache at the next visit, where it cannot be held back. Its tab keeps one more of its own.
+      if (inWebKit) await session.page.route(/assets\/UTIF.*\.js/, async (route) => { const response = await route.fetch(); await route.fulfill({ response, headers: { ...response.headers(), 'cache-control': 'no-store' } }); });
+      const before = await session.openTool('document-suite');
+      await before.locator('[data-logo-image]').setInputFiles(upload('l.tif', toolCommand('magick', ['-size', '60x20', 'xc:red', 'tif:-']), 'image/tiff'));
+      await documentSays(before, /is the logo/);
+      await before.waitForFunction(() => (localStorage.getItem('localkit:autosave-document') || '').includes('l.tif'));
+      const page = await session.context.newPage();
+      await before.close();
+      await page.goto(session.origin + '/#/tool/document-suite');
       await documentSays(page, /^Restored/);
       await page.waitForFunction(() => document.querySelector('[data-logo-image]').files.length === 1);
-      await page.unroute(/assets\/UTIF.*\.js/);
       await page.route(/assets\/UTIF.*\.js/, (route) => route.abort());
       assert.match(await generate(page), /^Could not generate: The logo l\.tif cannot be used\..*could not be loaded/);
       await page.unroute(/assets\/UTIF.*\.js/);

@@ -61,6 +61,7 @@ export const cannotWork = [
   ['webkit', 'color-vision-webcam', 'a recording that is still running', noRecorder],
   ['webkit', 'leftovers-audio', 'a recording that the browser cannot decode', noRecorder],
   ['webkit', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
+  ['webkit', 'limits-iphone', 'an iPhone never asks before a page closes, so the page says', noRecorder],
   ['webkit', 'recorders-trackers', 'LK-136', noRecorder],
   ['webkit', 'recorders-trackers', 'LK-487 a recorder that makes MP4', noRecorder],
   ['webkit', 'screens', 'files with pictures are the same on a screen with another', 'A screen of WebKit on Linux has a size and a place, but no color profile.'],
