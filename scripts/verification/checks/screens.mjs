@@ -8,8 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { launchBrowser, openSession } from '../browser.mjs';
+import { toolCommand } from '../fixtures.mjs';
 import { pixelData } from '../images.mjs';
+import { DISPLAY_P3, SRGB, colourProfile, withPngChunk, withProfile } from '../colour-profiles.mjs';
 import { pictures, probe } from '../media.mjs';
+import { engine } from '../other-browsers.mjs';
+import { render } from '../pdf-read.mjs';
 import { browserPath } from '../target.mjs';
 
 const width = 1400, height = 900;
@@ -102,6 +106,10 @@ export const checks = [
     tool: 'gradient-generator',
     name: 'files with pictures are the same on a screen with another colour profile',
     async run({ open, origin, fixtures }) {
+      const folder = await mkdtemp(join(tmpdir(), 'localkit-screen-')), profile = join(folder, 'p3.icc'), plain = {};
+      for (const kind of ['png', 'jpg']) plain[kind] = toolCommand('magick', ['-size', '120x80', 'gradient:#d43d34-#3479c0', '-type', 'TrueColor', kind + ':-']);
+      const marked = withPngChunk(toolCommand('magick', ['-size', '40x40', 'xc:#f00', '-type', 'TrueColor', 'png:-']), 'sRGB', Buffer.from([0]));
+      for (const [name, bytes] of [['p3.icc', colourProfile(DISPLAY_P3)], ['p3.png', withProfile(plain.png, colourProfile(DISPLAY_P3))], ['p3.jpg', withProfile(plain.jpg, colourProfile(DISPLAY_P3))], ['srgb.jpg', withProfile(plain.jpg, colourProfile(SRGB))]]) await writeFile(join(folder, name), bytes);
       const sample = (name) => fixtures().then((folder) => join(folder, name));
       const tools = [
         ['gradient-generator', {}],
@@ -109,24 +117,38 @@ export const checks = [
         ['photo-editor', { files: await sample('chart.png') }],
         ['jpg-to-png', { files: await sample('chart.jpg') }],
         ['svg-to-png', { files: await sample('vector.svg') }],
+        // Pictures that name their colors, as most cameras and phones write them. Firefox opens these in the colors of the screen.
+        ['image-resize', { files: join(folder, 'p3.jpg'), width: 60, height: 40, keep: false }],
+        ['jpg-to-png', { files: join(folder, 'srgb.jpg') }],
+        ['images-to-pdf', { files: join(folder, 'p3.png') }],
       ];
+      // Firefox packs the same pixels in another way each time, and a PDF has its date.
       const made = async ({ runTool }) => {
         const files = {};
-        for (const [id, values] of tools) files[id] = (await runTool(id, values)).files.map(({ name, bytes }) => [name, bytes.toString('base64')]);
+        for (const [id, values] of tools) files[id] = (await runTool(id, values)).files.map(({ name, bytes }) => [name, name.endsWith('.pdf') ? Buffer.from(render(bytes, 1, 72).pixels) : pixelData(bytes)]);
         return files;
       };
       // On this screen a pure red has other numbers.
-      const browser = await launchBrowser({ origin, args: ['--force-color-profile=display-p3-d65'] });
+      const settings = engine ? { prefs: { 'gfx.color_management.display_profile': profile } } : { args: ['--force-color-profile=display-p3-d65'] };
+      const browser = await launchBrowser({ origin, ...settings });
       try {
         const other = await openSession(browser, origin);
         const sheet = await other.context.newPage();
-        await sheet.setContent('<body style="background:#f00">');
+        await sheet.setContent(`<body style="margin:0"><img src="data:image/png;base64,${marked.toString('base64')}">`);
+        await sheet.waitForFunction(() => document.images[0].complete);
         const [r, g, b] = pixelData(await sheet.screenshot());
         assert.ok(r < 245 && g > 30 && b > 20, `The profile has no effect: ${r}, ${g}, ${b}`);
         const [here, there] = await Promise.all([made(await open()), made(other)]);
-        for (const [id] of tools) assert.ok(here[id].length && JSON.stringify(here[id]) === JSON.stringify(there[id]), `${id} makes another file on this screen`);
+        // LocalKit rounds a color in another way than Firefox.
+        const apart = engine ? 2 : 0;
+        for (const [id] of tools) {
+          assert.ok(here[id].length, id);
+          assert.deepEqual(there[id].map(([name]) => name), here[id].map(([name]) => name));
+          here[id].forEach(([name, pixels], i) => assert.ok(pixels.every((value, at) => Math.abs(value - there[id][i][1][at]) <= apart), `${id} makes another ${name} on this screen: ${there[id][i][1].subarray(0, 3).join()} instead of ${pixels.subarray(0, 3).join()}`));
+        }
       } finally {
         await browser.close();
+        await rm(folder, { recursive: true, force: true });
       }
     },
   },

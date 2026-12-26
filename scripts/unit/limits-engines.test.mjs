@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { playableDuration } from '../../src/shared/media.js';
+import { colorsIn, toSRGB } from '../../src/shared/picture-colors.js';
 import { unstatedLength } from '../../src/shared/webm-length.js';
+import { DISPLAY_P3, SRGB, colourProfile, withProfile } from '../verification/colour-profiles.mjs';
 
 const part = (id, content) => [...id, 0x40 | content.length >> 8, content.length & 255, ...content];
 // A recording as browsers write it: pictures at some milliseconds, and its length only if one is given.
@@ -27,4 +29,21 @@ test('a recording has its whole length also in WebKit on Linux, which states onl
   assert.equal(await playableDuration(media(2.95), stated, 1), 2.95);
   assert.equal(await playableDuration(media(3.2), live, 1), 3.2);
   assert.equal(await playableDuration(media(5), new Blob(['RIFF']), 1), 5);
+});
+
+test('the colors of a picture with a profile become those of sRGB, as browsers convert them', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xda, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const colorsOf = async (profile) => (await colorsIn(withProfile(jpeg, profile))).icc;
+  assert.deepEqual(Buffer.from(await colorsOf(colourProfile(DISPLAY_P3))), colourProfile(DISPLAY_P3));
+  const curves = (curve) => ({ curves: [curve, curve, curve] }), encoded = (x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+  const changed = (given, pixels) => { const data = Uint8ClampedArray.from(pixels); toSRGB(given)(data); return [...data]; };
+  assert.deepEqual(changed({ ...curves(encoded), primaries: DISPLAY_P3 }, [212, 61, 52, 255, 128, 128, 128, 40]), [231, 40, 40, 255, 128, 128, 128, 40]);
+  const all = Array.from({ length: 256 }, (_, i) => [i, 255 - i, i ^ 90, 255]).flat();
+  assert.deepEqual(changed({ ...curves(encoded), primaries: SRGB }, all), all);
+  assert.deepEqual(changed({ ...curves((x) => x), primaries: null }, [55, 55, 55, 255]), [128, 128, 128, 255]);
+  assert.equal(toSRGB({ ...curves(() => NaN), primaries: SRGB }), null);
+});
+
+test('a picture that a browser plays as a film without a length is refused', async () => {
+  await assert.rejects(playableDuration(media(0), new File([Buffer.from('89504e470d0a1a0a', 'hex')], 'cover.png')), /cannot play cover\.png/);
 });

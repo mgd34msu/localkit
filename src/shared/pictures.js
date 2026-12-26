@@ -3,6 +3,7 @@ import { goneNote, isGone } from './changed-files.js';
 import { isMissingPart } from './loading.js';
 import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
 import { jpegEnds } from './pdf-image.js';
+import { bitmapOf } from './picture-colors.js';
 import { withoutOpen, withoutOpenTags } from './pieces.js';
 import { readyImage } from './ready-image.js';
 
@@ -500,7 +501,7 @@ async function opened(file, side, content) {
   const read = { SVG: drawing, TIFF: tiff, HEIC: heic }[format], damaged = `This ${format} file could not be read. It may be damaged.`;
   let refusal = '';
   if (format === 'HEIC') {
-    try { return await createImageBitmap(file); } catch { /* Only Safari reads it itself, which is much quicker. */ }
+    try { return await bitmapOf(file); } catch { /* Only Safari reads it itself, which is much quicker. */ }
   }
   if (read) {
     try { return await read(file, side); } catch (error) {
@@ -509,7 +510,7 @@ async function opened(file, side, content) {
       if (error?.refused) refusal = error.message;
     }
   }
-  try { return await createImageBitmap(file); } catch { /* Tried in another way below. */ }
+  try { return await bitmapOf(file); } catch { /* Tried in another way below. */ }
   const drawn = read ? null : await throughElement(file).catch(() => null);
   if (await isGone(file)) throw new Error(goneNote(file.name || 'The file', { again: 'Choose' }));
   if (drawn) return drawn;

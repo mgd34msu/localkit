@@ -2,13 +2,12 @@
 // redrawn as PNG, and photos that carry a rotation tag are turned upright.
 import { drawSmooth, imageBlob } from './canvas.js';
 import { contentTypes } from './file-routing.js';
+import { hasPlainColours, pictureKind, steadyBitmap } from './picture-colors.js';
 import { readyImage } from './ready-image.js';
 import { rememberNote } from './removed-notes.js';
 
-export function pictureKind(bytes) {
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
-  return bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : '';
-}
+export { hasPlainColours, pictureKind };
+
 // The EXIF orientation of a JPEG, 1 when there is none.
 export function jpegOrientation(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -78,66 +77,6 @@ export async function pngState(bytes) {
     return await unpackedBefore(pixels, row) < row ? 'damaged' : 'odd';
   }
 }
-// Whether an ICC profile describes sRGB, judged by its primaries and its curves, because names differ from program to program.
-function isSRGBProfile(profile) {
-  const view = new DataView(profile.buffer, profile.byteOffset, profile.byteLength), tags = {};
-  const word = at => String.fromCharCode(...profile.subarray(at, at + 4)), fixed = at => view.getInt32(at) / 65536;
-  for (let i = 0; i < view.getUint32(128); i++) tags[word(132 + i * 12)] = view.getUint32(136 + i * 12);
-  const colours = { 'RGB ': 'rgb', GRAY: 'k' }[word(16)];
-  if (!colours || tags.A2B0 || tags.A2B1 || tags.cicp) return false;
-  const curve = at => {
-    const count = view.getUint32(at + 8);
-    if (word(at) === 'curv') {
-      if (count < 2) return x => x ** (count ? view.getUint16(at + 12) / 256 : 1);
-      return x => {
-        const place = x * (count - 1), low = Math.floor(place), value = i => view.getUint16(at + 12 + Math.min(i, count - 1) * 2) / 65535;
-        return value(low) + (value(low + 1) - value(low)) * (place - low);
-      };
-    }
-    const type = view.getUint16(at + 8), n = i => fixed(at + 12 + i * 4);
-    if (word(at) !== 'para' || ![0, 3].includes(type)) return () => NaN;
-    return x => type && x < n(4) ? n(3) * x : (type ? n(1) * x + n(2) : x) ** n(0);
-  };
-  const close = (value, wanted, distance) => Math.abs(value - wanted) <= distance;
-  const primaries = { r: [.4361, .2225, .0139], g: [.3851, .7169, .0971], b: [.1431, .0606, .7141] };
-  return [...colours].every(name => (primaries[name] || []).every((wanted, i) => close(fixed(tags[name + 'XYZ'] + 8 + i * 4), wanted, .003))
-    && [.1, .25, .5, .75].every(x => close(curve(tags[name + 'TRC'])(x), ((x + .055) / 1.055) ** 2.4, .0015)));
-}
-// Whether the plain numbers of a PNG or JPEG are its sRGB colours. Other pictures have a colour profile, or are CMYK.
-export async function hasPlainColours(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  try {
-    if (pictureKind(bytes) === 'image/jpeg') {
-      const parts = [];
-      for (let at = 2; at + 10 < bytes.length && bytes[at] === 0xff && bytes[at + 1] !== 0xda;) {
-        const marker = bytes[at + 1];
-        if (marker === 0xff) { at++; continue; }
-        const end = at + 2 + view.getUint16(at + 2);
-        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && bytes[at + 9] === 4) return false;
-        if (marker === 0xe2 && String.fromCharCode(...bytes.subarray(at + 4, at + 16)) === 'ICC_PROFILE\0') parts[bytes[at + 16]] = bytes.subarray(at + 18, end);
-        at = end;
-      }
-      return !parts.length || isSRGBProfile(new Uint8Array(await new Blob(parts.filter(Boolean)).arrayBuffer()));
-    }
-    const chunks = {};
-    for (let at = 8; at + 12 <= bytes.length;) {
-      const size = view.getUint32(at), name = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
-      if (name === 'IDAT') break;
-      chunks[name] = bytes.subarray(at + 8, at + 8 + size);
-      at += size + 12;
-    }
-    const { cICP, iCCP, sRGB, gAMA, cHRM } = chunks;
-    if (cICP) return cICP.join() === '1,13,0,1';
-    if (iCCP) {
-      const packed = new Blob([iCCP.subarray(iCCP.indexOf(0) + 2)]).stream().pipeThrough(new DecompressionStream('deflate'));
-      return isSRGBProfile(new Uint8Array(await new Response(packed).arrayBuffer()));
-    }
-    if (sRGB) return true;
-    // Both hold their values times 100,000: the exponent, and the positions of white, red, green and blue.
-    const near = (chunk, wanted) => !chunk || wanted.every((value, i) => Math.abs(new DataView(chunk.buffer, chunk.byteOffset).getUint32(i * 4) - value) <= 500);
-    return near(gAMA, [45455]) && near(cHRM, [31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000]);
-  } catch { return false; } // a damaged profile
-}
 // Whether nothing at all is drawn on a canvas. Reads it in strips, because a large picture needs much memory.
 function isBlank(canvas, context) {
   const rows = Math.max(1, Math.floor(2 ** 20 / canvas.width));
@@ -201,7 +140,9 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
       canvas.width = Math.max(1, whole(width * scale));
       canvas.height = Math.max(1, whole(height * scale));
       const context = canvas.getContext('2d');
-      drawSmooth(context, image, 0, 0, canvas.width, canvas.height);
+      const steady = vector ? null : await steadyBitmap(blob).catch(() => null);
+      drawSmooth(context, steady || image, 0, 0, canvas.width, canvas.height);
+      steady?.close();
       // Browsers accept a picture with damaged pixels and draw nothing. Transparent GIFs inside documents are only spacers.
       if ((kind || name) && isBlank(canvas, context)) unreadable();
       const type = kind || 'image/png';

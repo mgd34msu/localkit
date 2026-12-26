@@ -16,7 +16,7 @@ const alwaysPlain = process.env.LOCALKIT_TEST_PLAIN_HTTP === '1';
 // `origin` counts as a secure address in this browser, so camera, clipboard and file storage also work
 // on a server of the local network. `scrollbars` shows scrollbars, which a browser without a window hides otherwise.
 export async function launchBrowser({ origin, scrollbars = false, args = [], ...options } = {}) {
-  if (engine) return launchOther();
+  if (engine) return launchOther(options.prefs);
   // A server with HTTPS gets a stand-in on this computer for plain HTTP, see openSession().
   const host = origin?.startsWith('http:') ? new URL(origin).hostname : '127.0.0.1';
   const { chromium } = await import('playwright');
