@@ -311,7 +311,7 @@ function* copySteps(source, target, context) {
   return root;
 }
 // Copies one element with its attributes. Only a style block is copied with its contents.
-function copyElement(node, target, { removed, still, depth, sheets, marks }) {
+function copyElement(node, target, { removed, still, depth, sheets, marks, counted }) {
   const name = node.localName;
   if (name === 'script') { removed.add('scripts'); return null; }
   if (/^foreignobject$/i.test(name)) { removed.add('embedded HTML'); return null; }
@@ -344,12 +344,13 @@ function copyElement(node, target, { removed, still, depth, sheets, marks }) {
     else copy.setAttributeNS(null, full, clean);
   }
   if (name === 'style') {
-    const type = node.getAttribute('type');
-    if (type && !/^text\/css\b/i.test(type.trim())) return null;
-    const result = sheets.get(node);
-    if (result.removed) removed.add('links to other files');
-    copy.textContent = result.css.trim();
-    return copy.textContent ? copy : null;
+    const type = node.getAttribute('type'), result = sheets.get(node);
+    if (!type || /^text\/css\b/i.test(type.trim())) {
+      if (result.removed) removed.add('links to other files');
+      copy.textContent = result.css.trim();
+    }
+    // A rule that asks for neighbors can name the style block itself, so there it stays also without rules.
+    return copy.textContent || counted ? copy : null;
   }
   if (marks.has(node)) copy.setAttributeNS(null, linkMark, marks.get(node).join(' '));
   return copy;
@@ -683,6 +684,7 @@ function* styleSteps(document, partly = false) {
   let order = 0, namespaces = '';
   const hold = (css, isUnclear = false) => { rest.push({ order: ++order, css, namespaces, isUnclear }); };
   for (const block of blocks) {
+    if (!block.textContent.trim()) continue;
     const media = block.getAttribute('media')?.trim();
     namespaces = '';
     if (media && !/^(all|screen)$/i.test(media)) {
@@ -792,8 +794,8 @@ function* styleSteps(document, partly = false) {
     if (!rest.length) node.classList.remove(...rules.flatMap(rule => rule.classes ?? []));
     if (!node.classList.length) node.removeAttribute('class');
   }
-  // Such rules count the style blocks of the file as well.
-  for (const block of blocks) if (together.size) block.replaceWith(document.createElementNS(SVG, 'metadata')); else block.remove();
+  // Such rules count the style blocks of the file as well, and can name them. So they stay, without their rules.
+  for (const block of blocks) if (together.size) block.replaceChildren(); else block.remove();
   const stays = rest.sort((a, b) => a.order - b.order).map(({ css }) => css).join('\n');
   if (complete || partly && !stays.includes(linkMark)) for (const node of document.querySelectorAll(`[${linkMark}]`)) node.removeAttribute(linkMark);
   return { fonts: fonts.join(''), rest: rest.length ? [...new Set(spaces), stays].join('\n') : '', complete, changing, disputed, together };

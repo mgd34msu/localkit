@@ -410,7 +410,7 @@ function framed(size, root, { isCounted, isRuled, corners, place, frame }) {
   if (corners?.isSheer) { root.style.setProperty('opacity', 1, 'important'); root.style.setProperty('background-color', 'transparent', 'important'); }
   root.replaceWith(outer);
   for (const part of [...root.children]) if (/^(?:title|desc|style)$/.test(part.localName)) {
-    if (isCounted) part.before(make('metadata', {}));
+    if (isCounted) part.before(make(part.localName, {}));
     outer.append(part);
   }
   outer.append(outermost);
@@ -584,7 +584,7 @@ function textFrom(node, look, full, context) {
       if (run[name].baseVal.numberOfItems !== 1) return 'text with several positions';
       use(run[name].baseVal.getItem(0).value);
     }
-    const parts = [...run.childNodes].filter(part => part.nodeType === 1 ? !/^(?:title|desc|metadata)$/.test(part.localName) : part.data?.trim());
+    const parts = [...run.childNodes].filter(part => part.nodeType === 1 ? !/^(?:title|desc|style|metadata)$/.test(part.localName) : part.data?.trim());
     if (parts.every(part => part.nodeType !== 1)) break;
     if (parts.length > 1 || parts[0].localName !== 'tspan') return 'text with several styles or lines';
     [run] = parts;
@@ -623,6 +623,8 @@ const inherited = { clipPath: inheritedLooks, mask: inheritedLooks, pattern: inh
 const notOnGroups = setOf('width height viewBox preserveAspectRatio x y version baseProfile zoomAndPan contentScriptType contentStyleType enable-background overflow systemLanguage requiredExtensions requiredFeatures');
 // What names an element for style sheets, scripts and screen readers. It changes nothing in the picture.
 const isName = key => /^(?:class|role|tabindex|lang|xml:lang|(?:aria|data)-[\w:.-]+)$/.test(key) && key !== 'data-link-rule';
+// An empty one only holds the place of a label, for rules that ask for neighbors.
+const isLabel = part => /^(?:title|desc)$/.test(part.localName) && part.childNodes.length > 0;
 const namesOf = node => Object.fromEntries([...node.attributes].filter(({ name }) => isName(name)).map(({ name, value }) => [name, value]));
 // Whether what is in a group only blends with what else is in it.
 const isolates = look => look.isolation === 'isolate' || look.opacity < 1 || look.mixBlendMode !== 'normal' || !/^none/.test(look.mask || 'none');
@@ -1078,7 +1080,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, disputed, 
     }
     if (reason) { stay(); continue; }
     // An id that is only there for a <use> names nothing.
-    if (!isOuter(node) && (node.id && !uses.has('#' + node.id) || Object.keys(namesOf(node)).length || parts.some(part => /^(?:title|desc)$/.test(part.localName)))) named.push(node);
+    if (!isOuter(node) && (node.id && !uses.has('#' + node.id) || Object.keys(namesOf(node)).length || parts.some(isLabel))) named.push(node);
     for (const part of parts.reverse()) open.push({ node: part, m, opacity });
   }
   const upTo = items.findLastIndex(({ isThrough }) => isThrough) + 1;
@@ -1200,7 +1202,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, disputed, 
   // Names that no part has around it are left out, and so are titles and descriptions of groups.
   const written = new Set();
   for (const { element, nodes } of items) if (!element) for (const node of nodes) for (let outer = node.parentNode; outer && !written.has(outer); outer = outer.parentNode) written.add(outer);
-  if (named.some(node => !rest || !written.has(node) || [...node.children].some(part => /^(?:title|desc)$/.test(part.localName)) || node.id && !uses.has('#' + node.id) && !isAsked('id', node.id)
+  if (named.some(node => !rest || !written.has(node) || [...node.children].some(isLabel) || node.id && !uses.has('#' + node.id) && !isAsked('id', node.id)
     || Object.entries(namesOf(node)).some(([key, value]) => !isAsked(key, value)))) removed.push('names and labels of groups');
   const boxOf = node => {
     const m = node === root ? IDENTITY : matrixOf(node);
@@ -1213,7 +1215,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, disputed, 
     return mappedBox(m, box);
   };
   function* rawFrom({ nodes, hidden, blend, reach = null }) {
-    const content = () => [...root.children].map(part => !/^(?:title|desc|style|metadata)$/.test(part.localName) ? toMarkup(part) : together.size ? '<metadata/>' : '').join('');
+    const content = () => [...root.children].map(part => !/^(?:title|desc|style|metadata)$/.test(part.localName) ? toMarkup(part) : together.size ? `<${part.localName}/>` : '').join('');
     // With rules, everything stands in one svg element.
     const [first, last] = rest ? shellOf(root) : ['', ''];
     let inner = first;
@@ -1247,7 +1249,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, disputed, 
   for (const item of items) {
     yield;
     const [node] = item.nodes, element = item.element ?? (yield* rawFrom(item));
-    const labels = item.nodes.length > 1 || isOuter(node) ? [] : [...node.children].filter(part => /^(?:title|desc)$/.test(part.localName));
+    const labels = item.nodes.length > 1 || isOuter(node) ? [] : [...node.children].filter(isLabel);
     const title = labels.find(part => part.localName === 'title')?.textContent.trim();
     const name = node === picture ? 'Background' : item.nodes.length > 1 || isOuter(node) ? '' : (title || node.id).slice(0, 60);
     if (name) element.name = name;
@@ -1263,7 +1265,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, disputed, 
   if (outside) { const rawInner = `<g style="${quoted(outside)}"/>`; elements.push({ type: 'raw', rawTag: 'g', rawInner, needs: needsOf(rawInner), m: IDENTITY, hidden: true, bbox: { x: 0, y: 0, w: 0, h: 0 }, view: null }); }
   return {
     elements, board, defs, sheet: Object.keys(defs).length || elements.some(element => element.type === 'raw') ? sheet : '',
-    about: [...root.children].filter(part => /^(?:title|desc)$/.test(part.localName)).map(toMarkup).join(''),
+    about: [...root.children].filter(isLabel).map(toMarkup).join(''),
     names: { ...paper.id ? { id: paper.id } : {}, ...namesOf(paper) }, removed, fixed: [...fixed].map(([reason, count]) => ({ reason, count })),
   };
 }
@@ -1323,7 +1325,7 @@ export async function readDrawing(text, write) {
     const sides = name => SIDES.map(side => parseFloat(look[name.replace('*', side)]) / px || 0), border = sides('border*Width'), padding = sides('padding*'), isPadded = !corners && padding.some(Boolean);
     const pictures = whole || isFrame || isPadded ? await drawnPictures(text, board) : null;
     const asPicture = (reason, markup = pictures.all(), shown = board) => {
-      const names = { ...paper.id ? { id: paper.id } : {}, ...namesOf(paper) }, about = [...paper.children].filter(part => /^(?:title|desc)$/.test(part.localName)).map(toMarkup).join(''), all = { x: 0, y: 0, w: shown.w, h: shown.h };
+      const names = { ...paper.id ? { id: paper.id } : {}, ...namesOf(paper) }, about = [...paper.children].filter(isLabel).map(toMarkup).join(''), all = { x: 0, y: 0, w: shown.w, h: shown.h };
       return { elements: [{ type: 'raw', rawTag: 'image', name: 'Drawing', rawInner: toMarkup(pictureNode(page, markup, shown)), needs: [], m: IDENTITY, bbox: all, view: all }], board: shown, defs: {}, sheet: '', about, names, removed, fixed: [{ reason, count: 1 }], hasRoom: false };
     };
     if (whole) return asPicture(whole);

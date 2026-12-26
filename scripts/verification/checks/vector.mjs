@@ -495,6 +495,12 @@ export const checks = [
       neighbor: `${media('rect+circle{fill:#0a0}')}<rect x="20" y="20" width="60" height="60"/><circle cx="140" cy="50" r="30"/>`,
       'neighbor of what the pointer is on': `<style>rect:hover~circle{fill:red}@media (min-width:1px){rect+circle{fill:#0a0}}</style><rect x="20" y="20" width="60" height="60"/><circle cx="140" cy="50" r="30"/>`,
       number: `${media('circle:nth-child(2){fill:#0a0}')}${two}`, // The style block is the first child.
+      'the style block': `${media('style+circle{fill:#0a0}')}${two}`,
+      'a group behind the style block': `${media('style+.o .x{fill:#0a0}')}<g class="o"><rect class="x" width="50" height="50"/></g><g class="o"><rect class="x" x="90" width="50" height="50"/></g>`,
+      'a title and a description': `${media('title+circle{fill:#0a0}desc~circle{stroke:#c00;stroke-width:9px}')}<title>t</title>${two}<desc>d</desc><circle cx="140" cy="150" r="30"/>`,
+      'an empty style block': `<style/>${two}${media('style:first-child+circle{fill:#0a0}')}`,
+      'a title with a border around the drawing': [`${media('title+circle{fill:#0a0}')}<title>t</title>${two}`, 'viewBox="0 0 200 200" width="200" height="200" style="padding:20px;border:5px solid #00c"'],
+      'a style block in a group': `<g>${media('style~circle:last-child{fill:#0a0}')}${two}</g>${below}`,
       'number behind a title': `<title>t</title><desc>d</desc>${two}${media('circle:nth-child(3){fill:#0a0}circle:nth-last-child(2){stroke:#c00;stroke-width:9px}')}`,
       'number behind a script': `<script>1</script>${two}${media('circle:nth-child(3){fill:#0a0}')}`,
       'thick line': `${media('circle:nth-child(3){stroke:#0a0;stroke-width:50px}')}${two}`,
