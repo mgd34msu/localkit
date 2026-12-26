@@ -146,6 +146,11 @@ export const checks = [
         await put(input, 'a: b');
         assert.equal(await input.evaluate(node => node.wrap), '');
       }
+      const form = await session.openTool('word-counter');
+      await put(field(form, 'input'), `A picture ${'QUJD'.repeat(100000)}`);
+      assert.equal(await field(form, 'input').evaluate(node => node.wrap), 'off');
+      await put(field(form, 'input'), 'QUJD'.repeat(10000));
+      assert.equal(await field(form, 'input').evaluate(node => node.wrap), '');
       // The font changes with every word.
       for (const [id, text] of [['ascii-art', '['.repeat(50000)], ['bold-text-generator', 'a '.repeat(50000)], ['yaml-json', '\u0441\u043b\u043e\u0432\u043e '.repeat(50000)]]) {
         const page = await session.openTool(id);
