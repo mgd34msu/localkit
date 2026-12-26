@@ -55,6 +55,7 @@ The tool on the left does what the tools on the right did, with the same fields 
 - Scientific Calculator also gives the formula with its result as text to copy.
 - Steganography names the new picture after the original. It says that anyone can reveal the message, and why a message can be missing.
 - PDF Screenshot no longer shows a search field that did nothing.
+- A filtered list of tools has the same order when you go back to it. Before, a tool moved up in the list when it was opened.
 - The search puts Diff Checker first for "text diff" and Mock Data Generator first for "json generator".
 - Links and stored lists with the former id of Split PDF by Bookmarks, `pdf-split-outline`, no longer lead to that tool.
 

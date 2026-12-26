@@ -1148,7 +1148,7 @@ export const checks = [
       const scroll = async (wanted) => { await page.evaluate((wanted) => scrollTo(0, wanted), wanted); await at(wanted); };
       // The card in the middle of the window, which Back has to show again
       const middle = () => page.evaluate(() => [...document.querySelectorAll('#catalog-items .card-link')].find((card) => card.getBoundingClientRect().bottom > innerHeight / 2)?.getAttribute('href'));
-      const leave = async () => { const href = await middle(); await page.locator(`#catalog-items a[href="${href}"]`).first().click(); await until(() => route(page), (hash) => hash === href, 'the tool does not open'); return href; };
+      const leave = async () => { const href = await middle(); await page.locator(`#catalog-items a[href="${href}"]`).first().click(); await until(() => route(page), (hash) => hash === href, 'the tool does not open'); await pane(page, 0).waitFor(); return href; };
       const back = async () => { await page.goBack(); await page.locator('#catalog-filter').waitFor(); };
 
       await list();
@@ -1159,11 +1159,12 @@ export const checks = [
       await at(1800);
       assert.equal(await middle(), href);
 
-      const filter = page.locator('#catalog-filter'), count = () => page.locator('#filter-count').innerText();
+      const filter = page.locator('#catalog-filter'), count = () => page.locator('#filter-count').innerText(), all = await count();
+      const order = () => page.evaluate(() => [...document.querySelectorAll('#catalog-items .card-link')].map((card) => card.getAttribute('href')).join(' '));
       await filter.fill('image');
-      await until(count, (text) => !text.startsWith('9'), 'the list is not filtered');
+      await until(count, (text) => text !== all, 'the list is not filtered');
       await page.waitForFunction(() => performance.getEntriesByType('resource').some(({ name, responseEnd }) => name.includes('search-words') && responseEnd));
-      const many = await count();
+      const many = await count(), sorted = await order();
       await scroll(900);
       href = await leave();
       await back();
@@ -1178,6 +1179,7 @@ export const checks = [
       await back();
       await at(900);
       await until(count, (text) => text === many, 'another number of tools is listed after a reload');
+      assert.equal(await order(), sorted, 'the tools that were opened have moved in the list');
       assert.equal(await middle(), href);
       // An emptied filter stays empty.
       await filter.fill('');

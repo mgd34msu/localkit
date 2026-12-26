@@ -489,7 +489,8 @@ function browse() {
 }
 function filterListing(query) {
   const { group, collection, items } = listing();
-  const found = searchTools(query)?.filter(item => items.includes(item)), shown = found || items;
+  // Without what the user opened: a tool would move up by being opened, and Back would lead to another place of the list.
+  const found = searchTools(query, {})?.filter(item => items.includes(item)), shown = found || items;
   document.querySelector('#catalog-items').innerHTML = browseItemsHtml(shown, group, collection != null, Boolean(found));
   document.querySelector('#filter-count').textContent = countTools(shown.length);
 }
@@ -2237,8 +2238,8 @@ function wireForm(pane, pending) {
 }
 
 let findTools;
-// The tools for a query, the best first, or null if the query says nothing yet.
-const searchTools = query => (findTools ??= createToolSearch(catalog, { groupName: id => groups[id]?.name || '', opens: aliases }))(query, state);
+// The tools for a query, the best first, or null if the query says nothing yet. `own` has what the user opened and marked.
+const searchTools = (query, own = state) => (findTools ??= createToolSearch(catalog, { groupName: id => groups[id]?.name || '', opens: aliases }))(query, own);
 // The words that people use for each tool are loaded when a search is used for the first time, or before that when the
 // browser has nothing else to do. Until then, and when they cannot be loaded, names and descriptions answer alone.
 let searchWords;
