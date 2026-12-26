@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { engine, onMac } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'localkit-real-safari-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -14,6 +15,7 @@ const film = () => {
 };
 // Makes the page take the browser for Safari 27, which stops a tab for good as soon as a WebM film has a place on the page.
 const asSafari = () => {
+  Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });
   Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' });
   Object.defineProperty(Navigator.prototype, 'userAgent', { get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15' });
   window.placed = 0;
@@ -73,7 +75,8 @@ export const checks = [
       await until(async () => (await picture(canvas)).colors > 50);
       const shown = await canvas.boundingBox(), stage = await page.locator('#tool-widget [data-stage]').boundingBox();
       for (const side of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(shown[side] - stage[side]) < 2, `The picture does not fill the stage: ${side} ${shown[side]} and ${stage[side]}`);
-      await page.locator('#tool-widget [data-clip] img, #tool-widget [data-clip] canvas').first().waitFor();
+      // After a jump, WebKit on Linux draws nothing of a video without a place. Safari does.
+      if (engine !== 'webkit' || onMac) await page.locator('#tool-widget [data-clip] img').first().waitFor();
       await neverPlaced(page);
     },
   },

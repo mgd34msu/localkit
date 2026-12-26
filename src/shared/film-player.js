@@ -2,7 +2,7 @@
 // good: its player takes a lock (platformVideoLayer) and then waits for the same lock (videoLayerSize). Without a place on the
 // page the player works. So the page draws its pictures on a canvas there, with buttons of its own where the video had them.
 
-const version = navigator.vendor.startsWith('Apple') ? Number(/Version\/(\d+)/.exec(navigator.userAgent)?.[1] ?? 27) : 0;
+const version = navigator.vendor.startsWith('Apple') && /^(?:Mac|iP)/.test(navigator.platform) ? Number(/Version\/(\d+)/.exec(navigator.userAgent)?.[1] ?? 27) : 0;
 const LARGEST = 1920; // pixels of the longer side of a drawn picture
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
@@ -34,8 +34,7 @@ function drawFilm(video) {
     canvas.getContext('2d').drawImage(video, 0, 0, width, height);
   };
   const follow = () => { if (signal.aborted) return; draw(); video.requestVideoFrameCallback?.(follow); };
-  // WebKit on Linux says a moment too early that the picture is there.
-  on(['loadeddata', 'seeked', 'pause', 'ended'], () => { draw(); setTimeout(draw, 100); });
+  on(['loadeddata', 'seeked', 'pause', 'ended'], draw);
   video.requestVideoFrameCallback?.(follow);
   video.preload = 'auto';
   const parts = [canvas];

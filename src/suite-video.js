@@ -521,8 +521,6 @@ export function mountVideoStudio(host) {
           const isThere = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 === 3 ? shown !== undefined && value > 0 : value > 4);
           draw();
           if (!isThere()) { await picture(undefined, most * 3); draw(); }
-          // WebKit on Linux names the picture of a video without a place a moment before it can be drawn.
-          for (let i = 0; i < 20 && shown !== undefined && !isThere(); i++) { await new Promise(done => setTimeout(done, 50)); draw(); }
           if (isThere()) thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
           showCards(clips);
         }
