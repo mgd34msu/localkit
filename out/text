@@ -1,6 +1,6 @@
-Sat Dec 26 15:07:21 UTC 2026
-== part 6: 119 begun
-15:07:15 begins 90552 image-editor-layers.mjs / LK-031 a feathered selection mixes old and new pixels, however often a stroke crosses its edge
-15:07:19 begins 90553 image-editor-layers.mjs / LK-715 Invert and Feather work on the selection while a text layer is active
-15:05:03 frames in 3 s: 154 23.15 12.40 5.96
-15:06:12 frames in 3 s: 170 33.76 17.43 8.30
+Sat Dec 26 15:11:30 UTC 2026
+== part 6: 200 begun
+15:11:26 begins 90551 leftovers-studios.mjs / A logo with a colour profile or in CMYK has its colours in the PDF, any other keeps its file
+15:11:29 begins 90553 leftovers-studios.mjs / The scanner says that it looks for codes in a photo
+15:09:39 frames in 3 s: 166 22.25 21.93 12.41
+15:10:47 frames in 3 s: 171 23.58 22.38 13.28

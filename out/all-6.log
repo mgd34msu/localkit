@@ -117,3 +117,84 @@
 15:07:15 begins 90551 image-editor-layers.mjs / LK-026 Undo takes back one step, and Redo brings back every step, also in a new document
 15:07:15 begins 90552 image-editor-layers.mjs / LK-031 a feathered selection mixes old and new pixels, however often a stroke crosses its edge
 15:07:19 begins 90553 image-editor-layers.mjs / LK-715 Invert and Feather work on the selection while a text layer is active
+15:07:24 begins 90553 image-editor.mjs / Rectangles, ellipses and lines are added and changed with the keyboard, each as one step
+15:07:25 begins 90551 image-editor.mjs / A number that leaves no frame in the picture changes nothing, and none of its digits count
+15:07:25 begins 90552 image-editor.mjs / Blur looks the same with everything selected on a layer that reaches from border to border, also after a reload
+15:07:31 begins 90551 image-formats-design.mjs / LK-202 LK-601 a wide picture keeps its proportions in a terminal and in the preview
+15:07:31 begins 90552 image-formats-design.mjs / LK-869 keeps translucent colors exact and refuses words that are not colors
+15:07:32 begins 90553 image-tools.mjs / LK-117 LK-195 an SVG without width and height gives the same results as one with them
+15:07:37 begins 90551 image-tools.mjs / LK-118 LK-906 packs sprites at their own size on a transparent sheet and lists every frame
+15:07:41 begins 90551 image-tools.mjs / LK-588 the preview shows exactly the pixels of the file, also with grain and as JPEG
+15:07:42 begins 90552 image-tools.mjs / LK-907 shows the whole last row when there are more than three rows
+15:07:45 begins 90553 images.mjs / rest-49 008 what is there of a cut-off file is shown with a note, also between two parts and with packed pixels
+15:07:47 begins 90552 images.mjs / a word that is a little too wide becomes only a little smaller, and a very low picture is named
+15:07:48 begins 90551 images.mjs / rest-49 015 a watermark without a text is asked for
+15:08:03 begins 90552 images.mjs / start p4 a part that cannot be loaded is not blamed on the pictures
+15:08:07 begins 90553 layout.mjs / LK-338 tool pages are not wider than a 430 pixel window at 100 percent
+15:08:08 begins 90551 layout.mjs / LK-338 the menus above a tool keep the usual distance to the next button at 1024 pixels and 125 percent
+15:08:10 begins 90552 layout.mjs / LK-339 added and removed text is readable in the light theme
+15:08:12 begins 90553 layout.mjs / LK-340 every button in Your Files can be reached with long file names at 768 pixels and 100 percent
+15:08:12 begins 90551 layout.mjs / LK-341 coloured and marked text is printed dark on light from the dark theme
+15:08:14 begins 90552 layout.mjs / LK-343 a heading chosen in the outline is visible below the top bar at 844x390
+15:08:14 begins 90553 layout.mjs / LK-346 no Studio side panel is cut and the rail scrolls at 1366x768 and 100 percent
+15:08:16 begins 90551 layout.mjs / LK-495 every key can be scrolled into view on a phone and keeps its size on a desktop
+15:08:18 begins 90551 layout.mjs / LK-766 moving with J and K keeps the marked card below the top bar
+15:08:19 begins 90552 layout.mjs / LK-770 the tools form a row across the page at 375 pixels
+15:08:22 begins 90553 layout.mjs / LK-773 the type of the selected element is readable in the dark theme
+15:08:22 begins 90551 leftovers-1.mjs / numbers in the columns of a table are listed without their neighbours, accounts and sizes are not listed
+15:08:24 begins 90552 leftovers-1.mjs / the comparison with a pinned result takes a line that ends as on Windows for the same line
+15:08:25 begins 90553 leftovers-1.mjs / words and headings of result tables stay whole at 768 pixels, and the page does not move sideways
+15:08:26 begins 90551 leftovers-app.mjs / a file dropped on a clip or on the preview of Video Studio is added or refused there
+15:08:27 begins 90552 leftovers-app.mjs / the star keeps a default for the real ending of a name with several dots
+15:08:33 begins 90552 leftovers-app.mjs / a pasted web address goes into the field for the address
+15:08:34 begins 90551 leftovers-audio.mjs / subtitles stay when a video is improved, and Subtitle Burner says that it leaves them out
+15:08:35 begins 90553 leftovers-audio.mjs / a removed track comes back with Undo after a reload, and is stored again
+15:08:38 begins 90552 leftovers-audio.mjs / the title of an entry has no part of its attributes
+15:08:41 begins 90552 leftovers-backup.mjs / a file from disk is handed over when the tab closes, although the database refused a Blob once before
+15:08:50 begins 90552 leftovers-backup.mjs / a browser that keeps no files says once that work has to be exported (storing fails)
+15:08:55 begins 90551 leftovers-backup.mjs / a tool without its file asks for an image, not for a image
+15:08:58 begins 90552 leftovers-data-studio.mjs / Text that is being typed into a formula bar when an SQL result arrives stays
+15:08:58 begins 90551 leftovers-data-studio.mjs / Comparing dates and times with text gives a hint
+15:09:07 begins 90551 leftovers-data-studio.mjs / decimal commas are read in files that also have comments, a title, uneven rows or other quotes
+15:09:11 begins 90553 leftovers-data-studio.mjs / The chart goes when another sheet comes into view
+15:09:16 begins 90553 leftovers-data-vector-sound.mjs / The field of a cell fills its column, so that a result with 15 digits has room
+15:09:19 begins 90552 leftovers-data-vector-sound.mjs / Panning moves a mono sound without making it louder, also when a file has it on both channels
+15:09:20 begins 90553 leftovers-data.mjs / nested JSON, uneven CSV files and unclear dates
+15:09:27 begins 90552 leftovers-data.mjs / dates exported from a result end at the time that is given
+15:09:31 begins 90552 leftovers-developer.mjs / reads one range per line
+15:09:35 begins 90552 leftovers-developer.mjs / stray quotation marks do not stop a file
+15:09:39 begins 90552 leftovers-documents-text.mjs / web addresses in a link with other elements, and in brackets, come back as they were
+15:09:42 begins 90553 leftovers-documents-text.mjs / headers, footers, page numbers and Bates stamps of the PDF tools fit on low pages
+15:09:50 begins 90552 leftovers-documents.mjs / texts with little in common do not block the page
+15:09:50 begins 90553 leftovers-documents.mjs / web addresses with underscores and stars get no backslashes
+15:09:52 begins 90551 leftovers-files.mjs / a ZIP with a name outside its folder keeps its dates and opens in ZIP Browser
+15:09:58 begins 90553 leftovers-home.mjs / every kind of page opens in a browser that blocks site data
+15:09:59 begins 90551 leftovers-home.mjs / turning off drafts asks about the stored ones, which stay when the user cancels
+15:10:01 begins 90552 leftovers-home.mjs / the offer above Data Studio says that a result becomes a new sheet
+15:10:03 begins 90551 leftovers-image-editor.mjs / a blurred photo that is turned within the picture keeps its straight borders
+15:10:05 begins 90552 leftovers-image-editor.mjs / of several files each one that cannot be opened is named with its reason, also in an empty editor
+15:10:08 begins 90553 leftovers-image-editor.mjs / the name of a text layer ends with a whole emoji
+15:10:09 begins 90551 leftovers-look.mjs / The bar above the picture shows the colors and keeps its controls apart
+15:10:13 begins 90552 leftovers-media.mjs / cues of WebVTT files with styles and of ASS files without a header are drawn
+15:10:13 begins 90553 leftovers-media.mjs / a WebP sticker with a soft shadow looks the same from the first to the last picture
+15:10:18 begins 90551 leftovers-network.mjs / drops the marker `#optional` of LinuxServer.io commands
+15:10:24 begins 90551 leftovers-network.mjs / says that a GET request goes without its body
+15:10:29 begins 90553 leftovers-other-tools.mjs / files with another name in the ZIP are named, and a damaged first header hides only its own file
+15:10:30 begins 90552 leftovers-pdf.mjs / an area can be as large as the largest page
+15:10:30 begins 90551 leftovers-pdf.mjs / a damaged letter in a LaTeX file is not called another encoding
+15:10:36 begins 90553 leftovers-pictures-files.mjs / a page of text with a wider margin is a duplicate, other pages are not
+15:10:38 begins 90551 leftovers-pictures.mjs / round and dotted codes can be scanned, and a code that cannot says what to do
+15:10:48 begins 90552 leftovers-pictures.mjs / a very tall picture is shown reduced, with its size
+15:10:50 begins 90553 leftovers-pictures.mjs / the speaker behind the listener is kept in Opus files
+15:11:03 begins 90552 leftovers-security.mjs / a ZIP archive that holds a PDF is not a valid PDF
+15:11:04 begins 90553 leftovers-security.mjs / a custom tool runs whatever its fields are called
+15:11:09 begins 90553 leftovers-start.mjs / Document Studio and Vault Studio are offered for their own files and not for every JSON file
+15:11:09 begins 90551 leftovers-start.mjs / recent files stay cleared when a file copy is finished afterwards: Clear history in another tab
+15:11:12 begins 90552 leftovers-storage.mjs / projects without files of every Studio are the same after a backup and its import into an empty browser
+15:11:15 begins 90553 leftovers-storage.mjs / a reload deletes the file that only Undo needed, but not one that cannot be read
+15:11:16 begins 90551 leftovers-storage.mjs / css-playground works with a browser extension that sends messages in every frame
+15:11:19 begins 90551 leftovers-studio-files.mjs / A file that has changed on disk since it was chosen is not called damaged or impossible to play
+15:11:21 begins 90551 leftovers-studio-files.mjs / Edits in tabs that still run version 1.1.0 stand in their fields, and nothing that other tabs added is lost, localhost
+15:11:25 begins 90553 leftovers-studio-files.mjs / A drawing with padding or a border on its svg element looks as in the browser
+15:11:26 begins 90551 leftovers-studios.mjs / A logo with a colour profile or in CMYK has its colours in the PDF, any other keeps its file
+15:11:29 begins 90553 leftovers-studios.mjs / The scanner says that it looks for codes in a photo
