@@ -400,6 +400,8 @@ export async function openSession(browser, origin, options = {}) {
     // Click the real button. The result of a run that followed the filling does not count, also when it comes just before the press.
     await page.locator('#tool-form').evaluate((form) => {
       delete form.dataset.pressed;
+      delete form.dataset.heard;
+      addEventListener('mousedown', ({ target }) => { form.dataset.heard = target.id || target.localName; }, { capture: true, once: true });
       const press = (event) => {
         if (!event.target.closest('#run')) return;
         removeEventListener('click', press, true);
@@ -409,7 +411,10 @@ export async function openSession(browser, origin, options = {}) {
       // Before every other part of the page hears of it
       addEventListener('click', press, true);
     });
-    await page.locator('#tool-form #run').click();
+    const button = page.locator('#tool-form #run');
+    await button.click();
+    // On a busy computer a press now and then does not arrive in Firefox at all, not even as an event of the window.
+    if (await page.evaluate(() => { const form = document.querySelector('#tool-form'); return form && !form.matches('[data-pressed], [data-heard]'); })) await button.click();
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');
@@ -421,7 +426,7 @@ export async function openSession(browser, origin, options = {}) {
     ).catch(async (error) => {
       const state = await page.evaluate(() => {
         const form = document.querySelector('#tool-form'), result = document.querySelector('#result');
-        return `${form?.dataset.pressed === undefined ? 'Run was not pressed' : 'Run was pressed'}, ${form?.hasAttribute('aria-busy') ? 'the tool works' : 'the tool does not work'}, the page shows ${result?.firstElementChild?.outerHTML.slice(0, 200) ?? 'no result'}`;
+        return `${form?.dataset.pressed === undefined ? `Run was not pressed, but ${form?.dataset.heard ?? 'nothing'}` : 'Run was pressed'}, ${form?.hasAttribute('aria-busy') ? 'the tool works' : 'the tool does not work'}, the page shows ${result?.firstElementChild?.outerHTML.slice(0, 200) ?? 'no result'}`;
       }).catch(() => 'the page does not answer');
       throw Object.assign(error, { message: `${error.message} ${id}: ${state}` });
     });
