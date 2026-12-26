@@ -50,7 +50,7 @@ test('SQL with many open brackets gets a message at once, and other SQL is forma
   let message = '';
   assert.ok(await timeOf(() => assert.rejects(format('select 1,\n' + 'SHa256('.repeat(400)), error => { message = error.message; return true; })) < 1000);
   assert.equal(message, '400 brackets are not closed at the end of this SQL. The first is ( at line 2, column 7, the last ( at line 2, column 2800.');
-  await assertEven(count => '(a'.repeat(count), quiet(format), 20000, 'sql-formatter');
+  await assertEven(count => '(a'.repeat(count), quiet(format), 160000, 'sql-formatter'); // Below that, the time grows in steps with the memory it needs.
   // Brackets in quotes and comments are none, whichever dialect reads them so.
   assert.match(JSON.stringify(await format(`select '${'('.repeat(100)}' -- ${'('.repeat(100)}`)), /SELECT/);
   assert.match(JSON.stringify(await format(`select [${'('.repeat(100)}] from a`, 'tsql')), /FROM/);
