@@ -66,6 +66,32 @@ const drawing = (tool, from, to) => ({
     await studio.click(`[data-vector-tool=${tool}]`);
   },
 });
+// With the page scrolled so that there is room above the picture, as after choosing a tool in the list above it
+const afterText = {
+  tool: 'image-editor',
+  name: 'on a phone the picture stays where it is when a tap has placed a text and the options of the Text tool go away',
+  timeout: 90000,
+  async run(context) {
+    const open = (options) => context.open({ ...options, viewport: { width: phones[0], height: 780 }, context: { hasTouch: true, isMobile: true } });
+    const studio = await openStudio({ ...context, open }, 'image-editor'), { page } = studio, stage = studio.at('[data-stage]'), wrong = [];
+    await studio.choose('[data-open]', join(await context.fixtures(), 'photo.png'));
+    await studio.says(/^Loaded/);
+    for (const width of phones) {
+      await page.setViewportSize({ width, height: 780 });
+      await studio.click('[data-tool=text]');
+      await settled(stage);
+      await stage.evaluate((node) => scrollBy(0, node.getBoundingClientRect().top - 300));
+      await settled(stage);
+      const top = () => stage.evaluate((node) => node.getBoundingClientRect().top), before = await top(), { x, y } = await stage.boundingBox();
+      assert.ok(Math.abs(before - 300) < 2, `The picture begins at ${before}`);
+      await page.mouse.click(x + 60, y + 60);
+      await studio.says(/^Text placed/);
+      await settled(stage);
+      if (Math.abs(await top() - before) > 1) wrong.push(`${width} pixels: from ${before} to ${await top()}`);
+    }
+    assert.deepEqual(wrong, []);
+  },
+};
 const marking = (tool) => ({ area: '[data-preview]', before: (studio) => studio.click(`[data-pdf-tool=${tool}]`) });
 export const checks = [
   stays('vector-suite', 'the artboard stays under the finger while a shape is drawn or moved', async () => {}, {
@@ -84,6 +110,7 @@ export const checks = [
     'the long one': { area: '[data-stage]', from: [0.5, 0.82], to: [0.5, 0.75] },
     'the short one again': { area: '[data-stage]', from: [0.5, 0.6], to: [0.5, 0.5] },
   }),
+  afterText,
   stays('pdf-suite', 'the page stays under the finger while someone draws on it', async (studio, context) => {
     await studio.choose('[data-open]', join(await context.fixtures(), 'second.pdf'));
     await studio.at('[data-page-op=del]:enabled').waitFor();

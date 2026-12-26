@@ -8,7 +8,7 @@ import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, joinCover, paintPixels, posterizePixels, similarPixels } from './shared/retouch.js';
 import { characters } from './shared/words.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, showPresets, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, inPlace, makeDialog, onFiles, oneStop, reasonOf, sameState, showPresets, undoKeys } from './shared/studio.js';
 import { loadProblem } from './shared/loading.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
@@ -1672,8 +1672,10 @@ export function mountImageEditor(host) {
       if (!str) { say('Type the text in the Text options first.'); return; }
       const l = textLayer(str);
       Object.assign(l.text, edgeAt(p));
-      insertLayers([colorText(l)], 'Add text');
-      setTool('move');
+      inPlace(wrap, () => {
+        insertLayers([colorText(l)], 'Add text');
+        setTool('move');
+      });
       say('Text placed. Drag with Move, edit in Layer properties.');
     },
     rect: drawShape, ellipse: drawShape, line: drawShape,

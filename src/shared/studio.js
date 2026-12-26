@@ -733,6 +733,14 @@ export function sameState(a, b) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameState(a[key], b[key]));
 }
 
+// Does what a tap on the drawing area leads to. When the options of a tool go away above the drawing, the page moves along, so
+// that the drawing stays where it is under the finger.
+export function inPlace(stage, work) {
+  const topOf = () => stage.getBoundingClientRect().top, before = topOf();
+  work();
+  const by = topOf() - before;
+  if (Math.abs(by) >= 1) window.scrollBy({ top: by, behavior: 'instant' });
+}
 // For a button that has got the focus from one that Enter has pressed. Enter held down on that one does not press this one, too.
 export const ignoreHeld = event => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
 // Shows new rows and leaves the keyboard focus at the same place: on the nearest button of the same kind, such as Delete, or
