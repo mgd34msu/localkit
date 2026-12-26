@@ -53,6 +53,91 @@ export function plainBrackets(source) {
   for (const at of signsInLabels(chars.join(''))) chars[at] = more;
   return { source: chars.join(''), restore: text => text.replaceAll(less, '<').replaceAll(more, '>') };
 }
+// Mermaid takes a time that grows with the square of their number to read empty lines, lines of spaces and long runs of
+// spaces. More than this many of them are left out before it reads the text.
+const MANY = 200;
+// Whether the text behind a quotation mark can go on over several lines, by what stands in front of the mark.
+const opensText = /(?:[[({|]|--|==|-\.|(?:^|\s)(?:state|note(?:\s+for\s+\S+)?))[ \t]*$/i;
+const arrow = /--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?|--|==|-\./y, arrowEnd = /--+[-xo>]|==+[=xo>]|-?\.+-[xo>]?/y;
+// The lines that start inside of a text, where empty lines and spaces count: a text in quotation marks or, in a flowchart,
+// in brackets, between bars or inside of an arrow, and a note of a state diagram.
+function linesInText(lines) {
+  const inside = new Set(), head = lines.find(line => line.trim() && !line.trim().startsWith('%%'))?.trim() || '';
+  const flowchart = /^(?:flowchart|graph|swimlane)/i.test(head), anyQuote = /^(?:C4|sankey)/i.test(head);
+  // Behind the last line with a quotation mark, no open one can end.
+  const lastQuote = lines.findLastIndex(line => line.includes('"'));
+  // `quote` is '"' or, for Markdown between backticks, '`'. `end` closes the label of an arrow.
+  let quote = '', end = null, depth = 0, note = false;
+  lines.forEach((line, i) => {
+    // Markdown shows no empty lines, so there they do not count.
+    if (quote === '`') { /* not inside */ }
+    else if (quote || end || depth || note) inside.add(i);
+    else if (/^\s*%%(?!\{)/.test(line)) return;
+    if (note) { note = !/^\s*end\s+note\b/i.test(line); return; }
+    note = !quote && /^\s*note\s+(?:left|right)\s+of\s[^:]*$/i.test(line);
+    // A description for screen readers shows no empty lines either.
+    if (/^\s*accDescr\s*\{/.test(line)) return;
+    for (let at = 0; at < line.length; at++) {
+      const char = line[at];
+      if (quote) { if (char === '"') quote = ''; continue; }
+      if (char === '"') {
+        const closing = line.indexOf('"', at + 1);
+        if (closing >= 0) at = closing;
+        else if (i < lastQuote && (line[at + 1] === '`' || anyQuote || depth || opensText.test(line.slice(Math.max(0, at - 40), at)))) quote = line[at + 1] === '`' ? '`' : '"';
+      } else if (!flowchart) continue;
+      else if (end) { end.lastIndex = at; if (end.test(line)) { at = end.lastIndex - 1; end = null; } }
+      else if ('[({'.includes(char) || char === '>' && !depth && /[\p{L}\p{N}_]/u.test(line[at - 1] || '')) depth++;
+      else if ('])}'.includes(char)) depth = Math.max(0, depth - 1);
+      else if (char === '|' && !depth) end = /[-=.>ox][ \t]*$/.test(line.slice(Math.max(0, at - 40), at)) ? /\|/y : null;
+      else if (!depth && '-=.'.includes(line[at + 1] || ' ') && '-='.includes(char)) {
+        // A whole arrow, or the start of one with its label inside, as in A -- text --> B.
+        arrow.lastIndex = at;
+        const [found] = arrow.exec(line) || [''];
+        if (found) { at += found.length - 1; if (/^(?:--|==|-\.)$/.test(found)) end = arrowEnd; }
+      }
+    }
+  });
+  return inside;
+}
+// The text for Mermaid: without the lines that it leaves out itself, comments and empty lines at the start, and without
+// surplus empty lines and spaces. Returns { source, restore(error) }. restore() gives the message with the numbers that
+// the lines have in `text`.
+export function leanDiagram(text) {
+  const all = text.replace(/\r\n?/g, '\n').split('\n');
+  // Settings in YAML between two lines of --- stay as they are.
+  let start = 0;
+  const first = all.findIndex(line => line.trim());
+  if (all[first]?.trim() === '---') start = all.findIndex((line, i) => i > first && line.trim() === '---') + 1;
+  const body = all.slice(start), inText = linesInText(body);
+  const blank = body.reduce((count, line, i) => count + !(inText.has(i) || line.trim()), 0), thin = blank > MANY;
+  const kept = [], numbers = [];
+  body.forEach((line, i) => {
+    if (!inText.has(i)) {
+      // A line of comment, which Mermaid takes out before it reads and counts.
+      if (/^\s*%%(?!\{)./.test(line)) return;
+      if (!line.trim() && (thin || !kept.length)) return;
+      // Runs of spaces inside of a line and at its end. Spaces at its start can say where the line belongs.
+      line = line.replace(/(?<=\S)[ \t]{200,}(?=\S)/g, ' ');
+      if (line.length - line.trimEnd().length >= MANY || thin) line = line.trimEnd();
+    }
+    kept.push(line);
+    numbers.push(start + i + 1);
+  });
+  // Mermaid counts from the first line that holds more than settings for it.
+  const source = kept.join('\n'), lead = source.match(/^\s*(?:%%\{[\s\S]*?\}%%\s*)*/)[0].split('\n').length - 1;
+  const settings = source && start ? all.slice(0, start).join('\n') + '\n' : all.slice(0, start).join('\n');
+  const number = (found, skipped) => numbers[Number(found) - 1 + skipped] ?? Number(found) + (numbers[0] ?? 1) - 1 + skipped;
+  const restore = error => {
+    const message = String(error.message);
+    // A mistake in the settings of a shape shows its lines, and counts those of the settings at the start.
+    if (error.hash && /\(\d+:\d+\)\n\n/.test(message)) {
+      return message.replace(/\((\d+):(\d+)\)|^( *)(\d+)( \| )/gm, (found, line, column, space, shown, rest) =>
+        line ? `(${number(line - start, lead)}:${column})` : space + number(shown - start, lead) + rest);
+    }
+    return message.replace(/\b([Ll]ine )(\d+)/g, (found, word, line) => word + number(line, lead));
+  };
+  return { source: settings + source, restore };
+}
 const looks = { b: ['font-weight', 'bold'], strong: ['font-weight', 'bold'], i: ['font-style', 'italic'], em: ['font-style', 'italic'], u: ['text-decoration', 'underline'], s: ['text-decoration', 'line-through'] };
 const tag = /<(\/?)(b|strong|i|em|u|s|small|big|sub|sup|span|font|code|center)(?![\w-])[^<>]*>(?:(?<=\s<[^<>]*>)\s)?/gi;
 // The tags of a text that belong together.

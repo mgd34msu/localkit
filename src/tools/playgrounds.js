@@ -157,13 +157,13 @@ async function drawingResult(markup, { name, output, sheet, finish }) {
   return { canvas, html: clean, files: [download(name + '.png', blob, 'image/png'), svg] };
 }
 tools['mermaid-studio'] = tool('Draw flowcharts, sequence, Gantt and other diagrams from Mermaid code and save them as SVG or PNG.', [text('input', 'Mermaid diagram', 'flowchart LR\n  A[Files] --> B{Valid?}\n  B -->|yes| C[Process]\n  B -->|no| D[Report error]'), choice('output', 'Output', ['SVG preview', 'PNG download'])], async ({ input, output }) => {
-  const [{ default: mermaid }, { finishMermaid, plainBrackets }] = await Promise.all([import('mermaid'), import('../shared/diagram.js')]);
+  const [{ default: mermaid }, { finishMermaid, leanDiagram, plainBrackets }] = await Promise.all([import('mermaid'), import('../shared/diagram.js')]);
   // HTML labels are not part of SVG files and get lost in them. "secure" keeps settings inside a diagram from turning them on again.
   mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default', htmlLabels: false, flowchart: { htmlLabels: false }, secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges', 'htmlLabels'] });
   const id = 'localkit-' + Math.random().toString(36).slice(2);
-  const { source, restore } = plainBrackets(input);
+  const lean = leanDiagram(input), { source, restore } = plainBrackets(lean.source);
   let rendered;
-  try { rendered = await mermaid.render(id, source); } catch (error) { throw new Error('Mermaid render error: ' + restore(error.message)); }
+  try { rendered = await mermaid.render(id, source); } catch (error) { throw new Error('Mermaid render error: ' + restore(lean.restore(error))); }
   finally { document.getElementById('d' + id)?.remove(); }
   const { background = '#ffffff', textColor } = mermaid.mermaidAPI.getConfig().themeVariables || {};
   const result = await drawingResult(rendered.svg, { name: 'diagram', output, sheet: background, finish: root => finishMermaid(root, textColor, restore) });
