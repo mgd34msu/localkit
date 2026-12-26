@@ -260,11 +260,13 @@ export const checks = [
         // A device that needs its time to store a large file in the database
         if (window.StorageManager) StorageManager.prototype.getDirectory = () => Promise.reject(new DOMException('', 'SecurityError'));
         const isLarge = (part) => part?.size > 6e6 || part?.byteLength > 6e6 || Boolean(part?.data) && isLarge(part.data);
+        const held = new Set(), { commit } = IDBTransaction.prototype;
+        IDBTransaction.prototype.commit = function () { if (!held.has(this)) commit.call(this); };
         for (const name of ['put', 'add']) {
           const store = IDBObjectStore.prototype[name];
           IDBObjectStore.prototype[name] = function (...given) {
             const request = store.apply(this, given);
-            if (window.isSlow && given.some(isLarge)) { const again = () => { if (window.isSlow) this.count().onsuccess = again; }; again(); }
+            if (window.isSlow && given.some(isLarge)) { held.add(this.transaction); const again = () => { if (window.isSlow) this.count().onsuccess = again; }; again(); }
             return request;
           };
         }

@@ -107,7 +107,7 @@ const inSafari = [
   },
   {
     tool: 'vector-suite',
-    name: 'a drawing comes back when Safari has ended its graphics process while the page was hidden',
+    name: 'a drawing stays when Safari has ended its graphics process while the page was hidden',
     async run({ open }) {
       const session = await open({ init: () => {
         window.made = new Set();
@@ -119,13 +119,15 @@ const inSafari = [
       await stroke(page, '[data-stage]', [.2, .2], [.7, .7]);
       const inked = () => at(page, '[data-stage]').evaluate((stage) => new Uint32Array(stage.getContext('2d').getImageData(0, 0, stage.width, stage.height).data.buffer).filter(Boolean).length), before = await inked();
       assert.ok(before > 1000);
+      // What Safari keeps on the graphics card is empty then. The stage is not among it.
       await page.evaluate(() => {
         window.show(false);
         for (const canvas of window.made) if (!canvas.getContext('2d')?.getContextAttributes().willReadFrequently) canvas.width = canvas.width;
       });
-      assert.equal(await inked(), 0);
+      assert.equal(await inked(), before);
       await page.evaluate(() => window.show(true));
-      await page.waitForFunction((count) => { const stage = document.querySelector('[data-stage]'); return new Uint32Array(stage.getContext('2d').getImageData(0, 0, stage.width, stage.height).data.buffer).filter(Boolean).length === count; }, before);
+      await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+      assert.equal(await inked(), before);
     },
   },
 ];

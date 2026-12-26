@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { roomForFile } from '../browser.mjs';
+import { roomForFile, until } from '../browser.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected} ± ${tolerance}, got ${actual}`);
@@ -257,7 +257,8 @@ export const checks = [
       await click(page, '[data-record]');
       await page.waitForFunction(() => window.streams.length === 2 && document.querySelector('[data-record]').textContent === 'Stop recording');
       await leave(page);
-      assert.deepEqual(await microphones(page), ['ended', 'ended']);
+      // The recorder says a moment later that it has ended. The microphone stays on until then, because Safari would lose the last part.
+      await until(() => microphones(page), (states) => states.join() === 'ended,ended', 'both microphones are off', 5000);
     },
   },
   {
