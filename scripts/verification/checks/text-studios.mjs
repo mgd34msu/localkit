@@ -191,8 +191,8 @@ export const checks = [
     async run({ open }) {
       const session = await open({ plainHttp: true, init: () => {
         // Large photos take that long.
-        const own = HTMLImageElement.prototype.decode;
-        HTMLImageElement.prototype.decode = async function decode() { if (window.held) await window.held; return own.call(this); };
+        const own = window.createImageBitmap;
+        window.createImageBitmap = async (...given) => { if (window.held) await window.held; return own.apply(window, given); };
       } });
       const page = await session.openTool('document-suite');
       const logo = page.locator('[data-logo-image]'), title = () => page.inputValue('[data-doc-title]');
