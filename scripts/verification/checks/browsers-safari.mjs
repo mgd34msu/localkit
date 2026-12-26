@@ -298,9 +298,10 @@ export const checks = [
       await page.goto(session.origin + '/healthz');
       await page.evaluate(() => localStorage.setItem('refuses', 'pictures'));
       await page.goto(session.origin + '/#/tool/image-editor');
-      // Firefox has left a packed picture, which nobody can refuse.
-      const words = engine === 'firefox' ? /^Restored/ : /could not be brought back now\. Reload the page/;
-      await until(async () => words.test(await page.locator('#tool-widget [role=status]').first().textContent()));
+      // Raw pixels have to be packed, which is refused here. A picture that was packed already comes back at once: always in Firefox, and
+      // in Safari when the tab closed before the database had the pixels, as on a busy computer.
+      const words = () => page.locator('#tool-widget [role=status]').first().textContent();
+      await until(async () => (engine !== 'firefox' && /could not be brought back now\. Reload the page/.test(await words())) || (/^Restored/.test(await words()) && after.test(await shown(page))));
       await page.goto(session.origin + '/healthz');
       await page.evaluate(() => localStorage.removeItem('refuses'));
       await page.goto(session.origin + '/#/tool/image-editor');
