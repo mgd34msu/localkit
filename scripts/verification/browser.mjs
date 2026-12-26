@@ -330,8 +330,10 @@ export async function openSession(browser, origin, options = {}) {
   const standIn = customTools || ownAddress ? await alteredServer(origin, { customTools, ...(engine === 'safari' && { script: () => scriptText(browserContext.scripts) }) }) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
   if (onDevice) openPort(engine, new URL(standIn.origin).port);
   const address = new URL(standIn?.origin ?? origin);
-  // Safari takes the name from the hosts file. A phone would ask the network for it.
-  if (plainHttp && (!onDevice || engine === 'safari')) address.hostname = LAN_HOST;
+  // Safari takes the name from the hosts file. A phone would ask the network for it. The emulator of Android reaches this
+  // computer at 10.0.2.2 too, which is an address in a network like any other.
+  if (plainHttp && engine === 'android') address.hostname = '10.0.2.2';
+  else if (plainHttp && (!onDevice || engine === 'safari')) address.hostname = LAN_HOST;
   const target = address.origin;
   browserContext = await browser.newContext({
     viewport,
