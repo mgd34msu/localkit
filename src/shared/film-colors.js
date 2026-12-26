@@ -62,12 +62,27 @@ const known = {
   apple: [/^(?:bt709|bt470m|bt470bg|smpte170m|smpte240m|film|bt2020|smpte43[12])$/, /^(?:bt709|linear|iec61966-2-1)$/],
   chromium: [/^(?:bt709|bt470m|bt470bg|film|bt2020|smpte43[12])$/, /^(?:iec61966-2-1|bt470m|bt470bg|linear)$/],
 };
+// What the players of Apple make of a curve: the exponent, or 0 for the curve of pictures. Measured in WebKit on macOS 15, where four
+// curves count as 1.8, whatever they stand for.
+const exponentOf = curve => ({ 'iec61966-2-1': 0, bt470m: 1.8, bt470bg: 1.8, 'iec61966-2-4': 1.8, bt1361e: 1.8, linear: 1 })[curve] ?? 1.961;
+const each = expression => `lutrgb=${['r', 'g', 'b'].map(channel => `${channel}='${expression}'`).join(':')}`;
+// Red, green and blue for a curve with the exponent `from`, as numbers for one with the exponent `to`.
+const intoCurve = (from, to) => {
+  const light = from ? `pow(val/maxval,${from})` : 'if(lte(val/maxval,0.04045),val/maxval/12.92,pow((val/maxval+0.055)/1.055,2.4))';
+  return each(`maxval*${to ? `pow(${light},1/${to})` : `if(lte(${light},0.0031308),12.92*${light},1.055*pow(${light},1/2.4)-0.055)`}`);
+};
 // Brings numbers with the matrix of `to` into other primaries and another curve, where the browser takes them into account.
 function shownColors(from, to, { player = PLAYER, format = 'yuv444p' } = {}) {
   if (!player) return '';
-  const given = seenAs[player](from), wanted = seenAs[player](to);
-  if (String(given) === String(wanted) || ![given, wanted].every(names => names.every((name, i) => known[player][i].test(name)))) return '';
-  return `format=${format},colorspace=ispace=${to.matrix}:iprimaries=${given[0]}:itrc=${given[1]}:irange=tv:space=${to.matrix}:primaries=${wanted[0]}:trc=${wanted[1]}:range=tv:format=${format}`;
+  const given = seenAs[player](from), wanted = seenAs[player](to), curves = [exponentOf(from.curve), exponentOf(to.curve)];
+  // The filter knows no curve like those of Apple, which are not straight in the dark. So it changes only the primaries there.
+  const isOther = player === 'apple' && curves[0] !== curves[1] && !isHdr({ color_transfer: from.curve }) && !isHdr({ color_transfer: to.curve });
+  if (player === 'apple') wanted[1] = given[1];
+  const isSame = String(given) === String(wanted) || ![given, wanted].every(names => names.every((name, i) => known[player][i].test(name)));
+  return [
+    !isSame && `format=${format},colorspace=ispace=${to.matrix}:iprimaries=${given[0]}:itrc=${given[1]}:irange=tv:space=${to.matrix}:primaries=${wanted[0]}:trc=${wanted[1]}:range=tv:format=${format}`,
+    isOther && `scale=in_color_matrix=${to.matrix}:in_range=tv:flags=${EXACT},format=gbrp12,${intoCurve(...curves)},scale=out_color_matrix=${to.matrix}:out_range=tv:flags=${EXACT},format=${format}`,
+  ].filter(Boolean).join(',');
 }
 // Runs filters that know nothing of transparency and gives the picture its own back. `name` sets the labels apart in a graph.
 const besideAlpha = (filters, name) => `split[${name}a][${name}b];[${name}b]alphaextract[${name}c];[${name}a]${filters}[${name}d];[${name}d][${name}c]alphamerge`;
@@ -84,17 +99,12 @@ export function intoColors(track, to, { size = '', player } = {}) {
 }
 // The same for a tool that makes one film from one, in the same colors.
 export const keepColors = (track, format) => intoColors(track, colorsFor(format, colorsOf(track))).join(',');
-// What the players of Apple make of a curve: the exponent, or 0 for the curve of pictures. Measured in WebKit on macOS 15, where four
-// curves count as 1.8, whatever they stand for.
-const exponentOf = curve => ({ 'iec61966-2-1': 0, bt470m: 1.8, bt470bg: 1.8, 'iec61966-2-4': 1.8, bt1361e: 1.8, linear: 1 })[curve] ?? 1.961;
-const each = expression => `lutrgb=${['r', 'g', 'b'].map(channel => `${channel}='${expression}'`).join(':')}`;
 // Filters that make pictures for PNG, GIF or WebP from a track, with the colors that the browser shows in the film, as a text.
 // `change` are the filters for time and size, which stand in between: a scale filter there can already be the one that makes
 // red, green and blue. `formats` are the pixel formats that the encoder takes.
 export function pictureColors(track, change = '', { formats = 'rgb24|rgba|rgb48be|rgba64be', player = PLAYER } = {}) {
   if (isRgb(track)) return change || 'null';
   const own = colorsOf(track, { player }), from = isHdr(track) ? BT709 : own, apple = player === 'apple', exponent = apple && exponentOf(from.curve);
-  const light = `pow(val/maxval,${exponent})`;
   // For Apple only the primaries: the curve is the one of the film until the numbers are those of a picture. Films with more than 8
   // bits stay finer than 8 bits.
   const shown = shownColors(from, { ...from, primaries: 'bt709', curve: apple ? from.curve : SRGB.curve }, { player, format: /(?:9|1[0-6])[bl]e$/.test(track.pix_fmt) ? 'yuv444p12' : 'yuv444p' });
@@ -102,7 +112,7 @@ export function pictureColors(track, change = '', { formats = 'rgb24|rgba|rgb48b
   return [
     statement(own, isFull(track)), change, isHdr(track) && TONE_MAP,
     inside && /^(?:yuva|ya|ayuv|vuya)/.test(track.pix_fmt) ? besideAlpha(inside, 'lk') : inside,
-    'scale=flags=' + EXACT, `format=${apple ? 'rgb24|rgba' : formats}`, exponent && each(`maxval*if(lte(${light},0.0031308),12.92*${light},1.055*pow(${light},1/2.4)-0.055)`),
+    'scale=flags=' + EXACT, `format=${apple ? 'rgb24|rgba' : formats}`, exponent && intoCurve(exponent, 0),
     // Without this, PNG files get the curve of the film, and browsers show them lighter than the film.
     'setparams=color_primaries=bt709:color_trc=iec61966-2-1',
   ].filter(Boolean).join(',');
@@ -115,7 +125,7 @@ export function letteringColors(colors, { player = PLAYER, name = 'lk' } = {}) {
   const apple = player === 'apple', exponent = apple && exponentOf(colors.curve), numbers = `scale=out_color_matrix=${colors.matrix}:out_range=tv:flags=${EXACT}`;
   const shown = shownColors({ ...colors, primaries: 'bt709', curve: apple ? colors.curve : SRGB.curve }, colors, { player });
   return [
-    'format=rgba', exponent && each(`maxval*pow(if(lte(val/maxval,0.04045),val/maxval/12.92,pow((val/maxval+0.055)/1.055,2.4)),1/${exponent})`),
+    'format=rgba', exponent && intoCurve(0, exponent),
     shown ? besideAlpha(`${numbers},${shown}`, name) : numbers, 'format=yuva420p',
   ].filter(Boolean).join(',');
 }
