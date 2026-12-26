@@ -454,7 +454,8 @@ for (const [width, height] of [[390, 844], [844, 390]]) check('343', 'text-suite
     const entry = page.locator(`[data-outline-line="${line}"]`);
     await entry.scrollIntoViewIfNeeded();
     await entry.tap();
-    await page.waitForTimeout(200);
+    // Every entry is tapped in the middle of the window, and sooner that would be one double tap.
+    await page.waitForTimeout(400);
     const place = await editor.evaluate((node, line) => {
       const high = parseFloat(getComputedStyle(node).lineHeight);
       const top = node.getBoundingClientRect().top + parseFloat(getComputedStyle(node).paddingTop) + line * high - node.scrollTop;
