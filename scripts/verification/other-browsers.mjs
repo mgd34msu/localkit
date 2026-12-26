@@ -1,6 +1,6 @@
 // The checks run in Chromium. Some cannot work in Firefox or WebKit although LocalKit is right there, because the browser
 // or Playwright lacks what the check itself uses. This list says why, and verify-checks.mjs leaves them out there.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { allControls, appleKey, devices, launchDevice, needsPlace, placeOfKeys } from './devices.mjs';
@@ -33,10 +33,11 @@ const crashes = 'The check ends a tab or a browser on purpose, and that works on
 const noTimes = 'The browser does not tell when a picture begins, and the check hides the lists of the file that say so.';
 const noWorkers = 'Playwright shows the service worker of a page only in Chromium.';
 
-const neverFull = 'The private file storage of WebKit on a Mac never says that it is full.';
+const noOutput = 'Firefox starts no sound on a computer without a sound output.';
 const closedList = 'On a Mac an arrow key opens a closed list and chooses nothing, and the check changes it that way.';
 
-// Browser, check file, how the names of the checks begin, reason. 'mac' is WebKit on a Mac.
+// Browser, check file, how the names of the checks begin, reason. 'mac' is WebKit on a Mac, 'silent' Firefox on a Linux
+// computer without a sound output.
 export const cannotWork = [
   ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],
   ['firefox', 'check-runner', 'verify:checks ', crashes],
@@ -55,6 +56,7 @@ export const cannotWork = [
   ['webkit', 'av-studios', 'rest-34 032 Recordings go on from those', noRecorder],
   ['webkit', 'widgets', 'Audio Studio goes on saying', noRecorder],
   ['webkit', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],
+  ['webkit', 'av-studios', 'A clip that this browser cannot show has the shape', 'WebKit on Linux plays the MPEG-4 film of the check, and gives turned films with wide pixels a wrong shape itself.'],
   ['webkit', 'av-studios', 'The aspect of a crop', 'Typing letters does not choose an entry of a closed list in WebKit on Linux.'],
   ['webkit', 'check-runner', 'verify:checks ', crashes],
   ['webkit', 'check-runner', 'verify repeats', crashes],
@@ -76,8 +78,11 @@ export const cannotWork = [
   ['mac', 'shared-controls', 'LK-296 the camera window', noCamera],
   ['mac', 'widgets-use', 'a picture that the browser cannot save', noCamera],
   ['mac', 'widgets-use', 'photos have different names', noCamera],
-  ['mac', 'av-studios', 'Exports for which the browser has no room', neverFull],
   ['mac', 'business-documents', 'LK-384 LK-791 Undo takes back one step', 'All keys that Playwright sends are one undo step of macOS. With those of a keyboard, Safari goes back step by step.'],
+  ['silent', 'audio-studio', 'LK-058 ', noOutput],
+  ['silent', 'audio-studio', 'LK-354 pressing Play twice', noOutput],
+  ['silent', 'audio-studio', 'LK-777 ', noOutput],
+  ['silent', 'shared-controls', 'LK-830 ', noOutput],
   ['mac', 'leftovers-data-vector-sound', 'Properties and Elements show a polygon', roundPlaces],
   ['mac', 'recipes', 'LK-053 a changed setting', closedList],
   ['mac', 'running-tools', 'LK-006 choosing tools under Send output', closedList],
@@ -213,6 +218,7 @@ export function silentNumbers() {
 }
 // 'mac' is for what WebKit cannot do only there.
 export const whyNot = (browser, { area, name }) => cannotWork.find(([where, file, begin]) => where === browser && file === area && name.startsWith(begin))?.[3];
-export const leftOut = (check) => whyNot(engine, check) ?? (onMac ? whyNot('mac', check) : undefined);
+const isSilent = engine === 'firefox' && process.platform === 'linux' && !process.env.PULSE_SERVER && !existsSync('/dev/snd') && !existsSync(`/run/user/${process.getuid()}/pulse/native`);
+export const leftOut = (check) => whyNot(engine, check) ?? (onMac ? whyNot('mac', check) : isSilent ? whyNot('silent', check) : undefined);
 // What Playwright says about newCDPSession() and page.pdf() in other browsers.
 export const needsChromium = (message) => /CDP session is only available in Chromium|PDF generation is only supported/.test(message);

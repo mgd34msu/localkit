@@ -6,7 +6,7 @@ import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { av1Problem } from '../../../src/shared/media.js';
 import { toolCommand } from '../fixtures.mjs';
-import { noMkv, silentNumbers } from '../other-browsers.mjs';
+import { engine, inWebKit, noMkv, silentNumbers } from '../other-browsers.mjs';
 import { manualPdf } from '../pdf-samples.mjs';
 
 const video = (...args) => ({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: toolCommand('ffmpeg', ['-v', 'error', ...args, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']) });
@@ -134,15 +134,22 @@ const ANSWERS = {
   'pdf-suite': [async (page) => { await page.locator('[data-open]').setInputFiles({ name: 'a.pdf', mimeType: 'application/pdf', buffer: Buffer.from(manualPdf(3)) }); await says(page, /^Loaded/); await page.locator('[data-pdf-tool="crop"]').click(); }, 'div:has(> [data-crop-box])', /^Crop set for page 1 by dragging/, drag],
 };
 
-// Fills the room that the browser has for files. What is made then looks like a file, but cannot be read.
-const fill = (page) => page.evaluate(async () => {
+// Fills the room that the browser has for files. What is made then looks like a file, but cannot be read. Other browsers than
+// Chromium have no such limit, so there a file that is made meanwhile only acts like that.
+const fill = (page) => page.evaluate(async (isChromium) => {
+  if (!isChromium) {
+    const { arrayBuffer } = Blob.prototype;
+    window.kept = [0];
+    Blob.prototype.arrayBuffer = function () { return window.kept.length ? Promise.reject(new DOMException('The requested file could not be read.', 'NotReadableError')) : arrayBuffer.call(this); };
+    return;
+  }
   const unit = new Uint8Array(64 << 20), kept = window.kept = [];
   for (const megabytes of [64, 8, 1]) for (let i = 0; i < 500; i++) {
     const blob = new Blob([unit.subarray(0, megabytes << 20)]);
     try { await blob.slice(0, 1).arrayBuffer(); } catch { break; }
     kept.push(blob);
   }
-});
+}, !engine);
 
 // ---- Audio Studio: menus, fields that are typed into, and new projects
 const statusOf = (page) => page.locator('#tool-widget [role=status]').first().textContent();
@@ -203,7 +210,7 @@ export const checks = [
       }
       await page.evaluate(() => { window.kept.length = 0; });
       // The browser gives the room back some time after nothing uses the files any more.
-      await page.context().newCDPSession(page).then((tools) => tools.send('HeapProfiler.collectGarbage'));
+      if (!engine) await page.context().newCDPSession(page).then((tools) => tools.send('HeapProfiler.collectGarbage'));
       await page.waitForFunction(() => new Blob([new Uint8Array(12 << 20)]).slice(0, 1).arrayBuffer().then(() => true, () => false));
       await start('wav');
       await says(page, /^Export ready: mixdown.wav/);
@@ -371,7 +378,8 @@ export const checks = [
       const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
       const slides = numbered(folder, 'slides.mp4', '1/5', 5), film = numbered(folder, 'film.mp4', 10, 30), srt = join(folder, 'av-long.srt');
       writeFileSync(srt, '1\n00:00:00,000 --> 00:00:08,000\nlong\n');
-      const titled = inFolder(folder, noMkv ? 'titled.mp4' : 'titled.mkv', '-i', film, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:s', noMkv ? 'mov_text' : 'srt');
+      // WebKit on Linux never opens this MKV file.
+      const titled = inFolder(folder, inWebKit ? 'titled.mp4' : 'titled.mkv', '-i', film, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:s', inWebKit ? 'mov_text' : 'srt');
       await addClips(page, slides, noMkv ? slides : inFolder(folder, 'slides.mkv', '-i', slides, '-c', 'copy'), slides);
       const { message, path } = await exported(page, folder);
       assert.match(message, /pictures per second\)\.$/);

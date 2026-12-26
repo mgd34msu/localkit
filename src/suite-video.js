@@ -564,8 +564,8 @@ export function mountVideoStudio(host) {
     }).catch(() => {});
   };
 
-  // How the preview has to change the colors of a file for which filmToShow() could not do it, because the browser reads its numbers in another way than its pictures were
-  // made and than the export shows them, see correction(). Only files that can need it are shown to the engine.
+  // How the preview has to change the colors of a file that filmToShow() cannot change, because the browser reads its numbers in
+  // another way than its pictures were made and than the export shows them, see correction(). Few files need the engine for that.
   const corrections = new WeakMap();
   const correctionOf = async ({ file, w, h, hidden }) => {
     if (hidden || !(/\.(?:webm|mkv)$/i.test(file.name) || (FULL_COLORS_FROM < 720 && Math.min(w, h) < 720))) return '';
