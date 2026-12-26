@@ -1,6 +1,7 @@
 // What an iPhone does otherwise: it zooms in on fields with small letters, shows only videos on the full screen, sends a text
 // that is dropped on its bars to a search engine, and has its own words when there is no camera.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // What LocalKit goes by to recognize an iPhone or iPad
@@ -90,6 +91,30 @@ export const checks = [
       const card = page.locator('.clip-card').first();
       await card.waitFor();
       assert.deepEqual(await carried(card), [['application/x-localkit-clip', '0']]);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'a film shows its picture before it is played, in the preview and on its card, and one that is cut shows its beginning',
+    async run({ open, fixtures }) {
+      const session = await open({ init: asIphone }), page = await session.openTool('video-suite'), preview = page.locator('[data-preview]');
+      const film = join(await fixtures(), 'video.mp4');
+      await page.locator('[data-add-clips]').setInputFiles(film);
+      await page.locator('.clip-card img').waitFor();
+      const isThere = (at) => page.waitForFunction((at) => { const video = document.querySelector('[data-preview]'); return video.readyState > 1 && !video.seeking && Math.abs(video.currentTime - at) < 0.01; }, at);
+      await isThere(0);
+      assert.match(await preview.getAttribute('src'), /^blob:.*#t=0\.001$/);
+      await page.locator('[data-trim-start]').fill('1');
+      await page.locator('[data-trim-start]').blur();
+      await isThere(1);
+      await page.locator('[data-add-clips]').setInputFiles({ name: 'other.mp4', mimeType: 'video/mp4', buffer: await readFile(film) });
+      await page.locator('.clip-card').nth(1).waitFor();
+      await page.locator('.clip-card').nth(1).click();
+      await isThere(0);
+      await page.locator('.clip-card').first().click();
+      await isThere(1);
+      assert.match(await preview.getAttribute('src'), /#t=1$/);
       assert.deepEqual(errors(session), []);
     },
   },
