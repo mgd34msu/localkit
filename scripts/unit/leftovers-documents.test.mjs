@@ -5,7 +5,7 @@ import { characters } from '../../src/shared/words.js';
 import { splitChapters } from '../../src/shared/epub.js';
 import { splitFrontmatter } from '../../src/shared/frontmatter.js';
 import { eraseText } from '../../src/shared/pdf-erase.js';
-import { drawChangedFields, flattenForm, openPdf, pdfSource, assemblyNote } from '../../src/shared/pdf-pages.js';
+import { drawChangedFields, flattenForm, openPdf, pdfSource, assemblyNote, readerFont } from '../../src/shared/pdf-pages.js';
 import { jpegEnds } from '../../src/shared/pdf-image.js';
 import { htmlToMarkdown } from '../../src/shared/render.js';
 import { blocksText, trimmed } from '../../src/shared/text-blocks.js';
@@ -47,7 +47,7 @@ test('a field that holds the data of a barcode keeps its drawing, and is reporte
 });
 
 test('long form texts are laid out as pdf-lib would, but without its long time', async () => {
-  const lib = await PDFDocument.create(), font = await lib.embedFont(StandardFonts.Helvetica);
+  const font = await readerFont(await PDFDocument.create(), StandardFonts.Helvetica);
   for (const size of [0, 10]) for (const text of [lorem(12), lorem(6) + '\n\n' + lorem(3)]) {
     const document = await openPdf(form(`/Ff 4096 /V (${text}) /Rect [10 10 500 700] /DA (/Helv ${size} Tf 0 g)`));
     await flattenForm(document);
