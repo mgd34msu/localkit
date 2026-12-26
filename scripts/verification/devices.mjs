@@ -243,7 +243,7 @@ async function connectAndroid() {
 }
 
 // These answer at once. Everything else that a page can do waits until its session has the tab.
-const atOnce = new Set(['mainFrame', 'frames', 'frame', 'url', 'isClosed', 'viewportSize', 'video']);
+const atOnce = new Set(['mainFrame', 'frames', 'frame', 'url', 'isClosed', 'viewportSize', 'video', 'workers']);
 const inputs = new Set(['keyboard', 'mouse', 'touchscreen', 'clock']);
 // These lead from a page or a locator to another locator.
 const toLocator = new Set(['locator', 'getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'getByAltText', 'getByTitle', 'getByTestId', 'frameLocator', 'contentFrame', 'owner', 'first', 'last', 'nth', 'filter', 'and', 'or']);

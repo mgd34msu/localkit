@@ -41,6 +41,9 @@ const noDisk = 'No page can read a file that safaridriver has chosen, so the che
 // computer without a sound output.
 export const cannotWork = [
   ...['firefox', 'webkit', 'mac', 'safari', 'android', 'iphone'].map((browser) => [browser, 'limits-android', 'what is on a canvas stays', 'Only Chromium on a computer can be told to end its process for graphics.']),
+  ['android', 'pdf-studio', 'LK-391 choosing a page keeps the rail where it is', 'The check scrolls the pages down as in a wide window. On a phone they are one row.'],
+  ['android', 'pdf-studio', 'the tools and side panels of the Studios stay in view', 'The check needs a wide window. On a phone the panels lie below the page.'],
+  ['android', 'pdf-studio', 'on a phone the finished file is offered under the message', 'The check needs a window of 390 × 844. A phone has a size of its own.'],
   ['android', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['iphone', 'limits-android', 'with a mouse', 'A phone has a touch screen.'],
   ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],

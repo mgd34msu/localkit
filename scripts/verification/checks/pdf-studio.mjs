@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { processorTime } from '../browser.mjs';
+import { boxOnScreen, processorTime } from '../browser.mjs';
 import { DISPLAY_P3, SRGB, colourProfile, withProfile, withPngChunk } from '../colour-profiles.mjs';
 import { toolCommand } from '../fixtures.mjs';
-import { inWebKit } from '../other-browsers.mjs';
+import { engine, inWebKit } from '../other-browsers.mjs';
 import { pdfFile } from '../pdf-samples.mjs';
 import { difference, hasInk, qpdfCheck, readPdf, readPicture, render, words } from '../pdf-read.mjs';
 
@@ -46,7 +46,8 @@ export const statusOf = (page) => page.evaluate(() => document.querySelector('#t
 export async function studio(open, input, options) {
   const session = await open({ viewport: { width: 1400, height: 1200 }, ...options });
   const page = await session.openTool('pdf-suite');
-  const at = async (x, y) => { const box = await page.locator('[data-rotor]').boundingBox(); return [box.x + box.width * x, box.y + box.height * y]; };
+  // A phone has a small window of its own size, and the page lies below it.
+  const at = async (x, y) => { const sheet = page.locator('[data-rotor]'), box = await (engine === 'android' ? boxOnScreen(page, sheet) : sheet.boundingBox()); return [box.x + box.width * x, box.y + box.height * y]; };
   const app = {
     session, page, at,
     settle: (time = 350) => page.waitForTimeout(time),
