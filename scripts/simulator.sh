@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Starts Safari in the simulator of an iPhone or iPad on a Mac and makes its tab reachable on port 9222, for ENGINE=iphone.
-#   scripts/simulator.sh "iPhone 17"
+#   scripts/simulator.sh "iPhone 17"            with the newest iOS
+#   scripts/simulator.sh "iPhone 16" 18.6
 # It needs Xcode and ios_webkit_debug_proxy, which "brew install ios-webkit-debug-proxy" installs.
 set -euo pipefail
 mkdir -p /tmp/out
 device=$(xcrun simctl list devices available --json | node -e '
   const { devices } = JSON.parse(require("fs").readFileSync(0)), number = (name) => Number(name.match(/iOS-(\d+)-(\d+)/).slice(1).map((part) => part.padStart(3, "0")).join(""));
-  const all = Object.entries(devices).filter(([name]) => /iOS-\d/.test(name)).sort(([a], [b]) => number(b) - number(a)).flatMap(([, list]) => list);
-  console.log(all.find(({ name }) => name === process.argv[1])?.udid ?? "");' "$1")
-[ -n "$device" ] || { echo "Xcode has no simulator called $1."; exit 1; }
+  const all = Object.entries(devices).filter(([name]) => /iOS-\d/.test(name) && (!process.argv[2] || name.endsWith("iOS-" + process.argv[2].replace(".", "-")))).sort(([a], [b]) => number(b) - number(a)).flatMap(([, list]) => list);
+  console.log(all.find(({ name }) => name === process.argv[1])?.udid ?? "");' "$1" "${2:-}")
+[ -n "$device" ] || { echo "Xcode has no simulator called $1${2:+ with iOS $2}."; exit 1; }
 xcrun simctl boot "$device" 2> /dev/null || true
 xcrun simctl bootstatus "$device" -b > /dev/null
 # The simulator has no camera. With these, Safari shows a made-up one, and a microphone that beeps. It still asks before every

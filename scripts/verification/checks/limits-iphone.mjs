@@ -163,7 +163,8 @@ export const checks = [
       const session = await open({ init: () => {
         window.GestureEvent ??= class {};
         Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
-        // A device that needs its time to store a large file
+        // A device that needs its time to store a large file in the database
+        if (window.StorageManager) StorageManager.prototype.getDirectory = () => Promise.reject(new DOMException('', 'SecurityError'));
         const isLarge = (part) => part?.size > 6e6 || part?.byteLength > 6e6 || Boolean(part?.data) && isLarge(part.data);
         for (const name of ['put', 'add']) {
           const store = IDBObjectStore.prototype[name];
@@ -173,7 +174,7 @@ export const checks = [
             return request;
           };
         }
-      }, plainHttp: true }), page = await session.openTool('audio-suite'), notice = page.locator('#keep-open-notice');
+      } }), page = await session.openTool('audio-suite'), notice = page.locator('#keep-open-notice');
       await page.evaluate(() => { window.isSlow = true; });
       await page.locator('[data-add-tracks]').setInputFiles({ name: 'long.wav', mimeType: 'audio/wav', buffer: longSound() });
       await notice.waitFor();
