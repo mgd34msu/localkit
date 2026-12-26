@@ -940,6 +940,9 @@ export const checks = [
       const folder = await fixtures(), session = await open({ init: slowFiles(400) });
       const page = await session.openTool('video-suite');
       const sizes = Object.fromEntries(await Promise.all(['video.mp4', 'video-sub.mp4'].map(async (name) => [name, (await readFile(join(folder, name))).length])));
+      // Where a browser would show other colors, the preview plays a copy that names them, which is a few bytes longer.
+      const plays = (size, name) => Math.abs(size - sizes[name]) < 100;
+      assert.ok(!plays(sizes['video.mp4'], 'video-sub.mp4'), 'The two files can be told apart');
       await picker(page, '[data-add-clips]').setInputFiles(Object.keys(sizes).map((name) => join(folder, name)));
       await says(page, /^Added 2/);
       await settled(page, 'video');
@@ -954,7 +957,8 @@ export const checks = [
         assert.deepEqual((await clipNames(page)).map((name) => name.slice(3)), expected, `${time} ms`);
         for (const [index, name] of expected.entries()) {
           await click(page, '.clip-card', index);
-          assert.equal(await page.evaluate(async () => (await (await fetch(document.querySelector('[data-preview]').src)).blob()).size), sizes[name], name);
+          const size = await page.evaluate(async () => (await (await fetch(document.querySelector('[data-preview]').src)).blob()).size);
+          assert.ok(plays(size, name), `${time} ms: ${name} has ${sizes[name]} bytes, and the preview plays ${size}`);
         }
       }
     },

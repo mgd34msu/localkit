@@ -694,6 +694,27 @@ export const checks = [
       assert.equal(await page.evaluate(() => document.activeElement.dataset.menu), two);
     },
   },
+  {
+    name: 'closed menus stay laid out for VoiceOver, without a size and out of the way of the keyboard',
+    timeout: 120000,
+    async run({ open }) {
+      const session = await open({ viewport: { width: 390, height: 800 } }), wrong = [];
+      for (const id of ['image-editor', 'text-suite', 'document-suite', 'data-suite', 'vector-suite', 'social-suite', 'pdf-suite', 'video-suite', 'audio-suite', 'vault-suite', 'gif-editor']) {
+        const page = await session.openTool(id);
+        await page.waitForSelector('#tool-widget [data-menu]');
+        for (const width of [390, 800, 1280]) {
+          await page.setViewportSize({ width, height: 800 });
+          const seen = await page.evaluate(() => [...document.querySelectorAll('#tool-widget .menu-list')].map((list) => {
+            const { display, visibility } = getComputedStyle(list), box = list.getBoundingClientRect(), item = list.querySelector('button');
+            item.focus();
+            return [display, visibility, box.width, box.height, document.activeElement === item].join(' ');
+          }));
+          if (!seen.length || seen.some((one) => one !== 'flex hidden 0 0 false')) wrong.push(`${id}, ${width} pixels: ${seen}`);
+        }
+      }
+      assert.deepEqual(wrong, []);
+    },
+  },
   ...Object.entries({ 'image-editor': '[data-start-create]', 'pdf-suite': '[data-create-open]', 'data-suite': '[data-create-open]', 'document-suite': '[data-create-open]', 'video-suite': '[data-create-open]', 'audio-suite': '[data-create-open]', 'vector-suite': '[data-create-open]', 'text-suite': '[data-create-open]' }).map(([id, opener]) => ({
     tool: id,
     name: `the presets for a new project in ${id} keep the focus and say which one is chosen`,

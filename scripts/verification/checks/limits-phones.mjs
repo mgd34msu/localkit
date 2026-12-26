@@ -35,7 +35,9 @@ async function settled(node) {
     await node.page().waitForTimeout(50);
   }
 }
-const stays = (tool, name, prepare, ways) => ({
+const widthOf = (page, area) => page.locator('#tool-widget').locator(area).first().evaluate((node) => node.getBoundingClientRect().width);
+// `drawnAnew` is a part that has another width in every window. A slow computer draws it long after the window has changed.
+const stays = (tool, name, prepare, ways, drawnAnew) => ({
   tool,
   name: `on a phone ${name}`,
   timeout: 90000,
@@ -44,7 +46,9 @@ const stays = (tool, name, prepare, ways) => ({
     const studio = await openStudio({ ...context, open }, tool), { page } = studio, wrong = [];
     await prepare(studio, context);
     for (const width of phones) {
+      const last = drawnAnew && width !== phones[0] ? await widthOf(page, drawnAnew) : null;
       await page.setViewportSize({ width, height: 780 });
+      for (const since = Date.now(); last !== null && await widthOf(page, drawnAnew) === last; await page.waitForTimeout(50)) assert.ok(Date.now() - since < 30000, `${drawnAnew} still has ${last} pixels`);
       await settled(page.locator('#tool-widget').locator(Object.values(ways)[0].area).first());
       for (const [way, { before, area, from = [0.3, 0.3], to = [0.7, 0.7] }] of Object.entries(ways)) {
         await before?.(studio);
@@ -114,7 +118,7 @@ export const checks = [
   stays('pdf-suite', 'the page stays under the finger while someone draws on it', async (studio, context) => {
     await studio.choose('[data-open]', join(await context.fixtures(), 'second.pdf'));
     await studio.at('[data-page-op=del]:enabled').waitFor();
-  }, Object.fromEntries(['draw', 'rect', 'ellipse', 'line', 'highlight', 'crop', 'select'].map((tool) => [tool, marking(tool)]))),
+  }, Object.fromEntries(['draw', 'rect', 'ellipse', 'line', 'highlight', 'crop', 'select'].map((tool) => [tool, marking(tool)])), '[data-preview]'),
   stays('video-suite', 'the timeline and the preview stay under the finger while a clip is trimmed or cropped', async (studio, context) => {
     await studio.choose('[data-add-clips]', join(await context.fixtures(), 'film.mp4'));
     await studio.at('[data-clip="0"]').waitFor();

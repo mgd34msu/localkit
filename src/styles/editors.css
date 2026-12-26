@@ -25,7 +25,8 @@
 .menu > button { background: none; border: 0; color: inherit; font: inherit; padding: 6px 7px; border-radius: 6px; cursor: pointer; }
 .menu > button:hover { background: var(--lift); }
 .menu-list { position: absolute; top: calc(100% + 2px); left: 0; z-index: 40; min-width: 220px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 4px; box-shadow: 0 12px 32px rgba(0,0,0,0.5); display: flex; flex-direction: column; }
-.menu-list[hidden] { display: none; }
+/* A closed menu stays laid out, without any size. VoiceOver says nothing about the entries of a menu that is laid out only when one of them gets the focus. */
+.menu > .menu-list[hidden] { display: flex !important; visibility: hidden; width: 0 !important; min-width: 0 !important; height: 0; padding: 0 !important; border: 0 !important; overflow: hidden; }
 .menu-list button { background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 7px 10px; border-radius: 5px; cursor: pointer; }
 .menu-list button:hover { background: var(--lift); }
 /* The open menus lie over the Studio, and the whole bar below the page header when the page scrolls. */
