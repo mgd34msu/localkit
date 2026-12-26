@@ -269,6 +269,27 @@ const givenUp = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request ca
 export const isHarmless = (text, origin) => /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12} due to access control checks\.$|^ResizeObserver loop completed with undelivered notifications\.$/.test(text)
   || / due to access control checks\.$/.test(text) && ['127.0.0.1', 'localhost', 'lan.test'].some((name) => text.includes(`/${name}:${new URL(origin).port}/`));
 
+// The place of a part on the screen, for pressing and dragging in it. It may lie below the window.
+export async function boxOnScreen(page, part) {
+  // Chrome on Android shows a bar of 48 pixels while a text field is in use. The press of a mouse ends it, and the page moves
+  // under the drag. A finger that draws leaves the field in use, so nothing moves for a person.
+  if (engine === 'android') {
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.waitForFunction(() => Math.abs(visualViewport.height * visualViewport.scale - innerHeight) < 1);
+  }
+  await part.scrollIntoViewIfNeeded();
+  return part.boundingBox();
+}
+// From one place of a part to another, each as a share of its width and height
+export async function dragOn(page, part, from, to) {
+  const box = await boxOnScreen(page, part);
+  const place = ([x, y]) => [box.x + x * box.width, box.y + y * box.height];
+  await page.mouse.move(...place(from));
+  await page.mouse.down();
+  await page.mouse.move(...place(to), { steps: 6 });
+  await page.mouse.up();
+}
+
 // Opens a fresh browser profile. `log` collects page errors, console errors, failed requests except canceled ones, and
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
 export async function openSession(browser, origin, options = {}) {

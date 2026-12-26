@@ -1,6 +1,6 @@
 // Works in a Studio like a person: menus, fields, exports, a reload. The flows are in checks/studio-*.mjs.
 import assert from 'node:assert/strict';
-import { exportedFile } from './browser.mjs';
+import { boxOnScreen, dragOn, exportedFile } from './browser.mjs';
 import { leftover } from './compare.mjs';
 import { damagedFile } from './damage.mjs';
 
@@ -55,18 +55,10 @@ export async function openStudio({ open, spoil, used = new Set() }, id) {
       await studio.click(`${menu} [data-menu-action="${action}"]`);
     },
     // Where a part of the page lies in the window. On a phone the user scrolls to it first.
-    async box(selector) {
-      await at(selector).scrollIntoViewIfNeeded();
-      return at(selector).boundingBox();
-    },
+    box: (selector) => boxOnScreen(page, at(selector)),
     // From one place to another on a canvas, each as a share of its width and height
     async drag(selector, from, to) {
-      const box = await studio.box(selector);
-      const place = ([x, y]) => [box.x + x * box.width, box.y + y * box.height];
-      await page.mouse.move(...place(from));
-      await page.mouse.down();
-      await page.mouse.move(...place(to), { steps: 6 });
-      await page.mouse.up();
+      await dragOn(page, at(selector), from, to);
       edited = await page.evaluate(() => Date.now());
     },
     text: async (selector) => shown(await at(selector).textContent()),

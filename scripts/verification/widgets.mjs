@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exportedFile } from './browser.mjs';
+import { dragOn, exportedFile } from './browser.mjs';
 import { areas, near } from './compare.mjs';
 import { damagedFile } from './damage.mjs';
 import { BarcodeFormat, decodeCode } from './downloads.mjs';
@@ -61,6 +61,19 @@ const countdown = timed(async (t) => {
   await t.click('[data-reset]');
   assert.deepEqual([await t.text('.clock-face'), await t.text('[role=status]')], ['00:05:00', '']);
 });
+// The made-up microphone of Chrome is silent in the emulator of Android, so a tone stands in for it there.
+const tone = () => {
+  const own = navigator.mediaDevices?.getUserMedia.bind(navigator.mediaDevices);
+  if (!own) return;
+  navigator.mediaDevices.getUserMedia = async (wanted) => {
+    const microphone = await own(wanted), sound = new AudioContext(), source = sound.createOscillator(), end = sound.createMediaStreamDestination();
+    microphone.getTracks().forEach((track) => track.stop());
+    source.connect(end);
+    source.start();
+    await sound.resume();
+    return end.stream;
+  };
+};
 const recorder = {
   async run(t, { id, output, fixture }) {
     await t.click('[data-start]');
@@ -233,7 +246,7 @@ const flows = {
     },
   },
   'webcam-recorder': recorder,
-  'voice-recorder': recorder,
+  'voice-recorder': engine === 'android' ? { ...recorder, init: tone } : recorder,
   'screen-recorder': recorder,
   'webcam-photo': recorder,
   'audio-trim-widget': trimmer('sound.wav'),
@@ -921,15 +934,7 @@ async function useWidget(id, context, spoil, used) {
       const file = await exportedFile(page, act);
       return spoilt('files') ? { ...file, bytes: await damagedFile(file.name, file.bytes) } : file;
     },
-    drag: async (selector, from, to) => {
-      await at(selector).scrollIntoViewIfNeeded();
-      const box = await at(selector).boundingBox();
-      const place = ([x, y]) => [box.x + x * box.width, box.y + y * box.height];
-      await page.mouse.move(...place(from));
-      await page.mouse.down();
-      await page.mouse.move(...place(to), { steps: 6 });
-      await page.mouse.up();
-    },
+    drag: (selector, from, to) => dragOn(page, at(selector), from, to),
     tones: async () => (spoilt('sound') ? [] : page.evaluate(() => window.heard.tones)),
     loudness: async () => {
       const measured = await page.evaluate(() => {
