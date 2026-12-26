@@ -21,6 +21,7 @@
 .editor-menubar .spacer { flex: 1; }
 /* Places for a download link that is not there yet take no gap. */
 .editor-menubar > span:empty:not(.spacer) { display: none; }
+.menus { display: contents; }
 .menu { position: relative; }
 .menu > button { background: none; border: 0; color: inherit; font: inherit; padding: 6px 7px; border-radius: 6px; cursor: pointer; }
 .menu > button:hover { background: var(--lift); }

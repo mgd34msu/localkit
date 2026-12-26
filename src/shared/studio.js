@@ -269,7 +269,13 @@ let rested = null;
 // A menu closes with Escape, a press anywhere else or a choice, which calls `choose` with the
 // button's data-menu-action. Arrow keys move through the bar and the menus.
 export function bindMenus(bar, choose) {
-  const heads = [...bar.querySelectorAll('[data-menu]')];
+  const heads = [...bar.querySelectorAll('[data-menu]')], menus = document.createElement('div');
+  // The menus get a part of their own, because the bar has other buttons too. VoiceOver with Chrome says nothing about a
+  // button that has a menu when an arrow key or Escape goes there, unless it is in a menu bar.
+  menus.className = 'menus';
+  menus.setAttribute('role', 'menubar');
+  menus.append(...heads.map(head => head.parentElement));
+  bar.prepend(menus);
   const listOf = head => head.parentElement.querySelector('.menu-list');
   let current = null;
   let leave = null;
@@ -297,6 +303,7 @@ export function bindMenus(bar, choose) {
   }
   for (const head of heads) {
     const list = listOf(head);
+    head.setAttribute('role', 'menuitem');
     head.setAttribute('aria-haspopup', 'menu');
     head.setAttribute('aria-expanded', 'false');
     list.setAttribute('role', 'menu');
@@ -324,6 +331,7 @@ export function bindMenus(bar, choose) {
     }
     if (current !== head) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); open(head, event.key === 'ArrowDown' ? 0 : -1); }
+      if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); heads.at(event.key === 'Home' ? 0 : -1).focus(); }
       return;
     }
     const items = focusableIn(listOf(head));

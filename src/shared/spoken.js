@@ -2,7 +2,7 @@
 import { resultNotes } from './results.js';
 
 // While a dialog is open, VoiceOver knows nothing of the page behind it, and what changes there in the first 200 ms after it has
-// closed is not read. `closedAt` is when the last one closed.
+// closed is not read. `closedAt` is when the last one closed. After a question of the browser itself it takes twice as long.
 const UNHEARD = 200;
 let closedAt = -Infinity;
 const isApple = () => /^(?:Mac|iP)/.test(navigator.platform);
@@ -52,6 +52,10 @@ export const sayMessage = speaker('message');
 export function sayMissed() {
   const isFirefox = navigator.userAgent.includes('Firefox/');
   if (isFirefox && !isApple()) return;
+  if (isApple()) for (const name of ['alert', 'confirm', 'prompt']) {
+    const question = window[name];
+    window[name] = (...given) => { try { return question.apply(window, given); } finally { closedAt = performance.now() + UNHEARD; } };
+  }
   let asked = -Infinity;
   const ask = event => { if (event.type === 'click' || event.key === 'Enter' || (event.ctrlKey || event.metaKey) && event.key.length === 1) asked = performance.now(); };
   for (const type of ['click', 'keydown']) document.addEventListener(type, ask, true);
