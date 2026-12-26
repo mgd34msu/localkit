@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alteredServer } from '../altered-server.mjs';
+import { engine } from '../other-browsers.mjs';
 import { browserPath } from '../target.mjs';
 
 const script = process.env.LOCALKIT_VERIFIER_SCRIPT || fileURLToPath(new URL('../../verify-tools.mjs', import.meta.url));
@@ -295,7 +296,7 @@ const all = [
     tool: 'crc32-tool',
     name: 'LK-701 a run without a working browser or stopped while the samples are made leaves no folder',
     async run({ origin }) {
-      const none = await verify(origin, ['crc32-tool'], { env: { LOCALKIT_TEST_CHROMIUM: '/bin/false' } });
+      const none = await verify(origin, ['crc32-tool'], { env: { LOCALKIT_TEST_CHROMIUM: '/bin/false', ...(engine && { ENGINE_SERVER: 'ws://127.0.0.1:9' }) } });
       assert.equal(none.code, 2, none.output);
       assert.doesNotMatch(none.output, /\n +at /);
       assert.deepEqual(none.folders, []);

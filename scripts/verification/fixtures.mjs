@@ -9,6 +9,10 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, Standard
 import QRCode from 'qrcode';
 import { writePsd } from 'ag-psd';
 
+// With several threads, ImageMagick 7.1.1 of Debian takes 40 seconds for a pattern that one thread draws in 0.3 seconds. The checks
+// run side by side anyway. This holds for every program that they start.
+process.env.MAGICK_THREAD_LIMIT ??= '1';
+
 export const fixturePassphrase = 'a sample fixture passphrase';
 export const encryptedSample = 'Alpine 🔐';
 

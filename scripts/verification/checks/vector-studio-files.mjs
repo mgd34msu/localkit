@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { onMac } from '../other-browsers.mjs';
+import { inWebKit, onMac, wholePixels } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'vector-studio-files-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -62,12 +62,22 @@ async function exported(page, kind, scale = '2') {
   const bytes = Buffer.from(text, 'base64');
   return kind === 'svg' ? bytes.toString() : bytes;
 }
+// WebKit smooths edges in four steps only, rsvg-convert in 256. In the mean of four pixels that hardly shows, and every wrong area does.
+const means = (data, [width, height]) => {
+  const small = Buffer.alloc((width >> 1) * (height >> 1) * 4);
+  for (let y = 0, to = 0; y + 1 < height; y += 2) for (let x = 0; x + 1 < width; x += 2, to += 4) {
+    const four = [0, 1, width, width + 1].map(by => (y * width + x + by) * 4), alpha = four.reduce((sum, at) => sum + data[at + 3], 0);
+    for (let c = 0; c < 3; c++) small[to + c] = alpha && four.reduce((sum, at) => sum + data[at + c] * data[at + 3], 0) / alpha;
+    small[to + 3] = alpha / 4;
+  }
+  return small;
+};
 // Opens a file and compares both exports with rsvg-convert's drawing of the original.
 async function same(page, markup, { allowed = 40, name } = {}) {
   const said = await openMarkup(page, markup, name), png = await exported(page, 'png'), out = await exported(page, 'svg');
   const size = sizeOf(png), original = drawn(markup, size);
   assert.ok(differing(original, original.map(() => 0)) > 100, 'the original shows something');
-  const inPng = differing(original, rgba(png)), inSvg = differing(original, drawn(out, size));
+  const inPng = inWebKit ? differing(means(original, size), means(rgba(png), size)) * 4 : differing(original, rgba(png)), inSvg = differing(original, drawn(out, size));
   assert.ok(inPng <= allowed, `${inPng} pixels of the PNG differ from the original: ${markup.slice(0, 300)}`);
   assert.ok(inSvg <= allowed, `${inSvg} pixels of the SVG differ from the original: ${out.slice(0, 600)}`);
   return { said, png, out };
@@ -599,7 +609,10 @@ export const checks = [
         await page.keyboard.press('Enter');
         const [shape, ...others] = await inside();
         assert.equal(others.length, 0);
-        assert.match(shape, tool === 'pen' ? /^<path d="M400 100 .*L500 100 L500 200"/ : /^<polygon points="400,100 500,100 500,200"/);
+        const [, kind, places] = /^<(\w+) (?:d|points)="([^"]+)"/.exec(shape), numbers = places.match(/[\d.]+/g).map(Number);
+        assert.equal(kind, tool === 'pen' ? 'path' : 'polygon');
+        // At whole pixels a place on the artboard is up to a pixel away from the wanted one.
+        near([...numbers.slice(0, 2), ...numbers.slice(-4)], [400, 100, 500, 100, 500, 200], wholePixels ? 1.5 : 0);
         await pick(page, tool);
         await click([100, 300], [200, 300], [200, 400]);
         await menu(page, 'topath');

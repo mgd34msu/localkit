@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PDFDocument, PDFHexString, PDFName } from 'pdf-lib';
 import { toolCommand } from '../fixtures.mjs';
+import { inWebKit, onMac } from '../other-browsers.mjs';
 import { qpdfCheck, render, words } from '../pdf-read.mjs';
 import { screen } from './pdf-studio-export.mjs';
 import { file, statusOf, studio } from './pdf-studio.mjs';
@@ -34,6 +35,13 @@ function unlike(a, b, near = 2) {
     return true;
   }).length, 0);
   return (lost(a, b) + lost(b, a)) / a.flat().filter(Boolean).length;
+}
+// WebKit on Linux draws some Arabic words of this font lower than others, on a page as well. How much ink stands in each column is
+// the same as in Firefox there. This is the share by which it differs, in the mean of 9 columns.
+function unlikeColumns(a, b, near = 4) {
+  const inks = [a, b].map((rows) => rows[0].map((_, x) => rows.filter((row) => row[x]).length)), width = Math.max(...inks.map((ink) => ink.length));
+  const mean = (ink, x) => Array.from({ length: 2 * near + 1 }, (_, i) => ink[x - near + i] ?? 0).reduce((sum, count) => sum + count, 0) / (2 * near + 1);
+  return Array.from({ length: width }, (_, x) => Math.abs(mean(inks[0], x) - mean(inks[1], x))).reduce((sum, by) => sum + by, 0) / inks[0].reduce((sum, count) => sum + count, 0);
 }
 const fontFile = (subset, weight) => readFileSync(new URL(`../../../node_modules/@fontsource/noto-sans${/^(?:hebrew|arabic)$/.test(subset) ? '-' + subset : ''}/files/noto-sans-${subset}-${weight}-normal.woff`.replace(/noto-sans-(hebrew|arabic)-(\d)/, 'noto-sans-$1-$1-$2'), import.meta.url)).toString('base64');
 // Draws lines on a canvas with the font files that LocalKit writes with. Returns pictures in the form of render().
@@ -75,8 +83,8 @@ export const checks = [
     const [first] = places, edge = picture.width / zoom - 48;
     lines.forEach((line, i) => {
       const top = Math.round((first.top - 4 + i * 30.8) * zoom), row = [0, top, picture.width, top + 24 * zoom];
-      const share = unlike(inkOf(picture, row), inkOf(wanted[i]));
-      assert.ok(share < 0.004, `${line}: ${share} of the ink is somewhere else`);
+      const byColumns = inWebKit && !onMac && /[\u0600-\u06ff]/.test(line), share = (byColumns ? unlikeColumns : unlike)(inkOf(picture, row), inkOf(wanted[i]));
+      assert.ok(share < (byColumns ? 0.16 : 0.004), `${line}: ${share} of the ink is somewhere else`);
       const ends = places.filter((place) => Math.abs(place.top - first.top - i * 30.8) < 5);
       if (/^H/.test(line)) assert.ok(Math.abs(Math.min(...ends.map(({ left }) => left)) - 48) < 1.5, line);
       else assert.ok(Math.abs(Math.max(...ends.map(({ right }) => right)) - edge) < 1.5, `${line} ends at ${Math.max(...ends.map(({ right }) => right))}, not at ${edge}`);

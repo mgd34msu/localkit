@@ -1315,7 +1315,7 @@ export const checks = [
     async run({ open, fixtures }) {
       const pdf = Buffer.concat([await readFile(join(await fixtures(), 'document.pdf')), Buffer.alloc(3000, 32)]);
       // A folder of the private file storage stands in for one on disk. window.hold() makes the page wait with the whole
-      // content of a file until window.release().
+      // content of a file until window.release(). In Firefox, LocalKit itself has compared the content before the tool opens.
       const init = `{ const { setInterval } = window, { arrayBuffer } = Blob.prototype;
         window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('inbox', { create: true });
         if (window.FileSystemHandle) FileSystemHandle.prototype.queryPermission ||= async () => 'granted'; // only Chromium has it
@@ -1323,7 +1323,7 @@ export const checks = [
         let open = Promise.resolve(), go;
         window.hold = () => { window.waits = 0; open = new Promise((done) => { go = done; }); };
         window.release = () => { go(); open = Promise.resolve(); };
-        Blob.prototype.arrayBuffer = async function () { if (this.size > 2048) { window.waits++; await open; } return arrayBuffer.call(this); };
+        Blob.prototype.arrayBuffer = async function () { if (this.size > 2048 && location.hash.startsWith('#/tool/')) { window.waits++; await open; } return arrayBuffer.call(this); };
         if (!localStorage.getItem('localkit:preferences')) localStorage.setItem('localkit:preferences', JSON.stringify({ watchRules: [{ ext: 'pdf', action: 'tool:pdf-to-text' }, { ext: 'csv', action: 'tool:csv-to-json' }, { ext: 'txt', action: 'tool:word-counter' }] })); }`;
       const click = (page, action) => page.locator(`[data-action="${action}"]`).evaluate((node) => node.click());
       const rows = async (page) => (await stored(page, 'your-files') || []).map((row) => row.name);

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openedTool } from '../browser.mjs';
+import { engine } from '../other-browsers.mjs';
 import { askServer, serverRequest } from '../target.mjs';
 
 // A server of its own in front of the tested one, so that a check can stop it, remove files from it
@@ -232,7 +233,10 @@ export const checks = [
     run: withStandIn(async ({ open, front }) => {
       const { page, context } = await openApp(open, front);
       const tab = await context.newPage();
-      for (const path of ['/favicon.svg', '/manifest.webmanifest']) await tab.goto(front.url + path);
+      for (const path of ['/favicon.svg', '/manifest.webmanifest']) await tab.goto(front.url + path).catch((error) => {
+        // Firefox asks the same way for the list, and then saves it.
+        if (engine !== 'firefox' || !/Download is starting/.test(error.message)) throw error;
+      });
       await tab.waitForTimeout(300);
       await front.stop();
       const answer = await page.goto(front.url + '/');

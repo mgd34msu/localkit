@@ -27,8 +27,6 @@ export const noMkv = onMac || engine === 'safari' || engine === 'iphone';
 
 const noRecorder = 'WebKit on Linux has no MediaRecorder, and on a Mac Playwright gives it neither a camera nor a microphone.';
 const noCamera = 'WebKit under Playwright has neither a camera nor a microphone on a Mac. On Linux it has made-up ones.';
-const roundPlaces = 'Firefox and WebKit give the pointer whole pixels here, which is less exact than the check expects at this zoom.';
-const noPlaces = 'document.caretPositionFromPoint() of WebKit names wrong characters in a text box.';
 const crashes = 'The check ends a tab or a browser on purpose, and that works only in Chromium.';
 const noTimes = 'The browser does not tell when a picture begins, and the check hides the lists of the file that say so.';
 const noWorkers = 'Playwright shows the service worker of a page only in Chromium.';
@@ -44,8 +42,6 @@ export const cannotWork = [
   ['firefox', 'check-runner', 'verify repeats', crashes],
   ['firefox', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
   ['firefox', 'leftovers-test-programs', 'when a tab crashes', crashes],
-  ['firefox', 'offline', 'LK-698 a file of the app opened in a tab', 'Firefox downloads this file instead of showing it.'],
-  ['firefox', 'recorders-trackers', 'LK-486 tones come in time', 'The sound output starts up to 1.5 seconds late, so the first tone cannot be compared with the others.'],
   ['firefox', 'recorders-trackers', 'LK-487 a recorder that makes MP4', 'Firefox cannot record MP4.'],
   ['webkit', 'audio-studio', 'LK-350 pressing Record twice', noRecorder],
   ['webkit', 'audio-studio', 'LK-350 a microphone that is allowed after leaving', noRecorder],
@@ -68,8 +64,6 @@ export const cannotWork = [
   ['webkit', 'widgets-use', 'a recording has a length', noRecorder],
   ['webkit', 'leftovers-test-programs', 'when a tab crashes', crashes],
   ['webkit', 'leftovers-widgets', 'while a recording runs', noRecorder],
-  ['webkit', 'text-studios', 'a picture whose reader could not be loaded once', 'WebKit takes the file from its cache, where Playwright cannot hold it back.'],
-  ['webkit', 'text-studios', 'Enter in the Find field goes from match to match', noPlaces],
   ['mac', 'leftovers-start', 'a camera or screen picture that the browser cannot save', noCamera],
   ['mac', 'leftovers-widgets', 'a camera that has gone is no longer called on', noCamera],
   ['mac', 'navigation', 'LK-330 the camera goes off', noCamera],
@@ -83,12 +77,12 @@ export const cannotWork = [
   ['silent', 'audio-studio', 'LK-354 pressing Play twice', noOutput],
   ['silent', 'audio-studio', 'LK-777 ', noOutput],
   ['silent', 'shared-controls', 'LK-830 ', noOutput],
-  ['mac', 'leftovers-data-vector-sound', 'Properties and Elements show a polygon', roundPlaces],
+  ['silent', 'offline', 'LK-698 ', noOutput],
+  ['silent', 'recorders-trackers', 'LK-486 ', noOutput],
   ['mac', 'recipes', 'LK-053 a changed setting', closedList],
   ['mac', 'running-tools', 'LK-006 choosing tools under Send output', closedList],
   ['mac', 'social-studio', 'LK-401 every change of a control', closedList],
   ['mac', 'test-programs', 'when the tab of the tools with a form ends', crashes],
-  ['mac', 'vector-studio-files', 'LK-817 a shape that is undone', roundPlaces],
   ['mac', 'verifier', 'LK-273 a game that counts double fails, and the calendars', 'The time zone of the browser is always the one of the system there, whatever the variable TZ says.'],
   ['mac', 'verifier', 'LK-700 a server at another address', 'macOS has the address 127.0.0.2 only when an administrator adds it.'],
   ['mac', 'widgets', 'a double click on Take photo', noCamera],
@@ -104,6 +98,7 @@ export async function launchOther() {
   // Chromium gets the same by its options: a made-up camera and microphone, and lan.test as a name of this computer. For
   // WebKit, that name has to be in the hosts file.
   // The settings that Playwright gives Firefox show every picture without its color profile. These are Firefox's own.
+  // The clock of its sound starts only with a sound output. In a container or on GitHub, PULSE_SERVER names a PulseAudio with a silent one.
   const settings = engine === 'firefox' ? { firefoxUserPrefs: { 'gfx.color_management.mode': 2, 'gfx.color_management.rendering_intent': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'network.dns.localDomains': 'lan.test' } } : {};
   if (process.env.ENGINE_SERVER) return type.connect(process.env.ENGINE_SERVER, { headers: { 'x-playwright-launch-options': JSON.stringify(settings) }, timeout: 90000 });
   const contexts = new Set();
