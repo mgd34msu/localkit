@@ -1586,75 +1586,119 @@ const COPY_CSS = '<div class="widget-controls"><button class="button secondary-b
 function wireCopy(host) {
   host.querySelector('[data-copy]').addEventListener('click', () => copyAndSay(host.querySelector('[data-output]').textContent, text => { host.querySelector('[role=status]').textContent = text; }));
 }
+const EASINGS = [
+  ['ease', '0.25,0.1,0.25,1'], ['linear', '0,0,1,1'], ['ease-in', '0.42,0,1,1'], ['ease-out', '0,0,0.58,1'], ['ease-in-out', '0.42,0,0.58,1'],
+  ['ease-in-back', '0.36,0,0.66,-0.56'], ['ease-out-back', '0.34,1.56,0.64,1'], ['ease-in-out-back', '0.68,-0.6,0.32,1.6'],
+];
 function mountEasingEditor(host) {
-  host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none" role="img" aria-label="Easing curve with its two handles"></canvas><div class="widget-controls">${['First handle x', 'First handle y', 'Second handle x', 'Second handle y'].map((name, i) => `<label>${name} <input type="number" data-value="${i}" min="0" max="1" step="0.01"></label>`).join('')}</div><div class="widget-controls"><label>Preset <select data-preset><option value="custom">Custom</option><option value="0.25,0.1,0.25,1" selected>ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles or type their positions.</p></div>`;
+  const names = ['First handle', 'Second handle'];
+  // The buttons lie on the drawn handles and give them the keyboard. The pointer goes through to the drawing.
+  const handle = i => `<button type="button" data-handle="${i}" style="position:absolute;width:26px;height:26px;min-width:0;min-height:0;margin:-13px 0 0 -13px;padding:0;border:0;border-radius:50%;background:transparent;pointer-events:none"></button>`;
+  host.innerHTML = `<div class="widget-panel"><div style="position:relative;width:100%;max-width:560px"><canvas width="560" height="320" style="display:block;width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none" role="img" aria-label="Easing curve with its two handles"></canvas>${handle(0)}${handle(1)}</div><div class="widget-controls">${names.flatMap(name => [name + ' x', name + ' y']).map((name, i) => `<label>${name} <input type="number" data-value="${i}" ${i % 2 ? '' : 'min="0" max="1"'} step="0.01"></label>`).join('')}</div><div class="widget-controls"><label>Preset <select data-preset><option value="custom">Custom</option>${EASINGS.map(([name, value]) => `<option value="${value}">${name}</option>`).join('')}</select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles, move them with the arrow keys, or type their positions.</p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const output = host.querySelector('[data-output]');
   const status = host.querySelector('[role=status]');
   const preset = host.querySelector('[data-preset]');
-  const hint = status.textContent, fields = [...host.querySelectorAll('[data-value]')];
+  const hint = status.textContent, fields = [...host.querySelectorAll('[data-value]')], handles = [...host.querySelectorAll('[data-handle]')];
+  preset.value = EASINGS[0][1];
+  // x1, y1, x2, y2 as CSS has them. x is a time between 0 and 1. y can leave that range, which lets a motion overshoot.
   let points = [];
-  const place = (value, i) => i % 2 ? 280 - value * 240 : 40 + value * 480;
-  const usePreset = () => {
-    if (preset.value === 'custom') return;
-    points = preset.value.split(',').map(place);
+  const usePreset = () => { if (preset.value !== 'custom') points = preset.value.split(',').map(Number); };
+  const text = value => value.toFixed(2).replace(/^-(0\.00)$/, '$1');
+  const values = () => points.map(text);
+  // The drawing shows the heights from `low` to `high`, at least from 0 to 1, between 40 pixels from its top and its bottom.
+  const range = () => ({ low: Math.min(0, points[1], points[3]), high: Math.max(1, points[1], points[3]) });
+  // While a handle is dragged, the range of the start stays, so that nothing moves away under the pointer. A handle that
+  // leaves the drawing makes the range larger at that end, and then stays 12 pixels from the edge.
+  let drag = null;
+  const view = () => {
+    if (!drag) return range();
+    const { low, high } = drag.range, value = points[drag.index * 2 + 1], beyond = 28 / 240 * (high - low);
+    return { low: value < low - beyond ? high - (high - value) / 268 * 240 : low, high: value > high + beyond ? low + (value - low) / 268 * 240 : high };
   };
-  const coords = () => [[40, 280], [points[0], points[1]], [points[2], points[3]], [520, 40]];
-  const values = () => [((points[0] - 40) / 480).toFixed(2), ((280 - points[1]) / 240).toFixed(2), ((points[2] - 40) / 480).toFixed(2), ((280 - points[3]) / 240).toFixed(2)];
+  // Divided by the largest number first, because the difference of two huge ones is not a number any more.
+  const rowOf = ({ low, high }) => {
+    const unit = Math.max(1, -low, high);
+    return value => 280 - (value / unit - low / unit) / (high / unit - low / unit) * 240;
+  };
+  const pointOf = (index, row) => [40 + points[index * 2] * 480, row(points[index * 2 + 1])];
+  const line = (x, y, toX, toY) => { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(toX, toY); ctx.stroke(); };
   // `typed` is the field that is being typed in. It keeps its text.
   const draw = typed => {
     if (status.textContent !== hint) status.textContent = hint; // A message is about the curve before.
+    const shown = view(), row = rowOf(shown), top = row(shown.high), bottom = row(shown.low);
     ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = 'rgba(255,255,255,.14)'; ctx.lineWidth = 1;
-    for (let x = 40; x <= 520; x += 48) { ctx.beginPath(); ctx.moveTo(x, 40); ctx.lineTo(x, 280); ctx.stroke(); }
-    for (let y = 40; y <= 280; y += 48) { ctx.beginPath(); ctx.moveTo(40, y); ctx.lineTo(520, y); ctx.stroke(); }
-    const [p0, p1, p2, p3] = coords();
-    ctx.strokeStyle = 'rgba(255,255,255,.4)';
-    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.moveTo(p3[0], p3[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
-    ctx.strokeStyle = '#d3f578'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]); ctx.stroke();
-    for (const point of [p1, p2]) {
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath(); ctx.arc(point[0], point[1], 9, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#101512';
-      ctx.beginPath(); ctx.arc(point[0], point[1], 4, 0, Math.PI * 2); ctx.fill();
+    for (let x = 40; x <= 520; x += 48) line(x, top, x, bottom);
+    // About five lines across, a round number apart
+    const rough = (shown.high - shown.low) / 5, ten = 10 ** Math.floor(Math.log10(rough)), step = ten * [1, 2, 5, 10].find(factor => factor * ten >= rough * 0.999);
+    if (Number.isFinite(step)) for (let at = Math.ceil(shown.low / step); at * step <= shown.high; at++) line(40, row(at * step), 520, row(at * step));
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = '14px sans-serif'; ctx.textAlign = 'center';
+    for (const [value, baseline] of [[0, 'top'], [1, 'bottom']]) {
+      line(40, row(value), 520, row(value));
+      ctx.textBaseline = baseline;
+      ctx.fillText(String(value), 22, row(value));
     }
+    const p0 = [40, row(0)], p3 = [520, row(1)], p1 = pointOf(0, row), p2 = pointOf(1, row);
+    ctx.strokeStyle = 'rgba(255,255,255,.4)';
+    line(...p0, ...p1); line(...p3, ...p2);
+    ctx.strokeStyle = '#d3f578'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(...p0); ctx.bezierCurveTo(...p1, ...p2, ...p3); ctx.stroke();
+    [p1, p2].forEach(([x, y], i) => {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#101512';
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+      Object.assign(handles[i].style, { left: x / canvas.width * 100 + '%', top: y / canvas.height * 100 + '%' });
+      handles[i].setAttribute('aria-label', `${names[i]}: x ${values()[i * 2]}, y ${values()[i * 2 + 1]}. The arrow keys move it, with Shift in larger steps.`);
+    });
     output.textContent = 'cubic-bezier(' + values().join(', ') + ')';
     fields.forEach((field, i) => { if (field !== typed) field.value = values()[i]; });
   };
-  let dragging = null;
+  const within = value => Math.min(1, Math.max(0, value));
   const canvasPoint = event => {
     const rect = canvas.getBoundingClientRect();
     return [(event.clientX - rect.left) * canvas.width / rect.width, (event.clientY - rect.top) * canvas.height / rect.height];
   };
   canvas.addEventListener('pointerdown', event => {
-    const [x, y] = canvasPoint(event);
-    const [, p1, p2] = coords();
-    if (Math.hypot(x - p1[0], y - p1[1]) < 22) dragging = 0;
-    else if (Math.hypot(x - p2[0], y - p2[1]) < 22) dragging = 1;
-    if (dragging !== null) canvas.setPointerCapture(event.pointerId);
+    const [x, y] = canvasPoint(event), shown = range(), row = rowOf(shown);
+    const index = [0, 1].find(i => { const [px, py] = pointOf(i, row); return Math.hypot(x - px, y - py) < 22; });
+    if (index === undefined) return;
+    const [px, py] = pointOf(index, row);
+    drag = { index, range: shown, offset: [px - x, py - y] }; // The handle stays where it was taken.
+    canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener('pointermove', event => {
-    if (dragging === null) return;
-    const [x, y] = canvasPoint(event);
-    const index = dragging * 2;
-    points[index] = Math.max(40, Math.min(520, x));
-    points[index + 1] = Math.max(40, Math.min(280, y));
+    if (!drag) return;
+    const [x, y] = canvasPoint(event), { low, high } = drag.range;
+    points[drag.index * 2] = within((x + drag.offset[0] - 40) / 480);
+    points[drag.index * 2 + 1] = low + (280 - y - drag.offset[1]) / 240 * (high - low);
     preset.value = 'custom';
     draw();
   });
-  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { dragging = null; });
+  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { if (drag) { drag = null; draw(); } });
+  const MOVES = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [1, 1], ArrowDown: [1, -1] };
+  handles.forEach((button, i) => button.addEventListener('keydown', event => {
+    const move = MOVES[event.key];
+    if (!move || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    const [axis, way] = move, at = i * 2 + axis, next = Math.round((points[at] + way * (event.shiftKey ? 0.1 : 0.01)) * 100) / 100;
+    points[at] = axis ? next : within(next);
+    preset.value = 'custom';
+    draw();
+    status.textContent = `${names[i]}: x ${values()[i * 2]}, y ${values()[i * 2 + 1]}.`;
+  }));
   preset.addEventListener('change', () => { usePreset(); draw(); });
   fields.forEach((field, i) => {
     field.addEventListener('input', () => {
       if (!field.value) return;
-      points[i] = place(Math.min(1, Math.max(0, Number(field.value))), i);
+      points[i] = i % 2 ? Number(field.value) : within(Number(field.value));
       preset.value = 'custom';
       draw(field);
     });
     field.addEventListener('change', () => {
-      status.textContent = Number(field.value) < 0 || Number(field.value) > 1 ? 'The handles stay between 0 and 1.' : hint;
+      status.textContent = i % 2 === 0 && within(Number(field.value)) !== Number(field.value) ? 'x stays between 0 and 1, because CSS allows no other value there.' : hint;
       field.value = values()[i];
     });
   });

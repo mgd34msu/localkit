@@ -70,7 +70,7 @@ export const checks = [
       assert.notEqual(await picture(), before, 'The handle did not move in the picture');
       for (const value of ['.6', '.7', '0']) { await page.keyboard.press('Tab'); await page.keyboard.press('Control+a'); await page.keyboard.type(value); }
       assert.equal(await code(page), 'cubic-bezier(0.26, 0.60, 0.70, 0.00)');
-      // An empty field changes nothing and shows the number again. What is too large stops at the end and says so.
+      // An empty field changes nothing and shows the number again. An x that is too large stops at the end and says so.
       await page.keyboard.press('Control+a');
       await page.keyboard.press('Backspace');
       await page.keyboard.press('Shift+Tab');
@@ -78,7 +78,7 @@ export const checks = [
       await page.keyboard.press('Control+a');
       await page.keyboard.type('1.5');
       await page.keyboard.press('Tab');
-      await says(page, /^The handles stay between 0 and 1\.$/);
+      await says(page, /^x stays between 0 and 1, because CSS allows no other value there\.$/);
       assert.deepEqual(await shown(), [0.26, 0.6, 1, 0]);
       assert.equal(await code(page), 'cubic-bezier(0.26, 0.60, 1.00, 0.00)');
       // Every number of two digits stays what it is.
@@ -461,7 +461,7 @@ export const checks = [
       };
       const changes = [['the preset ease-in', () => preset('ease-in')], ['a drag', () => drag(200, 100)], ['the preset linear', () => preset('linear')], ['another drag', () => drag(260, 200)], ['a typed number', () => page.locator('[data-value="0"]').fill('.9')]];
       for (const [name, change] of changes) for (const [message, make] of [
-        [/^The handles stay between 0 and 1\.$/, async () => { await page.locator('[data-value="3"]').fill('2'); await page.keyboard.press('Tab'); }],
+        [/^x stays between 0 and 1, /, async () => { await page.locator('[data-value="2"]').fill('2'); await page.keyboard.press('Tab'); }],
         [/^Copied\.$/, () => page.locator('[data-copy]').click()],
       ]) {
         await make();

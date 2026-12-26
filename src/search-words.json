@@ -223,7 +223,7 @@
   "duration-calculator": { "words": ["subtract time", "time difference", "hours and minutes", "hh:mm:ss", "elapsed", "length of time", "decimal hours", "time span"], "takes": ["hh:mm:ss"] },
   "ean-barcode": { "words": ["ean13", "gtin", "isbn", "book", "european article number", "retail product", "supermarket", "gs1", "check digit", "thirteen digits"], "makes": ["barcode", "svg"], "takes": ["12 digits", "13 digits"] },
   "ear-trainer": { "words": ["interval recognition", "perfect pitch", "relative pitch", "music theory", "solfege", "aural", "listening", "musician", "minor third", "perfect fifth"] },
-  "easing-editor": { "words": ["cubic-bezier", "bezier", "animation timing", "ease-in-out", "transition speed", "ease in", "timing function", "cubic bezier generator"], "makes": ["css"] },
+  "easing-editor": { "words": ["cubic-bezier", "bezier", "animation timing", "ease-in-out", "transition speed", "ease in", "timing function", "cubic bezier generator", "overshoot", "ease-out-back"], "makes": ["css"] },
   "edge-detection": { "words": ["outline", "contour", "find edges", "sobel", "laplacian", "canny", "line drawing", "opencv", "trace outlines"], "makes": ["png"] },
   "editorconfig-generator": { "words": ["indent style", "tabs or spaces", "editor settings", "code style", "indent size", "vscode settings", "charset", "final newline"], "makes": ["editorconfig"] },
   "electricity-cost-calculator": { "words": ["kwh", "power bill", "energy bill", "watts", "appliance", "power consumption", "kilowatt hour", "utility bill", "wattage", "standby"], "takes": ["watts"] },
