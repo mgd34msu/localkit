@@ -871,7 +871,7 @@ const flows = {
       // Safari forgets what is set on `speechSynthesis` itself.
       Object.getPrototypeOf(speechSynthesis).speak = (utterance) => {
         window.spoken.push([utterance.text, utterance.rate, utterance.pitch]);
-        setTimeout(() => utterance.onend?.(), 200);
+        window.endSpeech = () => utterance.onend?.();
       };
     },
     async run(t) {
@@ -879,6 +879,7 @@ const flows = {
       await t.slide('[data-rate]', 1.5);
       await t.click('[data-start]');
       assert.equal(await t.text('[role=status]'), 'Speaking…');
+      await t.page.evaluate(() => window.endSpeech());
       await t.until('[role=status]', /^Finished\.$/);
       assert.deepEqual(await t.page.evaluate(() => window.spoken), [['Read this to me.', 1.5, 1]]);
     },
