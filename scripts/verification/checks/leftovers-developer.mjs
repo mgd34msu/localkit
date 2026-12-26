@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import http from 'node:http';
+import { compilesNothing } from '../other-browsers.mjs';
 import { textPdf } from '../pdf-samples.mjs';
 
 const check = (tool, name, run, { timeout, ...options } = {}) => ({ tool, name, ...(timeout && { timeout }), async run({ open }) {
@@ -140,7 +141,7 @@ export const checks = [
     // How deep that is depends on the browser. What the message says is true, and a script can catch what goes deeper.
     const [later, plain] = depth.slice(1).map((calls) => Number(calls.replace(',', '')));
     // Safari compiles no script of a page over plain HTTP from another computer, and a call takes twice the room there.
-    const slow = onMac && !(await page.evaluate(() => isSecureContext));
+    const slow = await compilesNothing(page);
     assert.ok(slow ? later >= 90 && plain >= 200 : later >= 200 && plain >= 600, error);
     const work = 'const list = Array.from({ length: 3000 }, (_, id) => ({ id }));\nfor (let i = 0; i < 20; i++) JSON.parse(JSON.stringify(list.map(d => ({ ...d, i })).sort((a, b) => b.id - a.id)));\nawait new Promise(done => setTimeout(done, 300));\n';
     for (const before of ['', work]) assert.equal((await run({ input: `${before}function r(n) { return n ? r(n - 1) : "ok" }\nr(${plain})` })).text, '→ ok', before);
