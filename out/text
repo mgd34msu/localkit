@@ -1,6 +1,12 @@
-Sat Dec 26 15:51:11 UTC 2026
-== part 4: 367 begun
-15:47:37 358 of 456 checks passed, 98 cannot work in webkit and were left out
-15:47:37 exit 0
-15:50:01 frames in 3 s: 174 1.95 8.97 13.11
-15:51:05 frames in 3 s: 178 1.19 7.36 12.20
+4dc1014 For the test machines [skip ci]
+{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
+
+== the check
+2 of 2 checks passed
+== the probe
+0 
+saved 370x208 253..253
+saved 370x208 127..127
+1 
+saved 370x208 253..253
+saved 370x208 127..127
