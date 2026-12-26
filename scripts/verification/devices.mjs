@@ -473,9 +473,17 @@ async function ask(method, path, body) {
   if (!handle) return send(method, path, body);
   if (windows.open.length < 2 && windows.current === handle) return send(method, session + rest, body);
   const turn = windows.last.then(async () => {
-    if (windows.current !== handle) await send('POST', session + '/window', { handle });
-    windows.current = handle;
-    return send(method, session + rest, body);
+    for (let isAgain = false; ; isAgain = true) {
+      try {
+        if (windows.current !== handle) await send('POST', session + '/window', { handle });
+        windows.current = handle;
+        return await send(method, session + rest, body);
+      } catch (error) {
+        // Right after another window has closed, the driver can lose the one that it was just given.
+        if (isAgain || error.kind !== 'no such window' || !windows.open.some((other) => other.handle === handle)) throw error;
+        windows.current = null;
+      }
+    }
   });
   windows.last = turn.catch(nothing);
   return turn;
@@ -586,11 +594,11 @@ class SafariLocator {
   getByPlaceholder(text, { exact } = {}) { return this.with(`internal:attr=[placeholder=${attribute(text, exact)}]`); }
   getByTitle(text, { exact } = {}) { return this.with(`internal:attr=[title=${attribute(text, exact)}]`); }
   page() { return this.page_; }
-  // Runs `act` with all elements, as soon as there are any.
+  // Runs `act` with all elements, as soon as there are any. A page that has only just begun to load has no scripts of a session yet.
   async withAll(act, given, { timeout = this.page_.time, none = false } = {}) {
     const end = Date.now() + timeout;
     for (;;) {
-      const answer = await this.page_.run_(`async (selector, given) => { const nodes = window.elementsOf(selector); return nodes.length || ${none} ? { done: await (${act})(nodes, given) } : null; }`, [this.selector, given]);
+      const answer = await this.page_.run_(`async (selector, given) => { const nodes = window.elementsOf?.(selector); if (!nodes) return null; return nodes.length || ${none} ? { done: await (${act})(nodes, given) } : null; }`, [this.selector, given]);
       if (answer) return answer.done;
       if (Date.now() > end) throw new Error(`Timeout ${timeout}ms exceeded. Nothing is there: ${this.selector}`);
       await wait(60);
@@ -637,17 +645,19 @@ class SafariLocator {
   // Where the pointer has to go, as soon as nothing covers the element any more
   async place({ timeout = this.page_.time, position, force = false, guard = false } = {}) {
     const end = Date.now() + timeout;
-    for (;;) {
-      const place = await this.one(async (node, [position, force, guard]) => {
-        if (!node.checkVisibility({ visibilityProperty: true }) || (node.disabled && !force)) return null;
+    for (let tries = 0; ; tries++) {
+      const place = await this.one(async (node, [position, force, guard, tries]) => {
+        if (!node.checkVisibility({ visibilityProperty: true })) return { why: 'It is not shown.' };
+        if (node.disabled && !force) return { why: 'It is switched off.' };
         const seen = node.getBoundingClientRect();
-        if (seen.top < 0 || seen.left < 0 || seen.bottom > innerHeight || seen.right > innerWidth) node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        // A part of the page that scrolls by itself, or a bar that stays at the edge, can hide it as well.
+        if (tries || seen.top < 0 || seen.left < 0 || seen.bottom > innerHeight || seen.right > innerWidth) node.scrollIntoView({ block: ['center', 'start', 'end'][tries % 3], inline: 'center', behavior: 'instant' });
         // A check may have stopped the clock of the page.
         const { requestAnimationFrame } = window.__pwClock?.builtins ?? window;
         await new Promise((done) => requestAnimationFrame.call(window, () => requestAnimationFrame.call(window, done)));
         const box = node.getBoundingClientRect(), x = Math.floor(box.x + (position?.x ?? box.width / 2)), y = Math.floor(box.y + (position?.y ?? box.height / 2)), top = document.elementFromPoint(x, y);
         const fits = (top) => top && (node.contains(top) || top.contains(node) || top.closest('label')?.control === node);
-        if (!force && !fits(top)) return null;
+        if (!force && !fits(top)) return { why: `At ${x}, ${y} is ${top ? `<${top.localName} class="${top.getAttribute('class') ?? ''}">` : 'nothing'}.` };
         // A picture above that comes meanwhile may push the element away. Then nothing else gets the click.
         if (guard) {
           let isMissed;
@@ -657,9 +667,9 @@ class SafariLocator {
           window.endGuard = () => { for (const name of names) window.removeEventListener(name, look, true); return isMissed; };
         }
         return { x, y };
-      }, [position, force, guard && !force], { timeout });
-      if (place) return place;
-      if (Date.now() > end) throw new Error(`Timeout ${timeout}ms exceeded. Something covers ${this.selector}, or it is not shown.`);
+      }, [position, force, guard && !force, tries], { timeout });
+      if (!place.why) return place;
+      if (Date.now() > end) throw new Error(`Timeout ${timeout}ms exceeded. ${this.selector} cannot be clicked. ${place.why}`);
       await wait(60);
     }
   }

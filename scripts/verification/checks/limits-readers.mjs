@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
+import { dragOn } from '../browser.mjs';
 import { engine } from '../other-browsers.mjs';
 import { settled, wavFile } from './autosave.mjs';
 import { create, open as openStudio, PASSWORD } from './limits-vault.mjs';
@@ -670,11 +671,7 @@ export const checks = [
       await page.waitForFunction(() => !/cropped/.test(document.querySelector('[data-page-info]').textContent));
       assert.deepEqual(await focused(page), ['clearCropbox', true]);
       await page.locator('[data-pdf-tool="rect"]').click();
-      const box = await page.locator('[data-rotor]').boundingBox();
-      await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 4 });
-      await page.mouse.up();
+      await dragOn(page, page.locator('[data-rotor]'), [0.3, 0.4], [0.6, 0.6]);
       await page.waitForFunction(() => !document.querySelector('[data-clear-anno]').disabled);
       await page.locator('[data-pdf-tool="select"]').click();
       await enter(page, '[data-clear-anno]');

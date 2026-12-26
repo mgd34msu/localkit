@@ -34,11 +34,14 @@ const picture = () => file('patches.png', ...patches(LARGE), '-frames:v', '1');
 const seen = async (page, name, half) => {
   await page.evaluate(() => { document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: 'made-file' })); });
   await page.locator('#made-file').setInputFiles(name);
-  // Safari shows an MP4 film lighter than the numbers that it puts on a canvas. browsers-safari.mjs looks at the screen.
-  return page.evaluate(async ([half, isSafari]) => {
+  // Safari shows an MP4 film lighter than the numbers that it puts on a canvas, unless it has the curve of pictures. browsers-safari.mjs looks at the screen.
+  const isLighter = engine === 'safari' && /\.(?:mp4|mov)$/.test(name) && !/iec61966/.test(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=color_transfer', '-of', 'csv=p=0', name]));
+  return page.evaluate(async ([half, isLighter, isSafari]) => {
     const [file] = document.querySelector('#made-file').files, isFilm = /\.(?:mp4|webm|mov)$/.test(file.name), node = document.createElement(isFilm ? 'video' : 'img');
     node.style.cssText = 'position: fixed; left: 0; top: 0; width: 320px; height: 180px; z-index: 99999';
     if (isFilm) Object.assign(node, { muted: true, playsInline: true, preload: 'auto' });
+    // Safari 27 stops the tab when a WebM film has a place on the page, see src/shared/film-player.js.
+    if (isSafari && /\.webm$/.test(file.name)) node.style.display = 'none';
     document.body.append(node);
     await new Promise((resolve, reject) => { node[isFilm ? 'onloadeddata' : 'onload'] = resolve; node.onerror = () => reject(new Error('The browser does not show ' + file.name)); node.src = URL.createObjectURL(file); });
     if (isFilm) await new Promise((resolve) => { node.requestVideoFrameCallback(() => setTimeout(resolve, 50)); node.currentTime = 0.51; setTimeout(resolve, 3000); });
@@ -47,8 +50,8 @@ const seen = async (page, name, half) => {
     const colors = Array.from({ length: 8 }, (_, i) => [...context.getImageData(half === 0 ? w / 2 : (i % 4 + 0.5) * w / 4, half === 0 ? h / 2 : ((i >> 2) + 0.5) * h / 2 / half, 1, 1).data.subarray(0, 3)]);
     node.remove();
     document.querySelector('#made-file').remove();
-    return isSafari && /\.(?:mp4|mov)$/.test(file.name) ? colors.map((color) => color.map((value) => { const light = (value / 255) ** 1.961; return Math.round(255 * (light <= 0.0031308 ? 12.92 * light : 1.055 * light ** (1 / 2.4) - 0.055)); })) : colors;
-  }, [half === 'middle' ? 0 : half ? 2 : 1, engine === 'safari']);
+    return isLighter ? colors.map((color) => color.map((value) => { const light = (value / 255) ** 1.961; return Math.round(255 * (light <= 0.0031308 ? 12.92 * light : 1.055 * light ** (1 / 2.4) - 0.055)); })) : colors;
+  }, [half === 'middle' ? 0 : half ? 2 : 1, isLighter, engine === 'safari']);
 };
 const alike = (actual, expected, most, label) => {
   const worst = Math.max(...actual.flatMap((color, i) => color.map((value, k) => Math.abs(value - expected[i][k]))));
