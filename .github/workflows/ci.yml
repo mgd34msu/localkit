@@ -116,6 +116,33 @@ jobs:
           server: true
       - run: npm run verify:checks -- --part ${{ matrix.part }}/8
 
+  # WebKit is the engine of Safari.
+  engines:
+    name: Browser checks in ${{ matrix.browser }} (${{ matrix.part }} of 8)
+    needs: build
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24-trixie
+      # lan.test is a name of this computer for the checks over plain HTTP. Browsers pass pictures on in shared memory, of which Docker
+      # gives them only 64 MB.
+      options: --add-host lan.test:127.0.0.1 --shm-size 4g
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [Firefox, WebKit]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+        with:
+          server: true
+          browser: ${{ matrix.browser }}
+      - run: npm run verify:checks -- --part ${{ matrix.part }}/8
+        env:
+          HOME: /root # Firefox does not start with a folder that belongs to someone else.
+          LOCALKIT_TEST_SLOWER: 3 # These browsers draw without a graphics card.
+
   docker:
     name: Docker image (${{ matrix.profile }})
     runs-on: ubuntu-24.04

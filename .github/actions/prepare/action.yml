@@ -11,6 +11,9 @@ inputs:
   server:
     description: Unpack the finished build and start the server on port 8318
     default: 'false'
+  browser:
+    description: Firefox or WebKit, for browser checks there and not in Chromium
+    default: ''
 
 runs:
   using: composite
@@ -29,6 +32,18 @@ runs:
         echo LOCALKIT_TEST_CHROMIUM=/usr/bin/chromium >> "$GITHUB_ENV"
     - shell: bash
       run: npm ci --no-audit --no-fund
+    - if: inputs.browser != ''
+      shell: bash
+      run: |
+        export PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+        npx playwright install --with-deps "${BROWSER,,}" > /dev/null
+        # The clock of the sound in Firefox stands still without an output, so there is a silent one. It does not start with a home
+        # folder that belongs to someone else.
+        apt-get install -qq --no-install-recommends pulseaudio > /dev/null
+        HOME=/root pulseaudio -n --daemonize --exit-idle-time=-1 --load=module-null-sink --load='module-native-protocol-unix auth-anonymous=1 socket=/tmp/pulse'
+        echo -e "ENGINE=${BROWSER,,}\nPLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH\nPULSE_SERVER=unix:/tmp/pulse" >> "$GITHUB_ENV"
+      env:
+        BROWSER: ${{ inputs.browser }}
     - if: inputs.server == 'true'
       uses: actions/download-artifact@v8
       with:
