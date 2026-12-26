@@ -1,5 +1,5 @@
 import { canvasOf, imageBlob } from './tools/images.js';
-import { canvasWorks, drawFiltered, drawSmooth, keptContext } from './shared/canvas.js';
+import { canvasWorks, drawFiltered, drawSmooth, keptContext, keptPicture } from './shared/canvas.js';
 import { FULL_COLORS_FROM, keepColors, pictureColors } from './shared/film-colors.js';
 import { filmToShow } from './shared/stated-film.js';
 import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSizeOf, needTrack, openChapters, playableDuration, tracksOf, videoArgs, wavCodec } from './shared/media.js';
@@ -3646,7 +3646,7 @@ function mountColorblind(host) {
     const picture = await openPicture(file);
     if (!picture) return;
     sourceImage?.close?.();
-    sourceImage = picture;
+    sourceImage = keptPicture(picture);
     draw();
   }, { keep: true });
   select.addEventListener('change', draw);

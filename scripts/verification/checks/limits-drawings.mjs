@@ -68,20 +68,39 @@ const exported = async (page) => {
   });
 };
 // Safari has every ImageBitmap in its graphics process and says nothing when that has ended.
+const everyBitmap = { init: () => {
+  window.bitmaps = [];
+  const make = window.createImageBitmap;
+  window.createImageBitmap = async (...given) => { const bitmap = await make(...given); window.bitmaps.push(bitmap); return bitmap; };
+} };
+const loseBitmaps = async (page) => assert.ok(await page.evaluate(() => { for (const bitmap of window.bitmaps) bitmap.close(); return window.bitmaps.length; }));
 const inSafari = [
+  {
+    tool: 'colorblind-simulator',
+    name: 'the opened picture does not depend on the graphics process of Safari',
+    async run({ open, fixtures }) {
+      const page = await (await open(everyBitmap)).openTool('colorblind-simulator');
+      await at(page, 'input[type=file]').setInputFiles(join(await fixtures(), 'photo.png'));
+      await says(page, /^Simulating: /);
+      const shown = () => page.locator('#tool-widget canvas').evaluateAll((all) => all.map((canvas) => canvas.toDataURL())), choose = (kind) => at(page, 'select').selectOption(kind);
+      await choose('Protanopia');
+      const before = await shown();
+      assert.ok(before.length > 1 && before[0] !== before[1]);
+      await choose('Normal');
+      await loseBitmaps(page);
+      await choose('Protanopia');
+      assert.deepEqual(await shown(), before);
+    },
+  },
   {
     tool: 'social-suite',
     name: 'the picture of a design does not depend on the graphics process of Safari',
     async run({ open, fixtures }) {
-      const session = await open({ init: () => {
-        window.bitmaps = [];
-        const make = window.createImageBitmap;
-        window.createImageBitmap = async (...given) => { const bitmap = await make(...given); window.bitmaps.push(bitmap); return bitmap; };
-      } }), page = await session.openTool('social-suite');
+      const session = await open(everyBitmap), page = await session.openTool('social-suite');
       await at(page, 'input[type=file]').setInputFiles(join(await fixtures(), 'photo.png'));
       await says(page, /^Subject loaded/);
       const before = await exported(page);
-      assert.ok(await page.evaluate(() => { for (const bitmap of window.bitmaps) bitmap.close(); return window.bitmaps.length; }));
+      await loseBitmaps(page);
       assert.deepEqual(await exported(page), before);
       assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
     },
