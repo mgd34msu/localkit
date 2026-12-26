@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 let folder, count = 0;
 const path = (name) => {
@@ -95,6 +96,12 @@ const switches = ({ bytes }) => {
     found.push(data.toString('latin1', kind, kind + 4) + (data[at + 7] & 1 ? '+' : '-'));
   }
   return found.filter((track) => !track.startsWith('text'));
+};
+// Apple's players show the middle tones of a film lighter than those of a picture with the same numbers. So a picture made from a
+// film has other numbers there, see pictureColors() in src/shared/film-colors.js.
+const asPicture = (value) => {
+  const light = (value / 255) ** 1.961;
+  return onMac ? 255 * (light <= 0.0031308 ? 12.92 * light : 1.055 * light ** (1 / 2.4) - 0.055) : value;
 };
 const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected} ± ${tolerance}, got ${actual}`);
 const timeout = 480000;
@@ -313,7 +320,7 @@ export const checks = [
     tool: 'video-frames', name: 'LK-468 LK-910 frames come from the requested times, downloads carry the name of the video', timeout,
     async run({ open }) {
       const full = pixels(file('clock.mp4'), 'rgb24');
-      const frameAt = (seconds) => full[3072 * seconds * 10 + 1500];
+      const frameAt = (seconds) => asPicture(full[3072 * seconds * 10 + 1500]);
       assert.ok(frameAt(0.1) - frameAt(0) >= 3);
       for (const [start, times] of [[0, [0, 2, 4]], [1.5, [1.5, 3.5, 5.5]]]) {
         const { files } = await run(open, 'video-frames', { files: file('clock.mp4'), start, count: 3, interval: 2 });
@@ -332,7 +339,7 @@ export const checks = [
     tool: 'video-frames', name: 'LK-468 pictures of transport streams come from the requested times, also between two full ones', timeout,
     async run({ open }) {
       const full = pixels(file('clock.mp4'), 'rgb24');
-      const frameAt = (seconds) => full[3072 * Math.round(seconds * 10) + 1500];
+      const frameAt = (seconds) => asPicture(full[3072 * Math.round(seconds * 10) + 1500]);
       // Full pictures at 0, 2.5 and 5 s.
       const stream = file('apart.ts', ['-i', file('clock.mp4'), '-c:v', 'libx264', '-qp', '0', '-g', '25', '-keyint_min', '25', '-sc_threshold', '0']);
       const { files } = await run(open, 'video-frames', { files: stream, start: 3.2, count: 3, interval: 0.5 });

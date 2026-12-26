@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { processorTime } from '../browser.mjs';
 import { DISPLAY_P3, SRGB, colourProfile, withProfile, withPngChunk } from '../colour-profiles.mjs';
+import { toolCommand } from '../fixtures.mjs';
 import { inWebKit } from '../other-browsers.mjs';
 import { pdfFile } from '../pdf-samples.mjs';
 import { difference, hasInk, qpdfCheck, readPdf, readPicture, render, words } from '../pdf-read.mjs';
@@ -394,7 +395,8 @@ export const checks = [
     assert.ok(Math.abs(size - 350 / 400) < 0.02, `${size}`);
   }),
   check('LK-392 JPEG 2000 pictures and Asian text without embedded fonts are shown as in other viewers', async ({ open }) => {
-    const jp2 = picture('-size', '120x80', 'gradient:red-blue', 'jp2:-').toString('latin1');
+    // ImageMagick from Homebrew writes no JPEG 2000.
+    const jp2 = toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'gradients=s=120x80:c0=red:c1=blue:x0=0:y0=0:x1=0:y1=79', '-frames:v', '1', '-c:v', 'jpeg2000', '-pix_fmt', 'rgb24', '-f', 'image2pipe', '-']).toString('latin1');
     const sample = pdfFile({
       1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
       3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 5 0 R >> /XObject << /Im 4 0 R >> >> /Contents 8 0 R >>',

@@ -127,8 +127,8 @@ export const checks = [
           closeSync(target);
           await page.evaluate(() => window.goOn());
           const answer = await page.evaluate(() => window.reading);
-          // The one reading of the last three ways can be over before the file changes.
-          assert.ok(answer === 'NotReadableError' || !['stream', 'slices'].includes(how) && answer === '65', `${how}: ${answer}`);
+          // The one reading of the last three ways can be over before the file changes. The letter x has the number 120.
+          assert.ok(answer === 'NotReadableError' || !['stream', 'slices'].includes(how) && answer === (how === 'joined' ? '120 and 65' : '65'), `${how}: ${answer}`);
         }
       });
     },

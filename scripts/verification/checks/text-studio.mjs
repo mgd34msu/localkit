@@ -306,7 +306,7 @@ check('410', 'a key press in a text of 5 MB costs the page little', async (page)
     await page.keyboard.press(key);
     assert.equal((await valueOf(page)).slice(79, 90), expected.padEnd(11, '0').slice(0, 11), key);
   }
-});
+}, { plainTab: true });
 
 check('411', 'an input method that accepts a word with Enter does not start a new list item', async (page, session) => {
   const cdp = await session.context.newCDPSession(page);

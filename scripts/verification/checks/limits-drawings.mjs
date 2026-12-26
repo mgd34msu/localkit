@@ -157,7 +157,7 @@ export const checks = [
   }),
   check('easing-editor', ({ open }) => open()),
   check('bubble-level', ({ open }) => open()),
-  check('snake-game', async ({ page, open }) => { await open(); await press(page, '[data-pause]'); }),
+  check('snake-game', ({ open }) => open()), // It moves only after a key.
   check('audio-trim-widget', async ({ page, open, sample }) => {
     await open();
     await at(page, 'input[type=file]').setInputFiles(await sample('sound.wav'));
