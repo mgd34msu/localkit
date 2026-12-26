@@ -3,6 +3,7 @@
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
 // styleRules(), specificity(), declarations(), idsOf(), withoutForbidden() and withRemovedNotes() can be tested in Node.
 import { decodedSVG, drawingSize, parseDrawing, svgText } from './pictures.js';
+import { pieceReader, withoutOpen } from './pieces.js';
 import { inTurns } from './turns.js';
 export { removedNote } from './removed-notes.js';
 export { svgText };
@@ -107,10 +108,12 @@ export function styleRules(css) {
   }
   return rules;
 }
+const DOUBLE = String.raw`"(?:\\[^]|[^"\\])*`, SINGLE = String.raw`'(?:\\[^]|[^'\\])*`;
+const quotedText = pieceReader(closed => `${closed(DOUBLE, '"')}|${closed(SINGLE, "'")}`);
 // The weight of one CSS selector as a single number: ids count 10000, classes 100, elements 1.
 export function specificity(selector) {
   let total = 0;
-  let rest = selector.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[(?<!\[[^\]]*?\[)[^\]]*\]/g, '.x');
+  let rest = quotedText.replace(selector, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[(?<!\[[^\]]*?\[)[^\]]*\]/g, '.x');
   const inner = /:(not|is|has|matches|-webkit-any|where|nth-child|nth-last-child)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/i;
   for (let match; (match = rest.match(inner)); rest = rest.replace(inner, ' ')) {
     const name = match[1].toLowerCase(), parts = name.startsWith('nth') ? match[2].split(/\bof\b/i).slice(1).join('of') : match[2];
@@ -118,15 +121,18 @@ export function specificity(selector) {
     if (name !== 'where') total += Math.max(0, ...splitCSS(parts, ',').map(specificity));
   }
   const count = pattern => { let found = 0; rest = rest.replace(pattern, () => { found++; return ' '; }); return found; };
-  return total + count(/#[^\s>+~.:#[|*]+/g) * 10000 + count(/::[\w-]+/g) + count(/\.[^\s>+~.:#[|*]+/g) * 100 + count(/:[\w-]+(?:\([^)]*\))?/g) * 100 + count(/[^\s>+~|*,]+/g);
+  return total + count(/#[^\s>+~.:#[|*]+/g) * 10000 + count(/::[\w-]+/g) + count(/\.[^\s>+~.:#[|*]+/g) * 100 + count(/:[\w-]+(?:\((?<!:[\w-]+\([^)]*?\()[^)]*\))?/g) * 100 + count(/[^\s>+~|*,]+/g);
 }
 
+// Escaped signs and quoted texts, #id and [id=...]
+const idSigns = pieceReader(closed => String.raw`\\[\da-f]{1,6}\s?|\\[^\n]|${closed(DOUBLE, '"')}|${closed(SINGLE, "'")}|#((?:\\[\da-f]{1,6}\s?|\\[^\n]|[^\s>+~.:#[|*()\\,&])+)|`
+  + closed(String.raw`\[\s*id\s*([~|^$*]?)=\s*(${closed(DOUBLE, '"')}|${closed(SINGLE, "'")}|[^\s\]]+(?![^\s\]]))\s*(i?)[^\]]*`, '\\]', String.raw`\[\s*id\s*[~|^$*]?=(?![^\]]*\])`), 'i');
 // Lets every rule for an id count for the copies of its element as well, `copies` being a Map of ids to lists of new ids.
 // '#a' becomes ':is(#a,#a-2)', which weighs the same and is also right inside of ':not()'. With `asked`, a Set, the new ids
 // that rules name are added to it.
 export function withCopiedIds(css, copies, asked) {
   const each = ids => { for (const id of ids) asked?.add(id); return ids; };
-  const selector = text => text.replace(/\\[\da-f]{1,6}\s?|\\[^\n]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|#((?:\\[\da-f]{1,6}\s?|\\[^\n]|[^\s>+~.:#[|*()\\,&])+)|\[\s*id\s*([~|^$*]?)=\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^\s\]]+)\s*(i?)[^\]]*\]/gi, (all, id, sign, quoted, isLoose) => {
+  const selector = text => idSigns.replace(text, (all, id, sign, quoted, isLoose) => {
     if (id) { const ids = each(copies.get(unescapeCSS(id)) ?? []); return ids.length ? `:is(${[all.trimEnd(), ...ids.map(name => '#' + CSS.escape(name))].join()})` : all; }
     if (!quoted) return all;
     const plain = text => isLoose ? text.toLowerCase() : text, value = plain(unquoted(quoted));
@@ -199,8 +205,8 @@ export function withOtherIds(markup, names) {
     if (key === 'id') next = to(next);
     else if (/^(?:xlink:)?href$/.test(key)) next = next[0] === '#' ? '#' + to(next.slice(1)) : next;
     else if (/^aria-(?:labelledby|describedby|details|controls|owns|flowto|activedescendant)$/.test(key)) next = next.split(/\s+/).map(to).join(' ');
-    else if (key === 'begin' || key === 'end') next = next.replace(/([^\s;+-][^;.]*)\.(?=[a-z])/gi, (part, id) => to(id) + '.');
-    else if (next.includes('url(')) next = next.replace(/url\(\s*(?!\s)(["']?)#((?:\\.|[^"')\\])+)\1\s*\)/g, (part, quote, id) => { const name = unescapeCSS(id); return to(name) === name ? part : `url(#${CSS.escape(to(name))})`; });
+    else if (key === 'begin' || key === 'end') next = next.replace(/(?=[^\s;+-])(?:(?=\.)|(?<![^\s;+.-][^;.]*?))([^\s;+-][^;.]*)\.(?=[a-z])/gi, (part, id) => to(id) + '.');
+    else if (next.includes('url(')) next = next.replace(/url\((?=\s*["']?#)(?<!url\(\s*#(?:\\.|[^"')\\])*?url\()\s*(?!\s)(["']?)#((?:\\.|[^"')\\])+)(?![^"')\\])\1\s*\)/g, (part, quote, id) => { const name = unescapeCSS(id); return to(name) === name ? part : `url(#${CSS.escape(to(name))})`; });
     return next === read(value) ? all : `${key}="${written(next)}"`;
   }));
 }
@@ -495,8 +501,9 @@ const isPlain = (name, value) => presentation.has(name) && !/\bvar\(/.test(value
 const withoutEffect = { 'mix-blend-mode': 'normal', isolation: 'auto', 'text-indent': '0px', 'text-align': 'start', 'text-transform': 'none', 'text-orientation': 'mixed', 'line-height': '' };
 
 // Whether a selector asks for the neighbors of an element, for its position among them or for what is in it.
-const asksAround = selector => /[+~]|:(?:nth|first|last|only)-|:has\(/i.test(selector.replace(/\\[\s\S]|"[^"]*"|'[^']*'|\[[^\]]*\]/g, ''));
+const asksAround = selector => /[+~]|:(?:nth|first|last|only)-|:has\(/i.test(withoutOpen(selector, '[', ']').replace(/\\[\s\S]|"[^"]*"|'[^']*'|\[[^\]]*\]/g, ''));
 const drawnParts = new Set(listed('svg g a switch rect circle ellipse line polyline polygon path text image use'));
+const selectorParts = pieceReader(closed => String.raw`:[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|${closed(String.raw`\[[^\]]*`, '\\]')}|\\[^]|[^:[\\]+`);
 // The elements whose parts have to stay together, so that such a selector still matches the same ones in a part of the
 // drawing. What it asks for is left out of the search, because a part could also match by mistake once it stands alone.
 function neighborParents(document, selector) {
@@ -510,7 +517,7 @@ function neighborParents(document, selector) {
     else if (piece.trim()) last.sign = piece;
   }
   for (const { sign, text } of steps) {
-    const parts = text.match(/:[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[^\]]*\]|\\[\s\S]|[^:[\\]+/g) ?? [], asking = parts.filter(part => part[0] === ':' && asksAround(part));
+    const parts = Array.from(selectorParts.all(text), ([part]) => part), asking = parts.filter(part => part[0] === ':' && asksAround(part));
     // Something like :not(g:first-child rect) can be about any group around the element.
     if (asking.some(part => /^:(?!has\b|nth-)/i.test(part) && /[^\s,(][\s>+~]+[^\s,)]/.test(part.replace(/:nth-[\w-]+\((?<!:nth-[\w-]+\([^)]*?\()[^)]*\)/gi, ':nth').replace(/(?:(?<!\s)\s+)?,\s*/g, ',')))) return [root];
     const own = parts.filter(part => !asking.includes(part) && !/^:.*(?:hover|focus|active|target|visited|link)/i.test(part)).join('') || '*';

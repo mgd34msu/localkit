@@ -1533,7 +1533,7 @@ function chapterBody(raw) {
   const page = new DOMParser().parseFromString('', 'text/html');
   const strict = new DOMParser().parseFromString(raw, 'application/xhtml+xml');
   const body = strict.getElementsByTagName('parsererror').length ? null : strict.getElementsByTagNameNS('*', 'body')[0];
-  if (!body) return new DOMParser().parseFromString(raw.replace(/<(title|script|style|textarea|iframe|noscript|a|div|span|p)\b([^>]*)\/>/gi, '<$1$2></$1>'), 'text/html').body;
+  if (!body) return new DOMParser().parseFromString(raw.replace(/<(title|script|style|textarea|iframe|noscript|a|div|span|p)\b(?<!<(?:title|script|style|textarea|iframe|noscript|a|div|span|p)\b[^>]*?<(?:title|script|style|textarea|iframe|noscript|a|div|span|p))([^>]*)\/>/gi, '<$1$2></$1>'), 'text/html').body;
   page.body.append(...[...body.childNodes].map(node => page.importNode(node, true)));
   if (body.id) { const anchor = page.createElement('a'); anchor.id = body.id; page.body.prepend(anchor); }
   return page.body;

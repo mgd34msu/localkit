@@ -311,7 +311,7 @@ export async function numberWordLists(file) {
     };
     // The file at the other end of a relationship, found as mammoth finds it.
     const relations = async name => {
-      const root = await parse(name.replace(/[^/]*$/, '_rels/$&.rels'));
+      const root = await parse(name.replace(/(?<![^/])[^/]*$/, '_rels/$&.rels'));
       const target = node => decodeURI(new URL(node.getAttribute('Target'), 'http://package/' + name).pathname.slice(1));
       const found = kind => kids(root, 'Relationship').filter(node => node.getAttribute('Type').endsWith('/relationships/' + kind)).map(target).find(target => entries.has(target));
       return Object.assign((kind, usual) => found(kind) || usual, { byId: id => { const node = kids(root, 'Relationship').find(node => node.getAttribute('Id') === id); return node && target(node); } });

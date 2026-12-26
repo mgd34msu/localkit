@@ -86,7 +86,7 @@ const decimal = value => String(Number(value.toFixed(4)));
 
 const codeMap = text => {
   const number = digits => parseInt(digits, 16);
-  const blocks = kind => [...text.matchAll(new RegExp(`begin${kind}([\\s\\S]*?)end${kind}`, 'g'))].map(match => match[1]);
+  const blocks = kind => [...text.matchAll(new RegExp(`begin${kind}(?<!begin${kind}(?:(?!end${kind})[^])*?begin${kind})([^]*?)end${kind}`, 'g'))].map(match => match[1]);
   const sizes = blocks('codespacerange').flatMap(block => [...block.matchAll(/<([\da-f]+)>\s*<([\da-f]+)>/gi)]).map(([, from, to]) => ({ length: from.length / 2, from: number(from), to: number(to) })).sort((a, b) => a.length - b.length);
   const ranges = [
     ...blocks('cidrange').flatMap(block => [...block.matchAll(/<([\da-f]+)>\s*<([\da-f]+)>\s*(\d+)/gi)]).map(([, from, to, id]) => ({ length: from.length / 2, from: number(from), to: number(to), id: Number(id) })),
@@ -111,7 +111,7 @@ async function readFont(source, dict) {
     let map = null, vertical;
     if (encoding instanceof source.PDFStream) {
       const text = latin(await streamData(source.document, encoding));
-      const base = source.name(encoding.dict, 'UseCMap') || text.match(/\/(\S+)\s+usecmap/)?.[1] || '';
+      const base = source.name(encoding.dict, 'UseCMap') || text.match(/\/(?<!\/\S*?\/)(\S+)\s+usecmap/)?.[1] || '';
       if (base && !/^Identity-/.test(base)) return null;
       map = codeMap(text);
       if (!map.sizes.length) { if (!base) return null; map = null; }

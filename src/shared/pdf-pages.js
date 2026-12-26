@@ -1657,7 +1657,7 @@ function lettered({ PDFName, PDFOperator }, operators, { face, texts, across }) 
   return [out, { Font, ...(Object.keys(XObject).length ? { XObject } : {}) }];
 }
 
-const sizeInFont = /(\/\S+\s+)(-?[\d.]+)(\s+Tf)/;
+const sizeInFont = /(\/(?<!\/\S*?\/)\S+\s+)(-?[\d.]+)(\s+Tf)/;
 // Letter size and first visible row of a list box, for a space of width × height points. Programs such as pdf-lib store
 // the largest letters that fit an empty box, 69 points for example. Such a size counts as `unusable` when the widest
 // option or two rows do not fit. Then, and when the form leaves the size open (0), it is at most 12 points, and smaller
@@ -1787,15 +1787,38 @@ function streamBytes(lib, stream) {
 }
 
 const contentText = (source, stream) => Array.from(streamBytes(source, stream), byte => String.fromCharCode(byte)).join('');
-// Strings in the contents of a drawing, and the brackets of dictionaries, which are not part of a string.
-const contentStrings = /<<|>>|\((?:\\[\s\S]|[^\\()]|\((?:\\[\s\S]|[^\\()])*\))*\)|<[\s\da-f]*>/gi;
+// Strings in the contents of a drawing as { index, text }, without the brackets of dictionaries, which are not part of one.
+function contentStrings(content) {
+  const found = [], begins = /<<|>>|[(<]/g, letters = /\((?:\\[^]|[^\\()]|\((?:\\[^]|[^\\()])*\))*(\)?)/y, codes = /<[\s\da-f]*>/iy;
+  // Where a string has no end, an escaped bracket in it begins none that has one.
+  let open = 0;
+  const isEscaped = at => { let count = 0; while (content[at - 1 - count] === '\\') count++; return count % 2 > 0; };
+  for (let match; (match = begins.exec(content));) {
+    const { 0: sign, index } = match;
+    if (sign.length > 1 || sign === '(' && index < open && isEscaped(index)) continue;
+    const form = sign === '(' ? letters : codes;
+    form.lastIndex = index;
+    const whole = form.exec(content);
+    if (!whole) continue;
+    if (whole[1] === '') { open = form.lastIndex; continue; }
+    found.push({ index, text: whole[0] });
+    begins.lastIndex = form.lastIndex;
+  }
+  return found;
+}
+/** The contents of a drawing without their strings: \0 stands for each one that shows something. */
+export function withoutStrings(content) {
+  let bare = '', from = 0;
+  for (const { index, text } of contentStrings(content)) { bare += content.slice(from, index).replace(/<<|>>/g, ' ') + (text.slice(1, -1).trim() ? ' \0 ' : ' '); from = index + text.length; }
+  return bare + content.slice(from).replace(/<<|>>/g, ' ');
+}
 
 // The text of a drawing if its fonts have the usual codes for letters. Otherwise it does not make sense, or it is empty.
 function shownText(source, look) {
   let content;
   try { content = contentText(source, look); } catch { return ''; }
-  const bytes = (content.match(contentStrings) || []).filter(text => text !== '<<' && text !== '>>')
-    .flatMap(text => [...(text[0] === '(' ? source.PDFString.of(text.slice(1, -1)) : source.PDFHexString.of(text.slice(1, -1).replace(/\s/g, ''))).asBytes()]);
+  const bytes = contentStrings(content)
+    .flatMap(({ text }) => [...(text[0] === '(' ? source.PDFString.of(text.slice(1, -1)) : source.PDFHexString.of(text.slice(1, -1).replace(/\s/g, ''))).asBytes()]);
   return new TextDecoder('windows-1252').decode(Uint8Array.from(bytes));
 }
 
@@ -1805,7 +1828,7 @@ function leavesMarks(source, look, letters = false) {
   let content;
   try { content = contentText(source, look); } catch { return true; }
   // Keep only whether a string is empty. Its text could look like an operator.
-  const bare = content.replace(contentStrings, text => (text !== '<<' && text !== '>>' && text.slice(1, -1).trim() ? ' \0 ' : ' '));
+  const bare = withoutStrings(content);
   if (/\0[\s\]\d.+-]*(?:T[jJ]|['"])/.test(bare) || /\sDo\b/.test(bare)) return true;
   return !letters && /(?:^|[\s\]])(?:[fF]\*?|[bB]\*?|[sS]|sh|BI)(?=\s|$)/.test(bare);
 }

@@ -8,6 +8,7 @@
 // `unread` lists character sets that cannot be read, `struck` counts pieces of struck-out text, `links` those links to
 // other files that have no address in a PDF, and `lost` the links to places that the document does not have. No page access.
 import { bytesToBinary, isUtf8 } from './decode.js';
+import { pieceReader } from './pieces.js';
 import { bulletChar, cellText, connectLinks, endPlaces, symbolChar, symbolFont, trimmed } from './text-blocks.js';
 import { linkTarget } from './text-styles.js';
 
@@ -50,12 +51,14 @@ const underlines = 'ul uld uldash uldashd uldashdd uldb ulhwave ulldash ulth ult
 // The settings of a run of letters. Styles do not count: programs repeat at the letters what their style says, and where
 // they do not, Word and LibreOffice show the letters without it.
 const unformatted = { bold: false, italic: false, rightBold: false, rightItalic: false, struck: false, twice: false, underline: false, rise: '', link: '', leading: null };
+const quotedPart = closed => closed(String.raw`"((?:[^"\\]|\\[^])*)`, '"');
+const fieldParts = pieceReader(closed => String.raw`\\([lotmnhs])(?:\s*${quotedPart(closed)}|\s+([^\s"\\]+))?|${quotedPart(closed)}|([^\s"\\]+)`, 'i');
 // What the code of a link leads to: HYPERLINK "address" \l "place" \o "tip"
 function linkOf(code) {
   const parts = /^\s*HYPERLINK\b([^]*)/i.exec(code);
   if (!parts) return null;
   let address = '', place = '';
-  for (const [, option, first, second, own, bare] of parts[1].matchAll(/\\([lotmnhs])(?:\s*"((?:[^"\\]|\\[^])*)"|\s+([^\s"\\]+))?|"((?:[^"\\]|\\[^])*)"|([^\s"\\]+)/gi)) {
+  for (const [, option, first, second, own, bare] of fieldParts.all(parts[1])) {
     if (!option) address ||= own ?? bare; else if (option.toLowerCase() === 'l') place = first ?? second ?? '';
   }
   const full = (address + (place && '#' + place)).replace(/\\([^])/g, '$1');
@@ -405,7 +408,7 @@ export function readRtf(bytes, marks) {
       if (/\\j\b/i.test(sign[2]) && number < 65536) return decode([number >> 8, number & 255], 932);
       return number > 0x10ffff || (number >= 0xd800 && number < 0xe000) ? '' : String.fromCodePoint(number);
     }
-    const found = code.match(/^\s*EQ\b[^]*?\\o\s*(?:\\a\w\s*)?\(\s*\\s\s*\\up\s*\d+\s*\(([^()]*)\)\s*[,;]([^]*)\)\s*$/i);
+    const found = code.match(/^\s*EQ\b(?=[^]*\)\s*$)[^]*?\\o\s*(?:\\a\w\s*)?\(\s*\\s\s*\\up\s*\d+\s*\(([^()]*)\)\s*[,;]([^]*)\)\s*$/i);
     return found ? `${found[2]}(${found[1]})` : '';
   }
 }

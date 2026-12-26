@@ -1,6 +1,7 @@
 // Turns Markdown into the parts of a Word document. Works without a browser.
 import { splitFrontmatter } from './frontmatter.js';
 import { lexMarkdown } from './long-words.js';
+import { withoutOpenTags } from './pieces.js';
 
 // Characters that XML 1.0 forbids would make Word refuse the file. Vertical tabs and form feeds end a line in Word and in PDF text.
 const FORBIDDEN = /[\0-\x08\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/gu;
@@ -26,7 +27,7 @@ function attribute(tag, name) {
 // Splits HTML into { text } with entities, { tag: 'a', close } and so on. Comments, scripts and styles are left out.
 function* htmlParts(html) {
   let from = 0;
-  for (const match of html.matchAll(MARKUP)) {
+  for (const match of withoutOpenTags(html).matchAll(MARKUP)) {
     if (match.index > from) yield { text: html.slice(from, match.index) };
     from = match.index + match[0].length;
     if (match[3]) yield { tag: match[3].toLowerCase(), close: match[2] === '/', rest: match[4] };

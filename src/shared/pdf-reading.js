@@ -52,7 +52,7 @@ function fromRight(parts) {
   const votes = signs(behindWord) - signs(beforeWord) + (listed.test(shown) ? 2 : 0) - (listedRight.test(shown) ? 2 : 0);
   if (votes) return votes < 0;
   // An address is long and says nothing.
-  const right = rightLetters(shown), left = leftLetters(shown.replace(/(?:(?<![\w.+-])|(?<=@[\w.-]+)(?=\+))[\w.+-]+@[\w.-]+|(?<!\w)\w+:\/\/[^\s\u0590-\u08ff]+/g, ' '));
+  const right = rightLetters(shown), left = leftLetters(shown.replace(/(?:(?<![\w.+-])|(?=\+)(?<=@[\w.-]+))[\w.+-]+@[\w.-]+|(?<!\w)\w+:\/\/[^\s\u0590-\u08ff]+/g, ' '));
   if (!left) return true;
   // Words in small letters belong to an English sentence, and an English name in an Arabic one has few of them.
   const first = kinds[0].kind, words = shown.split(/\s+/).filter(word => rightLetters(word)).length;
@@ -64,7 +64,7 @@ function fromRight(parts) {
 const isArabic = text => /[\u0600-\u07bf\u0860-\u08ff\ufb50-\ufdff\ufe70-\ufefc]/.test(text);
 // Numbers with a space between them stand from right to left in a line from the right, and behind an Arabic or Hebrew word also in
 // other lines: "0123 456" is drawn as "456 0123". Behind Arabic letters the same goes for the parts of 555-0147, +49 and 45€.
-const inArabic = /\p{N}+(?:[.,:/٫٬'’]\p{N}+)*[%‰٪]?|\s+|\p{RI}{2}|[^](?:\p{M}|\u200d[^])*/gu, inHebrew = /[%‰°#$€£¥₪]*\p{N}+(?:[.,:/٫٬'’-]\p{N}+)*[%‰°$€£¥₪]*|\s+|\p{RI}{2}|[^](?:\p{M}|\u200d[^])*/gu;
+const inArabic = /\p{N}+(?:[.,:/٫٬'’]\p{N}+)*[%‰٪]?|\s+|\p{RI}{2}|[^](?:\p{M}|\u200d[^])*/gu, inHebrew = /(?:(?:(?<![%‰°#$€£¥₪])|(?=#)(?<=\p{N}[%‰°$€£¥₪]*))[%‰°#$€£¥₪]+)?\p{N}+(?:[.,:/٫٬'’-]\p{N}+)*[%‰°$€£¥₪]*|\s+|\p{RI}{2}|[^](?:\p{M}|\u200d[^])*/gu;
 function numberParts(parts, right) {
   const out = [];
   let near = '';

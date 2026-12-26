@@ -8,7 +8,7 @@
 // `shapes` lists the places of the marks. Each is a convex outline [[x, y], …] in points of the page as the reader sees it,
 // from its top left corner. boxShape(), lineShape() and frameShapes() make them.
 import { loadProblem } from './loading.js';
-import { chain, drawFormValues, drawOnView, pageView, streamData } from './pdf-pages.js';
+import { chain, drawFormValues, drawOnView, pageView, streamData, withoutStrings } from './pdf-pages.js';
 
 export const boxShape = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
 export const lineShape = (x, y, x2, y2, width) => {
@@ -31,11 +31,10 @@ export const overlap = (a, b) => !isApart(a, b, [1, 0]) && !isApart(a, b, [0, 1]
   && [a, b].every(shape => shape.every((point, i) => { const next = shape[(i + 1) % shape.length]; return (next[0] === point[0] && next[1] === point[1]) || !isApart(a, b, [point[1] - next[1], next[0] - point[0]]); }));
 
 // What a drawing shows: 0 for nothing, as in a field without a value, 1 for text or thin lines, 2 for an area or a picture
-const strings = /<<|>>|\((?:\\[\s\S]|[^\\()]|\((?:\\[\s\S]|[^\\()])*\))*\)|<[\s\da-f]*>/gi;
 async function shownBy(source, look) {
   let data;
   try { data = await streamData(source.document, look); } catch (error) { if (loadProblem(error)) throw error; return 2; }
-  const bare = new TextDecoder('latin1').decode(data).replace(strings, text => (text !== '<<' && text !== '>>' && text.slice(1, -1).trim() ? ' \0 ' : ' '));
+  const bare = withoutStrings(new TextDecoder('latin1').decode(data));
   if (/(?:^|[\s\]])(?:Do|[fF]\*?|[bB]\*?|sh|BI)(?=\s|$)/.test(bare)) return 2;
   return /\0[\s\]\d.+-]*(?:T[jJ]|['"])/.test(bare) || /(?:^|[\s\]])[sS](?=\s|$)/.test(bare) ? 1 : 0;
 }

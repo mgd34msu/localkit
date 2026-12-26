@@ -34,9 +34,9 @@ export async function mainFile(files) {
 }
 
 // Commands that make pdfLaTeX read files in another encoding than UTF-8. Of several options the last one counts.
-const INPUT_OPTIONS = /\[([^\]]*)\]\s*\{[^{}]*\binputen[cx]\b[^{}]*\}|\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{\s*inputen[cx]\s*\}/g;
-const otherInput = text => /\\inputencoding\s*\{(?!\s*utf8)/.test(text) || [...text.matchAll(INPUT_OPTIONS)].some(([, loaded, passed]) => {
-  const parts = (loaded ?? passed).split(/\butf8\w*/);
+const INPUT_OPTIONS = [/\[(?<!\[[^\]]*?\[)([^\]]*)\]\s*\{[^{}]*\binputen[cx]\b[^{}]*\}/g, /\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{\s*inputen[cx]\s*\}/g];
+const otherInput = text => /\\inputencoding\s*\{(?!\s*utf8)/.test(text) || INPUT_OPTIONS.flatMap(pattern => [...text.matchAll(pattern)]).some(([, options]) => {
+  const parts = options.split(/\butf8\w*/);
   return parts.length === 1 || /\b(?:latin\d|ansinew|applemac|macce|cp\d|koi8)/.test(parts.at(-1));
 });
 const unicodeInput = text => /\\XeTeX(?:input|default)encoding|\{luainputenc\}/.test(text);
@@ -80,7 +80,7 @@ export function jobName(name, others = []) {
 const unwrap = log => String(log || '').replace(/^(.{79})\r?\n/gm, '$1');
 
 export function missingFiles(log) {
-  const found = unwrap(log).matchAll(/^! .*?[Ff]ile `([^'\n]+)' not found|^! I can't find file `([^'\n]+)'|^! Unable to load picture or PDF file '([^'\n]+)'|^I couldn't open (?:style|database) file (\S+)|ERROR - Cannot find '([^'\n]+)'|^!pdfTeX error: [^\n]*?\(file ([^)\n]+)\): cannot open /gm);
+  const found = unwrap(log).matchAll(/^! .*?[Ff]ile `(?<![Ff]ile `[^'\n]*?[Ff]ile `)([^'\n]+)' not found|^! I can't find file `([^'\n]+)'|^! Unable to load picture or PDF file '([^'\n]+)'|^I couldn't open (?:style|database) file (\S+)|ERROR - Cannot find '([^'\n]+)'|^!pdfTeX error: [^\n]*?\(file (?<!\(file [^)\n]*?\(file )([^)\n]+)\): cannot open /gm);
   return [...new Set([...found].map(match => match.slice(1).find(Boolean)))];
 }
 // The files that a larger collection may hold, each as a list of names of which one would do. `own` are the
@@ -90,7 +90,7 @@ export function wantedFiles(log, own = []) {
   const wanted = missingFiles(text).filter(name => FROM_TEX.test(name) && !own.includes(name) && !/^((t2[abc]|x2|lgr)enc)\.def$/i.test(name)).map(name => [name]);
   const each = (pattern, names) => { for (const match of text.matchAll(pattern)) wanted.push(names(match[1])); };
   each(/The font "([^"\n]+)" cannot be found/g, name => [name, name + '.otf', name + '.ttf']);
-  each(/=(\S+)[^\n]*not loadable: Metric \(TFM\) file/g, name => [name + '.tfm']);
+  each(/=(?<!=\S[^\n]*?=)(\S+)(?!\S)[^\n]*not loadable: Metric \(TFM\) file/g, name => [name + '.tfm']);
   each(/Could not locate a virtual\/physical font for TFM "([^"\n]+)"/g, name => [name + '.tfm']);
   each(/did not find the tikz library '([^'\n]+)'/g, name => [`tikzlibrary${name}.code.tex`, `pgflibrary${name}.code.tex`]);
   each(/Error: Style '([^'\n]+)' not found/g, name => [name + '.bbx', name + '.cbx']);
@@ -112,7 +112,7 @@ export function explainTeXError(log, { packages = 'Automatic' } = {}) {
     return `pdfLaTeX cannot set the character ${character} (${codePoint(code)}). Choose XeLaTeX or LuaLaTeX and ${greekOrCyrillic(character) ? LIBERTINE : OWN_FONT}.${collection}`;
   }
   if (/Encoding file `(t2[abc]|x2|lgr)enc\.def' not found/i.test(text)) return `pdfLaTeX has no Cyrillic or Greek fonts here. Remove the fontenc line, choose XeLaTeX or LuaLaTeX and ${LIBERTINE}.${collection}`;
-  const language = text.match(/Package babel Error: (?:Unknown option [`']([^'\n]+)'|'([^'\n]+)' not valid with the)/);
+  const language = text.match(/Package babel Error: (?:Unknown option [`']([^'\n]{1,1000})'|'([^'\n]{1,1000})' not valid with the)/);
   if (language) {
     const typed = language[1] || language[2], name = BABEL_NAMES[typed] || typed;
     const script = /^(russian|ukrainian|bulgarian|serbian\w*|belarusian|macedonian|greek|ancientgreek|polytonicgreek)$/.test(name);
@@ -133,7 +133,7 @@ export function explainTeXError(log, { packages = 'Automatic' } = {}) {
     if (limited) return `TeX could not find ${name} in the ${packages} collection. Set Package collection to Automatic.`;
     return `TeX could not find ${name}. The TeX collections in LocalKit do not have it. Open it together with the document ${HERE}.`;
   }
-  const metrics = text.match(/=(\S+)[^\n]*not loadable: Metric \(TFM\) file|Could not locate a virtual\/physical font for TFM "([^"\n]+)"/);
+  const metrics = text.match(/=(?<!=\S[^\n]*?=)(\S+)(?!\S)[^\n]*not loadable: Metric \(TFM\) file|Could not locate a virtual\/physical font for TFM "([^"\n]+)"/);
   if (metrics) return `A font that this document needs (${metrics[1] || metrics[2]}) is not included here.${collection || ' Use another font.'}`;
   // LuaLaTeX names the file that it cannot read, and the part of it that gave up.
   const [, unread, reason] = text.match(/^! error: +\(file (?:\.\/)?([^)\n]+)\) \([^)\n]*\): *(.+?)\.?$/m) || [];
@@ -169,7 +169,7 @@ function missingFileNote(log, settings) {
 }
 function missingCharacterNote(log, { packages = 'Automatic' } = {}) {
   const codes = new Set(), text = unwrap(log);
-  for (const [, code] of text.matchAll(/Missing character: There is no [^\n]*?\(U\+([0-9A-F]+)\)/g)) codes.add(parseInt(code, 16));
+  for (const [, code] of text.matchAll(/Missing character: There is no [^\n]{0,40}?\(U\+([0-9A-F]+)\)/g)) codes.add(parseInt(code, 16));
   // Zero width spaces and other marks without a shape are no loss.
   const lost = codes.delete(LOST.codePointAt(0)) ? `The PDF leaves out ${LOST}, which stands where a character could not be read. Correct the place in the .tex file.` : '';
   const characters = [...codes].map(code => String.fromCodePoint(code)).filter(character => !/\p{Cf}/u.test(character));

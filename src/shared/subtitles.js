@@ -497,7 +497,7 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
       throw new Error('The subtitle file could not be read. Choose an SRT, VTT or ASS file.');
     }
     source = (await job.ffmpeg.readFile('converted.ass', 'utf8', { signal: job.signal })).replaceAll('<' + joiner, '<');
-    source = source.replace(/^(Dialogue:(?:[^,]*,){5})\d+,\d+,\d+,([^,]*,)([\u{f0000}-\u{ffffd}])/gmu, (whole, start, effect, mark) => {
+    source = source.replace(/^(Dialogue:(?:[^,\n]*,){5})\d+,\d+,\d+,([^,]*,)([\u{f0000}-\u{ffffd}])/gmu, (whole, start, effect, mark) => {
       const place = places[mark.codePointAt(0) - 0xf0000];
       return place ? `${start}${place.margins},${effect}{\\an${place.align}}` : whole;
     });

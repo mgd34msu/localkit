@@ -4,6 +4,7 @@
 import { decodeChosen, decodeText, encodingNote } from './decode.js';
 import { dayOrder, isInDigits, readMoment } from './dates.js';
 import { exactNumber, extent, readColumn, readNumber, withPoint } from './numbers.js';
+import { withoutOpen } from './pieces.js';
 
 const DAY = 86400000;
 const two = value => String(value).padStart(2, '0');
@@ -48,7 +49,7 @@ const COLOR = /^(?:black|blue|cyan|green|magenta|red|white|yellow|color ?\d+)$/i
 // currency and %. Room and filling, as in _-* #,##0.00, are left out.
 function numberParts(section) {
   let digits = null, before = '', after = '';
-  for (const [, quote, escaped, currency, bracket, pad, pattern, other] of section.matchAll(/"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[([^\]]*)\]|([_*].)|([#0?.,]+)|(.)/gsu)) {
+  for (const [, quote, escaped, currency, bracket, pad, pattern, other] of section.matchAll(/"([^"]*)"|\\(.)|\[\$([^\]-]*)(?![^\]-])[^\]]*\]|\[([^\]]*)\]|([_*].)|([#0?.,]+)|(.)/gsu)) {
     if (pad || bracket !== undefined && COLOR.test(bracket)) continue;
     if (bracket !== undefined || pattern && digits !== null || other && !/[-+()%$€£¥₹\s]/.test(other)) return null;
     const text = quote ?? escaped ?? currency ?? other ?? '';
@@ -70,7 +71,7 @@ function sectionText(number, section, percent) {
 // that excelCell() would not read as the same number, such as 5 kg, is left out, and the number is returned.
 export function shownNumber(value, format) {
   if (!format || /^general$/i.test(format)) return value;
-  const sections = format.match(/(?:"[^"]*"|\\.|\[[^\]]*\]|[^;])+/gs) || [], size = Math.abs(value), percent = section => section?.replace(/"[^"]*"|\\./g, '').includes('%');
+  const sections = Array.from(withoutOpen(format, '[', ']').matchAll(/(?:"[^"]*"|\\.|\[[^\]]*\]|[^;])+/gs), ({ 0: { length }, index }) => format.slice(index, index + length)), size = Math.abs(value), percent = section => section?.replace(/"[^"]*"|\\./g, '').includes('%');
   const own = value < 0 ? sections[1] : value === 0 ? sections[2] : null, [first] = sections;
   for (const text of [own && sectionText(size, own, percent(own)), first && (value < 0 ? '-' : '') + (sectionText(size, first, percent(first)) ?? '')]) {
     if (text && Object.is(excelCell(text, readColumn([text])[0])[0], value)) return text;
@@ -98,8 +99,8 @@ function plainValue(value, format, base) {
 }
 // exceljs reads the results of formulas with a date format as dates even if they are texts or errors, and dates in ISO
 // form (t="d") as the number of their year. Both are turned into what exceljs reads correctly.
-const CELL = /<((?:\w+:)?c)\b([^>]*?\bt\s*=\s*["'](?:str|e|b|d)["'][^>]*?)(\/?)>/g;
-const ISO_CELL = /(<(?:\w+:)?c\b[^>]*?\bt\s*=\s*["'])d(["'][^>/]*>(?:(?!<\/(?:\w+:)?c>)[\s\S])*?<(?:\w+:)?v>)([^<]*)/g;
+const CELL = /<((?:\w+:)?c)\b(?<!<(?:\w+:)?c\b[^>]*?<(?:\w+:)?c)([^>]*?\bt\s*=\s*["'](?:str|e|b|d)["'][^>]*?)(\/?)>/g;
+const ISO_CELL = /(<(?:\w+:)?c\b(?<!<(?:\w+:)?c\b[^>]*?<(?:\w+:)?c)[^>]*?\bt\s*=\s*["'])d(["'][^>/]*>(?:(?!<(?:\/(?:\w+:)?c>|(?:\w+:)?c\s))[\s\S])*?<(?:\w+:)?v>)([^<]*)/g;
 const isoText = value => {
   const [, day = '', time = ''] = /^(\d{4}-\d\d-\d\d)?T?(\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?(?:Z|[+-]\d\d:\d\d)?$/.exec(value.trim()) || [];
   if (!day && !time) return value;

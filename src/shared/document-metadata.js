@@ -45,13 +45,30 @@ const editAttributes = (xml, change) => replaceTags(xml, (tag, element, attribut
   return next === undefined ? all : next === null ? '' : `${space}${name}${sign}"${next}"`;
 }) + '>' : tag));
 // Elements by their name without the prefix. They must not contain another element of the same name.
-const elements = names => new RegExp(`<((?:[\\w.-]+:)?(?:${names}))(?=[\\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*?)(?:/>|>([\\s\\S]*?)</\\1\\s*>)`, 'g');
-const removeElements = (xml, names) => xml.replace(elements(names), '');
-const editContents = (xml, names, change) => xml.replace(elements(names), (all, name, attributes, content = '') => {
+function* elementsOf(xml, names) {
+  const start = new RegExp(`<((?:[\\w.-]+:)?(?:${names}))(?=[\\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*?)(/?)>`, 'g'), ends = new Map();
+  for (const match of xml.matchAll(/<\/([\w.-]+(?::[\w.-]+)?)\s*>/g)) { if (!ends.has(match[1])) ends.set(match[1], []); ends.get(match[1]).push(match); }
+  for (const list of ends.values()) list.reverse();
+  for (let match; (match = start.exec(xml));) {
+    const [tag, name, attributes, single] = match, { index } = match, inside = index + tag.length, list = ends.get(name) ?? [];
+    while (list.at(-1)?.index < inside) list.pop();
+    const end = single ? undefined : list.at(-1);
+    if (!single && !end) { start.lastIndex = index + 1; continue; }
+    if (end) start.lastIndex = end.index + end[0].length;
+    yield { index, all: xml.slice(index, start.lastIndex), name, attributes, content: end && xml.slice(inside, end.index) };
+  }
+}
+function replaceElements(xml, names, change) {
+  let out = '', from = 0;
+  for (const { index, all, name, attributes, content } of elementsOf(xml, names)) { out += xml.slice(from, index) + change(all, name, attributes, content); from = index + all.length; }
+  return out + xml.slice(from);
+}
+const removeElements = (xml, names) => replaceElements(xml, names, () => '');
+const editContents = (xml, names, change) => replaceElements(xml, names, (all, name, attributes, content = '') => {
   const next = change(content, local(name));
   return next === undefined ? all : `<${name}${attributes}>${next}</${name}>`;
 });
-const contentsOf = (xml, names) => [...xml.matchAll(elements(names))].map(match => unescape((match[3] || '').replace(/<[^<>]*>/g, '')).trim());
+const contentsOf = (xml, names) => [...elementsOf(xml, names)].map(({ content = '' }) => unescape(content.replace(/<[^<>]*>/g, '')).trim());
 const attributesOf = attributes => Object.fromEntries([...attributes.matchAll(ATTRIBUTE)].map(([, , name, , value]) => [local(name), unescape(value.slice(1, -1))]));
 
 function readXml(bytes) {
@@ -166,7 +183,7 @@ async function cleanOoxml(parts) {
   for (const name of parts.keys()) {
     if (!name.endsWith('.rels')) continue;
     const owner = name.replace(/_rels\/([^/]*)\.rels$/, '$1');
-    for (const [, , attributes] of read(name).matchAll(elements('Relationship'))) {
+    for (const { attributes } of elementsOf(read(name), 'Relationship')) {
       const { Id: id, Type: type = '', Target: target = '', TargetMode: mode } = attributesOf(attributes);
       links.push({ owner, id, type: type.split('/').at(-1), target: mode === 'External' ? null : resolve(owner, target) });
     }
@@ -175,7 +192,7 @@ async function cleanOoxml(parts) {
     for (const name of [...parts.keys()].filter(name => name.endsWith('.rels'))) {
       const owner = name.replace(/_rels\/([^/]*)\.rels$/, '$1');
       const gone = new Set(links.filter(link => link.owner === owner && test(link)).map(link => link.id));
-      if (gone.size) write(name, read(name).replace(elements('Relationship'), (all, element, attributes) => (gone.has(attributesOf(attributes).Id) ? '' : all)));
+      if (gone.size) write(name, replaceElements(read(name), 'Relationship', (all, element, attributes) => (gone.has(attributesOf(attributes).Id) ? '' : all)));
     }
   };
   const drop = (test, words) => {
@@ -183,7 +200,7 @@ async function cleanOoxml(parts) {
     if (!gone.size) return gone;
     for (const name of gone) { parts.delete(name); parts.delete(relsOf(name)); }
     dropLinks(link => gone.has(link.target));
-    write('[Content_Types].xml', read('[Content_Types].xml').replace(elements('Override'), (all, element, attributes) => (gone.has(attributesOf(attributes).PartName?.slice(1)) ? '' : all)));
+    write('[Content_Types].xml', replaceElements(read('[Content_Types].xml'), 'Override', (all, element, attributes) => (gone.has(attributesOf(attributes).PartName?.slice(1)) ? '' : all)));
     if (words) removed.add(words);
     return gone;
   };
@@ -226,7 +243,7 @@ async function cleanOoxml(parts) {
     const before = read(name);
     let xml = before;
     if (name.startsWith('word/')) {
-      if (name.endsWith('/people.xml')) { for (const [, , attributes] of xml.matchAll(elements('person'))) person(attributesOf(attributes).author); xml = removeElements(xml, 'person'); }
+      if (name.endsWith('/people.xml')) { for (const { attributes } of elementsOf(xml, 'person')) person(attributesOf(attributes).author); xml = removeElements(xml, 'person'); }
       if (/comments(?<!comments[^/]*?comments)[^/]*\.xml$/.test(name)) comments += [...xml.matchAll(/<(?:\w+:)?comment\s/g)].length;
       changes += [...xml.matchAll(/<(?:\w+:)?(?:ins|del|moveFrom|moveTo|[rp]PrChange|sectPrChange|tbl(?:Pr|Grid)Change|t[cr]PrChange)\s(?=[^<>]*author)/g)].length;
       xml = editAttributes(xml, (attribute, value, element, full) => {
@@ -255,7 +272,7 @@ async function cleanOoxml(parts) {
         return attribute === 'dateTime' ? '2000-01-01T00:00:00Z' : undefined;
       });
       if (/^xl\/workbook\.xml$/i.test(name)) {
-        xml = xml.replace(elements('AlternateContent'), all => { if (!/<(?:\w+:)?absPath\s/.test(all)) return all; removed.add('folder of the file'); return ''; });
+        xml = replaceElements(xml, 'AlternateContent', all => { if (!/<(?:\w+:)?absPath\s/.test(all)) return all; removed.add('folder of the file'); return ''; });
         xml = removeElements(xml, 'absPath|revisionPtr');
         xml = editAttributes(xml, (attribute, value, element) => { if (element !== 'fileSharing' || attribute !== 'userName') return undefined; person(value); return null; });
       }
@@ -299,7 +316,7 @@ async function cleanOdf(parts) {
   if (parts.has(manifest) && /<(?:[\w.-]+:)?encryption-data[\s/>]/.test(read(manifest))) throw new Error('The file is protected with a password. Remove the password first.');
   const gone = new Set([...parts.keys()].filter(name => /(?:^|\/)Thumbnails\//.test(name) || /^META-INF\/(?=\w*signatures)\w+\.xml$/i.test(name)));
   for (const name of gone) { parts.delete(name); removed.add(name.startsWith('META-INF') ? 'digital signature, because it is valid only for the original file' : 'preview picture'); }
-  if (gone.size && parts.has(manifest)) parts.set(manifest, encoder.encode(read(manifest).replace(elements('file-entry'), (all, element, attributes) => {
+  if (gone.size && parts.has(manifest)) parts.set(manifest, encoder.encode(replaceElements(read(manifest), 'file-entry', (all, element, attributes) => {
     const path = attributesOf(attributes)['full-path'];
     return gone.has(path) || path === 'Thumbnails/' ? '' : all;
   })));

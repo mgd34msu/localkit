@@ -19,7 +19,7 @@ export const cannotLoad = (name = 'This part of LocalKit', leftOut = [], again =
 // A readable sentence for an error that says a script could not be loaded, or '' for any other error.
 // Every catch around code that loads a part asks this first. Otherwise it would say that a file is damaged or a password
 // is wrong, although nobody has looked at them.
-const SAID = /[^.:!?\n]*(?: could not be loaded\. Check that the LocalKit server is running and that this device reaches it, then try again(?:\. If that does not help, reload the page)?| is not included in this slim build of LocalKit, so this does not work here\. A full build has it)\./;
+const SAID = /(?<![^.:!?\n])[^.:!?\n]*(?: could not be loaded\. Check that the LocalKit server is running and that this device reaches it, then try again(?:\. If that does not help, reload the page)?| is not included in this slim build of LocalKit, so this does not work here\. A full build has it)\./;
 export function loadProblem(error, leftOut, again) {
   const message = String(error?.message ?? error ?? ''), said = message.match(SAID);
   // The words of cannotLoad() are there already: src/main.js puts them into every import that fails in the page.

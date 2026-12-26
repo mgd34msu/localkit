@@ -3,6 +3,7 @@ import { goneNote, isGone } from './changed-files.js';
 import { isMissingPart } from './loading.js';
 import { decodeChosen, decodeFile, decodeNamed } from './decode.js';
 import { jpegEnds } from './pdf-image.js';
+import { withoutOpen, withoutOpenTags } from './pieces.js';
 
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
 // also offer PSD, RAW and others.)
@@ -214,11 +215,11 @@ const named = name => [...new DOMParser().parseFromString(name, 'text/html').bod
 const xmlName = /^[\p{L}_][\p{L}\p{N}_.-]*(?::[\p{L}_][\p{L}\p{N}_.-]*)?$/u;
 function drawingIn(source) {
   let start, open = 0;
-  for (const { 0: tag, 1: closing, 2: single, index } of source.matchAll(/<!--[\s\S]*?-->|<(\/?)svg(?![\w:.-])(?:"[^"]*"|'[^']*'|[^"'>])*?(\/?)>/gi)) {
+  for (const { 0: tag, 1: closing, 2: single, index } of withoutOpenTags(withoutOpen(source, '<!--', '-->')).matchAll(/<!--[\s\S]*?-->|<(\/?)svg(?![\w:.-])(?:"[^"]*"|'[^']*'|[^"'>])*?(\/?)>/gi)) {
     if (tag.startsWith('<!') || start === undefined && closing) continue;
     start ??= index;
     open += closing ? -1 : single ? 0 : 1;
-    if (open < 1) return source.slice(start, index + tag.length).replace(/<!--(?<!<!--(?:(?!-->)[\s\S])*?<!--)[\s\S]*?-->/g, '').replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => {
+    if (open < 1) return source.slice(start, index + tag.length).replace(/<!--(?<!<!(?=--)(?:(?!-->)[^])*?<!--)[\s\S]*?-->/g, '').replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => {
       const names = new Set();
       return part.replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => {
         if (!xmlName.test(name) || names.size === names.add(name.toLowerCase()).size) return space;

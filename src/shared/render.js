@@ -16,7 +16,7 @@ const name = node => node.localName?.toLowerCase();
 // The body of a page, for readers that leave out what only browsers without scripts show. A page is read without scripts here,
 // and the text of a <noscript> element in its head then is the start of its body. So these elements are taken out, and
 // `leftOut` is called with the content of each. Comments, scripts, styles and text boxes keep theirs.
-const NOSCRIPT = /<!--[^]*?(?:-->|$)|<(script|style|title|textarea)\b[^]*?(?:<\/\1\s*>|$)|<noscript\b[^>]*>([^]*?)(?:<\/noscript\s*>|$)/gi;
+const NOSCRIPT = /<!--[^]*?(?:-->|$)|<(script|style|title|textarea)\b[^]*?(?:<\/\1\s*>|$)|<noscript\b(?<!<noscript\b[^>]*?<noscript)[^>]*>([^]*?)(?:<\/noscript\s*>|$)/gi;
 export function readPage(markup, leftOut) {
   const page = inert(markup);
   if (!page.head.querySelector('noscript')) return page.body;
@@ -457,7 +457,7 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
   }
   // Struck-out paragraphs, list items, headings and table cells get their marks one by one, because no mark reaches over a
   // blank line. Lines that end with DONE stay as they are: rules, tables and code.
-  const strikeLines = text => text.replace(/^((?:[ \t]*(?:#{1,6}|[*+>-]|\d{1,9}[.)])[ \t]+(?:\[[ x]\][ \t]+)?)*[ \t]*)(\S.*?)([ \t]*)$/gm, (line, start, part, end) =>
+  const strikeLines = text => text.replace(/^((?:[ \t]*(?:#{1,6}|[*+>-]|\d{1,9}[.)])[ \t]+(?![ \t])(?:\[[ x]\][ \t]+(?![ \t]))?)*[ \t]*)(\S.*?)(?<![ \t])([ \t]*)$/gm, (line, start, part, end) =>
     line.endsWith(DONE) || /^(?:#{1,6}|[*+>-]|\d{1,9}[.)])$/.test(part) ? line : start + (/^~|~$/.test(part) ? `<del>${part}</del>` : `~~${part}~~`) + end).replaceAll(DONE, '');
   const grids = new WeakMap(), texts = new WeakMap();
   // Tables that only arrange a page (nested, one column, or headings and lists without header cells) stay ordinary text.

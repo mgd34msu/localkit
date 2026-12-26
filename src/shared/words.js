@@ -187,7 +187,7 @@ function sentencePieces(text) {
     if (marks) pieces.push(marks);
     return pieces;
   }
-  return text.split(/(?<=[.!?…][)"'”’»\]]*\s+)(?!\s|\p{Ll})|(?<=[。！？][」』”’）]*)(?![」』”’）])|(?<=[।॥؟۔]\s*)(?!\s)|(?<=\n)/u);
+  return text.split(/(?!\s|\p{Ll})(?<=[.!?…][)"'”’»\]]*\s+)|(?![」』”’）])(?<=[。！？][」』”’）]*)|(?!\s)(?<=[।॥؟۔]\s*)|(?<=\n)/u);
 }
 // Intl.Segmenter ends a sentence after every "?" and "!". Without a space behind it, as in "watch?v=1" or "a!=b", the
 // text goes on, unless a capital letter shows that only the space is missing.

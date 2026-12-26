@@ -65,8 +65,8 @@ export function sheetColumns(headers, valuesOf, shown, filled) {
  * Its message points with ^ at the function or operator in a line of the query.
  */
 export function textHint(message, columns) {
-  const [, call, types] = /No function matches the given name and argument types '(.+?)\((.*)\)'[^]*VARCHAR/.exec(message) || [];
-  const [, text, moment] = /Could not convert string '(.*?)' to |(?:invalid \w+ field format|\w+ field value out of range): "(.*?)", expected/.exec(message) || [], compared = text ?? moment;
+  const [, call, types] = /No function matches the given name and argument types '(?<!No function matches the given name and argument types '.*?types ')(.[^(\n]*)\((.*)\)'/.exec(message.slice(0, Math.max(0, message.lastIndexOf('VARCHAR')))) || [];
+  const [, text, moment] = /Could not convert string '(?<!Could not convert string '.*?string ')(.*?)' to |(?:invalid \w+ field format|(?<!\w)\w+ field value out of range): "(?<!(?:invalid \w+ field format|(?<!\w)\w+ field value out of range): ".*?: ")(.*?)", expected/.exec(message) || [], compared = text ?? moment;
   const [, lead, line, spaces] = /^(LINE \d+: )(.*)\n( *)\^/m.exec(message) || [];
   if (call === undefined && compared === undefined || line === undefined) return '';
   const at = spaces.length - lead.length, found = [];

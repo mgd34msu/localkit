@@ -1119,7 +1119,7 @@ for (const [id, width, height, about] of [
 }
 tools['code-to-image'] = tool('Turn source code into a PNG picture with your own colors and font size.', [text('source', 'Code'), color('background', 'Background', '#1f2529'), color('ink', 'Text color', '#d3f578'), number('fontSize', 'Font size', 20, { min: 8, max: 72 })], async ({ source, background, ink, fontSize }) => {
   // A canvas draws a tab as one space, so tabs become spaces up to the next multiple of 4 columns.
-  const untabbed = row => row.split('\t').reduce((done, part) => done + ' '.repeat(4 - [...done].length % 4) + part);
+  const untabbed = row => row.split('\t').map((part, i, parts) => (i < parts.length - 1 ? part + ' '.repeat(4 - [...part].length % 4) : part)).join('');
   const rows = lines(source).map(untabbed);
   const first = Math.max(58, fontSize + 38), height = Math.ceil(rows.length * fontSize * 1.5 + first + 27); // The first line needs more room above it when it is large.
   if (height > 16384) throw new Error(`One picture has room for ${Math.floor((16384 - first - 27) / fontSize / 1.5)} lines at this font size, and this code has ${rows.length}. Choose a smaller font size or split the code.`);

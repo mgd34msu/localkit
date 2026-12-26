@@ -15,7 +15,7 @@ const filePolicy = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'
 // `parse` makes a document of HTML. Runs in the app and in the frame, and uses nothing from outside its own body.
 function withoutContacts(text, parse) {
   // A closed shadow root would hide the frames inside it from closeContacts().
-  text = text.replace(/(<template\b[^>]*\bshadowrootmode\s*=\s*["']?)closed/gi, '$1open');
+  text = text.replace(/(<template\b(?<!<template\b[^>]*?<template)[^>]*\bshadowrootmode\s*=\s*["']?)closed/gi, '$1open');
   if (!/<(?:link|meta)\b/i.test(text)) return { text, found: [] };
   const early = /(?:^|\s)(?:prerender|preconnect|dns-prefetch)(?=\s|$)/i;
   const search = root => [
@@ -26,7 +26,7 @@ function withoutContacts(text, parse) {
   const found = nodes.map(node => node.localName === 'link' ? `<link rel="${node.getAttribute('rel').trim()}">` : '<meta http-equiv="refresh">');
   if (!nodes.length) return { text, found };
   // The rest of the text stays as it was typed, unless the browser reads it in another way than this pattern.
-  const shorter = text.replace(/<(?:link|meta)\b(?:[^"'>]|"[^"]*"|'[^']*')*>/gi, tag => tag.replace(/\b(?:prerender|preconnect|dns-prefetch)\b/gi, 'none').replace(/\bhttp-equiv(?=\s*=\s*["']?\s*refresh)/i, 'data-refresh'));
+  const shorter = text.replace(/<(?:link|meta)\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi, tag => tag.replace(/\b(?:prerender|preconnect|dns-prefetch)\b/gi, 'none').replace(/\bhttp-equiv(?=\s*=\s*(?!\s)["']?\s*refresh)/i, 'data-refresh'));
   if (!search(parse(shorter)).length) return { text: shorter, found };
   for (const node of nodes) node.remove();
   return { text: /<(?:html|head|body)\b/i.test(text) ? page.documentElement.outerHTML : page.head.innerHTML + page.body.innerHTML, found };
@@ -137,10 +137,10 @@ function closeContacts(withoutContacts, print, makeEditor) {
     else if (/^(?:set|append|prepend|before|after|replaceWith|parse)HTML(?:Unsafe)?$/.test(name)) change(owner, name, (_, [text, ...options]) => [clean(text), ...name.endsWith('Unsafe') ? options.map(allowed) : options]);
   }
   // document.write() may get an element in several pieces. An unfinished one waits for the rest, as it does in browsers.
-  const unfinished = /<(?:[a-z]{0,8}|(?:link|meta)\b(?:[^"'>]|"[^"]*"|'[^']*')*(?:"[^"]*|'[^']*)?|script\b(?:(?!<\/script[\s\/>])[^])*)$/i, waiting = new WeakMap();
+  const unfinished = /<(?:[a-z]{0,8}|(?:link|meta)\b(?<!<(?:link|meta)\b(?:[^"'>]|"[^"]*"|'[^']*')*?<(?:link|meta))(?:[^"'>]|"[^"]*"|'[^']*')*(?:"[^"]*|'[^']*)?|script\b(?<!<script\b(?:(?!<\/script[\s\/>])[^])*?<script)(?:(?!<\/script[\s\/>])[^])*)$/i, waiting = new WeakMap();
   const pieces = end => (page, args) => {
     const text = (waiting.get(page) || '') + args.join('') + end;
-    const at = text.replace(/<!--[^]*?-->/g, comment => comment.replace(/<(?!\/script)/gi, ' ')).search(unfinished);
+    const at = text.replace(/<!--(?<!<!(?=--)(?:(?!-->)[^])*?<!--)[^]*?-->/g, comment => comment.replace(/<(?!\/script)/gi, ' ')).search(unfinished);
     waiting.set(page, at < 0 ? '' : text.slice(at));
     return [at < 0 ? text : text.slice(0, at)];
   };
@@ -327,7 +327,7 @@ function frameScript({ createConsole, createLines, withoutContacts, closeContact
   };
   closeContacts(withoutContacts, print, makeEditor);
   // Wherever the page reads code, its own or that of a frame inside it, it gets what was typed.
-  const closed = /(?:<|&lt;)script data-closed(?:>|&gt;)[^]*?\/\*closed\*\/(?:<|&lt;)\/script(?:>|&gt;)/g;
+  const closed = /(?:<|&lt;)script data-closed(?:>|&gt;)(?<!script data-closed(?:>|&gt;)(?:(?!\/\*closed\*\/(?:<|&lt;)\/script(?:>|&gt;))[^])*?script data-closed(?:>|&gt;))[^]*?\/\*closed\*\/(?:<|&lt;)\/script(?:>|&gt;)/g;
   const typed = text => typedCode(text.includes(' data-closed') ? text.replace(closed, '') : text).replace(`\n//# sourceURL=${scriptName}`, '');
   const { get: rawData } = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data');
   const reads = (owner, ...names) => {
@@ -500,7 +500,7 @@ function pageEditor(edit, parse, thrown = '') {
   const script = (code, isModule, by = thrown) => !by && !matters.test(code) ? code : (isModule ? null : edit(code, { ...added, thrown: by })) ?? edit(code, { ...added, module: true }) ?? code;
   // `parse` may give attributes that start with on another name. In a value, where "once = 1" looks the same, the o is written as a code.
   const readAttribute = text => parse(`<p title="${text.replaceAll('"', '&quot;')}">`.replace(/(?<=[\s"'\/])o(?=n\w+\s*=)/gi, letter => `&#${letter.charCodeAt()};`)).querySelector('p').title;
-  const isScript = type => /^\s*(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|module)?\s*$/i.test(type);
+  const isScript = type => /^\s*(?!\s)(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|module)?\s*$/i.test(type);
   // The start tags of a page: { name, attributes: [{ name, value, from, to }], end, content }. `from` and `to` are the
   // place of the value with its quotes. `content` is the text of elements that hold only text. Comments are left out.
   function* startTags(html) {

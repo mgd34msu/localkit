@@ -1198,7 +1198,7 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
       items.push({ name: `${height}/${entry.name}`, blob: new Blob([bytes]) });
     }
     const playlist = await ffmpeg.readFile(folder + 'index.m3u8', 'utf8', { signal });
-    const cut = [...playlist.matchAll(/#EXTINF:([\d.]+)(?![\d.])[^\n]*\n(\S+)/g)].map(([, seconds, name]) => ({ seconds: Number(seconds), bytes: sizes.get(name) }));
+    const cut = [...playlist.matchAll(/^#EXTINF:([\d.]+)(?![\d.]).*\n(\S+)/gm)].map(([, seconds, name]) => ({ seconds: Number(seconds), bytes: sizes.get(name) }));
     segments += cut.length;
     variants.push({ folder: height, codecs: [codec, sound.length && 'mp4a.40.2'].filter(Boolean).join(','), ...pictureSize(needTrack(await probe(folder + 'index0.ts'), 'video')), ...segmentRates(cut, Number(playlist.match(/#EXT-X-TARGETDURATION:(\d+)/)[1])) });
   }
