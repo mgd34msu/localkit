@@ -183,7 +183,7 @@ export const checks = [
     async run({ open }) {
       const session = await open(), page = await session.openTool('video-suite');
       await page.locator('[data-sub-file]').setInputFiles(file('russian-3.srt', execFileSync('iconv', ['-f', 'UTF-8', '-t', 'CP1251'], { input: cue(1, 'Привет') })));
-      await page.waitForFunction(() => /Subtitles loaded.*read as Windows-1252.*Subtitle Studio/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 30000 });
+      await page.waitForFunction(() => /Subtitles loaded.*read as Windows-1252.*choose another encoding below the file/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 30000 });
     },
   },
   {
