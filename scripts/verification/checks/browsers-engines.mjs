@@ -42,6 +42,26 @@ export const checks = [
     },
   })),
   {
+    tool: 'data-suite',
+    name: 'the whole cell that Tab reaches is in view, forwards and backwards',
+    async run({ open }) {
+      const page = await (await open()).openTool('data-suite');
+      await page.locator('[data-open]').setInputFiles({ name: 'wide.csv', mimeType: 'text/csv', buffer: Buffer.from(`${Array.from({ length: 24 }, (_, i) => i).join()}\n`.repeat(3)) });
+      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.startsWith('Loaded wide'));
+      await page.locator('[data-cell-r="1"][data-cell-c="0"]').click();
+      for (const [key, step] of [['Tab', 1], ['Shift+Tab', -1]]) for (let c = step > 0 ? 1 : 18; step > 0 ? c < 20 : c > 3; c += step) {
+        await page.keyboard.press(key);
+        // Browsers scroll a moment later, so the place counts that it still has after some pictures of the page.
+        const seen = await page.evaluate(async () => {
+          for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+          const cell = document.activeElement, own = cell.getBoundingClientRect(), box = cell.closest('[data-grid-scroll]').getBoundingClientRect();
+          return [Number(cell.dataset.cellC), Math.round(Math.min(own.right, box.right) - Math.max(own.left, box.left) - own.width)];
+        });
+        assert.deepEqual(seen, [c, 0], key);
+      }
+    },
+  },
+  {
     tool: 'gradient-generator',
     name: 'Tab reaches every color field of a page, forwards and backwards',
     async run({ open }) {

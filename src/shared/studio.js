@@ -142,6 +142,23 @@ export function followColorFields(page) {
     stop.focus();
   });
 }
+// Shows all of a field that a key has reached in a box that scrolls sideways, such as a cell of a table. WebKit scrolls only
+// until the text cursor can be seen, which leaves 4 of 118 pixels, and Firefox cuts off a part of every fourth field.
+export function showFocused(page) {
+  let byKey = false;
+  page.addEventListener('pointerdown', () => { byKey = false; }, true);
+  page.addEventListener('keydown', ({ key }) => { byKey = /^(?:Tab|Arrow|Home|End)/.test(key); }, true);
+  page.addEventListener('focusin', ({ target }) => {
+    if (!byKey) return;
+    let box = target.parentElement;
+    while (box && !(box.scrollWidth > box.clientWidth && /auto|scroll/.test(getComputedStyle(box).overflowX))) box = box.parentElement;
+    if (!box) return;
+    const own = target.getBoundingClientRect(), view = box.getBoundingClientRect(), scale = view.width / box.offsetWidth || 1;
+    const left = view.left + box.clientLeft * scale, right = left + box.clientWidth * scale;
+    const by = own.width > right - left ? 0 : own.right > right ? own.right - right : Math.min(0, own.left - left);
+    if (Math.abs(by) > 0.5) box.scrollBy({ left: by / scale, behavior: 'instant' });
+  });
+}
 
 // The Back button of Android closes what lies on top of the page, as Escape does on a keyboard, and goes to the page before only
 // when nothing is open. Returns a function that gives the button back. Browsers without CloseWatcher have no such button.

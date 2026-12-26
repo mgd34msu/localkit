@@ -35,7 +35,7 @@ import { setDirection } from './shared/direction.js';
 import { withRemovedNotes } from './shared/removed-notes.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
-import { activeShortcuts, esc, followColorFields, followFieldSteps, layerOpen, makeDialog, onBackButton, onFiles, setDisabled, takeFiles, whyUnavailable } from './shared/studio.js';
+import { activeShortcuts, esc, followColorFields, followFieldSteps, layerOpen, makeDialog, onBackButton, onFiles, setDisabled, showFocused, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
 import { say, sayMessage, sayMissed, resultInWords } from './shared/spoken.js';
@@ -3118,6 +3118,7 @@ app.addEventListener('change', async ({ target }) => {
 // Ctrl+Z in number, date and time fields. On the window, which hears a key after the Studios had it on the document.
 followFieldSteps(window);
 followColorFields(window);
+showFocused(window);
 // Firefox leaves an element that got the focus where it is as long as a part of it is in view, also when the top bar or a
 // notice lies over that part. After a click nothing moves, because a tall text field would jump.
 let byTab = false;

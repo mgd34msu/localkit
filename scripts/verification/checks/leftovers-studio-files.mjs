@@ -378,6 +378,8 @@ export const checks = [
       await focused('Cell A2');
       for (let c = 0; c < 30; c++) await page.keyboard.press('Tab');
       await focused('Cell AE2');
+      // WebKit and Firefox scroll to a field a moment after Tab has reached it, and would undo the scrolling below.
+      await page.waitForFunction(() => document.activeElement.getBoundingClientRect().right <= document.querySelector('[data-grid-scroll]').getBoundingClientRect().right);
       // What is typed in a field stays while the table is scrolled sideways.
       await page.evaluate(() => { document.querySelector('[data-grid-scroll]').scrollLeft = 0; });
       await studio.cell('B1').click();
