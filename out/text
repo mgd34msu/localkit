@@ -1,74 +1,81 @@
-next part 1700     lost -49 | {"ended":2179,"film":2228,"at":[1068,2179,2194],"late":0,"ok":true,"waited":477}
-next part 1700     lost -59 | {"ended":2262,"film":2321,"at":[1159,2262,2269],"late":0,"ok":true,"waited":559}
-next part 1700 pre lost -74 | {"ended":2200,"film":2274,"at":[1103,2200,2208],"late":0,"ok":true,"waited":499}
-next part 1700 pre lost -75 | {"ended":2199,"film":2274,"at":[1105,2199,2207],"late":0,"ok":true,"waited":498}
-next part 2400     lost -61 | {"ended":3397,"film":3458,"at":[1114,2242,3397,3403],"late":0,"ok":true,"waited":995}
-next part 2400     lost -69 | {"ended":3320,"film":3389,"at":[1082,2179,3320,3327],"late":0,"ok":true,"waited":919}
-next part 2400 pre lost -87 | {"ended":3395,"film":3482,"at":[1097,2201,3394,3399],"late":0,"ok":true,"waited":1001}
-next part 2400 pre lost -91 | {"ended":3344,"film":3435,"at":[1103,2199,3344,3356],"late":0,"ok":true,"waited":946}
-next part 3100     lost -92 | {"ended":3297,"film":3389,"at":[1098,2195,3297,3306],"late":0,"ok":true,"waited":195}
-next part 3100 pre lost -101 | {"ended":3334,"film":3435,"at":[1101,2199,3334,3339],"late":0,"ok":true,"waited":238}
-next part 3100 pre lost -77 | {"ended":3405,"film":3482,"at":[1164,2265,3405,3407],"late":0,"ok":true,"waited":305}
-noslice   1700     lost -38 | {"ended":1702,"film":1740,"at":[1719],"late":0,"ok":true,"waited":1}
-noslice   1700     lost -61 | {"ended":1702,"film":1763,"at":[1711],"late":0,"ok":true,"waited":0}
-noslice   1700 pre lost -63 | {"ended":1700,"film":1763,"at":[1709],"late":0,"ok":true,"waited":0}
-noslice   1700 pre lost -64 | {"ended":1699,"film":1763,"at":[1709],"late":0,"ok":true,"waited":0}
-noslice   2400     lost -59 | {"ended":2401,"film":2460,"at":[2415],"late":0,"ok":true,"waited":0}
-noslice   2400 pre lost -84 | {"ended":2399,"film":2483,"at":[2409],"late":0,"ok":true,"waited":0}
-noslice   2400 pre lost 450 | {"ended":2399,"film":1949,"at":[2408],"late":0,"ok":true,"waited":0}
-noslice   3100     lost 430 | {"ended":3099,"film":2669,"at":[3115],"late":0,"ok":true,"waited":0}
-noslice   3100 pre lost 408 | {"ended":3100,"film":2692,"at":[3114],"late":0,"ok":true,"waited":0}
-noslice   3100 pre lost 428 | {"ended":3097,"film":2669,"at":[3106],"late":0,"ok":true,"waited":0}
-pause     1700     lost 26 | {"ended":1859,"film":1833,"at":[1142,1866],"late":0,"ok":true,"waited":156}
-pause     1700     lost 35 | {"ended":1868,"film":1833,"at":[1168,1875],"late":0,"ok":true,"waited":160}
-pause     1700 pre lost 18 | {"ended":1851,"film":1833,"at":[1202,1857],"late":0,"ok":true,"waited":152}
-pause     1700 pre lost 21 | {"ended":1854,"film":1833,"at":[1166,1861],"late":0,"ok":true,"waited":153}
-pause     2400     lost 23 | {"ended":2553,"film":2530,"at":[1105,2264,2560],"late":0,"ok":true,"waited":153}
-pause     2400 pre lost 21 | {"ended":2551,"film":2530,"at":[1153,2296,2554],"late":0,"ok":true,"waited":151}
-pause     2400 pre lost 23 | {"ended":2553,"film":2530,"at":[1103,2204,2562],"late":0,"ok":true,"waited":153}
-pause     3100     lost 13 | {"ended":3262,"film":3249,"at":[1070,2211,3272],"late":0,"ok":true,"waited":158}
-pause     3100 pre lost 29 | {"ended":3255,"film":3226,"at":[1109,2227,3102,3262],"late":0,"ok":true,"waited":156}
-pause     3100 pre lost 4 | {"ended":3253,"film":3249,"at":[1250,2342,3270],"late":0,"ok":true,"waited":152}
-request   1700     lost -39 | {"ended":2003,"film":2042,"at":[1066,2007],"late":0,"ok":true,"waited":301}
-request   1700     lost -39 | {"ended":2003,"film":2042,"at":[1167,2014],"late":0,"ok":true,"waited":302}
-request   1700 pre lost -61 | {"ended":2004,"film":2065,"at":[1065,2012],"late":0,"ok":true,"waited":304}
-request   1700 pre lost -65 | {"ended":2000,"film":2065,"at":[1062,2005],"late":0,"ok":true,"waited":302}
-request   2400     lost -55 | {"ended":2707,"film":2762,"at":[1075,2215,2719],"late":0,"ok":true,"waited":302}
-request   2400     lost -56 | {"ended":2706,"film":2762,"at":[1159,2244,2719],"late":0,"ok":true,"waited":304}
-request   2400 pre lost -62 | {"ended":2700,"film":2762,"at":[1106,2267,2710],"late":0,"ok":true,"waited":301}
-request   2400 pre lost -81 | {"ended":2704,"film":2785,"at":[1082,2264,2716],"late":0,"ok":true,"waited":302}
-request   3100     lost -83 | {"ended":3329,"film":3412,"at":[1150,2288,3328,3375],"late":0,"ok":true,"waited":228}
-request   3100 pre lost -105 | {"ended":3330,"film":3435,"at":[1102,2195,3330,3339],"late":0,"ok":true,"waited":234}
-request   3100 pre lost -81 | {"ended":3377,"film":3458,"at":[1101,2196,3376,3382],"late":0,"ok":true,"waited":278}
-slice1000 1700     lost -36 | {"ended":1704,"film":1740,"at":[1718],"late":0,"ok":true,"waited":0}
-slice1000 1700     lost -39 | {"ended":1701,"film":1740,"at":[1712],"late":0,"ok":true,"waited":0}
-slice1000 1700 pre lost -40 | {"ended":1700,"film":1740,"at":[1714],"late":0,"ok":true,"waited":0}
-slice1000 1700 pre lost -62 | {"ended":1701,"film":1763,"at":[1710],"late":0,"ok":true,"waited":0}
-slice1000 2400     lost 431 | {"ended":2403,"film":1972,"at":[2069,2414],"late":0,"ok":true,"waited":0}
-slice1000 2400 pre lost -62 | {"ended":2398,"film":2460,"at":[2045,2405],"late":0,"ok":true,"waited":0}
-slice1000 2400 pre lost 428 | {"ended":2400,"film":1972,"at":[2037,2403],"late":0,"ok":true,"waited":0}
-slice1000 3100     lost -54 | {"ended":3102,"film":3156,"at":[2037,3096,3109],"late":0,"ok":true,"waited":0}
-slice1000 3100 pre lost -57 | {"ended":3099,"film":3156,"at":[2036,3043,3103],"late":0,"ok":true,"waited":0}
-slice1000 3100 pre lost -80 | {"ended":3100,"film":3180,"at":[2046,3084,3113],"late":0,"ok":true,"waited":1}
-stop      1700     lost -35 | {"ended":1705,"film":1740,"at":[1077,1708],"late":0,"ok":true,"waited":0}
-stop      1700     lost -40 | {"ended":1700,"film":1740,"at":[1102,1706],"late":0,"ok":true,"waited":0}
-stop      1700 pre lost -42 | {"ended":1698,"film":1740,"at":[1068,1710],"late":0,"ok":true,"waited":0}
-stop      1700 pre lost 370 | {"ended":1669,"film":1299,"at":[1577,1675],"late":0,"ok":true,"waited":0}
-stop      2400     lost -53 | {"ended":2407,"film":2460,"at":[1102,2263,2414],"late":0,"ok":true,"waited":0}
-stop      2400     lost -57 | {"ended":2403,"film":2460,"at":[1067,2268,2412],"late":0,"ok":true,"waited":0}
-stop      2400 pre lost -61 | {"ended":2399,"film":2460,"at":[1061,2264,2410],"late":0,"ok":true,"waited":1}
-stop      2400 pre lost -62 | {"ended":2398,"film":2460,"at":[1100,2220,2405],"late":0,"ok":true,"waited":0}
-stop      3100     lost -79 | {"ended":3101,"film":3180,"at":[1107,2210,3106],"late":0,"ok":true,"waited":0}
-stop      3100 pre lost -81 | {"ended":3099,"film":3180,"at":[1167,2301,3109],"late":0,"ok":true,"waited":0}
-stop      3100 pre lost 501 | {"ended":3100,"film":2599,"at":[1689,2783,3108],"late":0,"ok":true,"waited":1}
-tracks    1700     lost 595 | {"ended":1710,"film":1115,"at":[1146],"late":0,"ok":true,"waited":9}
-tracks    1700     lost 640 | {"ended":1707,"film":1067,"at":[1103],"late":0,"ok":true,"waited":6}
-tracks    1700 pre lost 578 | {"ended":1714,"film":1136,"at":[1165],"late":0,"ok":true,"waited":15}
-tracks    1700 pre lost 595 | {"ended":1708,"film":1113,"at":[1143],"late":0,"ok":true,"waited":7}
-tracks    2400     lost 187 | {"ended":2415,"film":2228,"at":[1090,2271],"late":0,"ok":true,"waited":6}
-tracks    2400     lost 84 | {"ended":2406,"film":2322,"at":[1162,2321],"late":0,"ok":true,"waited":4}
-tracks    2400 pre lost 200 | {"ended":2404,"film":2204,"at":[1101,2199],"late":0,"ok":true,"waited":7}
-tracks    2400 pre lost 201 | {"ended":2405,"film":2204,"at":[1106,2211],"late":0,"ok":true,"waited":5}
-tracks    3100     lost 1003 | {"ended":3116,"film":2113,"at":[1069,2122],"late":0,"ok":true,"waited":8}
-tracks    3100 pre lost 831 | {"ended":3106,"film":2275,"at":[1163,2283],"late":0,"ok":true,"waited":7}
-tracks    3100 pre lost 948 | {"ended":3106,"film":2158,"at":[1099,2173],"late":0,"ok":true,"waited":6}
+as now    1950 pre first 1096 lost 867 | {"ended":1959,"film":1092,"at":[1096],"late":0,"ok":true,"waited":9}
+as now    1950 pre first 1141 lost -38 | {"ended":1957,"film":1995,"at":[1141,1970],"late":0,"ok":true,"waited":7}
+as now    1950 pre first 1165 lost -39 | {"ended":1956,"film":1995,"at":[1165,1964],"late":0,"ok":true,"waited":5}
+as now    1950 pre first 1171 lost -19 | {"ended":1953,"film":1972,"at":[1171,1965],"late":0,"ok":true,"waited":5}
+as now    2000 pre first 1096 lost -39 | {"ended":2003,"film":2042,"at":[1096,2010],"late":0,"ok":true,"waited":6}
+as now    2000 pre first 1107 lost 919 | {"ended":2009,"film":1090,"at":[1107],"late":0,"ok":true,"waited":9}
+as now    2000 pre first 1107 lost 938 | {"ended":2005,"film":1067,"at":[1107],"late":0,"ok":true,"waited":6}
+as now    2000 pre first 1164 lost -35 | {"ended":2007,"film":2042,"at":[1164,2019],"late":0,"ok":true,"waited":8}
+as now    2050 pre first 1072 lost -53 | {"ended":2059,"film":2112,"at":[1072,2062],"late":0,"ok":true,"waited":8}
+as now    2050 pre first 1097 lost -55 | {"ended":2057,"film":2112,"at":[1097,2067],"late":0,"ok":true,"waited":5}
+as now    2050 pre first 1150 lost -57 | {"ended":2055,"film":2112,"at":[1150,2061],"late":0,"ok":true,"waited":5}
+as now    2100 pre first 1059 lost -49 | {"ended":2109,"film":2158,"at":[1059,2119],"late":0,"ok":true,"waited":9}
+as now    2100 pre first 1162 lost -52 | {"ended":2106,"film":2158,"at":[1162,2120],"late":0,"ok":true,"waited":6}
+as now    2100 pre first 1166 lost -31 | {"ended":2104,"film":2135,"at":[1166,2112],"late":0,"ok":true,"waited":8}
+as now    2150 pre first 1074 lost -51 | {"ended":2153,"film":2204,"at":[1074,2159],"late":0,"ok":true,"waited":5}
+as now    2150 pre first 1105 lost -47 | {"ended":2157,"film":2204,"at":[1105,2167],"late":0,"ok":true,"waited":5}
+as now    2150 pre first 1174 lost -46 | {"ended":2158,"film":2204,"at":[1174,2165],"late":0,"ok":true,"waited":5}
+as now    2200 pre first 1066 lost -46 | {"ended":2205,"film":2251,"at":[1066,2168,2212],"late":0,"ok":true,"waited":4}
+as now    2200 pre first 1105 lost 1114 | {"ended":2204,"film":1090,"at":[1105],"late":0,"ok":true,"waited":4}
+as now    2200 pre first 1147 lost -46 | {"ended":2205,"film":2251,"at":[1147,2214],"late":0,"ok":true,"waited":6}
+next part 1950 pre first 1101 lost -75 | {"ended":2199,"film":2274,"at":[1101,2199,2207],"late":0,"ok":true,"waited":248}
+next part 1950 pre first 1115 lost -65 | {"ended":2209,"film":2274,"at":[1115,2209,2215],"late":0,"ok":true,"waited":256}
+next part 1950 pre first 1156 lost -68 | {"ended":2276,"film":2344,"at":[1156,2276,2287],"late":0,"ok":true,"waited":327}
+next part 1950 pre first 1164 lost -60 | {"ended":2284,"film":2344,"at":[1164,2284,2290],"late":0,"ok":true,"waited":331}
+next part 2000 pre first 1068 lost -68 | {"ended":2206,"film":2274,"at":[1068,2206,2213],"late":0,"ok":true,"waited":207}
+next part 2000 pre first 1074 lost -51 | {"ended":2270,"film":2321,"at":[1074,2270,2279],"late":0,"ok":true,"waited":273}
+next part 2000 pre first 1077 lost -58 | {"ended":2170,"film":2228,"at":[1077,2170,2181],"late":0,"ok":true,"waited":170}
+next part 2000 pre first 1147 lost -58 | {"ended":2286,"film":2344,"at":[1147,2286,2291],"late":0,"ok":true,"waited":288}
+next part 2050 pre first 1157 lost -66 | {"ended":2278,"film":2344,"at":[1157,2278,2284],"late":0,"ok":true,"waited":231}
+next part 2050 pre first 1166 lost -78 | {"ended":2266,"film":2344,"at":[1166,2266,2277],"late":0,"ok":true,"waited":224}
+next part 2050 pre first 1198 lost -66 | {"ended":2301,"film":2367,"at":[1198,2301,2309],"late":0,"ok":true,"waited":251}
+next part 2100 pre first 1089 lost -58 | {"ended":2286,"film":2344,"at":[1089,2286,2290],"late":0,"ok":true,"waited":189}
+next part 2100 pre first 1101 lost -57 | {"ended":2194,"film":2251,"at":[1101,2194,2197],"late":0,"ok":true,"waited":94}
+next part 2100 pre first 1172 lost -69 | {"ended":2275,"film":2344,"at":[1172,2275,2280],"late":0,"ok":true,"waited":177}
+next part 2150 pre first 1072 lost -67 | {"ended":2230,"film":2297,"at":[1072,2230,2235],"late":0,"ok":true,"waited":81}
+next part 2150 pre first 1090 lost -83 | {"ended":2191,"film":2274,"at":[1090,2191,2194],"late":0,"ok":true,"waited":47}
+next part 2150 pre first 1151 lost -62 | {"ended":2235,"film":2297,"at":[1151,2235,2238],"late":0,"ok":true,"waited":87}
+next part 2200 pre first 1069 lost -62 | {"ended":2259,"film":2321,"at":[1069,2259,2264],"late":0,"ok":true,"waited":60}
+next part 2200 pre first 1095 lost -72 | {"ended":3270,"film":3342,"at":[1095,2190,3269,3278],"late":0,"ok":true,"waited":1073}
+next part 2200 pre first 1145 lost -55 | {"ended":2266,"film":2321,"at":[1145,2266,2272],"late":0,"ok":true,"waited":68}
+pause     1950 pre first 1065 lost -115 | {"ended":2356,"film":2065,"at":[1065,1956,2365],"late":0,"ok":true,"waited":403}
+pause     1950 pre first 1078 lost -115 | {"ended":2349,"film":2065,"at":[1078,1951,2356],"late":0,"ok":true,"waited":401}
+pause     1950 pre first 1136 lost -92 | {"ended":2352,"film":2042,"at":[1136,2356],"late":0,"ok":true,"waited":401}
+pause     1950 pre first 1162 lost -115 | {"ended":2357,"film":2065,"at":[1162,2366],"late":0,"ok":true,"waited":403}
+pause     2000 pre first 1061 lost -135 | {"ended":2399,"film":2135,"at":[1061,2001,2403],"late":0,"ok":true,"waited":402}
+pause     2000 pre first 1063 lost -135 | {"ended":2399,"film":2135,"at":[1063,2406],"late":0,"ok":true,"waited":401}
+pause     2000 pre first 1096 lost -135 | {"ended":2400,"film":2135,"at":[1096,2407],"late":0,"ok":true,"waited":403}
+pause     2000 pre first 1101 lost -135 | {"ended":2406,"film":2135,"at":[1101,2418],"late":0,"ok":true,"waited":406}
+pause     2050 pre first 1066 lost -131 | {"ended":2450,"film":2181,"at":[1066,2458],"late":0,"ok":true,"waited":404}
+pause     2050 pre first 1097 lost -131 | {"ended":2448,"film":2181,"at":[1097,2460],"late":0,"ok":true,"waited":403}
+pause     2050 pre first 1144 lost -131 | {"ended":2453,"film":2181,"at":[1144,2461],"late":0,"ok":true,"waited":404}
+pause     2100 pre first 1063 lost -128 | {"ended":2500,"film":2228,"at":[1063,2510],"late":0,"ok":true,"waited":402}
+pause     2100 pre first 1083 lost -128 | {"ended":2503,"film":2228,"at":[1083,2511],"late":0,"ok":true,"waited":403}
+pause     2100 pre first 1109 lost -104 | {"ended":2504,"film":2204,"at":[1109,2518],"late":0,"ok":true,"waited":402}
+pause     2150 pre first 1067 lost -124 | {"ended":2553,"film":2274,"at":[1067,2155,2566],"late":0,"ok":true,"waited":403}
+pause     2150 pre first 1105 lost -124 | {"ended":2554,"film":2274,"at":[1105,2558],"late":0,"ok":true,"waited":403}
+pause     2150 pre first 1142 lost -124 | {"ended":2555,"film":2274,"at":[1142,2561],"late":0,"ok":true,"waited":404}
+pause     2200 pre first 1060 lost -144 | {"ended":2600,"film":2344,"at":[1060,2160,2605],"late":0,"ok":true,"waited":401}
+pause     2200 pre first 1083 lost -144 | {"ended":2601,"film":2344,"at":[1083,2177,2605],"late":0,"ok":true,"waited":402}
+pause     2200 pre first 1140 lost -144 | {"ended":2603,"film":2344,"at":[1140,2614],"late":0,"ok":true,"waited":403}
+stop      1950 pre first 1101 lost -45 | {"ended":1950,"film":1995,"at":[1101,1967],"late":0,"ok":true,"waited":0}
+stop      1950 pre first 1107 lost -44 | {"ended":1951,"film":1995,"at":[1107,1961],"late":0,"ok":true,"waited":0}
+stop      1950 pre first 1165 lost -44 | {"ended":1951,"film":1995,"at":[1165,1959],"late":0,"ok":true,"waited":0}
+stop      1950 pre first 1635 lost 451 | {"ended":1936,"film":1485,"at":[1635,1953],"late":0,"ok":true,"waited":1}
+stop      2000 pre first 1066 lost -67 | {"ended":1998,"film":2065,"at":[1066,2005],"late":0,"ok":true,"waited":0}
+stop      2000 pre first 1068 lost -65 | {"ended":2000,"film":2065,"at":[1068,2010],"late":0,"ok":true,"waited":0}
+stop      2000 pre first 1068 lost -65 | {"ended":2000,"film":2065,"at":[1068,2011],"late":0,"ok":true,"waited":0}
+stop      2000 pre first 1100 lost -68 | {"ended":1997,"film":2065,"at":[1100,2005],"late":0,"ok":true,"waited":0}
+stop      2050 pre first 1058 lost -66 | {"ended":2046,"film":2112,"at":[1058,2054],"late":0,"ok":true,"waited":0}
+stop      2050 pre first 1106 lost -60 | {"ended":2052,"film":2112,"at":[1106,2059],"late":0,"ok":true,"waited":0}
+stop      2050 pre first 1106 lost -62 | {"ended":2050,"film":2112,"at":[1106,2054],"late":0,"ok":true,"waited":0}
+stop      2050 pre first 1144 lost -63 | {"ended":2049,"film":2112,"at":[1144,2056],"late":0,"ok":true,"waited":0}
+stop      2100 pre first 1103 lost -58 | {"ended":2100,"film":2158,"at":[1103,2105],"late":0,"ok":true,"waited":0}
+stop      2100 pre first 1619 lost 450 | {"ended":2097,"film":1647,"at":[1619,2103],"late":0,"ok":true,"waited":0}
+stop      2100 pre first 1631 lost 475 | {"ended":2099,"film":1624,"at":[1631,2107],"late":0,"ok":true,"waited":0}
+stop      2150 pre first 1065 lost -53 | {"ended":2151,"film":2204,"at":[1065,2160],"late":0,"ok":true,"waited":0}
+stop      2150 pre first 1068 lost -53 | {"ended":2151,"film":2204,"at":[1068,2161],"late":0,"ok":true,"waited":0}
+stop      2150 pre first 1163 lost -52 | {"ended":2152,"film":2204,"at":[1163,2159],"late":0,"ok":true,"waited":0}
+stop      2200 pre first 1141 lost -75 | {"ended":2199,"film":2274,"at":[1141,2208],"late":0,"ok":true,"waited":0}
+stop      2200 pre first 1144 lost -74 | {"ended":2200,"film":2274,"at":[1144,2208],"late":0,"ok":true,"waited":0}
+stop      2200 pre first 1158 lost -74 | {"ended":2200,"film":2274,"at":[1158,2206],"late":0,"ok":true,"waited":0}
