@@ -1,6 +1,5 @@
 /tmp/scripts/run.sh: line 1: cd: /__w/localkit/localkit/../new: No such file or directory
-Sat Dec 26 13:59:44 UTC 2026
-* daemon not running; starting now at tcp:5037
-* daemon started successfully
-- waiting for device -
-exit code 142
+Sat Dec 26 14:24:48 UTC 2026
+ 14:24:48 up 26 min,  0 users,  load average: 0.07, 0.13, 0.16
+localkit
+172.18.0.2 
