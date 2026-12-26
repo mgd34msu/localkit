@@ -146,10 +146,41 @@ export const checks = [
         await put(input, 'a: b');
         assert.equal(await input.evaluate(node => node.wrap), '');
       }
+      // The font changes with every word.
+      for (const [id, text] of [['ascii-art', '['.repeat(50000)], ['bold-text-generator', 'a '.repeat(50000)], ['yaml-json', '\u0441\u043b\u043e\u0432\u043e '.repeat(50000)]]) {
+        const page = await session.openTool(id);
+        await put(field(page, 'input'), text);
+        await start(page);
+        await ended(page);
+        assert.equal(await page.locator('#result > .text-output').evaluate(node => getComputedStyle(node).fontFamily), 'monospace', id);
+      }
       const page = await session.openTool('text-suite');
       await put(page.locator('[data-editor]'), `${'='.repeat(60000)}\n${'\u0628'.repeat(50000)}\nend`);
       await page.locator('[role=status]', { hasText: 'Wrap is off' }).waitFor();
       assert.equal(await page.locator('[data-gutter-rows]').evaluate(node => node.offsetHeight > 0), true);
+    },
+  },
+  {
+    tool: 'markdown-preview',
+    name: 'HTML and CSS that the browser cannot read in time get a message, and what it can read is shown soon',
+    async run({ open }) {
+      const session = await open(), long = 'https://a.a/'.repeat(12000);
+      const tell = async (id, name, text) => {
+        const page = await session.openTool(id);
+        await put(field(page, name), text);
+        await start(page);
+        await ended(page);
+        return (await page.locator('#result').textContent()).trim();
+      };
+      const open3 = '<b><i>'.repeat(60000), message = /elements in this text have no end tag, such as <\w+>.*Add the end tags/;
+      for (const [id, name, text] of [['markdown-preview', 'input', '<x/>'.repeat(100000)], ['html-to-markdown', 'input', open3], ['html-article-extractor', 'input', open3], ['html-table-extractor', 'input', '<table><tr><td>'.repeat(30000)], ['alt-text-checker', 'input', '<b><img>'.repeat(60000)], ['html-playground', 'html', open3], ['svg-optimizer', 'input', '<g>'.repeat(100000)]]) assert.match(await tell(id, name, text), message, id);
+      // The tab ended with these.
+      for (const [id, name, text] of [['css-playground', 'css', 'a{'.repeat(25000)], ['css-playground', 'html', '<style>' + 'a{'.repeat(25000)], ['svg-optimizer', 'input', `<svg xmlns="http://www.w3.org/2000/svg"><style>${'a{'.repeat(25000)}</style></svg>`]]) assert.match(await tell(id, name, text), /More than 1,000 brackets/, id);
+      assert.match(await tell('html-article-extractor', 'input', '<div><p>a'.repeat(6000)), /Article words6,?000/);
+      assert.match(await tell('markdown-preview', 'input', '<p>'.repeat(60000)), /document\.html/);
+      assert.match(await tell('markdown-to-pdf', 'input', long), /document\.pdf/);
+      assert.match(await tell('epub-builder', 'title', '1,'.repeat(50000)), /1-1-1\.epub/);
+      assert.match(await tell('og-image-maker', 'caption', 'a '.repeat(400000)), /its end is missing/);
     },
   },
 ];
