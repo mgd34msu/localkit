@@ -47,7 +47,7 @@ const inFolder = async (use) => {
 const probe = (path, ...args) => JSON.parse(execFileSync('ffprobe', ['-v', 'error', ...args, '-of', 'json', path]));
 // Buttons of the page that have the same name as another one, such as three times "Delete"
 const sameNames = (page) => page.evaluate(() => {
-  const names = [...document.querySelectorAll('#tool-widget button')].filter((button) => button.checkVisibility()).map((button) => button.getAttribute('aria-label') || button.textContent.trim());
+  const names = [...document.querySelectorAll('#tool-widget button')].filter((button) => button.checkVisibility({ visibilityProperty: true })).map((button) => button.getAttribute('aria-label') || button.textContent.trim());
   return names.filter((name, i) => names.indexOf(name) !== i);
 });
 

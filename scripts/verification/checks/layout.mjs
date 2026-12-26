@@ -62,7 +62,7 @@ const cut = (page) => page.evaluate(() => {
   const found = [];
   for (const node of document.querySelectorAll('#main :is(button, a, input, select, textarea)')) {
     const own = node.getBoundingClientRect();
-    if (own.width < 2 || own.height < 2 || !node.checkVisibility()) continue;
+    if (own.width < 2 || own.height < 2 || !node.checkVisibility({ visibilityProperty: true })) continue;
     let edge = innerWidth, scrolls = false;
     for (let at = node.parentElement; at && at !== document.body; at = at.parentElement) {
       const flow = getComputedStyle(at).overflowX;

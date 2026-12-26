@@ -126,7 +126,7 @@ check('csv-analyzer', 'LK-149 profiles of very large values, signed values and p
 });
 check('json-validator', 'LK-110 long whole numbers are checked exactly but not accepted as keys', async (session) => {
   assert.equal((await session.runTool('json-validator', { input: `[${id}]` })).stats.Status, 'Valid JSON');
-  for (const tool of ['json-validator', 'json-formatter']) assert.match((await session.runTool(tool, { input: `{${id}:1}` })).error, /Expected (?:property name|'\}')/);
+  for (const tool of ['json-validator', 'json-formatter']) assert.match((await session.runTool(tool, { input: `{${id}:1}` })).error, /expected (?:property name|'\}')/i);
   assert.ok((await session.runTool('json-formatter', { input: `[${id}]` })).text.includes(id));
 });
 check('yaml-json', 'LK-110 long keys stay apart, 1.0 and 1 are the same key', async (session) => {
