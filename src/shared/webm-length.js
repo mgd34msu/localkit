@@ -1,5 +1,6 @@
 // Writes the length into a WebM or Matroska recording, and a list of places to jump to. Browsers write such a file while
-// they record, so neither is in it, and players show no total time or a wrong one. No page access.
+// they record, so neither is in it, and players show no total time or a wrong one. Also corrects such recordings in MP4, where
+// Safari sometimes writes an endless length for a picture. No page access.
 //
 // The parts of the file are elements: a number that names the element, the size of its content, and the content.
 
@@ -14,13 +15,13 @@ const element = (id, content) => [...bytesFor(id), ...sizeOf(content.length), ..
 const float64 = value => { const view = new DataView(new ArrayBuffer(8)); view.setFloat64(0, value); return [...new Uint8Array(view.buffer)]; };
 
 // Reads the file from front to back, a window at a time.
-function reader(blob) {
+function reader(blob, most = WINDOW) {
   let bytes = new Uint8Array(0), from = 0;
   return {
     async at(place, length) {
       if (place < from || place + length > from + bytes.length) {
         from = place;
-        bytes = new Uint8Array(await blob.slice(place, place + Math.max(length, WINDOW)).arrayBuffer());
+        bytes = new Uint8Array(await blob.slice(place, place + Math.max(length, most)).arrayBuffer());
       }
       return bytes.subarray(place - from, place - from + length);
     },
@@ -129,11 +130,53 @@ export async function unstatedLength(blob) {
   return found ? found.length / found.second : 0;
 }
 
+// Safari writes MP4 in parts, each with a list (trun) of its pictures or its sound. The last picture of a part sometimes gets the
+// highest number as its duration, and then the film lasts 1988 hours. It gets the duration of the picture before.
+const ENDLESS = 0xffffffff;
+async function withoutEndless(blob) {
+  const file = reader(blob, 8192); // A list and what stands behind it are read together, and nothing of the pictures.
+  const box = async at => {
+    const bytes = await file.at(at, 16);
+    if (bytes.length < 8) return null;
+    const short = plain(bytes.subarray(0, 4)), size = short === 1 && bytes.length === 16 ? plain(bytes.subarray(8)) : short || blob.size - at;
+    return size >= 8 && at + size <= blob.size ? { type: plain(bytes.subarray(4, 8)), at, size } : null;
+  };
+  const [FTYP, MOOF, TRAF, TFHD, TRUN] = ['ftyp', 'moof', 'traf', 'tfhd', 'trun'].map(name => plain([...name].map(letter => letter.charCodeAt())));
+  const pieces = [];
+  let done = 0, next = await box(0);
+  if (next?.type !== FTYP) return blob;
+  for (; next; next = await box(next.at + next.size)) {
+    if (next.type !== MOOF) continue;
+    const view = new DataView((await file.at(next.at, next.size)).slice().buffer);
+    let isChanged = false, usual = 0;
+    const walk = (at, end) => {
+      while (at + 8 <= end) {
+        const size = view.getUint32(at), type = view.getUint32(at + 4);
+        if (size < 8 || at + size > end) return;
+        if (type === TRAF) { usual = 0; walk(at + 8, at + size); }
+        // Which numbers follow is in the flags. In front of the duration there can be a place in the file and a description.
+        if (type === TFHD) { const flags = view.getUint32(at + 8), place = at + 16 + (flags & 1 ? 8 : 0) + (flags & 2 ? 4 : 0); if (flags & 8 && place + 4 <= at + size) usual = view.getUint32(place); }
+        if (type === TRUN) {
+          const flags = view.getUint32(at + 8), count = view.getUint32(at + 12), step = [0x100, 0x200, 0x400, 0x800].filter(flag => flags & flag).length * 4;
+          let place = at + 16 + (flags & 1 ? 4 : 0) + (flags & 4 ? 4 : 0);
+          if (flags & 0x100) for (let i = 0; i < count && place + step <= at + size; i++, place += step) {
+            if (view.getUint32(place) !== ENDLESS) usual = view.getUint32(place); else if (usual) { view.setUint32(place, usual); isChanged = true; }
+          }
+        }
+        at += size;
+      }
+    };
+    walk(8, view.byteLength);
+    if (isChanged) { pieces.push(blob.slice(done, next.at), view.buffer); done = next.at + next.size; }
+  }
+  return pieces.length ? new Blob([...pieces, blob.slice(done)], { type: blob.type }) : blob;
+}
+
 // Resolves to a file with the length, or to the same file when it has one already or is of another kind. `recorded` is how
 // many milliseconds were recorded: a screen without sound gives no pictures while nothing moves on it.
 export async function withLength(blob, recorded = 0) {
   const found = await survey(blob);
-  if (!found) return blob;
+  if (!found) return withoutEndless(blob);
   const { segment, segmentAt, parts, info, tracks, clusters, cues, end, second } = found, seconds = recorded / 1000;
   let { length } = found;
   if ([...tracks.values()].every(({ video }) => video) && seconds > length / second + .5) length = seconds * second;
