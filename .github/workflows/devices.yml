@@ -2,7 +2,7 @@ name: Devices
 
 on:
   push:
-    branches: [machines-8]
+    branches: [machines-9]
 
 permissions:
   contents: write
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [macl]
+        name: [macm, macn, maco]
     env:
       LANG: en_US.UTF-8
     steps:
@@ -36,24 +36,3 @@ jobs:
           sudo safaridriver --enable
           bash .github/shell.sh "${{ matrix.name }}" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
 
-  phone:
-    name: Linux with an Android phone that runs scripts
-    runs-on: ubuntu-24.04
-    container:
-      image: node:24-trixie
-      options: --device /dev/kvm --init
-      volumes: [/usr/local/lib/android:/usr/local/lib/android]
-    timeout-minutes: 350
-    env:
-      LANG: C.UTF-8
-      ANDROID_HOME: /usr/local/lib/android/sdk
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-      - uses: ./.github/actions/prepare
-        with:
-          server: true
-      - run: |
-          git config --global --add safe.directory '*'
-          bash .github/shell.sh linuxb "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
