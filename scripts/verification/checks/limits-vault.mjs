@@ -91,7 +91,30 @@ export const settled = (page) => page.waitForFunction(() => new Promise((done) =
   const text = localStorage.getItem('localkit:vault-suite-blob');
   setTimeout(() => done(text === localStorage.getItem('localkit:vault-suite-blob')), 700);
 }));
-export const vaultCheck = (name, run) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp })); } }));
+export const vaultCheck = (name, run, options) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp, ...options })); } }));
+// Runs in the page: keeps the reports of other tabs in `reports` while `isHeld`. release(type) hands over the next one of this
+// type, 'storage' or 'message', and says whether there was one.
+const holdReports = () => {
+  const reports = window.reports = [];
+  let isReleasing = false;
+  const hold = (event) => {
+    if (!reports.isHeld || isReleasing) return;
+    event.stopImmediatePropagation();
+    reports.push(event);
+  };
+  addEventListener('storage', hold, true);
+  window.BroadcastChannel = class extends BroadcastChannel { constructor(name) { super(name); this.addEventListener('message', hold); } };
+  reports.release = (type) => {
+    const index = reports.findIndex((event) => event.type === type);
+    if (index < 0) return false;
+    const [event] = reports.splice(index, 1);
+    isReleasing = true;
+    if (type === 'storage') dispatchEvent(new StorageEvent('storage', { key: event.key, oldValue: event.oldValue, newValue: event.newValue }));
+    else event.target.dispatchEvent(new MessageEvent('message', { data: event.data }));
+    isReleasing = false;
+    return true;
+  };
+};
 
 export const checks = [
   ...vaultCheck('the last entry deleted in a tab of 1.1.0 stays with a question that names it, and "Keep" counts everywhere', async (session) => {
@@ -121,6 +144,32 @@ export const checks = [
     await old.add('Last');
     for (const tab of [page, other]) await until(tab, ['Bank', 'Last', 'Later', 'Only here'], []);
   }),
+  // The browser reports to a page what other tabs have stored. The page can read a stored text before its report comes.
+  ...vaultCheck('"Keep" also counts when the browser reports late what a tab of 1.1.0 has stored', async (session) => {
+    const page = await create(session);
+    await add(page, 'Bank');
+    await settled(page);
+    const old = await oldTab(session), other = await open(session, 'vault-suite');
+    await unlock(other);
+    await add(page, 'Only here');
+    await settled(page);
+    await page.evaluate(() => { window.reports.isHeld = true; });
+    await old.remove('Bank');
+    await until(other, ['Bank', 'Only here'], ['Bank']);
+    await settled(other);
+    const release = (type) => page.evaluate((type) => window.reports.release(type), type);
+    // The one of the old tab. The page finds the vault that the other tab has made of it.
+    await release('storage');
+    await until(page, ['Bank', 'Only here'], ['Bank']);
+    while (await release('message') || await release('storage'));
+    await page.evaluate(() => { window.reports.isHeld = false; });
+    await page.click('[data-doubt-keep]');
+    await says(page, 'Kept Bank.');
+    for (const tab of [page, other]) await until(tab, ['Bank', 'Only here'], []);
+    await page.reload();
+    await unlock(page);
+    await until(page, ['Bank', 'Only here'], []);
+  }, { init: `(${holdReports})()` }),
   ...vaultCheck('"Delete" for what a tab of 1.1.0 has emptied counts in every tab, and Undo takes it back', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');

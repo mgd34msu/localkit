@@ -431,6 +431,9 @@ export function mountVaultSuite(host) {
     }
     if (!isKnown) join({ sealed, theirs });
     passed = [sealed];
+    // The browser can report these only after this, because the page reads the stored text itself. When it looked at them
+    // again, the question about them would replace the answer.
+    [...missed, ...before].forEach(take);
     endTyping();
     if (!sameVault(shown, vault)) {
       render();
@@ -1045,7 +1048,11 @@ export function mountVaultSuite(host) {
   $('[data-doubts]').addEventListener('click', async event => {
     const { doubtDel, doubtKeep } = event.target.closest('button')?.dataset || {}, name = doubtDel ?? doubtKeep;
     if (!vault || name === undefined) return;
-    const chosen = doubtsOf(vault).filter(doubt => !name || doubt.name === name), what = chosen.length === 1 ? doubtName(chosen[0]) : `${chosen.length} items`;
+    const asked = doubtsOf(vault).filter(doubt => !name || doubt.name === name).map(doubt => doubt.name);
+    // The answer counts for everything that other tabs have stored before it.
+    await takeOver();
+    if (!vault) return;
+    const chosen = doubtsOf(vault).filter(doubt => asked.includes(doubt.name)), what = chosen.length === 1 ? doubtName(chosen[0]) : `${chosen.length} items`;
     if (!chosen.length) return;
     change(answerDoubts(vault, chosen.map(doubt => doubt.name), doubtDel !== undefined));
     render();
