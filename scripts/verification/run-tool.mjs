@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { fillText, firstPage, hasEnded, isHarmless, launchBrowser, openSession, readResult, slower } from './browser.mjs';
 import { checkResult, exact } from './check-result.mjs';
+import { deviceClock } from './compare.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
 import { engine, onDevice } from './other-browsers.mjs';
@@ -122,7 +123,11 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   }
 
   async function runForm(id, tool, wanted, since) {
-    // On a device LocalKit has another address than the server under test.
+    // A device has a clock of its own, and LocalKit has another address there than the server under test.
+    if (onDevice) {
+      const asked = Date.now(), there = await page.evaluate(() => Date.now());
+      deviceClock.ahead = there - (asked + Date.now()) / 2;
+    }
     const here = (value) => (onDevice && typeof value === 'string' ? value.replaceAll(origin, address) : value);
     const values = await fill(tool, Object.fromEntries(Object.entries({ ...valuesFor(id, tool), ...wanted?.input }).map(([key, value]) => [key, here(value)])));
     // Click the real button. The result of a run that followed the filling does not count, also when it comes just before the press.

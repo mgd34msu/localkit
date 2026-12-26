@@ -42,6 +42,9 @@ export function readBlocks(text) {
 }
 export const blocks = (wanted) => (text) => assert.deepEqual(readBlocks(text), wanted);
 
+// How many milliseconds the clock of the phone is ahead of the one here. Each run on a device measures it.
+export const deviceClock = { ahead: 0 };
+
 // For results that depend on the clock. The page showed them some time ago: `since` is the start of this run in milliseconds,
 // and midnight or a full hour may have passed. `check(time)` has to hold for the start or for now. A result that changes more
 // often gives its `step` in milliseconds, and may then belong to any step in between.
@@ -49,14 +52,14 @@ export async function atRunTime({ since }, check, step = Infinity) {
   const now = Date.now();
   for (let time = since; time < now; time += step)
     try {
-      return await check(new Date(time));
+      return await check(new Date(time + deviceClock.ahead));
     } catch {
       // Perhaps later
     }
-  return check(new Date(now));
+  return check(new Date(now + deviceClock.ahead));
 }
 // A time that a tool wrote down while it ran. `step` is what it counts in, in milliseconds.
-export const madeInRun = (time, { since }, step = 1000) =>
+export const madeInRun = (at, { since }, step = 1000, time = at - deviceClock.ahead) =>
   assert.ok(time > since - step && time <= Date.now(), `Made at ${new Date(time).toISOString()}, but the tool ran after ${new Date(since).toISOString()}`);
 // What a calculation leaves when it had nothing to work with. A page must never show it, also not as an amount ($NaN, or
 // CHFNaN for a currency without a sign) or with a unit (NaNh, NaNpx, NaNMbps). Number.isNaN, isNaN and Banana are words of
