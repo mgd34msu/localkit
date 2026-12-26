@@ -50,3 +50,110 @@
 15:11:16 begins 70724 catalog.mjs / LK-856 names keep their promise: rotate, flip and resize; batch crop to a ratio
 15:11:22 begins 70722 certificates.mjs / LK-479 an RSA certificate with an organization in UTF-8 shows its name
 15:11:23 begins 70723 catalog.mjs / the coin flip and the root that two names promise
+15:11:29 begins 70722 color-vision-webcam.mjs / the saved picture has the colors of the published model of color vision
+15:11:30 begins 70723 certificates.mjs / LK-641 over plain HTTP a worker makes the key, and leaving the page ends it
+15:11:30 begins 70724 certificates.mjs / LK-925 works in browsers that cannot loop over a file stream
+15:11:37 begins 70724 converters.mjs / LK-891 says what JSON cannot hold, and keeps spaces that are text
+15:11:39 begins 70723 converters.mjs / LK-543 bytes and dates are single values
+15:11:39 begins 70722 converters.mjs / LK-604 Automatic loads the fonts for a list and T1 text
+15:11:43 begins 70724 data-formats.mjs / LK-113 YAML formatting keeps comments, and a path says that they are gone
+15:11:45 begins 70723 data-formats.mjs / LK-499 the time limit counts for each record and not for the whole file
+15:11:49 begins 70724 data-formats.mjs / LK-508 a date stored in 8 bytes is shown
+15:11:53 begins 70723 data-formats.mjs / LK-512 times of day are readable, also inside lists, structs and maps
+15:11:57 begins 70724 data-studio-analysis.mjs / SQL starts its engine once, and every query sees the sheet as it is
+15:11:59 begins 70723 data-studio-files.mjs / LK-376 a CSV file in Windows-1252 keeps its letters, and the message names the encoding
+15:11:59 begins 70722 data-studio-analysis.mjs / LK-783 a pivot goes away with its sheet
+15:12:04 begins 70723 data-studio-files.mjs / LK-371 the JSON export keeps two columns with the same name
+15:12:07 begins 70722 data-studio-grid.mjs / LK-380 Ctrl+Z and Ctrl+Y work while a cell has the focus
+15:12:07 begins 70723 data-studio-grid.mjs / LK-065 typing into a cell updates the formulas that use it
+15:12:12 begins 70722 data-studio-grid.mjs / LK-364 HTML codes are shown and kept as text
+15:12:12 begins 70723 data-studio-grid.mjs / LK-779 cells with only spaces are empty in statistics and when sorting
+15:12:12 begins 70724 data-studio-grid.mjs / LK-365 the grid works by touch on a phone
+15:12:17 begins 70722 data-studio.mjs / Chart and Pivot begin with the first column of numbers for the values and with another one for their names, until the user chooses
+15:12:17 begins 70723 data-studio.mjs / A key that a JSON file has twice in an object is named when Data Studio opens it
+15:12:18 begins 70724 data-studio.mjs / Dates with German names of months are sorted by date
+15:12:21 begins 70723 data.mjs / data 7 a circle on the ground is a circle in the plot
+15:12:22 begins 70724 data.mjs / u-data 5 keys such as 200 stay in their place in binary data and in the tree
+15:12:30 begins 70722 data.mjs / look-data SQLite is named when only its .wasm file is missing
+15:12:30 begins 70724 developer-encoders.mjs / LK-161 formats a list whose last item is empty, with a comment in front of it
+15:12:31 begins 70723 developer-encoders.mjs / LK-523 shows the message of the parser and nothing around it
+15:12:35 begins 70724 developer-encoders.mjs / LK-874 refuses such a day in every form of date
+15:12:36 begins 70722 developer-encoders.mjs / LK-880 reports a range that cannot be used
+15:12:41 begins 70723 developer-networks.mjs / LK-163 keeps weekday and month names and refuses fields that do not fit
+15:12:45 begins 70722 developer-networks.mjs / LK-530 reads Yarn and pnpm lockfiles
+15:12:46 begins 70724 developer-networks.mjs / LK-534 writes Base64URL
+15:12:49 begins 70723 developer-networks.mjs / names the download after a file name that git quotes
+15:12:55 begins 70723 developer.mjs / compares a file name only with the extensions
+15:12:55 begins 70722 developer.mjs / shows the query of an address and searches in it
+15:12:59 begins 70722 developer.mjs / removes tags behind #
+15:13:00 begins 70723 developer.mjs / a bracket that is not closed gives one line, not the grammar
+15:13:02 begins 70723 document-studio-use.mjs / the invoice tool prints a watermark image and a watermark text as well
+15:13:04 begins 70722 document-studio-use.mjs / a spec with a day that does not exist is refused
+15:13:06 begins 70723 file-tools.mjs / LK-172 a file missing from a dropped folder is reported although an equal file lies deeper
+15:13:07 begins 70722 file-tools.mjs / LK-559 a dropped folder shows its empty folders, over plain HTTP too
+15:13:09 begins 70723 file-tools.mjs / LK-563 exact number of differing bytes, and all ranges in the file
+15:13:09 begins 70722 file-tools.mjs / LK-553 a block of zero bytes is skipped at once and reported
+15:13:12 begins 70723 files-intake.mjs / LK-045 only one of two tabs processes a file
+15:13:13 begins 70722 files-intake.mjs / LK-311 the star keeps the default for the type that is shown
+15:13:17 begins 70722 files-intake.mjs / LK-754 a definition with the id of a built-in tool is refused, and one stored by 1.1.0 is marked
+15:13:19 begins 70722 files-intake.mjs / LK-333 LK-755 over plain HTTP a result is deleted with its stored file, and files reach another tab
+15:13:25 begins 70722 files-intake.mjs / files that cannot be read are named and not counted
+15:13:27 begins 70722 gif-editor.mjs / LK-140 an unchanged GIF with 255 colors and a transparent background is written with the same pixels
+15:13:29 begins 70723 gif-editor.mjs / LK-852 a size that cannot be used is explained and changes nothing
+15:13:29 begins 70722 homelab-checkers.mjs / LK-569 reads continued lines as one instruction and knows that root is root
+15:13:34 begins 70723 homelab-checkers.mjs / LK-574 accepts an HTTP redirect beside the HTTPS server
+15:13:35 begins 70722 homelab-checkers.mjs / LK-583 reports a key that is cut off
+15:13:38 begins 70723 homelab-networks.mjs / LK-192 reads ss -tulnp and netstat -tlnp output
+15:13:39 begins 70722 homelab-networks.mjs / LK-190 leaves a comment out of the job name
+15:13:41 begins 70723 homelab-networks.mjs / LK-585 asks for the total number of drives
+15:13:42 begins 70722 homelab.mjs / u-homelab 1 and 2 gives a file for each side, and a QR code of the peer alone
+15:13:43 begins 70723 homelab.mjs / u-homelab c1 reads an install step as a shell does, and escapes in an array that is nearly JSON
+15:13:46 begins 70722 homelab.mjs / u-homelab 11 writes a group name without spaces
+15:13:48 begins 70722 image-editor-filters.mjs / LK-027 text turns with the picture and can still be edited, scaled and reloaded
+15:13:48 begins 70723 image-editor-filters.mjs / LK-033 a large photo is stored without holding up the page, and comes back in full size
+15:13:50 FAIL developer-networks / hmac-signer / LK-534 writes Base64URL
+15:13:50      page.goto: Timeout 60000ms exceeded.
+15:13:50 Call log:
+15:13:50   - navigating to "http://lan.test:53184/#/tool/hmac-signer", waiting until "domcontentloaded"
+15:13:50 
+15:13:50      At other-browsers.mjs:251, browser.mjs:386, browser.mjs:394, developer-networks.mjs:105, developer-networks.mjs:10
+15:13:50      The page shows: about:blank
+15:13:50      The page shows: about:blank
+15:13:50 begins 70724 image-editor-filters.mjs / LK-711 on a phone the dialogs cover the window and the picture fits
+15:13:56 begins 70724 image-editor-layers.mjs / LK-030 moves, properties, text, visibility, effects, sliders, names and selections are one step each
+15:13:59 begins 70722 image-editor-layers.mjs / LK-291 a layer can be renamed in the list, and the letters choose no tool
+15:14:03 begins 70723 image-editor-layers.mjs / LK-716 selections, crops and shapes reach the last column and row
+15:14:05 begins 70722 image-editor.mjs / A part of the picture is selected with the keyboard, as a rectangle or an ellipse
+15:14:05 begins 70724 image-editor.mjs / The frame of a selection goes with the selection, also when its number was typed again
+15:14:12 begins 70723 image-editor.mjs / Original and Clear adjustments give a layer back the frame that it had before a blur of a selection
+15:14:12 begins 70722 image-formats-design.mjs / LK-596 converts JPEG, planar, tiled, CMYK, gray and fax TIFF files like ImageMagick
+15:14:13 begins 70724 image-formats-design.mjs / LK-596 reports parts of the picture that hold no data, here and in Image Editor
+15:14:18 begins 70724 image-formats-design.mjs / reads a scanned PDF that needs a password
+15:14:22 begins 70722 image-formats-design.mjs / LK-157 LK-517 LK-518 every variable and color reaches both files
+15:14:23 begins 70724 image-tools.mjs / LK-117 LK-118 LK-901 presets and drafts of version 1.1.0 always set the same values
+15:14:24 begins 70723 image-tools.mjs / LK-195 the circle is centred in the chosen area, and the preview shows it
+15:14:29 begins 70724 image-tools.mjs / LK-589 LK-903 compares HEIC and SVG files, shows full names and names unreadable files
+15:14:31 begins 70723 images.mjs / a cut-off file is only said to lack a part when pixels are missing, and then every tool says it
+15:14:33 begins 70722 images.mjs / a damaged drawing is named once, and nothing is said about parts of a picture that is left out
+15:14:36 begins 70724 images.mjs / rest-49 012 013 every pixel counts for the average color, and no hue is 360
+15:14:44 begins 70722 layout.mjs / LK-337 the whole sidebar can be reached at 390x844 and 125 percent
+15:14:44 begins 70724 layout.mjs / LK-338 tool pages are not wider than a 700 pixel window at 100 percent
+15:14:48 begins 70722 layout.mjs / LK-338 the menus above a tool keep the usual distance to the next button at 768 pixels and 100 percent
+15:14:48 begins 70724 layout.mjs / LK-339 small text in the Studios and widgets is readable in the light theme
+15:14:50 begins 70722 layout.mjs / LK-340 every button in Your Files can be reached with long file names at 1280 pixels and 100 percent
+15:14:53 begins 70722 layout.mjs / LK-341 coloured and marked text is printed dark on light from the contrast theme
+15:14:56 begins 70722 layout.mjs / LK-344 drawing, shapes and crop with a finger are not taken as scrolling
+15:14:59 begins 70722 layout.mjs / LK-346 no Studio side panel is cut and the rail scrolls at 1440x900 and 100 percent
+15:15:06 begins 70722 layout.mjs / LK-495 every key can be scrolled into view on a phone and keeps its size on a desktop
+15:15:09 begins 70722 layout.mjs / LK-766 the next tool of a chain is scrolled to just below the top bar
+15:15:09 begins 70723 layout.mjs / LK-770 the tools form a row across the page at 1050 pixels
+15:15:12 begins 70723 layout.mjs / LK-773 the type of the selected element is readable in the contrast theme
+15:15:12 begins 70722 leftovers-1.mjs / the date of a WebP photo is found, and a photo without a date is named
+15:15:14 begins 70723 leftovers-1.mjs / reading many YAML keys takes time in proportion to their number, and a repeated key is named
+15:15:14 begins 70722 leftovers-app-2.mjs / a picture of one row of pixels does not freeze a browser that skips pixels when it makes pictures smaller
+15:15:16 begins 70723 leftovers-app.mjs / a generator in a recipe keeps its default setting, which can be changed in the step
+15:15:17 begins 70722 leftovers-app.mjs / a run with files adds only these to Your Files, a table or text without a file is still kept
+15:15:22 begins 70723 leftovers-app.mjs / the other tools for a dropped file stay on offer when a pipeline is started with it
+15:15:24 begins 70722 leftovers-audio.mjs / every speaker of an Ogg file keeps its place
+15:15:26 begins 70723 leftovers-audio.mjs / a typed value stays with its track, and the press after it does what it should
+15:15:32 begins 70723 leftovers-backup.mjs / a backup that is as large as what is stored is imported although the storage is full
