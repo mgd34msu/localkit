@@ -82,6 +82,12 @@ async function same(page, markup, { allowed = 40, name } = {}) {
   assert.ok(inSvg <= allowed, `${inSvg} pixels of the SVG differ from the original: ${out.slice(0, 600)}`);
   return { said, png, out };
 }
+// The same for two pictures of which one may be moved by a pixel: how many pixels have none like them at their place or beside it.
+function misplaced(a, b, by, width) {
+  const alike = (one, i, other, j) => Math.max(...[0, 1, 2, 3].map((c) => Math.abs(one[i + c] * (c < 3 ? one[i + 3] / 255 : 1) - other[j + c] * (c < 3 ? other[j + 3] / 255 : 1)))) <= by;
+  const lost = (one, other) => { let sum = 0; for (let i = 0; i < one.length; i += 4) if (![0, -1, 1].some((y) => [0, -1, 1].some((x) => { const j = i + (y * width + x) * 4; return j >= 0 && j < other.length && alike(one, i, other, j); }))) sum++; return sum; };
+  return lost(a, b) + lost(b, a);
+}
 const pick = (page, tool) => page.locator(`[data-vector-tool="${tool}"]`).click();
 async function onStage(page, ...points) {
   await page.locator('[data-stage]').scrollIntoViewIfNeeded();
@@ -338,7 +344,7 @@ export const checks = [
       await setValue(page, '[data-text-value]', 'Banner text');
       const [at] = await onStage(page, [100, 200]);
       await page.mouse.click(...at);
-      // Firefox smooths the edges of the same letters a little differently each time. Another weight still differs by more than that.
+      // Firefox smooths the edges of letters between two pixels a little differently in a drawing. Another weight differs by more than that.
       const by = engine === 'firefox' ? 100 : 60;
       const check = async () => { const png = rgba(await exported(page, 'png')), other = await inBrowser(page, await exported(page, 'svg'), [1600, 1200]); assert.ok(differing(png, png.map(() => 0)) > 2000); assert.ok(differing(png, other, by) < 60, `${differing(png, other, by)} pixels differ`); return png; };
       const bold = await check();
@@ -687,7 +693,8 @@ export const checks = [
         assert.ok(count(rowsOf(118, 163), ([r, , b, a]) => a > 60 && r < 40 && b > 150) > 60, 'the outline of the circle');
         assert.ok(count(rowsOf(180, 245), ([r, g, , a]) => a > 100 && r > 150 && g < 20) > 400, 'the outlined text');
         assert.equal(count(rowsOf(250, 300), ([r, , , a]) => a > 100 && r > 100), 0, 'filled text gets no outline, as in version 1.1.0');
-        const inSvg = differing(rgba(png), await inBrowser(page, out, [200, 300]));
+        // Firefox sets outlined letters up to one pixel lower on a canvas than in a drawing, also on a page without LocalKit.
+        const inSvg = (engine === 'firefox' ? misplaced : differing)(rgba(png), await inBrowser(page, out, [200, 300]), engine === 'firefox' ? 100 : 60, 200);
         assert.ok(inSvg < 60, `${inSvg} pixels of the SVG differ from the PNG`);
         return out;
       };

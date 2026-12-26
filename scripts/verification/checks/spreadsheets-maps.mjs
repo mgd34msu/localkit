@@ -91,21 +91,20 @@ check('data-suite', 'LK-073 LK-374 LK-375 an Excel file opens with every cell as
   assert.deepEqual(await grid(page), [['City', '', 'Pop', 'Day'], ['Big deal', '#N/A', '10', '2023-06-01'], ['rich site', '#DIV/0!', '', '2023-06-02']]);
   assert.match(String(await exportData(page, 'csv')), /^City,,Pop,Day\n/);
 }, { context: { timezoneId: 'America/Chicago' } });
-check('data-suite', 'LK-073 a part that cannot be loaded is not called a fault in the workbook, and after an export one opens without a connection', async (session) => {
-  const source = file('a.xlsx', await book((workbook) => { workbook.addWorksheet('S').addRows([['a', 'b'], [1, 'x']]); }));
-  const context = session.page.context();
-  for (const part of ['exceljs', 'zip.js']) {
-    const page = await session.openTool('data-suite');
-    await page.reload();
-    await page.locator('[data-open]').waitFor({ state: 'attached' });
-    const blocked = (url) => url.pathname.startsWith('/assets/' + part);
-    await context.route(blocked, (route) => route.abort());
-    assert.match(await openData(page, source), /This part of LocalKit could not be loaded\. Check that the LocalKit server is running/, part);
-    await context.unroute(blocked);
-    assert.match(await openData(page, source), /^Loaded a\.xlsx — 1 sheet\./);
-  }
-  await session.page.reload();
-  await session.page.locator('[data-open]').waitFor({ state: 'attached' });
+const smallBook = async () => file('a.xlsx', await book((workbook) => { workbook.addWorksheet('S').addRows([['a', 'b'], [1, 'x']]); }));
+// Each part in a profile of its own, because WebKit does not ask again for one that it has.
+for (const part of ['exceljs', 'zip.js']) check('data-suite', `LK-073 a part that cannot be loaded is not called a fault in the workbook: ${part}`, async (session) => {
+  const source = await smallBook(), page = await session.openTool('data-suite'), context = page.context();
+  let asked = 0;
+  const blocked = (url) => url.pathname.startsWith('/assets/' + part);
+  await context.route(blocked, (route) => { asked++; return route.abort(); });
+  assert.match(await openData(page, source), /This part of LocalKit could not be loaded\. Check that the LocalKit server is running/);
+  assert.ok(asked);
+  await context.unroute(blocked);
+  assert.match(await openData(page, source), /^Loaded a\.xlsx — 1 sheet\./);
+});
+check('data-suite', 'LK-073 after an export a workbook opens without a connection', async (session) => {
+  const source = await smallBook(), context = (await session.openTool('data-suite')).context();
   await openData(session.page, file('mine.csv', 'k,v\na,1\n'));
   await exportData(session.page, 'xlsx');
   await context.setOffline(true);
