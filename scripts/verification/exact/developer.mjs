@@ -337,7 +337,6 @@ export const exact = {
   'json-flatten': { text: json({ '0.name': 'Ada', '0.score': 8, '1.name': 'Lin', '1.score': 12 }) },
   'json-unflatten': { text: json({ a: { b: 1 }, list: ['x', 'y'] }) },
   'mock-data-generator': { check: generated },
-  'mock-json': { check: generated },
   'mock-csv': {
     check: ({ text, table }) => assert.equal(table.map((row) => row.join(',')).join('\n'), text.trim().split('\n').slice(1).join('\n')),
   },
@@ -424,7 +423,7 @@ export const exact = {
       for (const line of lines) assert.ok(isIPv6(line) && /^fd[0-9a-f]{2}:/.test(line), line + ' is no unique local address');
     },
   },
-  'math-evaluator': { text: '(1.25 + 2.75) * 3 ^ 2 - sqrt(16) = 32' },
+  'scientific-calculator': { text: 'sqrt(64) + sin(PI / 2) = 9' },
   'meta-tag-generator': { text: (text) => assert.deepEqual(text.trim().split('\n').sort(), [...metaTags].sort()) },
   'og-schemas': {
     text: (text) => assert.deepEqual(JSON.parse(text.match(/^<script type="application\/ld\+json">([\s\S]*)<\/script>\s*$/)[1]), website),
@@ -551,10 +550,10 @@ export const exact = {
     { stats: { Address: '192.168.1.1', Expanded: '192.168.1.1', Decimal: '3232235777', Hexadecimal: 'c0a80101' } },
     { input: { input: '2001:db8::1' }, stats: { Expanded: '2001:db8:0:0:0:0:0:1', Hexadecimal: '20010db8000000000000000000000001', Decimal: '42540766411282592856903984951653826561' } },
   ],
-  ...Object.fromEntries(['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter'].map((id) => [id, {
+  'timestamp-converter': {
     // The same moment in the time and the language of this computer
     check: async ({ stats }, { page }) => assert.equal(stats.Local, await page.evaluate(() => new Date(1704067200000).toLocaleString())),
-  }])),
+  },
   // In the order of the address, repeated names stay apart.
   'query-string-parser': { input: { input: 'search=blue+sky&page=2&page=1&empty=&a=%C3%A9' }, table: [['search', 'blue sky'], ['page', '2'], ['page', '1'], ['empty', ''], ['a', 'é']] },
   // downloads.mjs compares the bars, and the shapes of the letters and digits with each other.

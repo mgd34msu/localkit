@@ -107,7 +107,7 @@ const marks = {
 export const checks = [
   ...[
     ['pdf-delete-pages', { pages: '3' }, [1, 2, 4, 5]], ['pdf-extract', { pages: '1' }, [1]], ['pdf-extract-odd-even', { parity: 'Odd' }, [1, 3, 5]],
-    ['pdf-reorder', { pages: '5,1' }, [1, 5]], ['pdf-organizer', { pages: '2,2,1' }, [1, 2]], ['pdf-split', { ranges: '1-2' }, [1, 2]],
+    ['pdf-reorder', { pages: '5,2,2,1' }, [1, 2, 5]], ['pdf-editor', { action: 'Organize', pages: '5,2,2,1' }, [1, 2, 5]], ['pdf-split', { ranges: '1-2' }, [1, 2]],
     ['pdf-redact', { pages: '3', x: 60, y: 40, width: 300, height: 60 }, [1, 2, 4, 5]],
   ].map(([tool, values, pages]) => ({
     tool, name: `LK-015 LK-123 ${tool} keeps nothing of the other pages, but the form and bookmarks of its own`,
@@ -232,7 +232,7 @@ export const checks = [
       assert.ok(hasInk(image, [200, 145, 300, 195]) && !hasInk(image, [0, 0, 195, 300]));
     },
   },
-  ...[['pdf-resize', { paper: 'Letter' }, 8], ['pdf-margins', {}, 8], ['pdf-scale-pages', { scale: 50 }, 8], ['pdf-n-up', { columns: 1, rows: 1 }, 8], ['pdf-booklet', {}, 4]].map(([tool, values, count]) => ({
+  ...[['pdf-resize', { paper: 'Letter' }, 8], ['pdf-scale-pages', { scale: 50 }, 8], ['pdf-n-up', { columns: 1, rows: 1 }, 8], ['pdf-booklet', {}, 4]].map(([tool, values, count]) => ({
     tool, name: `LK-127 ${tool} keeps pages upright and hides what was cropped away`,
     async run({ open }) {
       const { bytes, document } = await makePdf(open, tool, { files: views, ...values });
@@ -245,7 +245,7 @@ export const checks = [
   {
     tool: 'pdf-resize', name: 'LK-128 filled-in form values are drawn on the new pages, and a note says so',
     async run({ open }) {
-      for (const [tool, values] of [['pdf-resize', {}], ['pdf-n-up', {}], ['pdf-booklet', {}], ['pdf-margins', {}], ['pdf-scale-pages', { scale: 50 }]]) {
+      for (const [tool, values] of [['pdf-resize', {}], ['pdf-n-up', {}], ['pdf-booklet', {}], ['pdf-scale-pages', { scale: 50 }]]) {
         const { bytes, text, content } = await makePdf(open, tool, { files: formPdf('Ada'), ...values });
         assert.ok(hasInk(render(bytes)), tool + ' shows nothing');
         assert.ok(!text.includes('AcroForm'));
@@ -254,7 +254,7 @@ export const checks = [
     },
   },
   ...[
-    ['pdf-resize', {}], ['pdf-n-up', {}], ['pdf-booklet', {}], ['pdf-margins', {}], ['pdf-scale-pages', { scale: 50 }], ['pdf-flatten', {}],
+    ['pdf-resize', {}], ['pdf-n-up', {}], ['pdf-booklet', {}], ['pdf-scale-pages', { scale: 50 }], ['pdf-flatten', {}],
     ['pdf-stamp-overlay', { files: blankViews, stamp: file('answers', answersPdf()) }],
   ].map(([tool, values]) => ({
     tool, name: `LK-128 ${tool} keeps the answers of a form that leaves the drawing to the reader`,

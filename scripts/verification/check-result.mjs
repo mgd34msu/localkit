@@ -127,7 +127,7 @@ async function checkSettings(id, name, bytes, save, { values, fixture }) {
     if (id === 'video-trim' || id === 'audio-trimmer') assert.ok(Math.abs(Number(format.duration) - 0.75) < 0.16);
     if (id === 'video-crop') assert.equal(streams[0].width, values.w);
   }
-  if (id === 'remove-metadata' || id === 'exif-remover') {
+  if (id === 'remove-metadata') {
     const extension = extname(name);
     assert.ok((await readFile(join(fixture, 'metadata' + extension))).includes('Synthetic private note'));
     assert.ok(!bytes.includes('Synthetic private note'));

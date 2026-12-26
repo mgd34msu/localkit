@@ -122,7 +122,7 @@ export const checks = [
     tool: 'pdf-editor', name: 'after redacting a protected PDF, the note about the missing password is there once', timeout,
     async run({ open }) {
       const session = await open();
-      for (const tool of ['pdf-redact', 'pdf-editor', 'pdf-studio']) {
+      for (const tool of ['pdf-redact', 'pdf-editor']) {
         const { note } = await run(session, tool, { files: locked(), password: 'abc', ...(tool === 'pdf-redact' ? {} : { action: 'Redact' }), x: 10, y: 10, width: 200, height: 100 });
         assert.equal(note.split('The new file has no password.').length - 1, 1, `${tool}: ${note}`);
       }

@@ -218,14 +218,12 @@ test('AES Cipher makes a new IV for each encryption and reads it from the text o
 });
 test('JWT tools explain what is wrong with a token and accept the word Bearer in front of it', async () => {
   const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.abc';
-  for (const id of ['jwt-decoder', 'jwt-inspect']) {
-    const plain = (await run(id, { token })).text;
-    for (const other of [`Bearer ${token}`, `Authorization: Bearer ${token}\n`, token.replace('In0', 'In\n0')]) assert.equal((await run(id, { token: other })).text, plain);
-    await assert.rejects(run(id, { token: 'bnVsbA.bnVsbA.x' }), /This is not a JWT: its first part does not name an algorithm\./);
-    await assert.rejects(run(id, { token: 'a!.b.c' }), /This is not a JWT: its first part is not readable\./);
-    await assert.rejects(run(id, { token: 'eyJhbGciOiJIUzI1NiJ9.b!.c' }), /This is not a JWT: its second part is not readable\./);
-    assert.match((await run(id, { token: 'eyJhbGciOiJIUzI1NiJ9.bnVsbA.x' })).text, /"payload": null/);
-  }
+  const plain = (await run('jwt-decoder', { token })).text;
+  for (const other of [`Bearer ${token}`, `Authorization: Bearer ${token}\n`, token.replace('In0', 'In\n0')]) assert.equal((await run('jwt-decoder', { token: other })).text, plain);
+  await assert.rejects(run('jwt-decoder', { token: 'bnVsbA.bnVsbA.x' }), /This is not a JWT: its first part does not name an algorithm\./);
+  await assert.rejects(run('jwt-decoder', { token: 'a!.b.c' }), /This is not a JWT: its first part is not readable\./);
+  await assert.rejects(run('jwt-decoder', { token: 'eyJhbGciOiJIUzI1NiJ9.b!.c' }), /This is not a JWT: its second part is not readable\./);
+  assert.match((await run('jwt-decoder', { token: 'eyJhbGciOiJIUzI1NiJ9.bnVsbA.x' })).text, /"payload": null/);
   const signed = await run('jwt-generator', { payload: '{"sub":"a"}', secret: 's'.repeat(32), algorithm: 'HS256', expires: 0 });
   assert.equal((await run('jwt-decoder', { token: `bearer ${signed.replace('.', '.\n')}`, secret: 's'.repeat(32) })).stats.Signature, 'Valid');
   await assert.rejects(run('jwt-generator', { payload: '{', secret: 's'.repeat(32), algorithm: 'HS256', expires: 0 }), /The claims are not valid JSON/);

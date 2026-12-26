@@ -7,17 +7,15 @@ const check = (tool, name, run) => checks.push({ tool, name, run });
 
 check('scientific-calculator', 'log is base 10 in every calculator, and the result says so', async ({ open }) => {
   const session = await open({ plainHttp: true });
-  for (const tool of ['scientific-calculator', 'scientific-calculator-pro', 'math-evaluator']) {
-    const { stats, content } = await session.runTool(tool, { input: 'log(100) + 2²' });
-    assert.equal(stats.Result, '6', tool);
-    assert.match(content, /log is base 10; ln is the natural logarithm/, tool);
-  }
+  const { stats, content } = await session.runTool('scientific-calculator', { input: 'log(100) + 2²' });
+  assert.equal(stats.Result, '6');
+  assert.match(content, /log is base 10; ln is the natural logarithm/);
 });
-check('math-evaluator', 'a function refuses values that it does not take, and lines have a result each', async ({ open }) => {
+check('scientific-calculator', 'a function refuses values that it does not take, and lines have a result each', async ({ open }) => {
   const session = await open();
-  assert.match((await session.runTool('math-evaluator', { input: 'sqrt(6,25)' })).error || '', /sqrt\(\) takes one value, not 2\. Write decimals with a point: 6\.25/);
-  assert.match((await session.runTool('math-evaluator', { input: 'round(2.567,2)' })).error || '', /use roundTo/);
-  assert.deepEqual((await session.runTool('math-evaluator', { input: '0.1 + 0.2\nsqrt(6.25)' })).table, [['0.1 + 0.2', '0.3'], ['sqrt(6.25)', '2.5']]);
+  assert.match((await session.runTool('scientific-calculator', { input: 'sqrt(6,25)' })).error || '', /sqrt\(\) takes one value, not 2\. Write decimals with a point: 6\.25/);
+  assert.match((await session.runTool('scientific-calculator', { input: 'round(2.567,2)' })).error || '', /use roundTo/);
+  assert.deepEqual((await session.runTool('scientific-calculator', { input: '0.1 + 0.2\nsqrt(6.25)' })).table, [['0.1 + 0.2', '0.3'], ['sqrt(6.25)', '2.5']]);
 });
 check('relative-time', '"yesterday" and "last year" follow the calendar of the time zone', async ({ open }) => {
   const session = await open({ context: { timezoneId: 'Europe/Berlin' } });
@@ -217,7 +215,7 @@ check('oklch-converter', 'a hue of nearly 360 degrees is 0', async ({ open }) =>
 });
 check('svg-optimizer', 'a drawing that is cut off is refused when nothing is left, and otherwise named as damaged', async ({ open }) => {
   const session = await open(), head = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">', square = '<path fill="red" d="M0 0h50v50H0z"/>';
-  for (const tool of ['svg-optimizer', 'svg-tools', 'svg-inspector']) {
+  for (const tool of ['svg-optimizer', 'svg-tools']) {
     assert.match((await session.runTool(tool, { input: head + '<rect width="50' })).error || '', /Nothing of this drawing could be read/, tool);
     for (const values of [{ input: `${head}${square}<circle cx="50` }, { files: { name: 'cut.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`${head}${square}<circle cx="50`) } }]) {
       const { error, text, content } = await session.runTool(tool, values);

@@ -360,7 +360,7 @@ test('LK-574 UDP and TCP on one port are two addresses', async () => {
   assert.deepEqual(await checked('stream {\n server {\n  listen 53 udp;\n  listen 53 udp;\n }\n}\n'), ['4: listen 53 udp is repeated in this server block. nginx refuses it.']);
 });
 test('LK-573 Caddy without TLS listens on plain HTTP', async () => {
-  for (const id of ['caddyfile-generator', 'reverse-proxy-generator']) {
+  for (const id of ['caddyfile-generator', 'nginx-generator']) {
     const off = (await run(id, { server: 'Caddy', tls: false })).text;
     assert.equal(off, 'http://app.example.local {\n  reverse_proxy 127.0.0.1:3000\n}\n');
     assert.equal((await run(id, { server: 'Caddy', tls: true })).text, 'app.example.local {\n  reverse_proxy 127.0.0.1:3000\n}\n');
@@ -374,11 +374,9 @@ test('LK-573 Caddy without TLS listens on plain HTTP', async () => {
   await assert.rejects(run('caddyfile-generator', { upstreamHost: '{$A} b' }), /not a host name/);
   assert.match((await run('nginx-generator', { upstreamHost: '[FD00::5]' })).text, /proxy_pass http:\/\/\[fd00::5\]:3000;/);
   // The public name goes into server_name, where nginx reads { as the start of a block.
-  for (const id of ['nginx-generator', 'reverse-proxy-generator']) {
-    for (const domain of ['{$DOMAIN}', '{env.DOMAIN}', 'a.example {$OTHER}']) await assert.rejects(run(id, { server: 'Nginx', domain, tls: false }), /Caddy placeholder/, domain);
-    for (const domain of ['a{b}', 'a.example;', '{domain}']) await assert.rejects(run(id, { server: 'Nginx', domain }), /not a host name/, domain);
-    for (const domain of ['${NGINX_HOST}', '$host.example', '*.example.com', '"~^www\\d{2}\\.example$"']) assert.ok((await run(id, { server: 'Nginx', domain })).text.includes(`server_name ${domain.toLowerCase().replace('nginx_host', 'NGINX_HOST')};`), domain);
-  }
+  for (const domain of ['{$DOMAIN}', '{env.DOMAIN}', 'a.example {$OTHER}']) await assert.rejects(run('nginx-generator', { server: 'Nginx', domain, tls: false }), /Caddy placeholder/, domain);
+  for (const domain of ['a{b}', 'a.example;', '{domain}']) await assert.rejects(run('nginx-generator', { server: 'Nginx', domain }), /not a host name/, domain);
+  for (const domain of ['${NGINX_HOST}', '$host.example', '*.example.com', '"~^www\\d{2}\\.example$"']) assert.ok((await run('nginx-generator', { server: 'Nginx', domain })).text.includes(`server_name ${domain.toLowerCase().replace('nginx_host', 'NGINX_HOST')};`), domain);
   assert.match((await run('caddyfile-generator', { tls: false, domain: 'https://a.example/, b.example', upstreamHost: 'fd00::5' })).text, /^http:\/\/a\.example, http:\/\/b\.example \{\n {2}reverse_proxy \[fd00::5\]:3000\n/);
 });
 

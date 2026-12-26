@@ -242,8 +242,8 @@ check('duckdb-explorer', 'look-data-4 the table of CSV to DDL takes the rows of 
   for (const [input, rows] of [
     ['Item,Amount\na,"1,250.50"\nb,99.90', [['a', '1250.5'], ['b', '99.9']]], ['Item;Amount\na;1,50\nb;2,25', [['a', '1.5'], ['b', '2.25']]],
     ['Item,Amount\na,5\nb,', [['a', '5'], ['b', null]]], ['Item,Amount\na,+5\nb,7.', [['a', '5'], ['b', '7']]],
-  ]) for (const tool of ['csv-to-sql', 'sql-insert-generator']) {
-    const ddl = await session.runTool('csv-to-ddl', { input, tableName: 't', sampleRows: 0 }), inserts = await session.runTool(tool, { input, table: 't' });
+  ]) {
+    const ddl = await session.runTool('csv-to-ddl', { input, tableName: 't', sampleRows: 0 }), inserts = await session.runTool('csv-to-sql', { input, table: 't' });
     const { table, error } = await session.runTool('duckdb-explorer', { files: file('x.csv', 'x\n1\n'), query: `${ddl.text}\n${inserts.text}\nSELECT coalesce("Item", '') AS i, coalesce(CAST("Amount" AS VARCHAR), 'none') AS a FROM t` });
     assert.equal(error, undefined);
     assert.deepEqual(table.map(([item, amount]) => [item, amount === 'none' ? null : String(Number(amount))]), rows, input);

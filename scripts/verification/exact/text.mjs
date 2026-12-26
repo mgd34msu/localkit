@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readEntries } from '../images.mjs';
 import { atRunTime, paperLines, yaml } from '../compare.mjs';
 
-const letter = 'alpha\nold line\nnew line';
 const body = /<h1[^>]*>Local title<\/h1>\s*<h2[^>]*>Subheading<\/h2>\s*<p><a href="https:\/\/example\.test\/"[^>]*>Example<\/a> and <strong>bold<\/strong>\.<\/p>/;
 // The middle of the exported page is its style sheet, which is the tool's own choice.
 const ownStyle = /^document\.html, capital letters$/;
@@ -43,14 +42,11 @@ const paragraphs = async (bytes) => {
 
 export const exact = {
   'markdown-editor': { check: page, varies: [ownStyle] },
-  'markdown-preview': { check: page, varies: [ownStyle] },
   'markdown-to-html': {
     check: page,
     varies: [ownStyle],
     text: /^<h1 id="local-title">Local title<\/h1>\s*<h2 id="subheading">Subheading<\/h2>\s*<p><a href="https:\/\/example\.test\/">Example<\/a> and <strong>bold<\/strong>\.<\/p>\s*$/,
   },
-  'text-diff': { stats: { Added: '1', Removed: '1' }, text: letter },
-  'markdown-diff': { stats: { Added: '1', Removed: '1' }, text: letter },
   'extract-dates': { stats: { 'Dates found': '2' }, table: [['2026-01-05', '1'], ['12/03/2026', '1']], text: '2026-01-05\n12/03/2026' },
   'extract-ips': {
     stats: { 'Addresses found': '3' },

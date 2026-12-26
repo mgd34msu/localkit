@@ -322,7 +322,7 @@ async function shownAsFile(output, name) {
 }
 // A result as files, for the archive of a batch and for Download. A picture or document that is in no file becomes one, and
 // figures beside it are no file of their own, as in resultFiles(). A preview only illustrates the text or figures, and so does
-// the reduced picture of Image Dimensions.
+// the reduced picture of Image Viewer.
 async function filesOfResult(output, name) {
   const files = await resultFiles(output, name);
   if (files.length && (output.files?.some(file => file?.blob) || output.isReduced || !output.html && !output.canvas && !output.chart)) return files;

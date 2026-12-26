@@ -81,7 +81,7 @@ export const checks = [
     name: 'a backup that is as large as what is stored is imported although the storage is full',
     async run({ open }) {
       // The first value gets as much shorter as the others together get longer.
-      const keys = ['word-counter', 'csv-studio', 'json-formatter', 'markdown-preview', 'text-diff', 'regex-tester', 'case-converter', 'slugify', 'line-sorter', 'base64-text'].map((id) => 'localkit:draft:' + id);
+      const keys = ['word-counter', 'csv-studio', 'json-formatter', 'markdown-editor', 'diff-checker', 'regex-tester', 'case-converter', 'slugify', 'line-sorter', 'base64-text'].map((id) => 'localkit:draft:' + id);
       const backup = Object.fromEntries(keys.map((key, i) => [key, JSON.stringify({ input: 'back ' + 'b'.repeat(i ? 250 : 150) })]));
       for (const free of [0, 5, 60, 400]) {
         const session = await open({ plainHttp: true }), page = await settings(session);

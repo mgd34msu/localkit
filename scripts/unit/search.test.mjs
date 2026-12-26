@@ -64,7 +64,7 @@ const FIRST = `
   parquet-viewer: parquet viewer | parquet file
   spreadsheet-studio: excel to csv | open excel file | spreadsheet | open xlsx
   sqlite-viewer: view sqlite database | open sqlite | sqlite browser
-  standard-deviation: standard deviation
+  statistics-calculator: standard deviation
   toml-converter: toml to json | json to toml
   tsv-to-csv: tsv to csv
   xml-to-json: xml to json
@@ -104,7 +104,7 @@ const FIRST = `
   css-minifier: minify css
   csv-to-sql: csv to sql insert | csv to sql
   curl-converter: curl to javascript | curl to fetch
-  diff-checker: compare code
+  diff-checker: compare code | diff two texts | compare two texts | text diff
   docker-compose-converter: docker run to compose | docker compose from docker run
   git-commands: git cheat sheet | undo last commit
   gitignore-generator: gitignore for node | gitignore
@@ -123,7 +123,7 @@ const FIRST = `
   json-flatten: flatten nested json
   json-minifier: minify json
   json-to-typescript: json to typescript | convert json to typescript types
-  jwt-decoder: jwt decode | decode jwt
+  jwt-decoder: jwt decode | decode jwt | verify signature | verify jwt
   keyboard-tester: keycode tester | test my keyboard
   mime-lookup: mime type of pdf
   mock-data-generator: fake data generator
@@ -136,7 +136,7 @@ const FIRST = `
   sql-formatter: format sql
   sql-playground: run sql on csv file | query csv with sql
   subnet-calculator: subnet calculator | cidr | subnet mask
-  timestamp-converter: unix to date
+  timestamp-converter: unix to date | unix timestamp to date | timestamp to date | date to timestamp | epoch converter
   url-cleaner: remove tracking from link
   url-decoder: decode url
   url-encoder: url encode | encode url
@@ -162,7 +162,6 @@ const FIRST = `
   filename-sanitizer: clean file names
   folder-compare: compare two folders
   folder-size-report: biggest files in folder | biggest files
-  hex-viewer: hex viewer
   iso-browser: open iso file | iso opener | open iso | iso file
   line-ending-converter: crlf to lf | line endings
   mojibake-fixer: fix weird characters | garbled text
@@ -174,7 +173,7 @@ const FIRST = `
   zip-doctor: corrupted zip | broken zip
   zip-tool: unzip file | extract zip | unzip
   # homelab
-  battery-runtime-calculator: battery life
+  battery-runtime-calculator: battery life | ups runtime | ups battery time
   common-ports-reference: port 443 | open ports list | rdp port | mqtt port | port 3389
   compose-generator: docker compose generator
   dig-parser: dns records
@@ -193,12 +192,11 @@ const FIRST = `
   ssh-config-resolver: ssh config
   systemd-unit-generator: systemd service
   ufw-builder: firewall rules
-  ups-runtime-calculator: ups runtime | ups battery time
   url-status-batch: is my website up
   wake-on-lan-builder: wake on lan | wake up my pc over network
   wireguard-generator: wireguard config
   # images
-  add-text-to-image: add text on picture | text to image | image text | add text to jpg | add text to png | write on photo
+  add-text-to-image: add text on picture | text to image | image text | add text to jpg | add text to png | write on photo | meme creator | meme maker | make a meme
   app-icon-generator: icon maker | make icon | icons | app icon
   avif-to-jpg: avif to jpg
   batch-resize: resize pictures in bulk
@@ -206,9 +204,9 @@ const FIRST = `
   blur-image: blur image
   bmp-to-png: bmp to png
   circle-crop: make logo round
-  color-extractor: colors from a photo
-  favicon-generator: favicon | create favicon | favicon maker
-  gif-maker: gif maker | how to make gif | create gif | gif creator | animation maker
+  color-extractor: colors from a photo | dominant colors of an image
+  favicon-generator: favicon | create favicon | favicon maker | ico file | image to icon | jpg to icon | image to icons | png to icon | png to icons
+  gif-maker: gif maker | how to make gif | create gif | gif creator | animation maker | png to gif | images to gif | jpg to gif | animated gif from photos
   gif-to-png: gif to png
   gps-map-plot: where was this photo taken | map with my photos
   ico-extractor: ico to png | icon to png
@@ -219,32 +217,26 @@ const FIRST = `
   image-compress: make picture file size smaller | make image smaller | make photo smaller | make file smaller | reduce photo | how to compress jpg | make image size smaller | smaller image size | reduce photo size | reduce picture file size | reduce file size | compress photo size | compress photos for email
   image-convert: heic converter | iphone photos to jpg | convert bmp | heic to jpg | convert heic | image converter | svg to jpg | gif to webp | jpg converter | online image converter | free image converter online | photo converter | gif to jpg | heic to webp | heic to png
   image-crop: crop a photo | crop photo
-  image-dimensions: picture size in pixels
   image-flip: mirror image
   image-histogram: image histogram
-  image-palette: dominant colors of an image
   image-pixelate: censor face
   image-redact: hide license plate | blur faces | face blur
   image-rotate: rotate | turn photo 90 degrees
   image-split: split image into tiles
   image-to-ascii: ascii art from image | image to ascii | picture to ascii
   image-to-base64: image to base64
-  image-to-ico: ico file | image to icon | jpg to icon | image to icons
   image-transform: flip and crop | rotate flip crop | crop and flip | rotate, flip & crop (batch)
-  image-viewer: image viewer
+  image-viewer: picture size in pixels | image viewer
   jpg-to-png: jpg to png
-  meme-generator: meme creator | meme maker | make a meme
   ocr-studio: image to text | ocr scanned pdf | images to text | text from image | read text in a screenshot
   phone-mockup: iphone mockup
   photo-editor: photo editor
   photo-to-sketch: pencil drawing from photo | photo to sketch
-  png-to-ico: png to icon | png to icons
   png-to-jpg: png to jpeg | png to jpg | convert to jpg | png 2 jpg | png to jpg converter | convert png to jpg
   png-to-webp: png to webp
   psd-to-png: psd to png
-  remove-background: make background transparent | remove background from photo | remove background from image | transparent background
+  remove-background: make background transparent | remove background from photo | remove background from image | transparent background | remove background from logo
   remove-metadata: remove gps from photo
-  remove-white-background: remove background from logo
   scan-corrector: straighten scanned document
   screenshot-stitch-vertical: stitch screenshots | stitch screenshots together
   sepia-filter: sepia
@@ -267,7 +259,6 @@ const FIRST = `
   deshake: stabilize video | shaky video
   extract-audio: extract audio from video | mp4 to mp3 | mp4 to m4a | video to mp3 | video to audio | mp4 2 mp3 | mp4 to wav | converter mp4 to mp3 | mp4 to mp3 converter | mp4 to mp3 online | mp4 to mp3 free | convert mp4 file to mp3 | mp4 file to mp3 file | mp 4 to mp 3 | video to wav | extract audio | audio from video | mp3 from video | music from youtube video file
   gif-frames: gif to frames | gif to images | gif frames | extract frames
-  gif-maker-media: png to gif | images to gif | jpg to gif | animated gif from photos
   metronome: metronome
   mute-video: remove sound from video | video without audio
   noise-generator: white noise
@@ -292,8 +283,8 @@ const FIRST = `
   video-speed: slow down video | speed up video
   video-to-gif: video to gif | mp4 to gif | mov to gif | mkv to gif | webm to gif | gif from video
   video-to-webp: mp4 to webp
-  video-trim-widget: cut video
   video-trim: trim a video
+  video-trim-widget: cut video
   vocal-remover: remove vocals | karaoke
   voice-recorder: record voice | voice recorder | record my voice | test microphone
   webcam-photo: take a selfie
@@ -307,13 +298,12 @@ const FIRST = `
   pdf-attach-files: attach files to pdf
   pdf-bates: bates stamp
   pdf-booklet: booklet
-  pdf-change-password: password on pdf
   pdf-compare: compare two pdf files
   pdf-compress: compress a pdf file | make pdf smaller | make smaller pdf | reduce size of pdf | pdf size reducer | make my pdf smaller
   pdf-crop: crop pdf margins | trim pdf margins
   pdf-delete-blank: remove blank pages from pdf | pdf blank pages remove
   pdf-delete-pages: delete a page from pdf | remove pages by range | delete pages from pdf | take pages out of a pdf
-  pdf-editor: edit pdf text
+  pdf-editor: edit pdf text | edit pdf
   pdf-extract: extract pages from pdf | extract pages
   pdf-form-filler: fill out pdf form | fill in a pdf form
   pdf-images: extract images from a pdf
@@ -321,7 +311,7 @@ const FIRST = `
   pdf-merge: join pdf files | combine two pdfs | how to merge pdf | free pdf merge tool | merge pdf online free
   pdf-n-up: two pages per sheet | print two pages on one sheet
   pdf-page-numbers: page numbers pdf | add page numbers to pdf | number the pages
-  pdf-protect: password protect pdf | encrypt pdf
+  pdf-protect: password on pdf | password protect pdf | encrypt pdf
   pdf-redact: black out text in pdf
   pdf-reorder: reorder pages
   pdf-resize: resize pdf to a4
@@ -329,7 +319,6 @@ const FIRST = `
   pdf-sign: sign a pdf | sign a document
   pdf-split: split a pdf | split pdf every 10 pages
   pdf-split-bookmarks: pdf bookmarks
-  pdf-studio: edit pdf
   pdf-to-html: pdf to html
   pdf-to-images: pdf to images | image from pdf | images from pdf
   pdf-to-jpg: pdf to jpg
@@ -352,9 +341,8 @@ const FIRST = `
   decrypt-text: decrypt message
   encrypt-file: encrypt a file | file encryption
   encrypt-text: encrypt message
-  exif-viewer: view exif
   file-hash: file checksum | verify md5 | sha 256 file | md5 file | verify sha1 | sha 256 checksum | sha256 checksum | sha256 verify | verify sha 256 | md5 checksum | md 5 checksum
-  jwt-inspect: verify signature | verify jwt
+  image-metadata: view exif
   openpgp-tool: pgp
   passphrase-generator: passphrase
   password-generator: strong password | create password | password maker | password generator online
@@ -367,7 +355,7 @@ const FIRST = `
   self-signed-certificate: self signed certificate | self signed certificate generator | create ssl certificate
   shamir-secret-sharing: split secret
   ssh-key-generator: generate ssh key | key generator | ssh key generator | ssh key
-  steganography-tool: hide message in image | hide message in picture
+  stego-tool: hide message in image | hide message in picture
   token-generator: api key generator
   totp-generator: 2fa code | 2fa
   # social
@@ -407,9 +395,8 @@ const FIRST = `
   line-counter: count lines
   line-numbers: number lines
   lorem-ipsum: lorem ipsum | lorem ipsum generator | dummy text
-  markdown-editor: md
+  markdown-editor: md | md viewer | markdown preview
   markdown-link-extractor: extract links
-  markdown-preview: md viewer | markdown preview
   markdown-table-generator: markdown table | csv to markdown
   markdown-to-docx: markdown to docx | markdown to word
   markdown-to-html: markdown to html | md to html
@@ -427,7 +414,6 @@ const FIRST = `
   snake-case: snake case
   sort-lines: sort lines alphabetically | sort list alphabetically
   strip-html-tags: strip html | html to text
-  text-diff: diff two texts | compare two texts
   text-summarizer: summarize text | summarize article
   title-case: capitalize every word | capitalize each word
   uppercase: uppercase
@@ -506,7 +492,6 @@ const FIRST = `
   tip-calculator: tip calculator | tip 20 percent
   typing-test: typing speed | learn typing
   unit-converter: unit converter app | conversion table
-  unix-timestamp: unix timestamp to date | timestamp to date | date to timestamp | epoch converter
   vat-calculator: vat | sales tax
   vcard-qr: contact qr
   volume-converter: liters to gallons
@@ -539,11 +524,12 @@ const ONE_OF = `
   zip to tar: archive-converter
   convert zip to tar: archive-converter
   tar to zip: archive-converter
-  webp to gif: gif-maker,gif-maker-media
-  png to gif: gif-maker,gif-maker-media
+  webp to gif: gif-maker
+  png to gif: gif-maker
   create table: csv-to-ddl,markdown-table-generator,ascii-table / csv-to-ddl
   open graph: og-image-maker / meta-tag-generator
-  verify signature: jwt-decoder,jwt-inspect
+  verify signature: jwt-decoder
+  hex viewer: hexdump-viewer,file-inspector / file-inspector
   convert to pdf: images-to-pdf,text-to-pdf,markdown-to-pdf,docx-to-pdf,html-to-pdf
   convert files to pdf: images-to-pdf,text-to-pdf,markdown-to-pdf,docx-to-pdf,html-to-pdf
   extract text from image: ocr-studio
@@ -585,7 +571,7 @@ test('the searches in which pressing Enter at once matters most open a tool that
     const [query, wanted] = line.trim().split(': '), [first, five] = wanted.split(' / ');
     return [query, first.split(','), five];
   });
-  assert.equal(rows.length, 50);
+  assert.equal(rows.length, 51);
   assert.deepEqual(wrongFirst(rows), []);
   for (const [query, , five] of rows) if (five) assert.ok(ids(query).slice(0, 5).includes(five), query);
 });
@@ -638,7 +624,7 @@ test('a noun finds what its verb finds, and British spellings what the American 
   }
   for (const [british, american] of [['analyse csv', 'analyze csv'], ['analyse log', 'analyze log'], ['analysing text', 'analyzing text'], ['summarise text', 'summarize text'], ['visualise data', 'visualize data'], ['minimise css', 'minimize css'],
     ['optimised image', 'optimized image'], ['organiser', 'organizer'], ['colourise photo', 'colorize photo'], ['capitalise text', 'capitalize text']]) assert.deepEqual(ids(british), ids(american), british);
-  assert.deepEqual(wrongFirst([['file comparison', ['file-compare']], ['pdf comparison', ['pdf-compare']], ['text comparison', ['text-diff', 'diff-checker']], ['json comparison', ['json-diff']], ['image comparison', ['image-compare']],
+  assert.deepEqual(wrongFirst([['file comparison', ['file-compare']], ['pdf comparison', ['pdf-compare']], ['text comparison', ['diff-checker']], ['json comparison', ['json-diff']], ['image comparison', ['image-compare']],
     ['checksum verification', ['sums-verifier', 'file-hash']], ['file verification', ['sums-verifier', 'file-hash']], ['size reduction', ['pdf-compress', 'image-compress']], ['minification', ['json-minifier', 'css-minifier', 'html-minifier']],
     ['analyse csv', ['csv-analyzer']], ['analyse text', ['text-analyzer']], ['summarise text', ['text-summarizer']], ['visualise json', ['json-graph-viewer']], ['visualise data', ['csv-chart']], ['minimise css', ['css-minifier']], ['certification', ['cert-inspector']]]), []);
 });
@@ -665,14 +651,14 @@ test('how "x converter" and "x to y" are read takes nothing from a tool that has
 });
 
 test('"authorization" and "organization" are words of their own in every spelling and number', () => {
-  for (const [query, id, not] of [['authorization', 'basic-auth-header', 'authorized-keys-linter'], ['organization', 'mermaid-studio', 'pdf-organizer']]) {
+  for (const [query, id, not] of [['authorization', 'basic-auth-header', 'authorized-keys-linter'], ['organization', 'mermaid-studio', 'pdf-reorder']]) {
     for (const form of [query, `${query}s`, query.replace('z', 's'), `${query.replace('z', 's')}s`]) {
       assert.equal(ids(form)[0], id, form);
       assert.ok(!ids(form).includes(not), `${form}: ${not}`);
     }
   }
   assert.equal(ids('authorized keys')[0], 'authorized-keys-linter');
-  assert.equal(ids('organizer')[0], 'pdf-organizer');
+  assert.equal(ids('organizer')[0], 'pdf-reorder');
 });
 
 test('"zip converter" and "data converter" ask for tools that are named so, not for those that also hand out a ZIP file', () => {
@@ -689,7 +675,7 @@ test('"pdf maker" and "create a pdf" list the tools that make PDF files near the
     const found = ids(query).slice(0, 6);
     for (const id of ['images-to-pdf', 'text-to-pdf', 'html-to-pdf', 'docx-to-pdf']) assert.ok(found.includes(id), `${query}: ${id} is not in ${found}`);
   }
-  assert.deepEqual(wrongFirst([['gif maker', ['gif-maker']], ['gif generator', ['gif-maker']], ['zip maker', ['zip-create']], ['create epub', ['epub-builder']], ['icon maker', ['app-icon-generator']], ['csv generator', ['mock-csv']], ['json generator', ['mock-json']],
+  assert.deepEqual(wrongFirst([['gif maker', ['gif-maker']], ['gif generator', ['gif-maker']], ['zip maker', ['zip-create']], ['create epub', ['epub-builder']], ['icon maker', ['app-icon-generator']], ['csv generator', ['mock-csv']], ['json generator', ['mock-data-generator']],
     ['markdown generator', ['markdown-table-generator']], ['make docx', ['markdown-to-docx']], ['make pdf smaller', ['pdf-compress']], ['create pdf from photos', ['images-to-pdf']]]), []);
 });
 
@@ -704,7 +690,7 @@ test('two file types typed as one word with "to" or "2" are read like the same w
 });
 
 test('everyday words count little beside the thing they are about', () => {
-  assert.deepEqual(wrongFirst([['who made this photo', ['exif-viewer', 'image-metadata']], ['who took this photo', ['exif-viewer', 'image-metadata']], ['who made my zip', ['zip-tool', 'zip-browser']], ['correct the date of my photos', ['exif-date-renamer']],
+  assert.deepEqual(wrongFirst([['who made this photo', ['image-metadata']], ['who took this photo', ['image-metadata']], ['who made my zip', ['zip-tool', 'zip-browser']], ['correct the date of my photos', ['exif-date-renamer']],
     ['pdf wont print', ['pdf-unlock', 'pdf-restrict']], ['make my pdf safe to send', ['pdf-protect', 'pdf-remove-metadata']], ['zip wont open', ['zip-tool', 'zip-browser']], ['print long text', ['text-pagination']], ['send big file', ['zip-create']],
     ['is this link safe', ['safelink-decoder']], ['is my download correct', ['sums-verifier']], ['correct colors of photo', ['photo-editor']]]), []);
   assert.deepEqual(ids("pdf won't print"), ids('pdf wont print'));
@@ -757,7 +743,7 @@ test('the same search in other words finds the same tool', () => {
   assert.deepEqual(ids('the video converter'), ids('video converter'));
   assert.ok(ids('json schema generator').includes('json-schema'));
   assert.ok(ids('json -generator').includes('json-schema'), 'a former name does not leave a tool out');
-  for (const query of ['icon', 'create icon']) for (const id of ['app-icon-generator', 'favicon-generator', 'png-to-ico', 'image-to-ico']) assert.ok(ids(query).includes(id), `${query}: ${id}`);
+  for (const query of ['icon', 'create icon']) for (const id of ['app-icon-generator', 'favicon-generator']) assert.ok(ids(query).includes(id), `${query}: ${id}`);
 });
 
 test('a word that fits nothing leaves the other words their tools, and words that mean nothing find none', () => {

@@ -402,19 +402,19 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'LK-313 a result that is only a file is passed on as its content, not its name',
     async run({ open }) {
       const { page, origin, openTool } = await open();
       const text = '# Title\n\nOne two three four five six seven eight nine ten.';
-      await openTool('markdown-preview?chain=word-counter');
+      await openTool('markdown-editor?chain=word-counter');
       await field(page, 'input').fill(text);
       await run(page).click();
       const input = await until(() => field(page, 'input', 1).inputValue(), (value) => value !== '', 'nothing was passed on');
       assert.match(input, /<h1\b[^>]*>Title<\/h1>/);
       assert.match(input, /nine ten/);
       await page.goto(`${origin}/#/recipes`);
-      await page.locator('[data-step-tool="0"]').selectOption('markdown-preview');
+      await page.locator('[data-step-tool="0"]').selectOption('markdown-editor');
       await page.locator('[data-recipe-add-step]').click();
       await page.locator('[data-step-tool="1"]').selectOption('word-counter');
       await page.locator('#recipe-input').fill(text);

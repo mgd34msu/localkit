@@ -722,7 +722,7 @@ export const checks = [
     name: 'LK-843 an empty number box starts nothing',
     async run({ open }) {
       const session = await open({ init: () => { window.tones = 0; const make = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.tones++; return make.call(this); }; } });
-      for (const tool of ['metronome', 'timer', 'countdown-timer', 'pomodoro-timer']) {
+      for (const tool of ['metronome', 'timer', 'pomodoro-timer']) {
         const page = await session.openTool(tool);
         await page.fill(widget + ' input', '');
         await page.click('[data-start]');
@@ -755,7 +755,7 @@ export const checks = [
       if (engine === 'firefox') tones[0][0] = Math.min(tones[0][0], begin);
       assert.deepEqual(tones.map(([, frequency]) => frequency), [880, 440, 880, 880]);
       [0, 2, 3, 5].forEach((at, i) => assert.ok(Math.abs(tones[i][0] - begin - at) < 0.25, JSON.stringify(tones)));
-      page = await session.openTool('countdown-timer');
+      page = await session.openTool('timer');
       await page.fill(widget + ' input', '0.05');
       await page.evaluate(() => { window.slow = true; });
       await page.click('[data-start]');

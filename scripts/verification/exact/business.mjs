@@ -217,7 +217,6 @@ export const exact = {
   ...Object.fromEntries(
     [
       ['social-image-maker', '1080 × 1080'],
-      ['social-image-resizer', '1080 × 1080'],
       ['instagram-post-image', '1080 × 1080'],
       ['instagram-story-image', '1080 × 1920'],
       ['x-post-image', '1600 × 900'],

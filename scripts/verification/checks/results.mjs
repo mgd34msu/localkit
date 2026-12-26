@@ -222,14 +222,14 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'LK-744 a table without rows in a shown document has nothing to sort',
     async run({ open }) {
       const session = await open(), { page } = session;
-      await session.runTool('markdown-preview', { input: '| a | b |\n|---|---|' });
+      await session.runTool('markdown-editor', { input: '| a | b |\n|---|---|' });
       await page.locator('#result th').first().click();
       assert.equal(await page.locator('#result th button, #result [data-table-filter]').count(), 0);
-      await session.runTool('markdown-preview', { input: '| a |\n|---|\n| 10 |\n| 9 |' });
+      await session.runTool('markdown-editor', { input: '| a |\n|---|\n| 10 |\n| 9 |' });
       await sortBy(page, 'a');
       assert.deepEqual(await cells(page), ['9', '10']);
       assert.equal(session.log.filter((line) => line.startsWith('pageerror')).join(), '');
@@ -371,14 +371,14 @@ export const checks = [
     },
   },
   {
-    tool: 'jwt-inspect',
+    tool: 'jwt-decoder',
     name: 'LK-727 Try sample loads input that the tool accepts and finds something in',
     async run({ open }) {
       const session = await open(), { page } = session;
       const expected = {
-        'jwt-inspect': /"name": "Ada"/, 'json-unescape': /^He said "hello"/, 'github-url-parser': /nodejs/, 'markdown-toc': /\[Install\]\(#install\)/,
+        'json-unescape': /^He said "hello"/, 'github-url-parser': /nodejs/, 'markdown-toc': /\[Install\]\(#install\)/,
         'markdown-link-extractor': /https:\/\/example\.test\/manual/, 'jwt-decoder': /"name": "Ada"/, 'git-commands': /git switch/, 'http-headers-reference': /Cache-Control/,
-        'duplicate-word-finder': /blue/, 'repeated-phrase-finder': /the blue sky/, 'query-string-builder': /^q=hello\+world&lang=en/, 'utm-cleaner': /^https:\/\/example\.test\/article\?id=7$/,
+        'duplicate-word-finder': /blue/, 'repeated-phrase-finder': /the blue sky/, 'query-string-builder': /^q=hello\+world&lang=en/, 'url-cleaner': /^https:\/\/example\.test\/article\?id=7$/,
         'invisible-char-inspector': /U\+200B/, 'user-agent': /Chrome/,
       };
       for (const [id, pattern] of Object.entries(expected)) {
@@ -524,12 +524,12 @@ export const checks = [
     },
   },
   {
-    tool: 'exif-viewer',
+    tool: 'image-metadata',
     name: 'the date of a photo is shown and copied as the photo states it, whatever the zone of this computer is',
     async run({ open }) {
       // A JPEG of one pixel gets an EXIF block with Make and DateTime.
       const session = await open({ context: { ...clipboard.context, timezoneId: 'America/Chicago' } }), { page } = session;
-      await session.openTool('exif-viewer');
+      await session.openTool('image-metadata');
       const picture = Buffer.from(await page.evaluate(async () => {
         const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 });
         canvas.getContext('2d').fillRect(0, 0, 8, 8);
@@ -545,10 +545,8 @@ export const checks = [
       });
       const head = Buffer.from([0xff, 0xe1, 0, tiff.length + 8, 0x45, 0x78, 0x69, 0x66, 0, 0]);
       const photo = { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([picture.subarray(0, 2), head, tiff, picture.subarray(2)]) };
-      for (const id of ['exif-viewer', 'image-metadata']) {
-        assert.match((await session.runTool(id, { files: photo })).tree, /Make "Canon"ModifyDate "2024-07-14 18:22:05"/);
-        assert.equal(JSON.parse(await copied(page, () => press(page, 'copy'))).ModifyDate, '2024-07-14 18:22:05');
-      }
+      assert.match((await session.runTool('image-metadata', { files: photo })).tree, /Make "Canon"ModifyDate "2024-07-14 18:22:05"/);
+      assert.equal(JSON.parse(await copied(page, () => press(page, 'copy'))).ModifyDate, '2024-07-14 18:22:05');
     },
   },
   {
@@ -632,14 +630,14 @@ export const checks = [
     },
   },
   {
-    tool: 'text-diff',
+    tool: 'diff-checker',
     name: 'the comparison itself is copied and handed over, with its marks',
     async run({ open }) {
       const session = await open(clipboard), { page } = session;
       const before = 'Pay 100 euros by Monday.\nThanks', after = 'Pay 250 euros by Friday.\nThanks';
       const lines = '-Pay 100 euros by Monday.\n+Pay 250 euros by Friday.\n Thanks';
       for (const [id, values, expected] of [
-        ['text-diff', { mode: 'Words' }, 'Pay [-100-]{+250+} euros by [-Monday-]{+Friday+}.\nThanks'], ['text-diff', { mode: 'Lines' }, lines], ['diff-checker', { mode: 'Lines' }, lines], ['markdown-diff', { mode: 'Lines' }, lines],
+        ['diff-checker', { mode: 'Words' }, 'Pay [-100-]{+250+} euros by [-Monday-]{+Friday+}.\nThanks'], ['diff-checker', { mode: 'Lines' }, lines],
       ]) {
         await session.runTool(id, { before, after, ...values });
         assert.equal(await copied(page, () => press(page, 'copy')), expected, id);
@@ -657,7 +655,7 @@ export const checks = [
       const session = await open(), { page } = session, { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
       const input = '# Numbers\n\n| Region | Revenue | Note | Plain |\n| :--- | ---: | :-: | --- |\n| North | 1,200 | x | a |\n| South | 9 | y | b |';
       const aligned = (scope) => page.evaluate((scope) => [...document.querySelectorAll(`${scope} tr`)].map((row) => [...row.cells].map((cell) => getComputedStyle(cell).textAlign.replace(/^-\w+-/, '')).join()), scope);
-      for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
+      for (const id of ['markdown-editor', 'markdown-to-html']) {
         await session.runTool(id, { input });
         assert.deepEqual(await aligned('#result'), Array(3).fill('left,right,center,left'), id);
       }
@@ -855,11 +853,11 @@ export const checks = [
         assert.ok(first > .9 && stop < first && start < .1 && end > start, JSON.stringify([line, first, stop, start, end]));
         assert.equal(await page.locator('#result .text-output').evaluate((node) => { node.focus(); return node.innerText; }), `${line}\nplain words.`);
       }
-      await session.runTool('text-diff', { before: 'שלום עולם.\nשורה', after: 'שלום לכולם.\nשורה' });
+      await session.runTool('diff-checker', { before: 'שלום עולם.\nשורה', after: 'שלום לכולם.\nשורה' });
       assert.ok((await places('#result .diff-output', 'שורה', 0))[0] > .9);
       // In Chromium the style makes a long line take seconds for every key, so other texts and very long lines do without it.
       const style = () => page.locator('#result :is(.text-output, .diff-output)').first().evaluate((node) => getComputedStyle(node).unicodeBidi);
-      await session.runTool('text-diff', { before: 'one\ntwo', after: 'one\nthree' });
+      await session.runTool('diff-checker', { before: 'one\ntwo', after: 'one\nthree' });
       assert.notEqual(await style(), 'plaintext');
       for (const input of ['plain words.', 'שלום ' + 'x'.repeat(150000)]) {
         await session.runTool('trim-whitespace', { input });

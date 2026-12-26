@@ -13,7 +13,6 @@ const socialSizes = {
   'og-image-maker': [1200, 630],
   'profile-picture-maker': [512, 512],
   'social-image-maker': [1080, 1080],
-  'social-image-resizer': [1080, 1080],
   'x-header-image': [1500, 500],
   'x-post-image': [1600, 900],
   'youtube-banner-image': [2560, 1440],
@@ -21,7 +20,7 @@ const socialSizes = {
 };
 const generated = [900, 550];
 const rasterSizes = {
-  'gif-maker-media': [480, 320],
+  'gif-maker': [480, 320],
   ...socialSizes,
   'pdf-contact-sheet': [708, 168],
   'dicom-viewer': [128, 128],
@@ -34,11 +33,8 @@ const rasterSizes = {
   'video-to-webp': [480, 270],
   'sticker-maker': [512, 512],
   'filmstrip-sheet': [1296, 562],
-  'background-generator': generated,
   'gradient-generator': generated,
   'mesh-gradient-generator': generated,
-  'css-noise-generator': generated,
-  'css-pattern-generator': generated,
   'noise-texture-generator': generated,
   'pattern-generator': generated,
   'svg-to-png': [120, 50],
@@ -57,12 +53,9 @@ const rasterSizes = {
 const imageExtensions = /\.(?:png|webp|jpe?g|gif|avif)$/i;
 export const imageInputs = {
   'green-screen-remover': { files: 'green.png' },
-  ...Object.fromEntries(
-    ['remove-background', 'remove-white-background', 'signature-extractor'].map((id) => [id, { files: 'cutout.png' }]),
-  ),
+  'remove-background': { files: 'cutout.png' },
   'image-crop': { x: 30, y: 50, width: 180, height: 80 },
   'image-flip': { horizontal: false, vertical: true },
-  'image-effects': { filter: 'Grayscale' },
   'image-filters': { filter: 'Invert' },
   'posterize-image': { amount: 65 },
   'threshold-image': { amount: 45 },
@@ -142,7 +135,7 @@ export async function readEntries(bytes) {
 export async function verifyImages(id, exports, values, fixture) {
   if (!exports.length) return false;
   const { name, bytes } = exports[0];
-  if (['batch-images', 'gif-frames'].includes(id)) {
+  if (['batch-resize', 'gif-frames'].includes(id)) {
     const pictures = [...(await readEntries(bytes)).values()];
     const check = (expected) => assert.deepEqual(pictures.map((entry) => imageDimensions(entry)[0]), expected);
     if (id === 'gif-frames') {
@@ -165,7 +158,7 @@ export async function verifyImages(id, exports, values, fixture) {
     assert.ok(blank.every((value) => value === 255));
     assert.notDeepEqual(pixelData(bytes), blank);
   }
-  if (id === 'remove-metadata' || id === 'exif-remover')
+  if (id === 'remove-metadata')
     closeColor(sampleImage(bytes, 120, 100), sampleImage(await readFile(join(fixture, [values.files].flat()[0])), 120, 100));
   if (id === 'profile-picture-maker') {
     assert.equal(sampleImage(bytes, 0, 0)[3], 0);

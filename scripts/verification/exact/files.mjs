@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { json, near } from '../compare.mjs';
-import { imageDimensions, pixelData, pixelOf, readEntries, samePixels } from '../images.mjs';
+import { imageDimensions, pixelData, pixelOf, readEntries } from '../images.mjs';
 
 const sha = (bytes, kind = 'sha256') => createHash(kind).update(bytes).digest('hex');
 const alpha = 'Alpha fixture\n';
@@ -76,14 +76,6 @@ const about = (name, stats) => ({
 });
 
 export const exact = {
-  'batch-images': {
-    stats: { Images: '2' },
-    async check({ files }, { sample, run }) {
-      const found = await readEntries(files[0].bytes);
-      for (const name of ['chart.png', 'chart2.png'])
-        samePixels(found.get(name), run('magick', ['-', '-resize', '800x533!', 'png:-'], await sample(name)), 2, name);
-    },
-  },
   'zip-tool': zipList,
   'zip-browser': zipList,
   'zip-create': { stats: { Files: '2' } },
@@ -343,10 +335,10 @@ export const exact = {
       ]);
     },
   },
-  ...Object.fromEntries(['file-inspector', 'hex-viewer'].map((id) => [id, {
+  'file-inspector': {
     ...about('alpha.txt', { 'Reported MIME': 'text/plain', 'Detected MIME': 'Unknown', 'Detected extension': '—' }),
     // As hexdump -C writes it, with one space instead of several
     text: (text) => assert.equal(text.trim().replaceAll(/ +/g, ' '), '00000000 41 6c 70 68 61 20 66 69 78 74 75 72 65 0a |Alpha fixture.|'),
-  }])),
+  },
   'file-type-detector': about('chart.png', { 'Reported MIME': 'image/png', 'Detected MIME': 'image/png', 'Detected extension': 'png' }),
 };

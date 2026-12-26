@@ -38,7 +38,7 @@ export const checks = [
       const page = await visit(session, '#/browse', '#main .tool-card');
       await openDialog(page);
       for (const [query, wanted] of Object.entries({
-        mov: 'video-converter', 'mp4 to mp3': 'extract-audio', 'png to icon': 'png-to-ico', 'jpg to icon': 'image-to-ico', 'open rar file': '7z-browser', 'open 7z file': '7z-browser',
+        mov: 'video-converter', 'mp4 to mp3': 'extract-audio', 'png to icon': 'favicon-generator', 'jpg to icon': 'favicon-generator', 'open rar file': '7z-browser', 'open 7z file': '7z-browser',
         'collage maker': 'image-combine', 'blur faces': 'image-redact', 'csv to excel converter': 'data-suite', 'todo app': 'kanban-board', 'cm to feet': 'length-converter',
         'make photo smaller': 'image-compress', 'verify md5': 'file-hash', 'sha 256': 'hash-generator', '8px': 'grid-calculator', 'remove pages by range': 'pdf-delete-pages', 'convert dpi': 'dpi-calculator',
         'free video converter': 'video-converter', 'online json viewer': 'json-viewer', 'mp4 to wav': 'extract-audio', 'mp4 to jpg': 'video-frames', unrar: '7z-browser', 'zip to tar': 'archive-converter',
@@ -106,7 +106,7 @@ export const checks = [
       const page = await visit(session, '#/browse', '#main .tool-card');
       const wanted = Object.entries({
         'zip converter': 'archive-converter', 'convert zip files': 'archive-converter', 'pdf creator': 'text-to-pdf', 'create a pdf': 'text-to-pdf', 'picture frame': 'image-border', 'framed photo': 'image-border',
-        heictopng: 'image-convert', mp4topng: 'video-frames', jpg2pdf: 'images-to-pdf', word2pdf: 'docx-to-pdf', mp42gif: 'video-to-gif', 'who made this photo': 'exif-viewer', 'correct the date of my photos': 'exif-date-renamer',
+        heictopng: 'image-convert', mp4topng: 'video-frames', jpg2pdf: 'images-to-pdf', word2pdf: 'docx-to-pdf', mp42gif: 'video-to-gif', 'who made this photo': 'image-metadata', 'correct the date of my photos': 'exif-date-renamer',
         'pdf won’t print': 'pdf-unlock', 'make my pdf safe to send': 'pdf-protect', 'diff -r': 'folder-compare', 'nginx -t': 'proxy-config-checker', 'ssh-keygen -t ed25519': 'ssh-key-generator', 'utf-8 bytes': 'hex-encoder', 'is it utf-8': 'encoding-detector',
       });
       await openDialog(page);
@@ -185,7 +185,7 @@ export const checks = [
       const session = await open();
       const page = await visit(session, '#/browse', '#main .tool-card'), all = (await inList(page)).length;
       const wanted = [['photoshop', 'image-editor'], ['8px', 'grid-calculator'], ['8px grid calculator', 'grid-calculator'], ['remove pages by range', 'pdf-delete-pages'], ['json schema generator', 'json-schema'],
-        ['convert dpi', 'dpi-calculator'], ['flip and crop', 'image-transform'], ['create icon', 'image-to-ico'], ['icons', 'png-to-ico'], ['collage maker', 'image-combine'], ['shrink holiday pictures', 'image-compress']];
+        ['convert dpi', 'dpi-calculator'], ['flip and crop', 'image-transform'], ['create icon', 'favicon-generator'], ['icons', 'favicon-generator'], ['collage maker', 'image-combine'], ['shrink holiday pictures', 'image-compress']];
       for (const [query, id] of wanted) {
         await page.fill('#catalog-filter', query);
         await page.waitForFunction((id) => document.querySelector(`#catalog-items a[href^="#/tool/${id}"]`), id);

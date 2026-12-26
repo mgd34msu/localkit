@@ -61,7 +61,7 @@ checks.push({
       '---\ntitle: "  "\n---\n# H': 'H',
       [markdown]: 'LocalKit document',
     };
-    for (const [input, title] of Object.entries(titles)) for (const id of input.startsWith('Intro') ? ['markdown-to-html', 'markdown-editor', 'markdown-preview'] : ['markdown-to-html']) {
+    for (const [input, title] of Object.entries(titles)) for (const id of input.startsWith('Intro') ? ['markdown-to-html', 'markdown-editor'] : ['markdown-to-html']) {
       const { files } = await session.runTool(id, { input });
       const html = files[0].bytes.toString();
       assert.equal(heading(html), title, `${id}: ${input}`);
@@ -101,7 +101,7 @@ checks.push({
   name: 'a file name with a dot keeps its last part in the download and the title',
   async run({ open }) {
     const session = await open({ plainHttp: true }), files = [{ name: 'release 1.2.md', mimeType: 'text/markdown', buffer: Buffer.from('Text without a heading') }];
-    for (const id of ['markdown-to-html', 'markdown-editor', 'markdown-preview']) {
+    for (const id of ['markdown-to-html', 'markdown-editor']) {
       const { files: [file] } = await session.runTool(id, { files });
       assert.deepEqual([file.name, heading(file.bytes.toString())], ['release 1.2.html', 'release 1.2'], id);
     }
@@ -110,12 +110,12 @@ checks.push({
 
 checks.push({
   tool: 'markdown-link-extractor',
-  name: 'the links are those that Markdown Preview shows below the settings',
+  name: 'the links are those that Markdown Editor shows below the settings',
   async run({ open }) {
     const session = await open({ plainHttp: true });
     for (const input of ['---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](https://c.example/)', '---\n{"url":"https://no.com"}\n---\n[a](https://b.example/)',
       ...['- https://no.com', 'my title: https://no.com', 'last updated: 2026-01-05\nurl: https://no.com', '$schema: https://no.com', '  url: https://no.com', 'title:https://no.com', '@id: https://no.com', '? url\n: https://no.com'].map((settings) => `---\n${settings}\n---\n[a](https://b.example/)`)]) {
-      const { files } = await session.runTool('markdown-preview', { input });
+      const { files } = await session.runTool('markdown-editor', { input });
       const shown = Array.from(files[0].bytes.toString().matchAll(/<a [^>]*href="([^"]*)"/g), ([, url]) => url);
       assert.ok(shown.length);
       assert.deepEqual((await session.runTool('markdown-link-extractor', { input })).text.trim().split('\n').map((line) => line.split('\t')[1]), shown, input);

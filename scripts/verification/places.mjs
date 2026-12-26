@@ -14,7 +14,6 @@ export const outsidePlaces = {
   'pdf-editor': [{ action: 'Text', x: 0, y: 5000 }, /Top 5000 lies outside page 1/],
   'pdf-redact': [{ x: 5000, y: 0, ...size }, /The rectangle falls outside page 1/],
   'pdf-sign': [{ label: 'Jo', x: 0, y: 5000 }, /Top 5000 lies outside page 1/],
-  'pdf-studio': [{ action: 'Text', x: 5000, y: 0 }, /Left 5000 lies outside page 1/],
   'photo-editor': [{ shape: 'Rectangle', shapeX: 5000 }, /Annotation left 5000 lies outside the picture/],
   'video-crop': [{ x: 5000, y: 0, w: 50, h: 50 }, /The crop area goes past the edge/],
 };

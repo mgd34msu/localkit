@@ -181,19 +181,6 @@ export const exact = {
       assert.ok(difference(first, still(samplePath, 0, 'crop=360:360')) < 10);
     },
   },
-  'gif-maker-media': {
-    async check({ files }, { run, sample }) {
-      const delays = run('magick', ['identify', '-format', '%T ', '-'], files[0].bytes).toString().trim();
-      assert.equal(delays, '27 27');
-      for (const [i, name] of ['chart.png', 'chart2.png'].entries())
-        samePixels(
-          run('magick', [`gif:-[${i}]`, 'png:-'], files[0].bytes),
-          run('magick', ['-', '-resize', '480x320!', 'png:-'], await sample(name)),
-          6,
-          name,
-        );
-    },
-  },
   'gif-frames': {
     stats: { Frames: '2' },
     async check({ files }, { sample }) {

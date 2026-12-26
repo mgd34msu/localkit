@@ -101,8 +101,7 @@ tools['contrast-checker'] = tool('Measure WCAG contrast for two solid colors.', 
 }, { auto: true, live: true });
 
 for (const [id, shape, about] of [
-  ['gradient-generator', 'Linear', 'Blend three colors into a CSS gradient (linear at first) and a background picture as PNG.'],
-  ['background-generator', 'Radial', 'Make a three-color background (a radial gradient at first) as CSS and as a PNG of any size.'],
+  ['gradient-generator', 'Linear', 'Blend three colors into a linear, radial, conic or mesh gradient, as CSS and as a PNG background of any size.'],
   ['mesh-gradient-generator', 'Mesh', 'Melt three soft color spots into a mesh gradient, as CSS and as a PNG background.'],
 ]) {
   tools[id] = tool(about, [...palette, choice('shape', 'Gradient type', ['Linear', 'Radial', 'Conic', 'Mesh'], shape), num('angle', 'Angle (degrees)', 130, -360, 360), ...cssSize], async ({ first, second, third, shape, angle, width, height }) => {
@@ -151,10 +150,8 @@ for (const [id, [description, fields, run]] of Object.entries(cssRecipes)) tools
 }, { auto: true, live: true });
 
 for (const [id, about] of Object.entries({
-  'pattern-generator': 'Make a seamless picture of dots, stripes or checks in two colors, as PNG and CSS.',
-  'css-pattern-generator': 'Make a repeating dot, stripe or checker background for a web page and copy its CSS.',
-  'css-noise-generator': 'Make a grainy background and copy it as CSS, with the tile inside the code, or save a PNG.',
-  'noise-texture-generator': 'Make a seamless grain picture from random dots in two colors, as PNG and CSS.',
+  'pattern-generator': 'Make a seamless pattern of dots, stripes or checks in two colors, as a PNG picture and as CSS for a web page.',
+  'noise-texture-generator': 'Make a seamless grain picture from random dots in two colors, as PNG and as CSS with the tile inside the code.',
 })) {
   const noise = id.includes('noise');
   tools[id] = tool(about, [choice('mode', 'Pattern', ['Dots', 'Stripes', 'Checkerboard', 'Noise'], noise ? 'Noise' : 'Dots'), color('bg', 'Base color', '#313a33'), color('ink', 'Pattern color', '#b7d873'), num('tile', 'Tile size (px)', 24, 2, 300), ...cssSize], async ({ mode, bg, ink, tile, width, height }) => {
@@ -199,10 +196,7 @@ tools['font-inspector'] = tool('Open a font file (TTF, OTF, WOFF) to see its nam
   return { stats: { Name: family, Glyphs: font?.numGlyphs || '—', 'Units per em': font?.unitsPerEm || '—', Bytes: file.size }, ...(font ? { tree: font.names } : {}), preview: preview(`@font-face{font-family:LocalPreview;src:url(data:font/woff2;base64,${encoded});}.sample{font-family:LocalPreview,system-ui;}`, '<div class="sample">' + escape(sample) + '</div>') };
 });
 const responsive = [num('minWidth', 'Small viewport (px)', 360, 1), num('maxWidth', 'Large viewport (px)', 1440, 1), num('min', 'Minimum size (px)', 16, 1), num('max', 'Maximum size (px)', 28, 1)];
-for (const [id, about] of Object.entries({
-  'clamp-generator': 'Write a CSS clamp() font size that grows between two screen widths and stops at both ends.',
-  'responsive-font-calculator': 'Get a font size that grows from phone to desktop width, as one line of CSS.',
-})) tools[id] = tool(about, responsive, ({ minWidth, maxWidth, min, max }) => {
+tools['clamp-generator'] = tool('Write a CSS clamp() font size that grows from phone to desktop width and stops at both ends.', responsive, ({ minWidth, maxWidth, min, max }) => {
   if (minWidth >= maxWidth || min > max) throw new Error('Enter increasing viewport widths and ordered sizes.');
   const slope = (max - min) / (maxWidth - minWidth);
   const offset = min - slope * minWidth;
@@ -212,9 +206,8 @@ for (const [id, about] of Object.entries({
 const svgFields = [text('input', 'SVG markup', '', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">…</svg>'), files('.svg,image/svg+xml', false, 'Open SVG file')];
 const drawn = 'path, rect, circle, ellipse, line, polyline, polygon, text, image, use';
 for (const [id, description] of [
-  ['svg-tools', 'Open an SVG file or pasted code, see the drawing and save a copy cleaned of scripts.'],
+  ['svg-tools', 'Open an SVG file or pasted code, see the drawing with its view box, size and element types, and save a copy cleaned of scripts.'],
   ['svg-optimizer', 'Minify an SVG file by removing markup that it does not need.'],
-  ['svg-inspector', 'Inspect the SVG view box, dimensions and element types.'],
 ]) tools[id] = tool(description, svgFields, async ({ input, files }) => {
   await needSvg();
   const original = files.length ? await svgText(files[0]) : input;

@@ -289,7 +289,7 @@ function keepDraft(id, controls) {
 // A timer that the user leaves keeps its panel and gets it back when its tool is opened again. `mount(panel, alarm)` fills
 // the panel and returns { running(), close() }. It calls alarm(text) when the time is up.
 const awayTimers = [];
-const TIMER_NAMES = { timer: 'Countdown Timer', 'countdown-timer': 'Countdown', 'pomodoro-timer': 'Pomodoro Timer', stopwatch: 'Stopwatch', 'interval-timer': 'Interval Timer', metronome: 'Metronome' };
+const TIMER_NAMES = { timer: 'Countdown Timer', 'pomodoro-timer': 'Pomodoro Timer', stopwatch: 'Stopwatch', 'interval-timer': 'Interval Timer', metronome: 'Metronome' };
 function mountTimer(host, app, widget, mount) {
   const mine = awayTimers.filter(timer => timer.widget === widget), name = TIMER_NAMES[widget];
   let timer = mine.find(({ running }) => running()) || mine.at(-1);

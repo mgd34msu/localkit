@@ -205,32 +205,30 @@ test('ssh-keygen finds the hashed hosts, also on another port', { skip: spawnSyn
 
 // --- Web servers and firewalls ---
 test('the nginx file has names without port and path, in the form that browsers send', async () => {
-  for (const id of ['nginx-generator', 'reverse-proxy-generator']) {
-    for (const [domain, name, note] of [
-      ['https://app.example.local/path', 'app.example.local', /^\/path was left out/], ['app.example.local:8443', 'app.example.local', /^:8443 was left out.*after listen\.$/],
-      ['Bücher.example', 'xn--bcher-kva.example', /written as xn--/], ['*.bücher.example', '*.xn--bcher-kva.example', /written as/], ['[fd00::5]:8443', '[fd00::5]', /^:8443/], ['FD00:0:0::5', '[fd00::5]', /written as \[fd00::5\]/], ['https://fd00::5/path', '[fd00::5]', /^\/path was left out.*\n?.*written as/],
-      ['[FD00:0:0::5]', '[fd00::5]', /written as \[fd00::5\]/], ['[fd00:0000::0005]:443', '[fd00::5]', /^:443.*\n.*written as \[fd00::5\]/], ['[fe80::1%eth0]', '[fe80::1]', /^%eth0 was left out/], ['app.example.local app.example.local:8443', 'app.example.local', /8443/],
-    ]) {
-      const { text, notes } = await net(id, { domain });
-      assert.match(text, new RegExp(`server_name ${name.replace(/[.*[\]]/g, '\\$&')};`), domain);
-      assert.ok(text.includes(`/etc/ssl/private/${name}.crt;`), domain);
-      assert.match(notes.join('\n'), note, domain);
-    }
-    for (const domain of ['app.example.local', '_', '*.a.example .b.example', '${NAME}.example', '~^www\\d+\\.example$']) {
-      const { text, notes } = await net(id, { domain });
-      assert.ok(text.includes(`server_name ${domain.toLowerCase().replace('${name}', '${NAME}')};`), text);
-      assert.deepEqual(notes, []);
-    }
-    // Requests to an IPv6 address come only to a server that listens on one.
-    const listens = async (values) => (await net(id, values)).text.match(/listen [^;]*/g);
-    assert.deepEqual(await listens({ domain: 'a.example fd00::5' }), ['listen 443 ssl', 'listen [::]:443 ssl']);
-    assert.deepEqual(await listens({ domain: '[fd00::5]', tls: false }), ['listen 80', 'listen [::]:80']);
-    assert.deepEqual(await listens({ domain: '192.0.2.4 a.example' }), ['listen 443 ssl']);
-    await assert.rejects(net(id, { domain: ':8443' }), /no host name/);
-    await assert.rejects(net(id, { domain: 'a:b:c' }), /not an IPv6 address/);
+  for (const [domain, name, note] of [
+    ['https://app.example.local/path', 'app.example.local', /^\/path was left out/], ['app.example.local:8443', 'app.example.local', /^:8443 was left out.*after listen\.$/],
+    ['Bücher.example', 'xn--bcher-kva.example', /written as xn--/], ['*.bücher.example', '*.xn--bcher-kva.example', /written as/], ['[fd00::5]:8443', '[fd00::5]', /^:8443/], ['FD00:0:0::5', '[fd00::5]', /written as \[fd00::5\]/], ['https://fd00::5/path', '[fd00::5]', /^\/path was left out.*\n?.*written as/],
+    ['[FD00:0:0::5]', '[fd00::5]', /written as \[fd00::5\]/], ['[fd00:0000::0005]:443', '[fd00::5]', /^:443.*\n.*written as \[fd00::5\]/], ['[fe80::1%eth0]', '[fe80::1]', /^%eth0 was left out/], ['app.example.local app.example.local:8443', 'app.example.local', /8443/],
+  ]) {
+    const { text, notes } = await net('nginx-generator', { domain });
+    assert.match(text, new RegExp(`server_name ${name.replace(/[.*[\]]/g, '\\$&')};`), domain);
+    assert.ok(text.includes(`/etc/ssl/private/${name}.crt;`), domain);
+    assert.match(notes.join('\n'), note, domain);
   }
+  for (const domain of ['app.example.local', '_', '*.a.example .b.example', '${NAME}.example', '~^www\\d+\\.example$']) {
+    const { text, notes } = await net('nginx-generator', { domain });
+    assert.ok(text.includes(`server_name ${domain.toLowerCase().replace('${name}', '${NAME}')};`), text);
+    assert.deepEqual(notes, []);
+  }
+  // Requests to an IPv6 address come only to a server that listens on one.
+  const listens = async (values) => (await net('nginx-generator', values)).text.match(/listen [^;]*/g);
+  assert.deepEqual(await listens({ domain: 'a.example fd00::5' }), ['listen 443 ssl', 'listen [::]:443 ssl']);
+  assert.deepEqual(await listens({ domain: '[fd00::5]', tls: false }), ['listen 80', 'listen [::]:80']);
+  assert.deepEqual(await listens({ domain: '192.0.2.4 a.example' }), ['listen 443 ssl']);
+  await assert.rejects(net('nginx-generator', { domain: ':8443' }), /no host name/);
+  await assert.rejects(net('nginx-generator', { domain: 'a:b:c' }), /not an IPv6 address/);
   // Brackets stand only around an IPv6 address.
-  for (const id of ['nginx-generator', 'reverse-proxy-generator', 'caddyfile-generator']) {
+  for (const id of ['nginx-generator', 'caddyfile-generator']) {
     for (const domain of ['[abc]', '[]', '[192.0.2.1]', '[1:2]', 'a.example [abc]:443']) await assert.rejects(net(id, { domain }), /is not an IPv6 address/, domain);
     for (const domain of ['[fd00::5', 'https://[fd00::5/x', 'fd00::5]', '[[::1]]', '[fd00::5]x']) await assert.rejects(net(id, { domain }), /is not a host name\. Write an IPv6 address in brackets/, domain);
     for (const domain of ['[fd00::5]', '[fd00::5]:8443', '[fe80::1%eth0]']) assert.match((await net(id, { domain })).text, /\[f[^\]]*\]/);
@@ -325,7 +323,7 @@ test('a ufw line with an address, several ports or a remark is explained with a 
   assert.ok(time < 5, `${time} s`);
 });
 test('a Caddy site gets an IPv6 address in brackets, and a name with several : is refused', async () => {
-  for (const id of ['caddyfile-generator', 'reverse-proxy-generator']) {
+  for (const id of ['caddyfile-generator', 'nginx-generator']) {
     const first = (domain) => net(id, { server: 'Caddy', domain }).then(({ text, notes }) => [text.split('\n')[0], notes.length]);
     for (const [typed, written, notes = 0] of [['fd00::5', '[fd00::5] {', 1], ['FD00:0::5, app.example.com', '[fd00::5], app.example.com {', 1], ['http://fd00::5/', '[fd00::5] {', 1], ['[fd00::5]:8443', '[fd00::5]:8443 {'], ['app.example.com:8443', 'app.example.com:8443 {'], [':8443', ':8443 {'], ['{$HOST:localhost}:{$PORT}', '{$HOST:localhost}:{$PORT} {'], ['{env.A}:{env.B}:1', '{env.A}:{env.B}:1 {'], ['*.example.com', '*.example.com {']]) assert.deepEqual(await first(typed), [written, notes], typed);
     for (const typed of ['a:b:c', 'app:99999', 'app.example.com:x', 'fe80::1%eth0']) await assert.rejects(first(typed), (error) => error.message.includes(`"${typed}"`), typed);

@@ -100,7 +100,7 @@ export const checks = [
   }),
   check('timestamp-converter', 'reads the dates of programs and of other countries alike in every browser', async (run, { page }) => {
     for (const [value, iso] of [['2026-01-05 10:00:00 +0200', '2026-01-05T08:00:00.000Z'], ['2026-01-05 10:00:00 UTC', '2026-01-05T10:00:00.000Z'], ['05/Jan/2026:10:00:00 +0000', '2026-01-05T10:00:00.000Z'], ['20260105T100000Z', '2026-01-05T10:00:00.000Z'], ['2026-01-05 10:00:00,123 +0000', '2026-01-05T10:00:00.123Z'], ['5.12.2026 10:00 UTC', '2026-12-05T10:00:00.000Z']])
-      for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']) assert.equal((await run({ value }, id)).stats?.['ISO 8601'], iso, value);
+      assert.equal((await run({ value }, 'timestamp-converter')).stats?.['ISO 8601'], iso, value);
     assert.equal((await run({ value: '5.12.2026' })).stats['Unix milliseconds'], String(await page.evaluate(() => +new Date(2026, 11, 5))));
     const { content } = await run({ value: '1/5/2026' });
     assert.match(content, /Read as 5 January 2026, with the month first\. For 1 May 2026, write 2026-05-01\./);
@@ -176,18 +176,14 @@ export const checks = [
     for (const [input, needed] of [['/\\u{1F600}/g', true], ['/[\\p{L}]/g', true], ['/\\u{1F600}/gu', false], ['/[\\p{L}]/v', false]]) assert.equal(/needs the u or v flag/.test(JSON.stringify((await run({ input })).table)), needed, input);
   }),
   check('url-cleaner', 'removes tags behind #', async (run) => {
-    for (const id of ['url-cleaner', 'utm-cleaner']) {
-      assert.equal((await run({ url: 'https://x.com/#utm_source=a&utm_medium=b' }, id)).text, 'https://x.com/', id);
-      assert.equal((await run({ url: 'https://x.com/#/page?id=1&utm_source=a' }, id)).text, 'https://x.com/#/page?id=1', id);
-    }
+    assert.equal((await run({ url: 'https://x.com/#utm_source=a&utm_medium=b' }, 'url-cleaner')).text, 'https://x.com/');
+    assert.equal((await run({ url: 'https://x.com/#/page?id=1&utm_source=a' }, 'url-cleaner')).text, 'https://x.com/#/page?id=1');
   }),
   check('url-cleaner', 'removes gbraid, ttclid and other click IDs, and says when there is nothing to remove', async (run) => {
-    for (const id of ['url-cleaner', 'utm-cleaner']) {
-      assert.equal((await run({ url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e' }, id)).text, 'https://x.com/?id=1', id);
-      const same = await run({ url: 'https://x.com/?id=1' }, id);
-      assert.equal(same.text, 'https://x.com/?id=1');
-      assert.match(same.content, /none of the known tracking parameters/);
-    }
+    assert.equal((await run({ url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e' }, 'url-cleaner')).text, 'https://x.com/?id=1');
+    const same = await run({ url: 'https://x.com/?id=1' }, 'url-cleaner');
+    assert.equal(same.text, 'https://x.com/?id=1');
+    assert.match(same.content, /none of the known tracking parameters/);
   }),
   check('editorconfig-generator', 'accepts only a number or off as the line length', async (run) => {
     assert.match((await run({ maxLine: 'abc' })).error ?? '', /whole number such as 100, or the word off/);

@@ -66,7 +66,7 @@ export function textKind(text) {
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) return { label: 'Looks like an IP address', ids: ['ip-converter', 'subnet-calculator'] };
   if (/^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(value)) return { label: 'Looks like a network', ids: ['subnet-calculator', 'cidr-splitter'] };
   if (isShort && isPhone(value)) return { label: 'Looks like a phone number', ids: ['phone-formatter', 'extract-phone-numbers'] };
-  if (/^-?[\d\s.+\-*/()^%]+$/.test(value) && /\d/.test(value) && /[+\-*/^()]/.test(value)) return { label: 'Looks like a math expression', ids: ['math-evaluator'] };
+  if (/^-?[\d\s.+\-*/()^%]+$/.test(value) && /\d/.test(value) && /[+\-*/^()]/.test(value)) return { label: 'Looks like a math expression', ids: ['scientific-calculator'] };
   if (/^<\?xml|^<!|^<html[\s>]|^<[a-zA-Z][\w-]*[\s>]/.test(value)) return { label: 'Looks like XML or HTML', ids: ['xml-to-json', 'html-formatter'] };
   if (isSettings(value)) return { label: 'Looks like key=value lines', ids: ['env-studio'] };
   if (isTable(value)) return { label: 'Looks like CSV', ids: ['csv-studio', 'csv-to-json'] };

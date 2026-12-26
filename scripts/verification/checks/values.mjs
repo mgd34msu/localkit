@@ -56,11 +56,11 @@ export const checks = [
     assert.equal(await run({ input: 'user "CORP\\nina@corp.com" logged in\nprint(\'NAME\\nbob@x.com\')\n"see D:\\tim@x.com"' }), 'nina@corp.com\nbob@x.com\ntim@x.com');
     assert.equal(await run({ input: 'ada54@example.org-ada9@example.org Error in DB::add at line 5; Ace::Bad', redact: true }, 'pii-scanner'), '[EMAIL]-[EMAIL] Error in DB::add at line 5; Ace::Bad');
   }),
-  check('markdown-link-extractor', 'lists the links that Markdown Preview shows, and none from code', async (run, session) => {
+  check('markdown-link-extractor', 'lists the links that Markdown Editor shows, and none from code', async (run, session) => {
     const input = 'See [docs][d], <https://a.example/x> and `[not](a link)`.\n\n```\n[code](no)\n```\n\n- [a](https://b.example/b "say \\"hi\\"") [c](https://b.example/d "un)paired") [e](https://b.example/f\\_g) https://e.example/?a=1&b=2.\n\n<p><a href="https://h.example/?a=1&amp;b=2"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Build"></a></p>\n\n| a |\n|---|\n| [t](https://t.example/) |\n\n    [n](o)\n\n[d]: https://d.example/\n';
     const rows = (await run({ input })).split('\n').map((row) => row.split('\t'));
     assert.deepEqual(rows, [['docs', 'https://d.example/'], ['https://a.example/x', 'https://a.example/x'], ['a', 'https://b.example/b'], ['c', 'https://b.example/d'], ['e', 'https://b.example/f_g'], ['https://e.example/?a=1&b=2', 'https://e.example/?a=1&b=2'], ['Build', 'https://h.example/?a=1&b=2'], ['t', 'https://t.example/']]);
-    await session.runTool('markdown-preview', { input });
+    await session.runTool('markdown-editor', { input });
     const shown = await session.page.locator('.shown-document a[href]').evaluateAll((links) => links.map((link) => link.href));
     assert.deepEqual(rows.map(([, url]) => url), shown);
   }),
@@ -88,11 +88,11 @@ export const checks = [
     assert.equal(await run({ input }), 'locked ("CORP\\[email]")\nsrc_user="CORP\\[email]"\nTargetUserName="CORP\\[email]"\nprintf ("NAME\\n[email]");\n\\u003c[email]\\u003e');
     assert.equal(await run({ input }, 'extract-emails'), 'nina@corp.com\ntim@corp.com\nrob@corp.com\nbob@x.com\nann@x.com');
   }),
-  check('markdown-link-extractor', 'shows the texts and addresses of links as Markdown Preview does', async (run, session) => {
+  check('markdown-link-extractor', 'shows the texts and addresses of links as Markdown Editor does', async (run, session) => {
     const body = '[`co`](https://a.example/g) [n\\_m](https://a.example/o) [**B** &copy; &Zeta;](https://a.example/k) [z](https://a.example/x&ouml;) [`&copy;` \\&copy;](https://a.example/c) <a title="see href=x" href="https://y.example/">T &rarr; <b>u</b>v</a>\n';
     for (const start of ['', '---\n# comment\nurl: https://no.example/\n---\n', '---\nüberschrift: https://no.example/\n---\n', '---\nSee https://x.example/ and [y](https://y.example/)\n---\n']) {
       const input = start + body, rows = (await run({ input })).split('\n').map((row) => row.split('\t'));
-      await session.runTool('markdown-preview', { input });
+      await session.runTool('markdown-editor', { input });
       const shown = await session.page.locator('.shown-document a[href]').evaluateAll((links) => links.map((link) => [link.textContent, link.href]));
       assert.ok(shown.length >= 6);
       assert.deepEqual(rows.map(([label, url]) => [label, new URL(url).href]), shown, start);

@@ -222,7 +222,7 @@ test('the stars of bold or slanted text are no part of a link, wherever the text
     ['5*3 https://a.com/*', 'https://a.com/*'], ['*a\nhttps://a.com/*', 'https://a.com/*'], ['*a\n\nhttps://a.com/x*', 'https://a.com/x*'], ['https://a.com/x*y\nhttps://b.com/z*', 'https://a.com/x*y', 'https://b.com/z*'], ['**a** https://a.com/x*', 'https://a.com/x*'], ['a**b**c https://a.com/x**', 'https://a.com/x**'],
     ['/**\n * See https://a.com/*\n */', 'https://a.com/*'], ['* a\n* https://a.com/x*', 'https://a.com/x*'], ['"a *b",\n"https://a.com/--*"', 'https://a.com/--*'], ['"*.txt" and "a/*" https://a.com/*', 'https://a.com/*'], ['**a https://a.com/x** b https://a.com/y**', 'https://a.com/x', 'https://a.com/y**'],
   ]);
-  // The package that Markdown Preview uses finds the same links.
+  // The package that Markdown Editor uses finds the same links.
   const signs = ['*', '**', '***'], before = ['', 'a ', '请看', '👉', '• ', 'see *this* ', '**b** ', 'x', '(', '（', 'b\n', '- '], inside = ['', 'read ', 'Read this:\n', '看', 'see *it* '], after = ['', ' then', '。', '.', ')', '）', '\nnext', ' and https://b.com/z'];
   for (const sign of signs) for (const front of before) for (const start of inside) for (const end of after) {
     const text = `${front}${sign}${start}https://a.com/x${sign}${end}`, wanted = [];

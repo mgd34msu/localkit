@@ -183,8 +183,8 @@ check('338', 'word-counter', 'the heading keeps the title and the buttons in one
 
 // Themes
 for (const theme of ['light', 'dark', 'contrast']) {
-  check('339', 'text-diff', `added and removed text is readable in the ${theme} theme`, prefer({ theme }), async (page, session) => {
-    await session.openTool('text-diff');
+  check('339', 'diff-checker', `added and removed text is readable in the ${theme} theme`, prefer({ theme }), async (page, session) => {
+    await session.openTool('diff-checker');
     const boxes = page.locator('#tool-form textarea');
     await boxes.nth(0).fill('one\ntwo');
     await boxes.nth(1).fill('one\nthree');
@@ -284,7 +284,7 @@ check('341', '', 'long tables, comparisons and nested JSON are printed completel
   await page.emulateMedia({ media: 'print' });
   assert.ok(await contrast(page, '.tree b') > 7);
   await page.emulateMedia({ media: null });
-  await session.openTool('text-diff');
+  await session.openTool('diff-checker');
   await page.locator('#tool-form textarea').nth(0).fill(rows.join('\n'));
   await page.locator('#tool-form textarea').nth(1).fill(rows.join('\n').replace('row5,', 'changed,'));
   await page.locator('#run').click();
@@ -309,10 +309,10 @@ check('341', '', 'long tables, comparisons and nested JSON are printed completel
 });
 const columns = (count, cell = (i) => `Value${i}x`) => `| ${Array.from({ length: count }, (_, i) => 'Head ' + i).join(' | ')} |\n|${'---|'.repeat(count)}\n| ${Array.from({ length: count }, (_, i) => cell(i)).join(' | ')} |\n\n`;
 for (const landscape of [false, true]) {
-  check('341', 'markdown-preview', `a rendered document with long code lines and wide tables is printed completely, ${landscape ? 'landscape' : 'portrait'}`, size(1280, 800), async (page, session) => {
+  check('341', 'markdown-editor', `a rendered document with long code lines and wide tables is printed completely, ${landscape ? 'landscape' : 'portrait'}`, size(1280, 800), async (page, session) => {
     const margin = { top: '10mm', bottom: '10mm', left: '10mm', right: '10mm' };
     const print = async (input) => {
-      await session.runTool('markdown-preview', { input });
+      await session.runTool('markdown-editor', { input });
       return (await paper(page, session, { format: 'A4', landscape, margin })).join(' ').replace(/\s+/g, '');
     };
     const code = 'docker run ' + '-v /srv/data:/data '.repeat(12);
@@ -335,8 +335,8 @@ for (const landscape of [false, true]) {
     assert.equal(await page.locator('.breaks-words, .is-measured').count(), 0, 'the screen is as before');
   });
 }
-for (const theme of ['light', 'dark', 'contrast']) check('341', 'markdown-preview', `coloured and marked text is printed dark on light from the ${theme} theme`, prefer({ theme }), async (page, session) => {
-  await session.runTool('markdown-preview', { input: '<span style="color:black">one</span> <span style="color:#b00000">two</span> <span style="background-color:yellow">three</span>' });
+for (const theme of ['light', 'dark', 'contrast']) check('341', 'markdown-editor', `coloured and marked text is printed dark on light from the ${theme} theme`, prefer({ theme }), async (page, session) => {
+  await session.runTool('markdown-editor', { input: '<span style="color:black">one</span> <span style="color:#b00000">two</span> <span style="background-color:yellow">three</span>' });
   await page.emulateMedia({ media: 'print' });
   for (const i of [1, 2, 3]) {
     const value = await contrast(page, `.shown-document span:nth-of-type(${i})`);

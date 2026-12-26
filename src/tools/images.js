@@ -339,31 +339,26 @@ for (const [id, format, about] of [
 ]) imageTool(id, about, imageCanvas, format === 'PNG' ? [] : [qualityField], format);
 imageTool('image-compress', 'Make the file size of an image smaller by choosing its format and quality.', imageCanvas, [{ ...formatField, value: 'WebP' }, qualityField]);
 imageTool('image-optimizer', 'Save a compact WebP optimized for the web.', imageCanvas, [qualityField], 'WebP');
-for (const [id, about] of Object.entries({
-  'remove-metadata': 'Delete EXIF, GPS place and other metadata from JPEG, PNG and WebP photos without loss of quality.',
-  'exif-remover': 'Delete camera, date and GPS data from JPEG, PNG and WebP photos without losing quality.',
-})) {
-  tools[id] = tool(about, [
-    files('image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', true, 'Choose images'),
-  ], async ({ files: selected }, { signal } = {}) => {
-    await needMetadata();
-    requireFile(selected, 'JPEG, PNG or WebP image');
-    const cleaned = [], repaired = [];
-    let removed = 0;
-    const failed = await eachImage(selected, null, async file => {
-      const result = await removeImageMetadata(file);
-      removed += result.removed;
-      if (result.repaired) repaired.push(file.name);
-      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[result.blob.type];
-      cleaned.push(download(basename(file.name) + '-clean.' + extension, result.blob));
-    }, signal);
-    return withFailures({
-      stats: { Images: cleaned.length, 'Metadata blocks removed': removed },
-      files: cleaned,
-      note: 'Image data and the rotation of photos are preserved.' + (repaired.length ? ` Cut-off end repaired: ${repaired.join(', ')}.` : ''),
-    }, failed);
-  });
-}
+tools['remove-metadata'] = tool('Delete EXIF data such as camera, date and GPS place from JPEG, PNG and WebP photos without loss of quality.', [
+  files('image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', true, 'Choose images'),
+], async ({ files: selected }, { signal } = {}) => {
+  await needMetadata();
+  requireFile(selected, 'JPEG, PNG or WebP image');
+  const cleaned = [], repaired = [];
+  let removed = 0;
+  const failed = await eachImage(selected, null, async file => {
+    const result = await removeImageMetadata(file);
+    removed += result.removed;
+    if (result.repaired) repaired.push(file.name);
+    const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[result.blob.type];
+    cleaned.push(download(basename(file.name) + '-clean.' + extension, result.blob));
+  }, signal);
+  return withFailures({
+    stats: { Images: cleaned.length, 'Metadata blocks removed': removed },
+    files: cleaned,
+    note: 'Image data and the rotation of photos are preserved.' + (repaired.length ? ` Cut-off end repaired: ${repaired.join(', ')}.` : ''),
+  }, failed);
+});
 const widthHeight = [...dimensions(800, 0), toggle('keep', 'Preserve aspect ratio', true)];
 const resizeFields = [
   choice('resizeMode', 'Resize by', ['Pixels', 'Percentage']),
@@ -401,10 +396,7 @@ imageTool('rounded-corners', 'Round image corners and preserve transparent edges
   ctx.beginPath(); ctx.roundRect(0, 0, canvas.width, canvas.height, radius); ctx.clip(); ctx.drawImage(image, 0, 0);
   return canvas;
 }, [number('radius', 'Radius (px)', 20, { min: 0 })]);
-for (const [id, about] of Object.entries({
-  'image-filters': 'Choose one of 22 filters, from grayscale and blur to halftone, and set its strength.',
-  'image-effects': 'Give an image an effect such as sketch, duotone, film grain, vignette or solarize.',
-})) imageTool(id, about, filtered, effects);
+imageTool('image-filters', 'Choose one of 22 filters, from grayscale and blur to sketch, film grain and halftone, and set its strength.', filtered, effects);
 for (const [id, filter, about] of [
   ['grayscale-image', 'Grayscale', 'Turn a color photo into a black and white one with all shades of gray.'],
   ['sepia-filter', 'Sepia', 'Give a photo the brown tones of an old print.'],
@@ -431,10 +423,7 @@ imageTool('gamma-correction', 'Brighten or darken the middle tones of a photo. B
     // Version 1.1.0 had a strength from 0 to 100, with 50 for no change.
     upgrade: ({ amount, ...rest }) => amount == null || 'gamma' in rest ? rest : { ...rest, gamma: Math.round(2 ** (amount / 50 - 1) * 1000) / 1000 },
   });
-for (const [id, about] of Object.entries({
-  'image-color-blindness': 'Show how an image looks to people with protanopia, deuteranopia or tritanopia.',
-  'color-blindness-simulator': 'Show a picture as people with red, green or blue color blindness see it.',
-})) imageTool(id, about, filtered, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
+imageTool('color-blindness-simulator', 'Show how an image looks to people with red, green or blue color blindness (protanopia, deuteranopia or tritanopia).', filtered, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
 // Breaks a text into lines for a box, and makes the letters smaller until the lines fit into its height. A single word that is
 // too wide makes them smaller too, down to half the size, before it is cut. Leaves the font set. `whole` is false when the text
 // does not fit into the box even then. `lines` holds those that fit, or the first one, and `cut` is true when others are left
@@ -506,13 +495,8 @@ async function caption(image, { caption, position = 'Bottom', ink: color = '#fff
 // For tools that have nothing to do without a text
 const needText = (text, message) => { if (!text?.trim()) throw new Error(message); };
 const captionFields = [text('caption', 'Text'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), color('ink', 'Text color', '#ffffff'), number('fontSize', 'Text size', 42, { min: 5, max: 512 }), number('opacity', 'Opacity (%)', 100, { min: 1, max: 100, step: 'any' })];
-for (const [id, about] of Object.entries({
-  'image-watermark': 'Print a copyright notice, a name or another text on an image, with adjustable opacity.',
-  'meme-generator': 'Put white text with a black outline on a picture for a joke or reaction.',
-  'add-caption': 'Write a line or a paragraph at the bottom, center or top of an image.',
-  'add-text-to-image': 'Write your own text on an image and choose its color, size, position and opacity.',
-})) imageTool(id, about, (image, values) => {
-  needText(values.caption, id === 'image-watermark' ? 'Enter the watermark text.' : 'Enter the text for the image.');
+imageTool('add-text-to-image', 'Write a caption, a meme text or a watermark on an image and choose its color, size, position and opacity.', (image, values) => {
+  needText(values.caption, 'Enter the text for the image.');
   return caption(image, values);
 }, captionFields);
 const photoLayers = [
@@ -658,7 +642,7 @@ function coveredArea(image, values) {
   return { x, y, width: Math.min(image.width, Math.ceil(values.x + values.width)) - x, height: Math.min(image.height, Math.ceil(values.y + values.height)) - y };
 }
 for (const [id, about] of Object.entries({
-  'image-redact': 'Hide a rectangular region of an image with a solid fill, pixelation or a blur.',
+  'image-redact': 'Censor a rectangular region of an image with a solid fill, pixelation or a blur.',
   'image-pixelate': 'Turn a rectangular region of an image into large pixels, or cover it with a fill or a blur.',
 })) imageTool(id, about, (image, values) => {
   const { x, y, width, height } = coveredArea(image, values);
@@ -684,9 +668,7 @@ for (const [id, about] of Object.entries({
 }, [...cropFields.map(field => ({ ...field, value: ['width', 'height'].includes(field.id) ? 150 : 0 })), choice('mode', 'Mask', ['Solid', 'Pixelate', 'Blur'], id === 'image-pixelate' ? 'Pixelate' : 'Solid'), color('fill', 'Fill', '#000000')]);
 for (const id of ['image-redact', 'image-pixelate']) tools[id].preview = cropPreview(coveredArea);
 for (const [id, about] of Object.entries({
-  'remove-background': 'Make one background color of an image transparent, with adjustable tolerance.',
-  'remove-white-background': 'Make the white background of a logo or drawing transparent.',
-  'signature-extractor': 'Take a signature from a photo or scan by making the white paper transparent.',
+  'remove-background': 'Make one background color of an image transparent, such as the white around a logo, a drawing or a scanned signature.',
   'green-screen-remover': 'Make the green (or blue) backdrop of a studio shot transparent.',
 })) {
   const key = id === 'green-screen-remover' ? '#00ff00' : '#ffffff';
@@ -705,10 +687,8 @@ for (const [id, about] of Object.entries({
   }, [color('key', 'Background color', key), number('threshold', 'Tolerance (%)', 22, { min: 0, max: 100, step: 'any' })]);
 }
 for (const [id, about] of Object.entries({
-  'image-viewer': 'Open an image, also HEIC, AVIF or SVG, and see it with its size and type.',
-  'image-dimensions': 'Show the width, height, aspect ratio, type and file size of an image.',
-  'image-metadata': 'Read the EXIF data of an image, such as camera, date and place, together with its size.',
-  'exif-viewer': 'Show the EXIF data of a photo: camera, lens, exposure, date and GPS position.',
+  'image-viewer': 'Open an image, also HEIC, AVIF or SVG, and see it with its width, height, aspect ratio, type and file size.',
+  'image-metadata': 'Read the EXIF data of a photo, such as camera, lens, exposure, date and GPS position, together with its size.',
 })) {
   tools[id] = tool(about, [imageFiles], async ({ files }) => {
     await needMetadata();
@@ -718,16 +698,13 @@ for (const [id, about] of Object.entries({
       const scale = Math.min(1, 1024 / image.width, longestSide / image.height);
       const [width, height] = [image.width, image.height].map(side => Math.max(1, Math.round(side * scale)));
       const canvas = resize(image, { width, height, keep: false });
-      const { metadata, note } = id.includes('metadata') || id.includes('exif') ? await readImageMetadata(file) : {};
+      const { metadata, note } = id === 'image-metadata' ? await readImageMetadata(file) : {};
       // The figures are the result, and the picture is only a smaller view of a file that the user has.
       return { canvas, isReduced: true, stats: { Width: image.width, Height: image.height, 'Aspect ratio': (image.width / image.height).toFixed(3), Bytes: file.size, Type: file.type || 'Unknown' }, ...(metadata ? { tree: metadata } : {}), ...(note ? { note } : {}) };
     } finally { image.close?.(); }
   }, { live: id === 'image-viewer' });
 }
-for (const [id, about] of Object.entries({
-  'color-extractor': 'List the hex codes of the main colors of an image, the most frequent one first.',
-  'image-palette': 'Build a palette of up to 32 swatches from the main colors of an image.',
-})) tools[id] = tool(about, [imageFiles, number('count', 'Colors', 8, { min: 1, max: 32 })], async ({ files, count }) => {
+tools['color-extractor'] = tool('List up to 32 main colors of an image as swatches with their hex codes, the most frequent one first.', [imageFiles, number('count', 'Colors', 8, { min: 1, max: 32 })], async ({ files, count }) => {
   const image = await imageOf(requireFile(files, 'source image'));
   try {
     const canvas = resize(image, { width: 96, height: 96, keep: true });
@@ -855,14 +832,13 @@ async function zipBlobs(items) {
   return packageFiles(items, 'images');
 }
 for (const [id, op, about] of [
-  ['batch-images', 'Resize and convert', 'Resize many images and change their format in one step, and download them in a ZIP archive.'],
-  ['batch-resize', 'Resize', 'Resize many images at once by pixels or percentage and download them in a ZIP archive.'],
+  ['batch-resize', 'Resize', 'Resize many images at once by pixels or percentage, choose their format, and download them in a ZIP archive.'],
   ['batch-convert', 'Convert', 'Convert many images at once to PNG, JPEG, WebP or AVIF and download them in a ZIP archive.'],
   ['batch-compress', 'Compress', 'Make the files of many images smaller at once and download them in a ZIP archive.'],
   ['batch-rotate', 'Rotate', 'Rotate or mirror many images at once and download them in a ZIP archive.'],
   ['batch-crop', 'Crop', 'Crop a set of images to a rectangle or to an aspect ratio and download a ZIP archive.'],
 ]) {
-  const fields = op.startsWith('Resize') ? resizeFields : op === 'Rotate' ? rotateFields : op === 'Crop' ? [choice('ratio', 'Aspect ratio', ['Any', '1:1', '4:3', '3:2', '16:9', '3:4', '2:3', '9:16']), ...cropFields] : [];
+  const fields = op === 'Resize' ? resizeFields : op === 'Rotate' ? rotateFields : op === 'Crop' ? [choice('ratio', 'Aspect ratio', ['Any', '1:1', '4:3', '3:2', '16:9', '3:4', '2:3', '9:16']), ...cropFields] : [];
   tools[id] = tool(about, [multiple, ...fields, op === 'Compress' ? { ...formatField, value: 'WebP' } : formatField, qualityField], async (values, { signal, progress }) => {
     requireFile(values.files, 'source image');
     const items = [];
@@ -870,7 +846,7 @@ for (const [id, op, about] of [
     const failed = await eachImage(values.files, i => progress(`Processing image ${i + 1} of ${values.files.length}…`), async file => {
       const image = await imageOf(file);
       try {
-        const output = op.startsWith('Resize') ? resize(image, values) : op === 'Rotate' ? turn(image, values) : op === 'Crop' ? crop(image, values) : imageCanvas(image);
+        const output = op === 'Resize' ? resize(image, values) : op === 'Rotate' ? turn(image, values) : op === 'Crop' ? crop(image, values) : imageCanvas(image);
         const result = await imageResult(output, basename(file.name), values.format, values.quality);
         items.push(result.files[0]);
         before += file.size;
@@ -904,10 +880,7 @@ async function inCells({ files, layout, columns, cell, gap, background }, { sign
   }
   return imageResult(canvas, 'combined');
 }
-for (const [id, about] of Object.entries({
-  'image-combine': 'Put several images into one picture as a grid, a row or a column of equal cells.',
-  'contact-sheet': 'Lay out thumbnails of many images on one overview sheet for proofs or prints.',
-})) tools[id] = tool(about, [multiple, layoutField(['Grid', 'Vertical', 'Horizontal']), columnsField, cellField, gapField, tint], inCells);
+tools['image-combine'] = tool('Put several images into one picture as a grid, a row or a column of equal cells, also as a contact sheet of thumbnails.', [multiple, layoutField(['Grid', 'Vertical', 'Horizontal']), columnsField, cellField, gapField, tint], inCells);
 // Pictures one below the other at a common width, or side by side at a common height.
 async function stitched({ files, layout, size, gap, background }, { signal, progress } = {}) {
   requireFile(files, 'source image');
@@ -1074,9 +1047,7 @@ function letterIcon({ label, background, foreground }, size = 256) {
   return canvas;
 }
 for (const [id, about] of Object.entries({
-  'favicon-generator': 'Make a favicon.ico and PNG icons from 16 to 256 px from an image.',
-  'image-to-ico': 'Turn an image into an icon (ICO file) with sizes from 16 to 256 px, and the same sizes as PNG.',
-  'png-to-ico': 'Turn a PNG or another image into an icon (ICO file) with sizes from 16 to 256 px, and the same sizes as PNG.',
+  'favicon-generator': 'Turn an image into an icon (ICO file) for a website or for Windows, with sizes from 16 to 256 px, and the same sizes as PNG.',
   'app-icon-generator': 'Make PNG app icons from 48 to 512 px from an image, in a ZIP archive.',
   'text-favicon': 'Make a favicon.ico and PNG icons from letters or an emoji.',
 })) tools[id] = tool(about, id === 'text-favicon' ? [field('label', 'Icon text', 'LK'), { ...tint, value: '#d3f578' }, color('foreground', 'Text color', '#222b19')] : [imageFiles], async values => {
@@ -1096,8 +1067,7 @@ for (const [id, width, height, about] of [
   ['youtube-banner-image', 2560, 1440, 'Fit an image to the YouTube channel banner size, with an optional headline.'],
   ['og-image-maker', 1200, 630, 'Fit an image to the preview size that websites use for shared links, with an optional headline.'],
   ['profile-picture-maker', 512, 512, 'Crop an image to a round avatar of 512 × 512 or any other size.'],
-  ['social-image-maker', 1080, 1080, 'Make a post picture of any size from an image, a background color and an optional headline.'],
-  ['social-image-resizer', 1080, 1080, 'Resize an image for a social network by filling the size or fitting inside it on a color.'],
+  ['social-image-maker', 1080, 1080, 'Make a post picture of any size from an image, which fills it or fits inside it on a color, with an optional headline.'],
 ]) {
   tools[id] = tool(about, [{ ...imageFiles, optional: true }, ...dimensions(width, height), choice('fit', 'Image fit', ['Cover', 'Contain']), { ...tint, value: '#26363a' }, text('caption', 'Headline (optional)'), toggle('circle', 'Round avatar', id === 'profile-picture-maker')], async ({ files, width, height, fit, background, caption: label, circle }) => {
     const canvas = canvasOf(width, height);
@@ -1710,12 +1680,12 @@ tools['stego-tool'] = tool('Hide a message in an image using LSB encoding, or re
     if (mode === 'Hide message') {
       const size = hideMessage(image.data, message);
       ctx.putImageData(image, 0, 0);
-      const result = await imageResult(canvas, 'stego');
+      const result = await imageResult(canvas, basename(file.name) + '-with-message');
       await checkHidden(result.files[0].blob, message);
-      return { ...result, stats: { ...(result.stats || {}), Bytes: size } };
+      return { ...result, stats: { ...(result.stats || {}), Bytes: size }, note: 'Anyone can reveal this message with the same tool. Encrypt the text first if it has to stay secret.' };
     }
     const found = findMessage(image.data);
-    if (!found) throw new Error('No hidden message found in this image.');
+    if (!found) throw new Error('No hidden message was found in this image. A message is lost when the image is saved as JPEG or changed in size.');
     return { text: found.text, stats: { Bytes: found.size } };
   } finally { source.close?.(); }
 }, { secret: true });
@@ -1781,25 +1751,6 @@ tools['barcode-preparer'] = tool('Enlarge a barcode photo and turn it pure black
     return { ...result, stats: { ...(result.stats || {}), 'Dark pixels (%)': Math.round(dark / (data.length / 4) * 1000) / 10 }, ...factor < wanted && { note: `The image was enlarged ${factor.toFixed(2)} times instead of ${wanted} times. ${limitText}.` } };
   } finally { image.close?.(); }
 });
-tools['steganography-tool'] = tool('Hide text in image pixels (LSB), or extract hidden text. Not encryption.', [choice('mode', 'Mode', ['Embed text', 'Extract text']), imageFiles, asSecret(text('secret', 'Secret text (embed mode)', 'Meet at the lab at noon'))], async ({ mode, files, secret }) => {
-  const file = requireFile(files, 'image');
-  const image = await imageOf(file);
-  try {
-    const canvas = imageCanvas(image);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    if (mode === 'Embed text') {
-      hideMessage(imageData.data, secret);
-      ctx.putImageData(imageData, 0, 0);
-      const result = await imageResult(canvas, basename(file.name) + '-with-secret');
-      await checkHidden(result.files[0].blob, secret);
-      return { ...result, note: 'Anyone can extract this text with the Extract mode. Use encryption first for real secrecy.' };
-    }
-    const found = findMessage(imageData.data);
-    if (!found) throw new Error('No valid hidden message header was found in this image (or it was recompressed, which destroys the data).');
-    return { text: found.text, stats: { 'Message bytes': found.size } };
-  } finally { image.close?.(); }
-}, { secret: true });
 async function sampledImage(file, columns) {
   const image = await imageOf(file);
   try {

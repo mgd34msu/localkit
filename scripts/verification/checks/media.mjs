@@ -612,11 +612,9 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     tool: 'gif-maker', name: 'a picture that cannot be read is named once', timeout,
     async run({ open }) {
       const broken = text('cut.heic', 'no picture');
-      for (const id of ['gif-maker', 'gif-maker-media']) {
-        const { error } = await run(open, id, { files: broken });
-        assert.match(error, /^cut\.heic/);
-        assert.equal(error.split('cut.heic').length, 2, error);
-      }
+      const { error } = await run(open, 'gif-maker', { files: broken });
+      assert.match(error, /^cut\.heic/);
+      assert.equal(error.split('cut.heic').length, 2, error);
     },
   },
   ...[

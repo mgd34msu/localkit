@@ -385,10 +385,7 @@ tools['gif-frames'] = tool('Save the frames of an animated GIF, 500 at most, as 
   }
   return { stats: { Frames: outputs.length }, files: [await packageFiles(outputs, 'gif-frames')], ...(cut ? { note: 'This GIF file ends too early, so frames or parts of the last one can be missing.' } : {}) };
 });
-for (const [id, about] of Object.entries({
-  'gif-maker': 'Turn a series of images into an animated GIF with a chosen width and time per frame.',
-  'gif-maker-media': 'Turn several pictures into one animated GIF, shown one after another with the pause you set.',
-})) tools[id] = tool(about, [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { signal, progress }) => {
+tools['gif-maker'] = tool('Turn a series of images into an animated GIF with a chosen width and time per frame.', [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { signal, progress }) => {
   await Promise.all([needMedia(), needGif()]);
   requireFile(files, 'image');
   const module = await import('gifenc');

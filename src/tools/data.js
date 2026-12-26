@@ -441,13 +441,12 @@ function toSQL({ headers, rows }, { table }) {
 }
 // Numbers are written as csv-to-ddl reads them, 1250.50 and not 1,250.50, and an empty cell among them is NULL. They keep
 // their quotation marks, which fit columns of every type: 1 without them is no value for a BOOLEAN column of PostgreSQL.
-tools['csv-to-sql'] = csvTool('Turn CSV records into SQL INSERT statements to import them into a database table.', (table, values) => {
+tools['csv-to-sql'] = csvTool('Turn CSV records into SQL INSERT INTO statements for a database table that you name, one row for each record.', (table, values) => {
   const { headers, rows, marks } = table, numeric = headers.map((_, index) => numericColumn(filledCells(rows, index), marks) !== null);
   const written = rows.map(row => row.map((cell, i) => !numeric[i] ? cell : isBlank(cell) ? null : plainCell(cell, marks)));
   return { ...toSQL({ headers, rows: written }, values), note: numberNotes(table) };
 }, sqlFields, { extra: 'refuse', pad: false });
 tools['json-to-sql'] = json('Turn a list of JSON objects into SQL INSERT statements for a database table.', (data, values) => toSQL(objectTable(data), values), sqlFields);
-tools['sql-insert-generator'] = { ...tools['csv-to-sql'], description: 'Write INSERT INTO statements for a table you name, one row for each CSV record.' };
 // The values of a line, separated by commas, as [{ value, quoted }]. One in quotation marks, "Washington, D.C." or
 // 'O''Reilly, Tim', may have commas in it. `open` says that the text goes on right behind the comma, as in 1,250.
 function commaValues(line) {
@@ -525,8 +524,7 @@ function mockRecords(count, fields) {
   });
 }
 for (const [id, about] of Object.entries({
-  'mock-data-generator': 'Generate fake sample records with names, emails and dates, as JSON or CSV.',
-  'mock-json': 'Generate a JSON list of fake sample objects with the columns you name.',
+  'mock-data-generator': 'Generate fake sample records with names, emails and dates or with your own columns, as JSON or CSV.',
   'mock-csv': 'Generate a CSV file of fake sample rows with the columns you name.',
 })) {
   tools[id] = tool(about, [field('columns', 'Columns', 'id,name,email,active'), number('count', 'Records', 10, { min: 1, max: 10000 }), choice('format', 'Output format', ['JSON', 'CSV'], id === 'mock-csv' ? 'CSV' : 'JSON')], async ({ count, columns, format }) => {
@@ -558,8 +556,7 @@ export function statistics(values) {
   return { sum, mean, squared, sorted, percentile };
 }
 for (const [id, about] of Object.entries({
-  'statistics-calculator': 'Compute count, sum, mean, median, minimum, maximum and standard deviation of a list of numbers.',
-  'standard-deviation': 'Compute the population and the sample standard deviation of a list of numbers.',
+  'statistics-calculator': 'Compute count, sum, mean, median, minimum, maximum and the population and sample standard deviation of a list of numbers.',
   'percentile-calculator': 'Find the value at a chosen percentile, such as the 90th, in a list of numbers.',
 })) {
   tools[id] = tool(about, [text('input', 'Numbers', '', '8, 12, 21, 24, 40'), ...(id === 'percentile-calculator' ? [number('percent', 'Percentile', 90, { min: 0, max: 100, step: 'any' })] : [])], ({ input, percent }) => {

@@ -142,14 +142,12 @@ check('statistics-calculator', 'LK-110 sums of long whole numbers and of long li
   assert.deepEqual([long.Sum, long.Mean, long.Minimum, long.Maximum], ['18014398509481988', '9007199254740994', id, '9007199254740995']);
   assert.equal((await session.runTool('average-calculator', { input: Array(3000).fill('98765432.17').join(', ') })).stats.Mean, '98765432.17');
 });
-for (const tool of ['jwt-decoder', 'jwt-inspect']) {
-  check(tool, `LK-110 ${tool} keeps a 64-bit expiry time and says that the token has not expired`, async (session) => {
-    const token = ['{"alg":"HS256"}', '{"exp":9223372036854775807,"iat":1}'].map((part) => Buffer.from(part).toString('base64url')).join('.') + '.x';
-    const result = await session.runTool(tool, { token });
-    assert.equal(result.stats.Expired, 'No');
-    assert.match(result.content, /9223372036854775807/);
-  });
-}
+check('jwt-decoder', 'LK-110 jwt-decoder keeps a 64-bit expiry time and says that the token has not expired', async (session) => {
+  const token = ['{"alg":"HS256"}', '{"exp":9223372036854775807,"iat":1}'].map((part) => Buffer.from(part).toString('base64url')).join('.') + '.x';
+  const result = await session.runTool('jwt-decoder', { token });
+  assert.equal(result.stats.Expired, 'No');
+  assert.match(result.content, /9223372036854775807/);
+});
 check('csv-to-ddl', 'LK-149 5. is a number, 007. is text', async (session) => {
   const input = 'n,code\n5.,007.\n6.5,12';
   assert.deepEqual((await session.runTool('csv-analyzer', { input })).table.map((row) => [row[1], ...row.slice(4)]), [['Number', '5', '6.5', '5.75'], ['Text', '', '', '']]);

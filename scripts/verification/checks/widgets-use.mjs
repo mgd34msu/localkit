@@ -123,11 +123,11 @@ export const checks = [
     },
   },
   {
-    tool: 'countdown-timer',
+    tool: 'timer',
     name: 'a countdown shows the whole time at first and 0 only at its end',
     async run({ open }) {
       const session = await open();
-      for (const tool of ['timer', 'countdown-timer', 'pomodoro-timer']) {
+      for (const tool of ['timer', 'pomodoro-timer']) {
         const page = await session.openTool(tool);
         await page.fill(widget + ' input', '0.05');
         await page.evaluate(() => {

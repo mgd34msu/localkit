@@ -152,7 +152,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       assert.match(await failure(session, 'pdf-protect', { files: pdf('letter', numberedPages(2)), owner: 'boss' }), /reader password/);
-      assert.match(await failure(session, 'pdf-change-password', { files: locked(), password: 'abc', owner: 'boss' }), /reader password/);
+      assert.match(await failure(session, 'pdf-protect', { files: locked(), password: 'abc', owner: 'boss' }), /reader password/);
       const { files } = await session.runTool('pdf-protect', { files: pdf('letter', numberedPages(2)), newKey: 'abc', owner: 'boss' });
       assert.throws(() => words(files[0].bytes), /password/i);
     },
@@ -219,7 +219,7 @@ export const checks = [
     tool: 'epub-builder', name: 'the settings at the start of a Markdown text do not become part of the document', timeout,
     async run({ open }) {
       const session = await open(), text = '---\ntitle: Settings title\nauthor: Y\n---\n\nIntro\n\n# One\n\nBody\n';
-      const preview = await run(session, 'markdown-preview', { input: text });
+      const preview = await run(session, 'markdown-editor', { input: text });
       assert.doesNotMatch(preview.html || preview.preview || preview.content, /Settings title|<hr/);
       const book = await run(session, 'epub-builder', { chapters: text });
       const nav = await entry(book.files[0].bytes, 'nav.xhtml');

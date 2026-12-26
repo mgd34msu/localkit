@@ -280,7 +280,7 @@ export const checks = [
       assert.equal((await submit(page)).stats.Pages, '2');
       const cbz = await page.evaluate(async () => [...new Uint8Array(await (await fetch(document.querySelector('#result a.download-link').href)).arrayBuffer())]);
       assert.deepEqual((await unzip(Buffer.from(cbz))).map(([name]) => name).sort(), ['pages/extra/p2.png', 'pages/p1.png']);
-      for (const [id, text] of [['images-to-pdf', 'Drop the files in it instead'], ['hex-viewer', 'Drop a file instead']]) {
+      for (const [id, text] of [['images-to-pdf', 'Drop the files in it instead'], ['file-inspector', 'Drop a file instead']]) {
         await session.openTool(id);
         await drop(page, 'files', [join(root, 'pages')], false);
         await notice.filter({ hasText: `A folder cannot be used here. ${text}.` }).waitFor();

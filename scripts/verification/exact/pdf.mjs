@@ -238,7 +238,6 @@ export const exact = {
   'pdf-extract': pages(from(plain, 3, 1)),
   'pdf-delete-pages': pages(from(plain, 1, 3)),
   'pdf-reorder': pages(from(plain, 3, 1, 2)),
-  'pdf-organizer': pages(from(plain, 3, 1)),
   'pdf-reverse': pages(from(plain, 3, 2, 1)),
   'pdf-duplicate': pages(from(plain, 1, 1, 2, 2, 3, 3)),
   'pdf-extract-odd-even': [pages(from(plain, 1, 3)), pages(from(plain, 2), { input: { parity: 'Even' } })],
@@ -293,7 +292,6 @@ export const exact = {
     check: ({ files }, tools) => samePages(only(files), all, tools),
   },
   'pdf-protect': encrypted(plain),
-  'pdf-change-password': encrypted('protected.pdf'),
   'pdf-restrict': encrypted(plain, true),
   // The pages are 360 × 270. Numbers end 36 from the right edge, 21 above the lower one.
   'pdf-page-numbers': stamped([['101'], ['102'], ['103']], [notoAt(324 - 18.9, 249, 18.9, 11)]),
@@ -338,7 +336,6 @@ export const exact = {
     },
   },
   'pdf-security-sanitizer': pages(all),
-  'pdf-studio': pages(from(plain, 1, 2, 3)),
   'pdf-rotate': {
     stats: { Pages: '3' },
     async check({ files }, { run, save, samplePath }) {
@@ -473,7 +470,6 @@ export const exact = {
   },
   // Letter paper with a margin of 36 points. The 360 × 270 pages become 540 × 405 and stand in the middle.
   'pdf-resize': sheets(paper, each({ left: 36, top: 193.5, scale: 1.5 })),
-  'pdf-margins': sheets(paper, each({ left: 36, top: 193.5, scale: 1.5 })),
   // Half of 540 × 720 in both directions leaves 270 × 360 for a page of 270 × 202.5.
   'pdf-n-up': {
     ...sheets(paper, [[[1, 36, 114.75], [2, 306, 114.75], [3, 36, 474.75]].map(([page, left, top]) => ({ file: other, page, left, top, scale: 0.75 }))]),

@@ -118,7 +118,7 @@ export const checks = [
       const sample = (name) => fixtures().then((folder) => join(folder, name));
       const tools = [
         ['gradient-generator', {}],
-        ['css-pattern-generator', {}],
+        ['pattern-generator', {}],
         ['photo-editor', { files: await sample('chart.png') }],
         ['jpg-to-png', { files: await sample('chart.jpg') }],
         ['svg-to-png', { files: await sample('vector.svg') }],

@@ -39,7 +39,7 @@ const all = [
     tool: 'pdf-sign',
     name: 'LK-272 another order, place, size or spelling and a missing text make a tool fail',
     async run({ origin }) {
-      const ids = ['query-string-parser', 'hashtag-formatter', 'authorized-keys-linter', 'pattern-generator', 'css-pattern-generator', 'pdf-sign', 'pdf-annotate', 'barcode-generator'];
+      const ids = ['query-string-parser', 'hashtag-formatter', 'authorized-keys-linter', 'pattern-generator', 'pdf-sign', 'pdf-annotate', 'barcode-generator'];
       const run = await verify(origin, ids, {
         script:
           afterwards(`(result) => {
@@ -65,7 +65,7 @@ const all = [
     },
   },
   {
-    tool: 'add-caption',
+    tool: 'add-text-to-image',
     name: 'LK-272 words in pictures are read with a monospace font, and one wrong letter makes a tool fail',
     async run({ origin }) {
       const folder = await mkdtemp(join(tmpdir(), 'lkf-'));
@@ -81,10 +81,10 @@ const all = [
         );
         // The pages of Firefox may otherwise read fonts only from the folders of the system.
         const env = { FONTCONFIG_FILE: join(folder, 'fonts.conf'), MOZ_DISABLE_CONTENT_SANDBOX: '1' };
-        const ids = ['add-caption', 'batch-watermark', 'placeholder-image', 'x-header-image', 'text-favicon', 'pdf-redact', 'pdf-color-adjust'];
+        const ids = ['add-text-to-image', 'batch-watermark', 'placeholder-image', 'x-header-image', 'text-favicon', 'pdf-redact', 'pdf-color-adjust'];
         const right = await verify(origin, ids, { env });
         for (const id of ids) passed(right, id);
-        const words = ['add-caption', 'batch-watermark', 'x-header-image'];
+        const words = ['add-text-to-image', 'batch-watermark', 'x-header-image'];
         const wrong = await verify(origin, words, {
           env,
           script: `for (const name of ['fillText', 'strokeText']) {

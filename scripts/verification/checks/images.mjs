@@ -295,33 +295,31 @@ export const checks = [
         assert.ok(Math.min(place.left, place.right, place.top, place.bottom) >= 5, `${id}: ${JSON.stringify(place)}`);
         return { ...place, note: result.note };
       };
-      for (const id of ['image-watermark', 'add-caption', 'meme-generator', 'add-text-to-image']) {
-        const { lines, note } = await on(id, plain, [900, 600], { caption: headline, position: 'Top' });
-        assert.ok(lines >= 2, id);
-        assert.equal(note, undefined);
-      }
-      assert.equal((await on('image-watermark', plain, [900, 600], { caption: 'Hello' })).lines, 1);
+      const { lines, note } = await on('add-text-to-image', plain, [900, 600], { caption: headline, position: 'Top' });
+      assert.ok(lines >= 2);
+      assert.equal(note, undefined);
+      assert.equal((await on('add-text-to-image', plain, [900, 600], { caption: 'Hello' })).lines, 1);
       // Japanese is broken without spaces, and a long word gets smaller letters instead of being cut.
-      assert.ok((await on('add-caption', plain, [900, 600], { caption: '日本語の長い文章は単語の間に空白がないので、行の途中で折り返す必要があります。' })).lines >= 2);
-      const word = await on('image-watermark', narrow, [300, 200], { caption: 'ada.lovelace@example.org' });
+      assert.ok((await on('add-text-to-image', plain, [900, 600], { caption: '日本語の長い文章は単語の間に空白がないので、行の途中で折り返す必要があります。' })).lines >= 2);
+      const word = await on('add-text-to-image', narrow, [300, 200], { caption: 'ada.lovelace@example.org' });
       assert.equal(word.lines, 1);
       assert.match(word.note, /made smaller, from 42 to \d+ px/);
       // More text than fits at the wanted size
       const long = await on('photo-editor', narrow, [300, 200], { caption: `${headline}. `.repeat(3) });
       assert.match(long.note, /made smaller/);
-      assert.match((await on('image-watermark', narrow, [300, 200], { caption: `${headline}. `.repeat(80) })).note, /too long for this picture, so its end is missing/);
+      assert.match((await on('add-text-to-image', narrow, [300, 200], { caption: `${headline}. `.repeat(80) })).note, /too long for this picture, so its end is missing/);
       const label = letters(saved(await session.runTool('placeholder-image', { width: 400, height: 300, label: 'A longer label for this placeholder', background: '#ffffff', foreground: '#263229' })), 'white', 400, 300);
       assert.ok(label.lines >= 2 && Math.min(label.left, label.right, label.top, label.bottom) >= 5, JSON.stringify(label));
       assert.match(good(await session.runTool('batch-watermark', { files: [plain, narrow], caption: 'ada.lovelace@example.org' })).note, /made smaller on one picture/);
     },
   },
   {
-    tool: 'image-watermark', name: 'a word that is a little too wide becomes only a little smaller, and a very low picture is named',
+    tool: 'add-text-to-image', name: 'a word that is a little too wide becomes only a little smaller, and a very low picture is named',
     async run({ open }) {
       const session = await open({ plainHttp: true });
       const wide = magick('wide.png', '-size', '600x200', 'xc:#336699'), low = magick('low.png', '-size', '8000x5', 'xc:#336699');
       const sizeOf = async (fontSize) => {
-        const result = good(await session.runTool('image-watermark', { files: wide, caption: 'MÜLLER', fontSize })), { left, right } = letters(saved(result), '#336699', 600, 200);
+        const result = good(await session.runTool('add-text-to-image', { files: wide, caption: 'MÜLLER', fontSize })), { left, right } = letters(saved(result), '#336699', 600, 200);
         return { free: left + right, small: +(/from \d+ to (\d+) px/.exec(result.note ?? '')?.[1] ?? fontSize), note: result.note };
       };
       const largest = await sizeOf(400);
@@ -333,9 +331,9 @@ export const checks = [
       // The size that fits stays without a note.
       assert.equal((await sizeOf(largest.small - 4)).note, undefined);
       const flat = 'This picture is too low for a text that can be read.';
-      assert.equal(good(await session.runTool('image-watermark', { files: low, caption: 'Hallo' })).note, flat);
+      assert.equal(good(await session.runTool('add-text-to-image', { files: low, caption: 'Hallo' })).note, flat);
       assert.match(good(await session.runTool('batch-watermark', { files: [wide, low], caption: 'Hallo' })).note, /One picture is too low for a text that can be read\./);
-      assert.match(good(await session.runTool('image-watermark', { files: low, caption: 'Hallo\nzweite Zeile' })).note, /its end is missing/);
+      assert.match(good(await session.runTool('add-text-to-image', { files: low, caption: 'Hallo\nzweite Zeile' })).note, /its end is missing/);
     },
   },
   {
@@ -343,7 +341,7 @@ export const checks = [
     async run({ open }) {
       const session = await open({ plainHttp: true }), damaged = 'This SVG file could not be read. It may be damaged.';
       const cut = file('cut.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="60"><rect width="50'), whole = magick('whole.png', '-size', '90x60', 'xc:#336699');
-      for (const id of ['image-combine', 'contact-sheet']) assert.equal((await session.runTool(id, { files: [cut, whole] })).error, `cut.svg: ${damaged}`, id);
+      assert.equal((await session.runTool('image-combine', { files: [cut, whole] })).error, `cut.svg: ${damaged}`);
       assert.equal((await session.runTool('batch-convert', { files: [cut] })).error, `cut.svg: ${damaged}`);
       const some = good(await session.runTool('batch-convert', { files: [cut, whole] }));
       assert.deepEqual(some.table, [['cut.svg', damaged]]);
@@ -406,13 +404,13 @@ export const checks = [
     },
   },
   {
-    tool: 'image-watermark', name: 'rest-49 011 text on a low picture is drawn whole, and only as small as it has to be',
+    tool: 'add-text-to-image', name: 'rest-49 011 text on a low picture is drawn whole, and only as small as it has to be',
     async run({ open }) {
       const session = await open({ plainHttp: true });
       for (const [size, text, fontSize, least] of [['600x200', 'SALE', 150, 100], ['600x60', 'Hallo', 42, 28], ['8000x20', 'Hallo', 42, 8], ['600x200', 'SALE', 400, 90]]) {
         const [width, height] = size.split('x').map(Number), plain = magick('low.png', '-size', size, 'xc:#336699');
         for (const position of ['Bottom', 'Center', 'Top']) {
-          const result = good(await session.runTool('image-watermark', { files: plain, caption: text, fontSize, position }));
+          const result = good(await session.runTool('add-text-to-image', { files: plain, caption: text, fontSize, position }));
           const place = letters(saved(result), '#336699', width, height), about = `${size} ${fontSize} ${position}: ${JSON.stringify(place)}`;
           assert.ok(place.top >= 1 && place.bottom >= 1 && height - place.top - place.bottom >= least, about);
           assert.equal(/made smaller/.test(result.note || ''), height === 20 || fontSize === 400, about);
@@ -421,12 +419,12 @@ export const checks = [
     },
   },
   {
-    tool: 'image-watermark', name: 'rest-49 011 dots and accents on capital letters stay on a low picture, at the place that was chosen',
+    tool: 'add-text-to-image', name: 'rest-49 011 dots and accents on capital letters stay on a low picture, at the place that was chosen',
     async run({ open }) {
       const session = await open({ plainHttp: true });
       // How high the ink of the text is where it has all the room it wants
       const free = magick('free.png', '-size', '900x900', 'xc:#336699');
-      const inkOf = async (from, [width, height], values, id = 'image-watermark') => {
+      const inkOf = async (from, [width, height], values, id = 'add-text-to-image') => {
         const result = good(await session.runTool(id, { files: from, ...values })), { top, bottom } = letters(saved(result), '#336699', width, height);
         return { top, bottom, high: height - top - bottom, note: result.note || '' };
       };
@@ -442,7 +440,7 @@ export const checks = [
         assert.ok(above.top <= above.bottom && Math.abs(middle.top - middle.bottom) <= 4 && below.bottom <= below.top, `${caption}: ${JSON.stringify(places)}`);
       }
       const low = magick('low.png', '-size', '600x200', 'xc:#336699');
-      const { top, high } = await inkOf(low, [600, 200], { caption: 'ÄÖÜ', fontSize: 150, position: 'Top' }, 'meme-generator');
+      const { top, high } = await inkOf(low, [600, 200], { caption: 'ÄÖÜ', fontSize: 150, position: 'Top' }, 'add-text-to-image');
       assert.ok(top >= 1 && high >= 130, `${high} rows from row ${top}`);
       // Letters that are too large use the room that is there.
       const large = await inkOf(low, [600, 200], { caption: 'ÄÖÜ', fontSize: 400, position: 'Bottom' });
@@ -470,10 +468,10 @@ export const checks = [
     },
   },
   {
-    tool: 'image-watermark', name: 'rest-49 015 a watermark without a text is asked for',
+    tool: 'add-text-to-image', name: 'rest-49 015 a missing text is asked for',
     async run({ open }) {
       const session = await open({ plainHttp: true }), from = photo();
-      for (const [id, message] of [['image-watermark', 'Enter the watermark text.'], ['batch-watermark', 'Enter the watermark text.'], ['meme-generator', 'Enter the text for the image.'], ['add-caption', 'Enter the text for the image.'], ['add-text-to-image', 'Enter the text for the image.']]) {
+      for (const [id, message] of [['add-text-to-image', 'Enter the text for the image.'], ['batch-watermark', 'Enter the watermark text.']]) {
         for (const caption of ['', ' \n']) assert.equal((await session.runTool(id, { files: from, caption })).error, message, id);
       }
       // Here the text is an extra.

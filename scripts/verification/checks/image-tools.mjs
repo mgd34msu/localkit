@@ -338,7 +338,7 @@ export const checks = [
     },
   },
   {
-    tool: 'exif-viewer',
+    tool: 'image-metadata',
     name: 'LK-464 lists camera and location of JPEG, WebP, HEIC and AVIF files and says when there is nothing',
     async run({ open }) {
       const session = await open({ plainHttp: true });
@@ -354,14 +354,14 @@ export const checks = [
       const plainJPEG = readFileSync(picture('plain.jpg', photo(), '-strip')), head = Buffer.from([255, 0xe1, 0, tiff.length + 8]);
       const jpeg = file('gps.jpg', Buffer.concat([plainJPEG.subarray(0, 2), head, Buffer.from('Exif\0\0'), tiff, plainJPEG.subarray(2)]));
       const files = [jpeg, file('gps.webp', Buffer.concat([Buffer.from('RIFF'), size, body])), picture('gps.avif', jpeg), picture('gps.heic', jpeg), file('avifenc.avif', avifSample), file('heif-enc.heic', heicSample)];
-      for (const [i, path] of files.entries()) for (const id of i < 4 ? ['exif-viewer', 'image-metadata'] : ['exif-viewer']) {
-        const { content } = await session.runTool(id, { files: path });
+      for (const path of files) {
+        const { content } = await session.runTool('image-metadata', { files: path });
         assert.match(content, /TestCam/, path);
         assert.match(content, /latitude 51\.5/, path);
         assert.match(content, /longitude -0\.1/, path);
       }
-      assert.match((await session.runTool('exif-viewer', { files: join(folder, 'plain.webp') })).content, /No EXIF, GPS, XMP or IPTC data was found/);
-      assert.match((await session.runTool('exif-viewer', { files: picture('plain.gif', photo()) })).content, /cannot be read here/);
+      assert.match((await session.runTool('image-metadata', { files: join(folder, 'plain.webp') })).content, /No EXIF, GPS, XMP or IPTC data was found/);
+      assert.match((await session.runTool('image-metadata', { files: picture('plain.gif', photo()) })).content, /cannot be read here/);
     },
   },
   {

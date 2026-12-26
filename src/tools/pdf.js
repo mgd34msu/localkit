@@ -279,10 +279,9 @@ tools['pdf-split'] = tool('Split a PDF by explicit page ranges or a fixed number
 const subsetOptions = {
   'pdf-extract': ['Save the selected pages as a new PDF.', pageField],
   'pdf-delete-pages': ['Remove pages while retaining the original order.', { ...pageField, label: 'Pages to delete' }],
-  'pdf-reorder': ['Put the pages of a PDF in a new order by typing the page sequence.', { ...pageField, label: 'New page sequence', placeholder: '4, 2, 1, 3' }],
+  'pdf-reorder': ['Put the pages of a PDF in a new order by typing the page sequence. Pages can be left out or repeated.', { ...pageField, label: 'New page sequence', placeholder: '4, 2, 1, 3' }],
   'pdf-reverse': ['Put the pages of a PDF in reverse order, the last page first.'],
   'pdf-duplicate': ['Copy selected pages immediately after their originals.', { ...pageField, label: 'Pages to duplicate' }],
-  'pdf-organizer': ['Reorder, extract and duplicate pages with a page sequence.', { ...pageField, label: 'New page sequence', placeholder: '4, 2, 2, 1' }],
   'pdf-extract-odd-even': ['Save only the odd or only the even pages of a PDF as a new file.', choice('parity', 'Keep pages', ['Odd', 'Even'])],
 };
 for (const [id, [description, extra]] of Object.entries(subsetOptions)) tools[id] = tool(description, [pdf, password, ...(extra ? [extra] : [])], async values => {
@@ -325,8 +324,7 @@ const layoutOps = {
   'pdf-flatten': ['Flatten interactive PDF form fields into the page.', []],
   'pdf-annotate': ['Add text, a rectangle, or a highlight to selected pages.', [choice('action', 'Annotation', ['Text', 'Highlight', 'Rectangle']), note, ...rectangle, sizeField, inkField, opacityField]],
   'pdf-sign': ['Place a typed or image signature onto a PDF.', [text('label', 'Typed signature'), optionalImage, ...positions, sizeField, inkField]],
-  'pdf-editor': ['Add text, a signature image, a highlight or a form value. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Organize', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
-  'pdf-studio': ['Organize or rotate pages, add text, pictures or highlights, or fill a form field. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Organize', 'Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
+  'pdf-editor': ['Add text, pictures or highlights, fill a form field, or organize and rotate pages. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Organize', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
 };
 function pdfColor(value, rgb) {
   const [r, g, b] = value.match(/[a-f\d]{2}/gi).map(part => parseInt(part, 16) / 255);
@@ -570,15 +568,14 @@ for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] =
 }, press);
 
 for (const [id, action] of Object.entries({
-  'pdf-compress': 'Compress', 'pdf-unlock': 'Unlock', 'pdf-protect': 'Protect', 'pdf-change-password': 'Change password', 'pdf-restrict': 'Restrict permissions',
+  'pdf-compress': 'Compress', 'pdf-unlock': 'Unlock', 'pdf-protect': 'Protect', 'pdf-restrict': 'Restrict permissions',
 })) {
   tools[id] = tool({
     Compress: 'Make a PDF file smaller: recompress its data and, if wanted, store its images as JPEG where that is smaller.',
     Unlock: 'Remove the password from a PDF you can open, so that it opens without one.',
-    Protect: 'Lock a PDF with a password (AES-256 encryption), so that only people who know it can open it.',
-    'Change password': 'Replace an existing PDF password with a new password.',
+    Protect: 'Lock a PDF with a password (AES-256 encryption), or replace the password that it has.',
     'Restrict permissions': 'Encrypt a PDF and forbid printing, editing or copying its text.',
-  }[action], [pdf, password, ...(['pdf-protect', 'pdf-change-password', 'pdf-restrict'].includes(id) ? [
+  }[action], [pdf, password, ...(['pdf-protect', 'pdf-restrict'].includes(id) ? [
     field('newKey', id === 'pdf-restrict' ? 'Open password (optional)' : 'New reader password', '', 'password', { optional: id === 'pdf-restrict' }),
     field('owner', id === 'pdf-restrict' ? 'Owner password' : 'Owner password (optional)', '', 'password', { optional: id !== 'pdf-restrict' }),
   ] : []), ...(id === 'pdf-restrict' ? [toggle('print', 'Allow printing'), toggle('modify', 'Allow editing'), toggle('copy', 'Allow copying')] : []), ...(id === 'pdf-compress' ? [toggle('images', 'Also recompress images as JPEG (some quality loss)', true)] : [])], async (values, { signal, progress }) => {
@@ -613,7 +610,7 @@ for (const [id, about] of Object.entries({
   const all = id.startsWith('pdf-to-');
   const slides = id === 'pdf-presentation';
   const format = id === 'pdf-to-jpg' ? 'JPEG' : id === 'pdf-to-webp' ? 'WebP' : 'PNG';
-  tools[id] = tool(about, [pdf, password, all ? pageField : pageNumber, numbers('scale', 'Render scale', 1.25, .25, 4), ...(!all && !slides ? [field('query', 'Search text (optional)')] : []), ...(id === 'pdf-to-images' ? [choice('format', 'Output format', ['PNG', 'JPEG', 'WebP'])] : [])], async (values, { progress, signal }) => {
+  tools[id] = tool(about, [pdf, password, all ? pageField : pageNumber, numbers('scale', 'Render scale', 1.25, .25, 4), ...(id === 'pdf-viewer' ? [field('query', 'Search text (optional)')] : []), ...(id === 'pdf-to-images' ? [choice('format', 'Output format', ['PNG', 'JPEG', 'WebP'])] : [])], async (values, { progress, signal }) => {
     const file = requireFile(values.files, 'PDF');
     const view = await pictureView(file, values.password);
     try {
@@ -1093,8 +1090,7 @@ const margin = numbers('margin', 'Margin (points)', 36, 0, 300);
 for (const [id, about] of Object.entries({
   'pdf-n-up': 'Put several pages of a PDF on each sheet of the chosen paper, in a grid.',
   'pdf-booklet': 'Arrange pages two to a sheet, in the order for printing on both sides and folding into a booklet.',
-  'pdf-resize': 'Fit every page of a PDF onto the chosen paper size.',
-  'pdf-margins': 'Shrink every page to fit inside a margin on the chosen paper.',
+  'pdf-resize': 'Fit every page of a PDF onto the chosen paper size, inside a margin that you set.',
 })) {
   tools[id] = tool(about, [pdf, password, paper, margin, ...(id === 'pdf-n-up' ? [number('columns', 'Columns', 2, { min: 1, max: 8 }), number('rows', 'Rows', 2, { min: 1, max: 8 })] : [])], async ({ files, password, paper, margin, columns = 1, rows = 1 }) => {
     await Promise.all([needPdfPages(), needPdfOpen()]);
@@ -1165,7 +1161,7 @@ tools['images-to-pdf'] = tool('Put images on the pages of one PDF, with paper si
   return savePDF(output, 'images');
 }, press);
 
-for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-redact', 'pdf-crop']) {
+for (const id of ['pdf-editor', 'pdf-annotate', 'pdf-sign', 'pdf-redact', 'pdf-crop']) {
   tools[id].preview = async values => {
     await Promise.all([needPdfOpen(), needPdfErase(), needPlace()]);
     const file = requireFile(values.files, 'PDF');
@@ -1691,7 +1687,7 @@ tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level boo
     stats: { Bookmarks: bookmarks, Parts: items.length, Pages: total },
     table: { headers: ['File', 'Starts page'], rows: parts.map((entry, i) => [items[i].name, entry.from + 1]) },
   };
-}, { tags: 'outline pdf-split-outline' });
+}, { tags: 'outline' });
 // Pages whose drawing instructions cannot be read completely.
 async function damagedPages(document) {
   const { PDFName, PDFArray, PDFStream } = await lib();
@@ -1804,7 +1800,7 @@ tools['pdf-color-adjust'] = tool('Turn pages into pictures and make them graysca
 });
 
 // These make no new PDF, or a protection of their own, or keep the one there is.
-const keepsProtection = new Set(['pdf-attachments', 'pdf-unlock', 'pdf-protect', 'pdf-change-password', 'pdf-restrict', 'pdf-compress', 'pdf-linearize']);
+const keepsProtection = new Set(['pdf-attachments', 'pdf-unlock', 'pdf-protect', 'pdf-restrict', 'pdf-compress', 'pdf-linearize']);
 function withProtectionNote(id, result, { files, insert, stamp } = {}) {
   if (keepsProtection.has(id) || !(id.startsWith('pdf-split') || result?.files?.some(file => /\.pdf$/i.test(file.name)))) return result;
   const lost = [files, insert, stamp].flatMap(list => [...list || []]).map(protectionOf), what = lost.includes('password') ? 'password' : lost.includes('restrictions') && 'restrictions';

@@ -22,7 +22,7 @@ const openFields = {
 // Tools whose text speaks of passwords or keys, but whose result holds none.
 const openTools = {
   'hmac-signer': 'digest', 'encrypt-text': 'encrypted text', 'encrypt-file': 'encrypted file', 'bip39-validator': 'word count and verdict',
-  'pdf-protect': 'encrypted PDF', 'pdf-change-password': 'encrypted PDF', 'pdf-unlock': 'PDF', 'hash-generator': 'digest', 'zip-tool': 'unpacked files', 'calendar-planner': 'notes, no result',
+  'pdf-protect': 'encrypted PDF', 'pdf-unlock': 'PDF', 'hash-generator': 'digest', 'zip-tool': 'unpacked files', 'calendar-planner': 'notes, no result',
 };
 const looksSecret = /pass(word|phrase|code)?\b|\bpwd\b|\bpin\b|secret|private|mnemonic|recovery|\bseed\b|token|\bkeys?\b|credential|\.env\b|decrypt|jwk|cookie/i;
 const makesSecrets = /password|passphrase|\bpin\b|secret|private|key pair|mnemonic|recovery|decrypt|vault|credential|authorization header|random (string|bytes|machine)/i;
@@ -184,7 +184,7 @@ test('LK-321 a recipe step stores a cleared number as null, and an empty one fro
 test('LK-324 the tools that read a chosen file instead of their text are known', async () => {
   const names = Object.keys(catalog).filter((id) => fileInsteadOfText(catalog[id].fields || []));
   for (const id of ['json-formatter', 'csv-studio', 'markdown-to-html', 'text-to-pdf', 'hmac-signer', 'base64', 'msgpack-viewer', 'cert-inspector', 'ics-parser']) assert.ok(names.includes(id), id);
-  for (const id of ['logo-qr-generator', 'secret-scanner', 'base64-file-converter', 'docx-to-pdf', 'image-watermark', 'invoice-generator', 'pdf-watermark', 'file-hash']) assert.ok(!names.includes(id), id);
+  for (const id of ['logo-qr-generator', 'secret-scanner', 'base64-file-converter', 'docx-to-pdf', 'add-text-to-image', 'invoice-generator', 'pdf-watermark', 'file-hash']) assert.ok(!names.includes(id), id);
   const context = { signal: new AbortController().signal, progress() {} };
   const outcome = async ({ fields, run }, input, chosen) => {
     try { return JSON.stringify(await run(collectValues(fields, { input, files: chosen }).values, context), (_, value) => value instanceof Blob ? value.size : value); }

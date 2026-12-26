@@ -413,15 +413,6 @@ export const exact = {
       assert.equal(decipher.update(data, undefined, 'utf8') + decipher.final('utf8'), values.input);
     },
   },
-  'exif-remover': {
-    stats: { Images: '1' },
-    async check({ stats, files }, { sample }) {
-      const source = await sample('metadata.png');
-      assert.equal(stats['Metadata blocks removed'], String(notes(source).length));
-      assert.deepEqual(notes(files[0].bytes), []);
-      samePixels(files[0].bytes, source);
-    },
-  },
   'remove-metadata': {
     stats: { Images: '3' },
     async check({ stats, files }, { sample }) {
@@ -434,10 +425,6 @@ export const exact = {
       assert.deepEqual(notes(files[1].bytes), []);
       samePixels(files[1].bytes, sources[1]);
     },
-  },
-  'jwt-inspect': {
-    stats: { Expires: '2038-01-19T03:14:07.000Z' },
-    text: json({ header: { alg: 'HS256', typ: 'JWT' }, payload: { sub: 'fixture', exp: 2147483647 } }),
   },
   'jwt-decoder': { stats: { Expires: new Date(2147483647000).toISOString() }, text: json({ header: { alg: 'HS256', typ: 'JWT' }, payload: { sub: 'fixture', exp: 2147483647 } }) },
   'file-hash': { stats: { Algorithm: 'SHA-256' } },

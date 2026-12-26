@@ -190,7 +190,7 @@ export const checks = [
     name: 'closing a tool in the middle of a chain leaves the ones behind it with their results',
     async run({ open, fixtures }) {
       const files = await fixtures(), { page, openTool } = await open();
-      await openTool('image-resize?chain=image-convert,exif-remover');
+      await openTool('image-resize?chain=image-convert,remove-metadata');
       await field(page, 'files').setInputFiles(join(files, 'chart.jpg'));
       const passed = (index) => until(() => pane(page, index).locator('[data-selected]').first().innerText(), Boolean, `pane ${index} gets no file`);
       for (const index of [0, 1, 2]) {
@@ -202,8 +202,8 @@ export const checks = [
       await pane(page, 1).locator('[data-action="split-close"]').click();
       await until(() => names(page), (now) => now.length === 2, 'the tool is not closed');
       assert.deepEqual(await names(page), [all[0], all[2]]);
-      assert.equal(await route(page), '#/tool/image-resize?chain=exif-remover');
-      assert.equal(await pane(page, 0).locator('[data-send-output]').inputValue(), 'exif-remover');
+      assert.equal(await route(page), '#/tool/image-resize?chain=remove-metadata');
+      assert.equal(await pane(page, 0).locator('[data-send-output]').inputValue(), 'remove-metadata');
       assert.equal(await page.locator('#second-tool h1').innerText(), all[2]);
       assert.equal(await pane(page, 1).locator('#result a.download-link').count(), 1, 'the result of the last tool is gone');
       // It gets the picture of the tool that is before it now.
@@ -745,17 +745,15 @@ export const checks = [
     },
   },
   {
-    tool: 'math-evaluator',
+    tool: 'scientific-calculator',
     name: 'percentages have a line each, typed digits stay, and messages name the line',
     async run({ open }) {
       const { runTool } = await open();
-      for (const tool of ['math-evaluator', 'scientific-calculator', 'scientific-calculator-pro']) {
-        assert.deepEqual((await runTool(tool, { input: '5%\n10%' })).table, [['5%', '0.05'], ['10%', '0.1']], tool);
-        assert.match((await runTool(tool, { input: '2+2\n1/0\n3' })).error || '', /Line 2, character 1: This expression has no result/, tool);
-        assert.match((await runTool(tool, { input: 'map(1,2)' })).error || '', /map\(\) needs the name of a function first/, tool);
-      }
-      assert.match((await runTool('math-evaluator', { input: '0.1234567890123' })).text, /= 0\.1234567890123$/);
-      assert.match((await runTool('math-evaluator', { input: '50% + 50%' })).text, /= 1$/);
+      assert.deepEqual((await runTool('scientific-calculator', { input: '5%\n10%' })).table, [['5%', '0.05'], ['10%', '0.1']]);
+      assert.match((await runTool('scientific-calculator', { input: '2+2\n1/0\n3' })).error || '', /Line 2, character 1: This expression has no result/);
+      assert.match((await runTool('scientific-calculator', { input: 'map(1,2)' })).error || '', /map\(\) needs the name of a function first/);
+      assert.match((await runTool('scientific-calculator', { input: '0.1234567890123' })).text, /= 0\.1234567890123$/);
+      assert.match((await runTool('scientific-calculator', { input: '50% + 50%' })).text, /= 1$/);
     },
   },
   {
@@ -876,7 +874,7 @@ export const checks = [
       const { runTool } = await open();
       const header = await runTool('timestamp-converter', { value: 'Date: Mon, 05 Jan 2026 10:00:00 +0200' });
       assert.equal(header.stats['ISO 8601'], '2026-01-05T08:00:00.000Z');
-      assert.equal((await runTool('iso-8601-formatter', { value: '26-01-05' })).note, 'Read as 26 January 2005, with the day first. For 5 January 2026, write 2026-01-05.');
+      assert.equal((await runTool('timestamp-converter', { value: '26-01-05' })).note, 'Read as 26 January 2005, with the day first. For 5 January 2026, write 2026-01-05.');
       for (const words of ['up to and including', 'tot en met', 'do', '>']) assert.match((await runTool('working-days', { start: '2026-12-21', end: '2027-01-03', holidays: `2026-12-24 ${words} 2026-12-28` })).error, /write each day of a range/, words);
       assert.match((await runTool('json-validator', { input: '{"a":{"":1,"":2}}' })).note, /in the same object: a\."" *\. /);
     },

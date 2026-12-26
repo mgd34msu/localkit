@@ -1,12 +1,10 @@
 {
   "images": [
     {
-      "label": "Watermark & brand",
-      "ids": [
-        "batch-watermark"
-      ],
+      "label": "Text & watermarks",
       "any": [
-        "watermark"
+        "watermark",
+        "add-text-to-image"
       ]
     },
     {
@@ -14,8 +12,6 @@
       "any": [
         "favicon",
         "app-icon",
-        "image-to-ico",
-        "png-to-ico",
         "ico-extractor"
       ]
     },
@@ -31,23 +27,12 @@
       "label": "Backgrounds & cutouts",
       "any": [
         "remove-background",
-        "remove-white-background",
-        "green-screen",
-        "signature-extractor"
-      ]
-    },
-    {
-      "label": "Captions & memes",
-      "any": [
-        "meme",
-        "add-caption",
-        "add-text-to-image"
+        "green-screen"
       ]
     },
     {
       "label": "Sheets & sprites",
       "any": [
-        "contact-sheet",
         "id-photo-sheet",
         "sprite-sheet",
         "image-split",
@@ -59,7 +44,6 @@
       "any": [
         "photo-editor",
         "image-filters",
-        "image-effects",
         "filter",
         "effect",
         "grayscale",
@@ -146,7 +130,6 @@
         "histogram",
         "color-inspector",
         "color-extractor",
-        "image-palette",
         "ocr",
         "phash",
         "gps-map",
@@ -242,7 +225,6 @@
         "page-size"
       ],
       "ids": [
-        "pdf-margins",
         "pdf-scale-pages"
       ]
     },
@@ -260,7 +242,6 @@
         "flatten"
       ],
       "ids": [
-        "pdf-studio",
         "pdf-add-date",
         "pdf-attach-files"
       ]
@@ -300,7 +281,6 @@
         "text-diff",
         "word-counter",
         "screenshot",
-        "contact-sheet",
         "rotate",
         "outline"
       ],
@@ -363,7 +343,6 @@
       "label": "Statistics & analysis",
       "any": [
         "statistics",
-        "standard-deviation",
         "percentile",
         "outlier",
         "pivot",
@@ -632,7 +611,6 @@
       "any": [
         "find-replace",
         "bulk-replace",
-        "text-diff",
         "diff"
       ]
     },
@@ -749,7 +727,6 @@
         "keyframes",
         "token",
         "gradient",
-        "background-generator",
         "pattern",
         "noise-texture"
       ]
@@ -902,7 +879,6 @@
         "proportion-calculator",
         "percentage-change",
         "weighted-average",
-        "math-evaluator",
         "voltage-drop-calculator",
         "bandwidth-calculator"
       ]
@@ -949,8 +925,6 @@
       "label": "Converters",
       "any": [
         "converter",
-        "unix-timestamp",
-        "iso-8601-formatter",
         "cooking-converter",
         "shoe-size",
         "clothing-size",
@@ -1133,10 +1107,9 @@
       ]
     },
     {
-      "label": "Hashing & tokens",
+      "label": "Hashing",
       "any": [
-        "hash",
-        "jwt"
+        "hash"
       ]
     },
     {

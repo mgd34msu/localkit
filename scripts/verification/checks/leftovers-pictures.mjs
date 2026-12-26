@@ -201,7 +201,7 @@ export const checks = [
       }
     },
   },
-  ...['image-viewer', 'image-dimensions', 'image-metadata', 'exif-viewer'].map((tool) => ({
+  ...['image-viewer', 'image-metadata'].map((tool) => ({
     tool, name: 'a very tall picture is shown reduced, with its size',
     async run({ open }) {
       const session = await open();

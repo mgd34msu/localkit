@@ -6,7 +6,6 @@ import { groups } from './catalog.js';
 import { fieldFit, typeOf, typesInFile } from './shared/file-routing.js';
 import { copyAndSay, esc, oneStop, reasonOf } from './shared/studio.js';
 import { loadProblem, pageBuild, serverBuild } from './shared/loading.js';
-import { currentId } from './shared/retired.js';
 import { sayMessage } from './shared/spoken.js';
 
 export const app = document.querySelector('#app');
@@ -27,8 +26,7 @@ export function currentRoute() {
   try {
     const view = rawView.split('?')[0];
     const decoded = decodeURIComponent(raw);
-    const [written, query = ''] = decoded.split('?');
-    const id = view === 'tool' ? currentId(written) : written;
+    const [id, query = ''] = decoded.split('?');
     const viewQuery = rawView.includes('?') ? rawView.slice(rawView.indexOf('?') + 1) : '';
     return [view, id, new URLSearchParams(query).get('d'), new URLSearchParams(viewQuery || query)];
   }

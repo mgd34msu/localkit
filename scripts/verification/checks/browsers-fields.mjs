@@ -16,10 +16,10 @@ const valueOf = (field) => () => field.inputValue();
 
 export const checks = [
   {
-    tool: 'responsive-font-calculator',
+    tool: 'clamp-generator',
     name: 'Ctrl+Z takes back one press of an arrow key after the other in a number field, and the result follows',
     async run({ open }) {
-      const session = await open({ plainHttp: true }), page = await session.openTool('responsive-font-calculator');
+      const session = await open({ plainHttp: true }), page = await session.openTool('clamp-generator');
       const field = page.locator('#tool-form [name="min"]'), result = page.locator('#result .text-output');
       const shown = async () => {
         const value = await field.inputValue();

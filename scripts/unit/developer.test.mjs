@@ -291,7 +291,7 @@ test('the timestamp tools read the dates of programs and of other countries', as
   const at = { '2026-01-05T08:00:00.000Z': ['2026-01-05 10:00:00 +0200', '2026-01-05 10:00:00+02', 'Mon Jan  5 10:00:00 2026 +0200', 'Mon, 05 Jan 2026 10:00:00 +0200', '2026-01-05T10:00:00+02:00[Europe/Kyiv]', '20260105T100000+0200', '5. Januar 2026 um 10:00 +02:00', 'Mon Jan 05 2026 09:00:00 GMT+0100 (Central European Standard Time)', 'Monday, January 5, 2026 at 3:00:00 AM EST'],
     '2026-01-05T10:00:00.000Z': ['2026-01-05 10:00:00 UTC', '05/Jan/2026:10:00:00 +0000', '[05/Jan/2026:10:00:00 +0000]', '20260105T100000Z', 'Mon Jan  5 10:00:00 UTC 2026', '+002026-01-05T10:00:00Z'],
     '2026-01-05T00:00:00.000Z': ['2026-01-05', '5 Jan 2026 UTC', '05.01.2026 00:00Z', '2026-01-04T24:00:00Z'], '2026-01-05T10:00:00.123Z': ['2026-01-05 10:00:00,123 +0000', '2026-01-05T10:00:00.123456Z'], '2026-01-01T00:00:00.000Z': ['2026-01'] };
-  for (const [iso, values] of Object.entries(at)) for (const value of values) for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']) assert.deepEqual([(await run(id, { value })).stats['ISO 8601'], (await run(id, { value })).note], [iso, undefined], value);
+  for (const [iso, values] of Object.entries(at)) for (const value of values) assert.deepEqual([(await run('timestamp-converter', { value })).stats['ISO 8601'], (await run('timestamp-converter', { value })).note], [iso, undefined], value);
   // Without a zone it is the time of this computer.
   for (const [value, ...local] of [['5.12.2026', 2026, 11, 5], ['5.12.26', 2026, 11, 5], ['12.31.2026', 2026, 11, 31], ['24.12.2026 18:00', 2026, 11, 24, 18], ['13/5/2026', 2026, 4, 13], ['Jan 5 2026 10:00PM', 2026, 0, 5, 22], ['2026-01-05 10:00:00,123', 2026, 0, 5, 10, 0, 0, 123], ['2026:01:05 10:00:00', 2026, 0, 5, 10]])
     assert.deepEqual([(await run('timestamp-converter', { value })).stats['Unix milliseconds'], (await run('timestamp-converter', { value })).note], [+new Date(...local), undefined], value);
@@ -408,23 +408,21 @@ test('patch tools put moved hunks where GNU patch puts them', { skip: !has('patc
   }
   assert.ok(moved > 50, String(moved));
 });
-test('URL Cleaner and UTM Cleaner remove the click IDs of the common ad services, and say when there was nothing to remove', async () => {
-  for (const id of ['url-cleaner', 'utm-cleaner']) {
-    assert.deepEqual(await run(id, { url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e&gad_source=1&li_fat_id=f&ScCid=g&igsh=h' }), { text: 'https://x.com/?id=1' });
-    const same = await run(id, { url: 'https://x.com/?id=1&source=a&campaign=b&clid=c&xgclid=d&_gallery=e' });
-    assert.equal(same.text, 'https://x.com/?id=1&source=a&campaign=b&clid=c&xgclid=d&_gallery=e');
-    assert.match(same.note, /none of the known tracking parameters/);
-  }
+test('URL Cleaner removes the click IDs of the common ad services, and says when there was nothing to remove', async () => {
+  assert.deepEqual(await run('url-cleaner', { url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e&gad_source=1&li_fat_id=f&ScCid=g&igsh=h' }), { text: 'https://x.com/?id=1' });
+  const same = await run('url-cleaner', { url: 'https://x.com/?id=1&source=a&campaign=b&clid=c&xgclid=d&_gallery=e' });
+  assert.equal(same.text, 'https://x.com/?id=1&source=a&campaign=b&clid=c&xgclid=d&_gallery=e');
+  assert.match(same.note, /none of the known tracking parameters/);
   assert.equal((await run('url-cleaner', { url: 'https://u:p@x.com/?gbraid=a' })).secret, true);
 });
-test('URL Cleaner and UTM Cleaner remove tags behind #, and nothing else there', async () => {
+test('URL Cleaner removes tags behind #, and nothing else there', async () => {
   for (const [url, clean] of [
     ['https://x.com/#utm_source=a&utm_medium=b', 'https://x.com/'], ['https://x.com/a?b=1#utm_source=a&c=%20d', 'https://x.com/a?b=1#c=%20d'], ['https://x.com/?gclid=1&b=2#utm_source=a', 'https://x.com/?b=2'],
     ['https://x.com/#/page?utm_source=a', 'https://x.com/#/page'], ['https://x.com/#!/page?id=1&fbclid=a#top', 'https://x.com/#!/page?id=1#top'], ['https://x.com/#top&utm_source=a', 'https://x.com/#top'],
     ['https://x.com/#a=1&utm_source=b&next=/c?d=2', 'https://x.com/#a=1&next=/c?d=2'], ['https://x.com/#?utm_source=a', 'https://x.com/'],
-  ]) for (const id of ['url-cleaner', 'utm-cleaner']) {
-    const { text, note } = await run(id, { url });
-    assert.deepEqual([text, note], [clean, undefined], id + ' ' + url);
+  ]) {
+    const { text, note } = await run('url-cleaner', { url });
+    assert.deepEqual([text, note], [clean, undefined], url);
   }
   // A place in the page can be called like a tag, and a part of a text or of a value is no tag.
   for (const url of ['https://x.com/#gclid', 'https://x.com/#/docs?gclid', 'https://x.com/#:~:text=utm_source%3Da', 'https://x.com/#', 'https://x.com/#/a?b=utm_source', 'https://x.com/#next=/c?utm_source=a']) {

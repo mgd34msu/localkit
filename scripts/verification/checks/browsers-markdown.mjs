@@ -64,10 +64,10 @@ async function entries(bytes) {
 
 export const checks = [
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'pictures of 9 million characters are shown, also as a reference link and in HTML',
     async run({ open }) {
-      const page = await run(await open(), 'markdown-preview', { input: markdown });
+      const page = await run(await open(), 'markdown-editor', { input: markdown });
       assert.deepEqual(await shown(page.locator('#result img')), [['first', SIDE, address.length], ['second', 60, small.length], ['third', 60, small.length]]);
     },
   },

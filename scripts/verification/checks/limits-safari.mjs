@@ -69,12 +69,12 @@ export const checks = [
     },
   })),
   {
-    tool: 'countdown-timer',
+    tool: 'timer',
     name: 'the last second of a countdown ends with the message, and 00:00:00 is not shown before',
     async run({ open }) {
       const session = await open();
       await session.page.clock.install({ time: new Date('2026-03-01T10:00:00Z') });
-      const page = await session.openTool('countdown-timer');
+      const page = await session.openTool('timer');
       await page.clock.pauseAt(new Date('2026-03-01T10:30:00Z'));
       // Safari's clock has steps of 1 ms. This length makes a tick see less than one millisecond.
       await page.locator('#tool-widget input').first().fill('0.05001666');

@@ -16,16 +16,16 @@ const has = (program) => spawnSync(program, ['--version'], { timeout: 20000 }).s
 
 test('LK-158 every form of escape decodes, and encoding is the opposite of decoding', async () => {
   const sample = 'A é € 中 😀 \u0000 \n \u{10ffff}';
-  const encoded = await text('unicode-converter', { mode: 'Encode', input: sample });
+  const encoded = await text('code-point-converter', { mode: 'Encode', input: sample });
   const points = encoded.split(' ').map((code) => code.slice(2));
   for (const input of [encoded, points.map((hex) => `\\u{${hex}}`).join(''), points.map((hex) => '\\U' + hex.padStart(8, '0')).join(''), points.join(', '),
     Array.from({ length: sample.length }, (_, i) => '\\u' + sample.charCodeAt(i).toString(16).padStart(4, '0')).join('')])
     assert.equal(await text('code-point-converter', { mode: 'Decode', input }), sample, input);
-  for (const input of ['\\uD800', 'D800 U+0041', '\\uDC00\\uD800', '110000', 'U+', '\\u{}', '41 zz']) await assert.rejects(run('unicode-converter', { mode: 'Decode', input }), input);
+  for (const input of ['\\uD800', 'D800 U+0041', '\\uDC00\\uD800', '110000', 'U+', '\\u{}', '41 zz']) await assert.rejects(run('code-point-converter', { mode: 'Decode', input }), input);
 });
 
 test('LK-158 text beside an escape stays text and is never read as a code point', async () => {
-  const decode = (input) => run('unicode-converter', { mode: 'Decode', input });
+  const decode = (input) => run('code-point-converter', { mode: 'Decode', input });
   for (const [input, output] of [['caf\\u00e9', 'café'], ['\\u0062ad', 'bad'], ['\\u00e9e', 'ée'], ['cr\\u00e9\\u00e9', 'créé'], ['D\\u00e9j\\u00e0 bad', 'Déjà bad'], ['\\u{41}bad', 'Abad'], ['41\\u0042', '41B'],
     ['a \\\\u0041 \\u0042\\n', 'a \\\\u0041 B\\n'], ['"a" and "\\u0062"', '"a" and "b"'], ["'caf\\u00e9'", 'café'], ['\\u0041 42 0x43U+44', 'ABCD']])
     assert.equal((await decode(input)).text, output, input);
@@ -266,8 +266,8 @@ test('LK-883 LK-524 long runs of space inside a text or a tag take no longer tha
 });
 
 test('LK-874 days that exist are accepted and others are named', async () => {
-  for (const value of ['2000-02-29', '2024/2/29', '12/31/2026', 'Sun, 01 Mar 2026 10:00:00 GMT', '']) await run('iso-8601-formatter', { value });
-  for (const value of ['1900-02-29', '2026-06-31', 'Sept 31, 2026', '31-11-2026']) await assert.rejects(run('unix-timestamp', { value }), value);
+  for (const value of ['2000-02-29', '2024/2/29', '12/31/2026', 'Sun, 01 Mar 2026 10:00:00 GMT', '']) await run('timestamp-converter', { value });
+  for (const value of ['1900-02-29', '2026-06-31', 'Sept 31, 2026', '31-11-2026']) await assert.rejects(run('timestamp-converter', { value }), value);
 });
 
 test('LK-874 every form of date that the browser reads has its day checked', async () => {
@@ -277,16 +277,16 @@ test('LK-874 every form of date that the browser reads has its day checked', asy
     (d, m, y) => `${d} February ${y} 10:30:29 GMT+0530`, (d, m, y) => `Mon, ${d} Feb ${y} 23:00:00 -1100`, (d, m, y) => `Feb.${d}.${y}`,
   ];
   for (const form of forms) {
-    for (const [day, year] of [[28, 2026], [29, 2028]]) await run('unix-timestamp', { value: form(day, 2, year) });
-    for (const [day, year] of [[29, 2026], [30, 2028], [31, 2030]]) await assert.rejects(run('unix-timestamp', { value: form(day, 2, year) }), new RegExp(`There is no ${day} February ${year}`), form(day, 2, year));
+    for (const [day, year] of [[28, 2026], [29, 2028]]) await run('timestamp-converter', { value: form(day, 2, year) });
+    for (const [day, year] of [[29, 2026], [30, 2028], [31, 2030]]) await assert.rejects(run('timestamp-converter', { value: form(day, 2, year) }), new RegExp(`There is no ${day} February ${year}`), form(day, 2, year));
   }
   // Without a year the browser takes 2001, and a day of the month is still checked.
-  for (const value of ['Feb 30', '2/30', '30 Feb 10:00', 'Apr 31']) await assert.rejects(run('unix-timestamp', { value }), /There is no .* 2001/, value);
-  for (const value of ['Apr 30', '1/31/29', '2/28/31', '31 Dec 30', '2026-03-01T00:00:29', '2030-01-31', 'Mar 1 2031 10:31:30 GMT+0130']) await run('unix-timestamp', { value });
+  for (const value of ['Feb 30', '2/30', '30 Feb 10:00', 'Apr 31']) await assert.rejects(run('timestamp-converter', { value }), /There is no .* 2001/, value);
+  for (const value of ['Apr 30', '1/31/29', '2/28/31', '31 Dec 30', '2026-03-01T00:00:29', '2030-01-31', 'Mar 1 2031 10:31:30 GMT+0130']) await run('timestamp-converter', { value });
 });
 
 test('LK-875 removing every parameter removes the question mark', async () => {
-  assert.equal(await text('utm-cleaner', { url: 'https://e.com/p?utm_a=1&gclid=2#x' }), 'https://e.com/p#x');
+  assert.equal(await text('url-cleaner', { url: 'https://e.com/p?utm_a=1&gclid=2#x' }), 'https://e.com/p#x');
   assert.equal(await text('url-cleaner', { url: 'HTTPS://E.com?' }), 'https://e.com/?');
 });
 

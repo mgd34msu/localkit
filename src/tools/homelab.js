@@ -528,9 +528,8 @@ function serverPattern(pattern, server, quoted) {
   return quoted || /[{};\s"']/.test(pattern) ? `"${pattern.replace(/\\[^]|"/g, part => part === '"' ? '\\"' : part)}"` : pattern;
 }
 for (const [id, server, about] of [
-  ['reverse-proxy-generator', 'Nginx', 'Generate an Nginx or Caddy reverse-proxy block that sends a domain to a service in the LAN.'],
-  ['nginx-generator', 'Nginx', 'Generate an Nginx server block that passes a domain on to a service in the LAN.'],
-  ['caddyfile-generator', 'Caddy', 'Generate a Caddyfile block that passes a domain on to a service in the LAN.'],
+  ['nginx-generator', 'Nginx', 'Generate an Nginx server block that passes a domain on to a service in the LAN, as a reverse proxy.'],
+  ['caddyfile-generator', 'Caddy', 'Generate a Caddyfile block that passes a domain on to a service in the LAN, as a reverse proxy.'],
 ]) {
   tools[id] = tool(about, [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], async ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
     await needReaders();
@@ -1327,17 +1326,15 @@ tools['network-scan-parser'] = tool('Parse pasted nmap, ss, or netstat output in
 });
 // Two decimals for the small batteries of phones and sensors.
 const wattHours = value => value < 100 ? Math.round(value * 100) / 100 : Math.round(value);
-for (const [id, kind] of [['battery-runtime-calculator', 'Battery'], ['ups-runtime-calculator', 'UPS']]) {
-  tools[id] = tool(kind === 'UPS' ? 'Estimate UPS runtime from load and battery capacity.' : 'Estimate battery runtime and required capacity from a load.', [choice('kind', 'Sizing mode', ['Runtime from capacity', 'Capacity needed for hours'], kind === 'Battery' ? 'Runtime from capacity' : 'Capacity needed for hours'), number('load', 'Load (watts)', 120, { min: 0.001, max: 100000, step: 'any' }), number('capacity', kind === 'UPS' ? 'Battery capacity (watt-hours)' : 'Battery capacity (watt-hours)', 500, { min: 0.001, max: 10000000, step: 'any' }), number('hours', 'Target hours', 4, { min: 0.1, max: 10000, step: 'any' }), choice('efficiency', 'Inverter efficiency', ['90%', '85%', '75%'])], ({ kind: mode, load, capacity, hours, efficiency }) => {
-    const factor = Number(String(efficiency).replace(/%$/, '')) / 100;
-    if (mode === 'Runtime from capacity') {
-      const runtime = precision((capacity * factor) / load);
-      return { stats: { 'Runtime (hours)': runtime, 'Runtime (pretty)': runtime >= 1 ? runtime.toFixed(1) + ' h' : Math.round(runtime * 60) + ' min', 'Effective capacity (Wh)': wattHours(capacity * factor) } };
-    }
-    const needed = (load * hours) / factor;
-    return { stats: { 'Capacity needed (Wh)': wattHours(needed), 'Capacity needed (Ah at 12 V)': precision(needed / 12), 'Capacity needed (Ah at 24 V)': precision(needed / 24), 'Capacity needed (Ah at 48 V)': precision(needed / 48) } };
-  });
-}
+tools['battery-runtime-calculator'] = tool('Estimate how long a battery or a UPS runs a load, or the capacity that it needs.', [choice('kind', 'Sizing mode', ['Runtime from capacity', 'Capacity needed for hours']), number('load', 'Load (watts)', 120, { min: 0.001, max: 100000, step: 'any' }), number('capacity', 'Battery capacity (watt-hours)', 500, { min: 0.001, max: 10000000, step: 'any' }), number('hours', 'Target hours', 4, { min: 0.1, max: 10000, step: 'any' }), choice('efficiency', 'Inverter efficiency', ['90%', '85%', '75%'])], ({ kind: mode, load, capacity, hours, efficiency }) => {
+  const factor = Number(String(efficiency).replace(/%$/, '')) / 100;
+  if (mode === 'Runtime from capacity') {
+    const runtime = precision((capacity * factor) / load);
+    return { stats: { 'Runtime (hours)': runtime, 'Runtime (pretty)': runtime >= 1 ? runtime.toFixed(1) + ' h' : Math.round(runtime * 60) + ' min', 'Effective capacity (Wh)': wattHours(capacity * factor) } };
+  }
+  const needed = (load * hours) / factor;
+  return { stats: { 'Capacity needed (Wh)': wattHours(needed), 'Capacity needed (Ah at 12 V)': precision(needed / 12), 'Capacity needed (Ah at 24 V)': precision(needed / 24), 'Capacity needed (Ah at 48 V)': precision(needed / 48) } };
+});
 tools['raid-calculator'] = tool('Compute usable capacity and fault tolerance for common RAID levels.', [choice('level', 'RAID level', ['0', '1', '5', '6', '10']), number('drives', 'Total drives in array (excluding hot spares)', 4, { min: 2, max: 64 }), number('size', 'Drive size (TB)', 4, { min: 0.1, max: 1000, step: 'any' }), number('spares', 'Hot spares', 0, { min: 0, max: 8 })], ({ level, drives, size, spares }) => {
   const least = { 0: 2, 1: 2, 5: 3, 6: 4, 10: 4 }[level];
   if (!Number.isInteger(drives)) throw new Error('Enter a whole number of drives.');

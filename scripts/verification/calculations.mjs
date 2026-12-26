@@ -7,7 +7,6 @@ export const calculationInputs = {
   'week-number': { start: '2021-01-01' },
   'relative-time': { date: new Date(Date.now() - 2 * 86400000).toISOString() },
   'loan-calculator': { principal: 1200, rate: 0, years: 1 },
-  'emi-calculator': { principal: 1200, rate: 0, years: 1 },
   'mortgage-calculator': { principal: 32000, down: 8000, rate: 0, years: 2 },
   'compound-interest': { principal: 1000, rate: 12, years: 1, contribution: 0, frequency: 1 },
   'cagr-calculator': { first: 100, last: 121, years: 2 },
@@ -35,8 +34,6 @@ const descriptive = {
 const loan = { 'Monthly payment': 100, 'Total payments': 1200, 'Total interest': 0, Months: 12 };
 export const numericalResults = {
   'timestamp-converter': timestamp,
-  'unix-timestamp': timestamp,
-  'iso-8601-formatter': timestamp,
   'add-days': { Date: '2024-03-01' },
   'age-calculator': { 'Completed years': 23, 'Total days': 8765 },
   'week-number': { Year: 2020, Week: 53 },
@@ -56,7 +53,6 @@ export const numericalResults = {
   'average-calculator': { Count: 4, Mean: 25, Median: 25, Minimum: 10, Maximum: 40 },
   'weighted-average': { 'Weighted average': 26 },
   'percentile-calculator': { Percentile: 90, Value: 9.4 },
-  'standard-deviation': descriptive,
   'statistics-calculator': descriptive,
   'bmi-calculator': { BMI: 70 / 1.75 ** 2 },
   'calorie-calculator': { 'Resting kcal/day': 1730, 'Estimated kcal/day': 2076 },
@@ -65,10 +61,8 @@ export const numericalResults = {
   'compound-interest': { 'Final balance': 1120, 'Total deposits': 1000, Interest: 120 },
   'discount-calculator': { 'Final price': 85, Savings: 15 },
   'dpi-calculator': { 'Width (in)': 10, 'Height (in)': 8, 'Width (cm)': 25.4, 'Height (cm)': 20.32 },
-  'duration-calculator': { Duration: '00:52:30', Seconds: 3150, Hours: 0.875 },
   'time-calculator': { Duration: '01:37:30', Seconds: 5850, Hours: 1.625 },
   'electricity-cost-calculator': { kWh: 36, Cost: 6.12 },
-  'emi-calculator': loan,
   'loan-calculator': loan,
   'mortgage-calculator': {
     'Monthly payment': 1000,
@@ -97,7 +91,6 @@ export const numericalResults = {
   'rule-of-72': { 'Rule of 72 (years)': 12, 'Exact (years)': 11.8956610459 },
   'savings-goal': { 'Monthly deposit': 100 },
   'scientific-calculator': { Result: 9 },
-  'scientific-calculator-pro': { Result: 9 },
   'simple-interest': { Interest: 500, Balance: 1500 },
   'sip-calculator': { Contributions: 2400, 'Final balance': 2400, Growth: 0 },
   'speed-converter': { 'Kilometers per hour': 3.6 },

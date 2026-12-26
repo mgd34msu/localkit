@@ -221,17 +221,15 @@ test('LK-315 LK-743 dates in a text', () => {
 // ---- Calculators ----
 
 test('LK-133 inverse functions answer in degrees', async () => {
-  for (const id of ['scientific-calculator', 'scientific-calculator-pro']) {
-    const answer = async (input, degrees = true) => (await stats(id, { input, degrees })).Result;
-    for (const [input, expected] of [['asin(0.5)', '30'], ['acos(0) + atan(1)', '135'], ['atan2(1, 1)', '45'], ['asin(sin(30))', '30'], ['sin(180)', '0'], ['sin(-30)', '-0.5'], ['cos(90)', '0'], ['cos(-120)', '-0.5'], ['tan(135)', '-1'], ['tan(60)', '1.73205080756888'], ['tan(-180)', '0'], ['tan(-45)', '-1'], ['sin(1)', '0.0174524064372835']]) assert.equal(await answer(input), expected, input);
-    assert.equal(await answer('asin(0.5)', false), '0.523598775598299');
-    assert.equal(await answer('1234567890123 + 1'), '1234567890124');
-    await assert.rejects(answer('tan(90)'), /not defined/);
-    for (const input of ['1/0', 'sqrt(-1)', 'sin(sqrt(-1))', 'cos(sqrt(-1))', 'tan(sqrt(-1))', 'tan(asin(2)) + 1', 'tan(1/0)', 'atan2(sqrt(-1), 1)']) {
-      for (const degrees of [true, false]) await assert.rejects(answer(input, degrees), /no result/, input);
-    }
-    await assert.rejects(answer(' '), /Enter an expression/);
+  const answer = async (input, degrees = true) => (await stats('scientific-calculator', { input, degrees })).Result;
+  for (const [input, expected] of [['asin(0.5)', '30'], ['acos(0) + atan(1)', '135'], ['atan2(1, 1)', '45'], ['asin(sin(30))', '30'], ['sin(180)', '0'], ['sin(-30)', '-0.5'], ['cos(90)', '0'], ['cos(-120)', '-0.5'], ['tan(135)', '-1'], ['tan(60)', '1.73205080756888'], ['tan(-180)', '0'], ['tan(-45)', '-1'], ['sin(1)', '0.0174524064372835']]) assert.equal(await answer(input), expected, input);
+  assert.equal(await answer('asin(0.5)', false), '0.523598775598299');
+  assert.equal(await answer('1234567890123 + 1'), '1234567890124');
+  await assert.rejects(answer('tan(90)'), /not defined/);
+  for (const input of ['1/0', 'sqrt(-1)', 'sin(sqrt(-1))', 'cos(sqrt(-1))', 'tan(sqrt(-1))', 'tan(asin(2)) + 1', 'tan(1/0)', 'atan2(sqrt(-1), 1)']) {
+    for (const degrees of [true, false]) await assert.rejects(answer(input, degrees), /no result/, input);
   }
+  await assert.rejects(answer(' '), /Enter an expression/);
 });
 test('LK-679 meeting windows across the date line', async () => {
   const rows = async (zoneA, zoneB, zoneC, values) => (await run('meeting-window-finder', { zoneA, zoneB, zoneC, date: '2026-02-10', ...values })).table?.rows;

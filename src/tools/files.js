@@ -378,9 +378,8 @@ function hexGrid(bytes, offset = 0) {
   return rows.join('\n');
 }
 for (const [id, about] of Object.entries({
-  'file-inspector': 'Show the name, size, date and detected type of a file together with its first bytes.',
+  'file-inspector': 'Show the name, size, date and detected type of a file, and the bytes of any part of it in hexadecimal and as characters.',
   'file-type-detector': 'Find out the real type of a file from its first bytes, even when its extension is wrong.',
-  'hex-viewer': 'Show the raw bytes of any part of a file in hexadecimal and as characters.',
 })) {
   tools[id] = tool(about, [single, ...(id !== 'file-type-detector' ? [number('offset', 'Start byte', 0, { min: 0 }), number('length', 'Bytes to show', 512, { min: 1, max: 65536 })] : [])], async ({ files, offset = 0, length }) => {
     const file = requireFile(files);

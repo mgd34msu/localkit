@@ -13,13 +13,11 @@ const tools = { ...textTools, ...socialTools, ...kitTools };
 const run = (id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...values });
 
 test('LK-484 an unchanged last line is not shown as removed and added', async () => {
-  for (const id of ['diff-checker', 'text-diff', 'markdown-diff']) {
-    const added = await run(id, { before: 'a\nb', after: 'a\nb\nc', mode: 'Lines' });
-    assert.deepEqual(added.stats, { Added: 1, Removed: 0 });
-    assert.deepEqual((await run(id, { before: 'a\nb\nc', after: 'a\nb', mode: 'Lines' })).stats, { Added: 0, Removed: 1 });
-    assert.deepEqual((await run(id, { before: 'a\nb\n', after: 'a\nb', mode: 'Lines' })).stats, { Added: 0, Removed: 0 });
-    assert.deepEqual((await run(id, { before: '', after: 'a', mode: 'Lines' })).stats, { Added: 1, Removed: 0 });
-  }
+  const added = await run('diff-checker', { before: 'a\nb', after: 'a\nb\nc', mode: 'Lines' });
+  assert.deepEqual(added.stats, { Added: 1, Removed: 0 });
+  assert.deepEqual((await run('diff-checker', { before: 'a\nb\nc', after: 'a\nb', mode: 'Lines' })).stats, { Added: 0, Removed: 1 });
+  assert.deepEqual((await run('diff-checker', { before: 'a\nb\n', after: 'a\nb', mode: 'Lines' })).stats, { Added: 0, Removed: 0 });
+  assert.deepEqual((await run('diff-checker', { before: '', after: 'a', mode: 'Lines' })).stats, { Added: 1, Removed: 0 });
 });
 
 const posts = async (values) => (await run('thread-splitter', values)).text.split('\n\n---\n\n');

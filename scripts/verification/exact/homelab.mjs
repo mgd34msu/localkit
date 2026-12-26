@@ -323,20 +323,10 @@ ufw --force enable
 ufw status verbose`,
   },
   'rsync-builder': { stats: { Flags: '2' }, text: 'rsync -az --progress /home/ada/documents/ ada@nas.local:/volume1/backup/documents/' },
-  'reverse-proxy-generator': { text: blocks(nginx), files: { 'nginx.conf.snippet': blocks(nginx) } },
   'nginx-generator': { text: blocks(nginx), files: { 'nginx.conf.snippet': blocks(nginx) } },
   'caddyfile-generator': {
     text: blocks([['app.example.local', ['reverse_proxy 127.0.0.1:3000']]]),
     files: { 'Caddyfile.snippet': blocks([['app.example.local', ['reverse_proxy 127.0.0.1:3000']]]) },
   },
   'battery-runtime-calculator': { stats: { 'Runtime (hours)': 3.75, 'Runtime (pretty)': '3.8 h', 'Effective capacity (Wh)': 450 } },
-  'ups-runtime-calculator': {
-    input: { load: 90 },
-    stats: {
-      'Capacity needed (Wh)': 400,
-      'Capacity needed (Ah at 12 V)': 400 / 12,
-      'Capacity needed (Ah at 24 V)': 400 / 24,
-      'Capacity needed (Ah at 48 V)': 400 / 48,
-    },
-  },
 };

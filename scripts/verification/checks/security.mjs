@@ -89,7 +89,7 @@ export const checks = [
       const { runTool } = await open({ plainHttp: true }), { stats, content } = await runTool('gps-map-plot', { files: paths });
       assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['2', '2', undefined]);
       assert.doesNotMatch(content, /could not be read/);
-      for (const path of paths) assert.doesNotMatch((await runTool('exif-viewer', { files: path })).content, /could not be read/);
+      for (const path of paths) assert.doesNotMatch((await runTool('image-metadata', { files: path })).content, /could not be read/);
     },
   },
   ...['localhost', 'plain HTTP'].map(where => ({
@@ -156,8 +156,8 @@ export const checks = [
       const { runTool } = await open({ plainHttp: true }), { stats, content } = await runTool('gps-map-plot', { files: paths });
       assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['4', '1', '2']);
       assert.match(content, /The metadata of 2 photos could not be read, so they may still hold a position: broken\.jpg, nameless\.jpg/);
-      assert.match((await runTool('exif-viewer', { files: paths[3] })).content, /metadata block that could not be read/);
-      assert.match((await runTool('exif-viewer', { files: paths[1] })).content, /No EXIF, GPS, XMP or IPTC data was found/);
+      assert.match((await runTool('image-metadata', { files: paths[3] })).content, /metadata block that could not be read/);
+      assert.match((await runTool('image-metadata', { files: paths[1] })).content, /No EXIF, GPS, XMP or IPTC data was found/);
     },
   },
   {
@@ -171,17 +171,15 @@ export const checks = [
       const { runTool } = await open({ plainHttp: true }), { stats, content } = await runTool('gps-map-plot', { files: paths });
       assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['4', '1', '3']);
       assert.match(content, /The metadata of 3 photos could not be read, so they may still hold a position: pointer\.jpg, zeros\.jpg, short\.jpg/);
-      for (const id of ['exif-viewer', 'image-metadata']) {
-        // macOS does not open such a photo at all.
-        const short = await runTool(id, { files: paths[3] });
-        if (onMac) assert.equal(short.error, 'short.jpg could not be opened. This JPEG file could not be read. It may be damaged.', id);
-        else assert.match(short.content, /metadata block that could not be read/, id);
-        assert.doesNotMatch((await runTool(id, { files: paths[0] })).content, /could not be read/, id);
-      }
+      // macOS does not open such a photo at all.
+      const short = await runTool('image-metadata', { files: paths[3] });
+      if (onMac) assert.equal(short.error, 'short.jpg could not be opened. This JPEG file could not be read. It may be damaged.');
+      else assert.match(short.content, /metadata block that could not be read/);
+      assert.doesNotMatch((await runTool('image-metadata', { files: paths[0] })).content, /could not be read/);
     },
   },
   {
-    tool: 'exif-viewer',
+    tool: 'image-metadata',
     name: 'the date of a photo is shown as it stands in the file, also in the hour that the clock skips, and an empty one not at all',
     async run({ open }) {
       const { runTool } = await open({ plainHttp: true, context: { timezoneId: 'America/Chicago' } });
@@ -191,11 +189,11 @@ export const checks = [
         writeFileSync(join(folder, name), Buffer.concat([pixel.subarray(0, 2), Buffer.from([255, 0xe1]), size, exif, pixel.subarray(2)]));
         return join(folder, name);
       };
-      assert.match((await runTool('exif-viewer', { files: photo('march.jpg', '2024:03:10 02:30:00') })).tree, /ModifyDate "2024-03-10 02:30:00"/);
-      const { tree, content } = await runTool('exif-viewer', { files: photo('empty.jpg', '0000:00:00 00:00:00') });
+      assert.match((await runTool('image-metadata', { files: photo('march.jpg', '2024:03:10 02:30:00') })).tree, /ModifyDate "2024-03-10 02:30:00"/);
+      const { tree, content } = await runTool('image-metadata', { files: photo('empty.jpg', '0000:00:00 00:00:00') });
       assert.match(tree, /Make "Cam"/);
       assert.doesNotMatch(content, /1899|ModifyDate/);
-      for (const [name, date] of [['blank.jpg', ' '.repeat(19)], ['signs.jpg', '    :  :     :  :  ']]) assert.match((await runTool('exif-viewer', { files: photo(name, date) })).tree, /^Root Object · 1Make "Cam"$/, name);
+      for (const [name, date] of [['blank.jpg', ' '.repeat(19)], ['signs.jpg', '    :  :     :  :  ']]) assert.match((await runTool('image-metadata', { files: photo(name, date) })).tree, /^Root Object · 1Make "Cam"$/, name);
     },
   },
   {

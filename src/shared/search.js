@@ -609,7 +609,9 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       else if (making && tool.called.has(rootOf(subject[0]))) {
         const roots = [...tool.called], at = roots.indexOf(rootOf(subject[0]));
         rank += MAKING.has(roots[at - 1]) || MAKING.has(roots[at + 1]) ? 0.45 : roots.some(root => MAKING.has(root)) ? 0.2 : 0;
-      } else if (tool.named && !making) rank -= 0.05;
+      // "JSON generator" is another word for Mock Data Generator.
+      } else if (making && itsOwn.has(at)) rank += 0.45;
+      else if (tool.named && !making) rank -= 0.05;
       // "Image Converter" is an answer to "jpg converter". "Base64 File Converter" also takes PDF files, but is none to "pdf converter".
       else if (converted && !making) {
         if (itsOwn.has(at)) rank += 0.4;
@@ -618,6 +620,8 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
       }
       // Something for videos is not for photos.
       if (kinds.size && tool.kinds.size && ![...kinds].some(kind => tool.kinds.has(kind))) rank -= 0.2;
+      // "text diff" is another word for Diff Checker. "PDF Text Diff" is only for the files in its name, which nobody typed.
+      else if (!kinds.size && typed.length > 1 && itsOwn.size && !itsOwn.has(at) && tool.kinds.size) rank -= 0.3;
       if (typed.length > 1 && about.includes(sentence)) rank += 0.2;
       for (const phrase of phrases) rank += name === phrase ? 2 : name.includes(phrase) ? 1.5 : 1;
       // Tools for many files at once are for those who ask for them.

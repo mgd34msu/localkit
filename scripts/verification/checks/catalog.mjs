@@ -141,61 +141,10 @@ export const checks = [
       const session = await open();
       await session.page.goto(session.origin + '/#/browse');
       await session.page.waitForSelector('#main .tool-card');
-      for (const [name, found] of [['Split PDF by Bookmarks', 1], ['PDF Studio', 1], ['PDF Quick Edit', 1]]) {
+      for (const [name, found] of [['Split PDF by Bookmarks', 1], ['PDF Studio', 1], ['PDF Editor', 1]]) {
         const names = await session.page.evaluate(() => [...document.querySelectorAll('#main .tool-card h3')].map(node => node.textContent));
         assert.equal(names.filter(shown => shown === name).length, found, name);
       }
-    },
-  },
-  {
-    tool: 'pdf-split-bookmarks', name: 'LK-855 links, favorites, history, rules, recipes and Your Files of the removed bookmark tool lead to the kept one', async run({ open }) {
-      const session = await open();
-      const page = session.page;
-      await page.goto(session.origin + '/#/browse');
-      await page.waitForSelector('#main .tool-card');
-      // As version 1.1.0 stored them.
-      await page.evaluate(() => {
-        const store = (key, value) => localStorage.setItem('localkit:' + key, JSON.stringify(value));
-        store('favorites', ['pdf-split-outline', 'word-counter', 'pdf-split-bookmarks']);
-        store('history', ['pdf-split-outline']);
-        store('usage', { 'pdf-split-outline': 3 });
-        store('presets', { 'pdf-split-outline': { Mine: {} } });
-        store('your-files', [{ id: 'f1', name: 'split-by-outline.zip', tool: 'pdf-split-outline', toolName: 'Split PDF by Bookmarks', time: 1, size: 4, mime: 'application/zip', text: 'test' }]);
-        store('preferences', { pinnedTools: ['pdf-split-outline'], dropRules: [{ ext: 'pdf', tool: 'pdf-split-outline' }], recipes: [{ id: 'custom-1', title: 'Mine', steps: ['pdf-split-outline'] }] });
-      });
-      await page.reload();
-      const cardLinks = async view => {
-        await page.goto(session.origin + '/#/' + view);
-        await page.waitForSelector('#main h1');
-        return page.evaluate(() => [...document.querySelectorAll('#main a.tool-card, #main .tool-card a, #main a[href^="#/tool/"]')].map(node => node.getAttribute('href')));
-      };
-      for (const view of ['favorites', 'recent']) {
-        const links = await cardLinks(view);
-        assert.ok(links.includes('#/tool/pdf-split-bookmarks'), view + ': ' + links);
-        assert.ok(!links.includes('#/tool/pdf-split-outline'), view);
-        assert.equal(links.filter(link => link === '#/tool/pdf-split-bookmarks').length, 1, view);
-      }
-      await page.goto(session.origin + '/#/settings');
-      assert.equal(await page.locator('[data-drop-rules]').inputValue(), 'pdf=pdf-split-bookmarks');
-      await page.goto(session.origin + '/#/gallery');
-      await page.waitForSelector('[data-lib-row]');
-      assert.equal(await page.locator('[data-lib-tool]').getAttribute('href'), '#/tool/pdf-split-bookmarks');
-      await page.goto(session.origin + '/#/recipes');
-      await page.waitForSelector('#main h1');
-      assert.match(await page.locator('#main').innerText(), /Split PDF by Bookmarks/);
-      await page.goto(session.origin + '/#/tool/pdf-split-outline');
-      await page.waitForSelector('#tool-form');
-      assert.equal(await page.locator('#main h1').textContent(), 'Split PDF by Bookmarks');
-      assert.equal(await page.locator('[data-action="save-preset"]').count(), 1);
-      assert.deepEqual(await page.locator('#preset-select option').allTextContents(), ['Choose a preset…', 'Mine']);
-      // The old id also in a chain, and typed as a drop rule.
-      await page.goto(session.origin + '/#/tool/word-counter?chain=pdf-split-outline');
-      await page.waitForSelector('#second-tool h1, #second-tool h2');
-      assert.match(await page.locator('#second-tool').innerText(), /Split PDF by Bookmarks/);
-      await page.goto(session.origin + '/#/settings');
-      await page.locator('[data-drop-rules]').fill('zip=pdf-split-outline');
-      await page.locator('[data-action="save-drop-rules"]').click();
-      assert.equal(await page.locator('[data-drop-rules]').inputValue(), 'zip=pdf-split-bookmarks');
     },
   },
   {
@@ -289,7 +238,7 @@ export const checks = [
       await page.waitForSelector('#main .tool-card');
       const wanted = {
         utilities: { 'Math & science calculators': ['Percentage Calculator', 'Average Calculator', 'Aspect Ratio Calculator'], 'Money calculators': ['Mortgage Calculator'], 'Date & time': ['Age Calculator'] },
-        pdf: { 'Annotate & stamp': ['Add Date to PDF'], 'Layout & print': ['Add Margins to PDF'], 'Merge, split & pages': ['Rotate Pages'] },
+        pdf: { 'Annotate & stamp': ['Add Date to PDF'], 'Layout & print': ['Resize PDF Pages'], 'Merge, split & pages': ['Rotate Pages'] },
         developer: { 'Encoders & codecs': ['URL Encoder', 'URL Decoder'] }, security: { 'Scanning & privacy': ['Secret Scanner'] },
       };
       for (const [group, headings] of Object.entries(wanted)) {

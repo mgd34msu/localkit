@@ -141,7 +141,7 @@ export const checks = [
         });
       });
       assert.deepEqual(wrong, []);
-      for (const [words, id] of [['PNG to JPG', 'png-to-jpg'], ['Image to ICO', 'image-to-ico'], ['jason formater', 'json-formatter']]) {
+      for (const [words, id] of [['PNG to JPG', 'png-to-jpg'], ['Image to ICO', 'favicon-generator'], ['jason formater', 'json-formatter']]) {
         await visit(session, '#/privacy');
         await search(page, words);
         await page.keyboard.press('Enter');

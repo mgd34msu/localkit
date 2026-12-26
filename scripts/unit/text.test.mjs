@@ -169,7 +169,7 @@ test('a mail address with written signs is listed once, as it is read', async ()
   assert.equal(await run('extract-emails', '{"a":"j\\u00fcrgen@x.com"} jürgen@x.com ada@x.com'), 'jürgen@x.com\nada@x.com');
 });
 
-test('links are read from the text below the settings that Markdown Preview leaves out', async () => {
+test('links are read from the text below the settings that Markdown Editor leaves out', async () => {
   assert.equal(await run('markdown-link-extractor', '---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](c)'), 'agenda\thttps://a.example/\nb\tc');
   for (const settings of ['{"url":"https://no.com"}', 'url: https://no.com', '? a\n: b https://no.com']) assert.equal(await run('markdown-link-extractor', `---\n${settings}\n---\n[a](b)`), 'a\tb');
   assert.equal(await run('markdown-link-extractor', '\uFEFF---\n---\n[a](b)'), 'a\tb');

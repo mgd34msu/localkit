@@ -16,9 +16,9 @@ async function exportDates(session, input) {
 
 check('scientific-calculator', 'LK-133 inverse functions answer in degrees', async ({ open }) => {
   const session = await open();
-  for (const tool of ['scientific-calculator', 'scientific-calculator-pro']) assert.equal(await shown(session, tool, { input: 'asin(0.5) + atan2(1, 1)', degrees: true }, 'Result'), '75');
+  assert.equal(await shown(session, 'scientific-calculator', { input: 'asin(0.5) + atan2(1, 1)', degrees: true }, 'Result'), '75');
   // 1.1.0 shows NaN here.
-  for (const tool of ['scientific-calculator', 'scientific-calculator-pro']) assert.match((await session.runTool(tool, { input: 'tan(sqrt(-1))', degrees: true })).error || '', /has no result/);
+  assert.match((await session.runTool('scientific-calculator', { input: 'tan(sqrt(-1))', degrees: true })).error || '', /has no result/);
 });
 check('ics-generator', 'LK-255 a whole-day event from 1 to 4 July ends on the 5th', async ({ open }) => {
   const { files } = await (await open()).runTool('ics-generator', { start: '2026-07-01T09:00', end: '2026-07-04T10:00', allDay: true });

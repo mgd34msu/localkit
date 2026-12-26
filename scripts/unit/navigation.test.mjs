@@ -33,10 +33,10 @@ test('LK-327 the exact name of every tool puts it first, in any spelling of its 
 
 test('LK-327 ordinary searches put the tool that is meant first', () => {
   for (const [query, wanted] of Object.entries({
-    'png to jpg': 'PNG to JPG', 'image to ico': 'Image to ICO', 'jpg to pdf': 'Images to PDF', 'photo to pdf': 'Images to PDF', 'docx to pdf': 'Word to PDF',
+    'png to jpg': 'PNG to JPG', 'image to ico': 'Favicon Generator', 'jpg to pdf': 'Images to PDF', 'photo to pdf': 'Images to PDF', 'docx to pdf': 'Word to PDF',
     'convert png to webp': 'PNG to WebP', 'json 2 csv': 'JSON to CSV', 'json/csv': 'CSV to JSON', 'merge pdf': 'Merge PDF', 'pdf merge': 'Merge PDF', 'how to split a pdf': 'Split PDF',
     'combine pdf': 'Merge PDF', 'resize image': 'Image Resizer', 'word count': 'Word Counter', wordcount: 'Word Counter', qrcode: 'QR Code Generator', 'base 64': 'Base64 Encoder',
-    'e-mail': 'Email Viewer', wifi: 'Wi-Fi QR Code', guid: 'UUID Generator', password: 'Password Generator', emoji: 'Emoji Picker', diff: 'Text Diff', calendar: 'Calendar Planner',
+    'e-mail': 'Email Viewer', wifi: 'Wi-Fi QR Code', guid: 'UUID Generator', password: 'Password Generator', emoji: 'Emoji Picker', diff: 'Diff Checker', calendar: 'Calendar Planner',
     mortgage: 'Mortgage Calculator', ocr: 'OCR Studio', unzip: 'ZIP Extractor', images: 'Image Converter', 'json-formatter': 'JSON Formatter', '"word counter"': 'Word Counter',
   })) assert.equal(names(query)[0], wanted, query);
   // Everyday words for a tool that neither its name nor its description puts first.
@@ -64,7 +64,7 @@ test('LK-327 ordinary searches put the tool that is meant first', () => {
 test('LK-327 typing mistakes find the tool, and words that mean nothing find none', () => {
   for (const [query, wanted] of Object.entries({
     'jason formatter': 'JSON Formatter', formater: 'JSON Formatter', 'comress pdf': 'Compress PDF', 'pasword generater': 'Password Generator', 'barcode scaner': 'Barcode Scanner',
-    calender: 'Calendar File Parser', 'resise image': 'Image Resizer', markdwon: 'Markdown Editor', timestmap: 'Unix Timestamp', subtitel: 'Subtitle Muxer', comparr: 'File Compare',
+    calender: 'Calendar File Parser', 'resise image': 'Image Resizer', markdwon: 'Markdown Editor', timestmap: 'Timestamp Converter', subtitel: 'Subtitle Muxer', comparr: 'File Compare',
   })) assert.equal(names(query)[0], wanted, query);
   for (const query of ['asdfgh', 'isPrototypeOf', 'ext:constructor', 'xy12zz']) assert.deepEqual(names(query), [], query);
   for (const query of ['', '  ', '-', 'ext:', 'ext:.', 'group:', '"']) assert.equal(find(query), null, `${query} says nothing yet`);

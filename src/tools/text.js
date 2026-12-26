@@ -235,7 +235,6 @@ const settingsTitle = data => typeof data?.title === 'string' ? data.title.trim(
 const markdownFields = [text('input', 'Markdown', '# Hello\n\nWrite **Markdown** here.'), files('.md,.markdown,.txt', false, 'Open Markdown file')];
 for (const [id, about] of Object.entries({
   'markdown-editor': 'Write Markdown or open an .md file, see it rendered while you type, and save it as an HTML page.',
-  'markdown-preview': 'View an .md file or pasted Markdown as a formatted page.',
   'markdown-to-html': 'Convert Markdown to HTML code to copy, and to a standalone web page to download.',
 })) {
   tools[id] = tool(about, markdownFields, withFileText(async ({ input: source, files }, context) => {
@@ -264,16 +263,11 @@ tools['markdown-toc'] = tool('Build a linked table of contents from Markdown hea
     return '  '.repeat(open.length - 1) + `- [${label}](#${id})`;
   }).join('\n'), context);
 }, { live: true });
-export const diffTool = tool('Compare two texts by line, word or character and highlight what was added and removed.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }, { signal } = {}) => {
+tools['diff-checker'] = tool('Compare two pieces of text, code or Markdown and mark what was added and removed, by line, word or character.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }, { signal } = {}) => {
   await needCompare();
   const { parts, stats, note } = await compareTexts(before, after, { mode, signal });
   return { diff: parts, stats, ...note && { note } };
 });
-for (const [id, description] of Object.entries({
-  'text-diff': 'Compare two texts by line, word or character and highlight what was added and removed.',
-  'diff-checker': 'Compare two pieces of code or text and mark what was added and removed, by line, word or character.',
-  'markdown-diff': 'Compare the source of two Markdown documents and highlight what was added and removed.',
-})) tools[id] = { ...diffTool, description };
 
 tools['text-redactor'] = tool('Replace names you list, emails, phone, card and bank account numbers in text with markers. Names match as whole words, in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true), uncertainField], async ({ input, names, emails, phones, cards, uncertain }) => {
   await needExtract();

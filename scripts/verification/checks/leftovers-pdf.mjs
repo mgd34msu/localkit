@@ -193,7 +193,7 @@ export const checks = [
       assert.match(kept.text, /the meeting is on Friday/);
       assert.equal(kept.note, '');
       const said = /The settings at the start of the text have a mistake on line 2\. They were left out/;
-      for (const [tool, values] of [['markdown-to-html', {}], ['markdown-preview', {}], ['markdown-toc', {}], ['markdown-slides', {}], ['markdown-to-docx', {}], ['markdown-to-pdf', {}], ['epub-builder', { chapters: broken }]]) {
+      for (const [tool, values] of [['markdown-to-html', {}], ['markdown-editor', {}], ['markdown-toc', {}], ['markdown-slides', {}], ['markdown-to-docx', {}], ['markdown-to-pdf', {}], ['epub-builder', { chapters: broken }]]) {
         const { note, text: shown = '' } = await run(session, tool, tool === 'epub-builder' ? values : { input: broken, ...values });
         assert.match(note, said, tool);
         assert.doesNotMatch(shown, /part 2/, tool);

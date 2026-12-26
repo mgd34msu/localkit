@@ -184,12 +184,12 @@ test('a comparison of 20,000 lines that all differ ends in time and is complete'
   const lines = (count, line) => Array.from({ length: count }, (_, i) => line(i)).join('\n');
   const before = lines(20000, (i) => `left ${i}`), after = lines(20000, (i) => `right ${i}`);
   const time = await cpu(async () => {
-    for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) assert.deepEqual((await run(id, { before, after })).stats, { Added: 20000, Removed: 20000 });
+    assert.deepEqual((await run('diff-checker', { before, after })).stats, { Added: 20000, Removed: 20000 });
   });
   assert.ok(time < 30, `${time} s`);
-  const mixed = await run('text-diff', { before: before + '\nsame', after: 'same\n' + after + '\nleft 5' });
+  const mixed = await run('diff-checker', { before: before + '\nsame', after: 'same\n' + after + '\nleft 5' });
   assert.ok(mixed.stats.Added >= 20000 && mixed.stats.Added < 20003, JSON.stringify(mixed.stats));
-  const letters = await run('text-diff', { before: before.slice(0, 200000), after: after.slice(0, 200000), mode: 'Characters' });
+  const letters = await run('diff-checker', { before: before.slice(0, 200000), after: after.slice(0, 200000), mode: 'Characters' });
   assert.match(letters.note, /compared (?:line by line|word by word) and not character by character/);
   assert.ok(side(letters.diff, 'added').replace(/\n$/, '') === before.slice(0, 200000).replace(/\n$/, '') && side(letters.diff, 'removed').replace(/\n$/, '') === after.slice(0, 200000).replace(/\n$/, ''), 'both texts are complete');
 });

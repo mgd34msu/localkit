@@ -117,8 +117,8 @@ test('LK-311 rules and defaults count for every spelling of a type, and an entry
   // A compressed text is no archive.
   assert.ok(!rule('tgz', 'notes.csv.gz'));
   for (const name of ['a.docx', 'a.xlsx', 'a.epub']) assert.ok(!rule('zip', name), name);
-  assert.equal(ranked([['photo.jpeg', 'image/jpeg', jpeg]], { defaults: { jpg: 'exif-viewer' } })[0], 'exif-viewer');
-  assert.equal(ranked([['photo.jpeg']], { defaults: { jpg: 'exif-viewer', jpeg: 'image-resize' } })[0], 'image-resize');
+  assert.equal(ranked([['photo.jpeg', 'image/jpeg', jpeg]], { defaults: { jpg: 'image-metadata' } })[0], 'image-metadata');
+  assert.equal(ranked([['photo.jpeg']], { defaults: { jpg: 'image-metadata', jpeg: 'image-resize' } })[0], 'image-resize');
   assert.equal(ranked([['a.jpg', 'image/jpeg', jpeg], ['b.jpeg', 'image/jpeg', jpeg]], { rules: [{ ext: 'jpg', tool: 'zip-create' }] })[0], 'zip-create');
   assert.equal(router.matching({ name: 'photo.jpeg' }, ['jpg', 'jpeg'], [['png', 'drop'], ['jpg', 'tool:image-compress']]), 'tool:image-compress');
 });
@@ -150,14 +150,14 @@ test('LK-739 a rule counts for several files when it fits all of them and its to
   assert.equal(ranked([two[0]], { rules })[0], 'zip-create');
   assert.equal(ranked(two, { rules })[0], 'zip-create');
   assert.equal(ranked([two[0], ['c.jpg', 'image/jpeg', jpeg]], { rules })[0], 'zip-create');
-  assert.equal(ranked([two[0], ['c.gif', 'image/gif']], { rules })[0], 'batch-images');
+  assert.equal(ranked([two[0], ['c.gif', 'image/gif']], { rules })[0], 'batch-resize');
   assert.equal(ranked([['a.pdf'], ['b.pdf']], { rules: [{ ext: 'pdf', tool: 'pdf-to-images' }] })[0], definitions['pdf-to-images'].fields[0].multiple ? 'pdf-to-images' : 'pdf-merge');
   assert.equal(ranked([two[0]], { rules, defaults: { png: 'image-resize' } })[0], 'zip-create');
 });
 test('LK-740 several pictures open the batch tool', () => {
   const photo = (name) => [name, 'image/jpeg', jpeg];
-  assert.equal(ranked([photo('a.jpg'), photo('b.jpg')])[0], 'batch-images');
-  assert.equal(ranked([['a.png', 'image/png', png], ['b.png', 'image/png', png], ['c.png', 'image/png', png]], { usage: { 'remove-metadata': 50 } })[0], 'batch-images');
+  assert.equal(ranked([photo('a.jpg'), photo('b.jpg')])[0], 'batch-resize');
+  assert.equal(ranked([['a.png', 'image/png', png], ['b.png', 'image/png', png], ['c.png', 'image/png', png]], { usage: { 'remove-metadata': 50 } })[0], 'batch-resize');
   assert.equal(ranked([['a.pdf', 'application/pdf'], ['b.pdf', 'application/pdf']])[0], 'pdf-merge');
   assert.equal(ranked([photo('a.jpg'), ['b.docx', '', zip]])[0], 'zip-create');
 });
@@ -200,7 +200,7 @@ test('LK-733 dates and phone numbers are no maths, and every kind names tools th
     for (const id of ids) assert.ok(byID.has(id), `${id} does not exist`);
   }
   assert.equal(textKind('A=1\nB=2').ids[0], 'env-studio');
-  assert.notEqual(textKind('2026-01-05').ids[0], 'math-evaluator');
+  assert.notEqual(textKind('2026-01-05').ids[0], 'scientific-calculator');
 });
 test('LK-762 a letter is not a table', () => {
   for (const text of ['Dear Sam,\nthank you for the invoice.\nBest', 'Hello Anna,\nbye now,\nRegards,', 'One, two\nthree']) assert.ok(!textKind(text).ids.includes('csv-studio'), text);

@@ -135,14 +135,9 @@ function readCodePoints(input) {
   if (half) throw new Error(`U+${half.charCodeAt(0).toString(16).toUpperCase()} is one half of a surrogate pair. Enter both halves, such as \\uD83D\\uDE00.`);
   return notes.length ? { text, note: [...new Set(notes)].join(' ') } : text;
 }
-for (const [id, about] of Object.entries({
-  'unicode-converter': 'Decode escapes such as \\u00E9 or U+1F600 into characters, or write text as U+ numbers.',
-  'code-point-converter': 'List the U+ code point of every character in a text, or turn code points back into text.',
-})) {
-  map(id, about, (input, { mode }) => mode === 'Encode' ?
-    [...input].map(char => 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')).join(' ') :
-    readCodePoints(input), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
-}
+map('code-point-converter', 'List the U+ code point of every character in a text, or turn code points and escapes such as \\u00E9 back into text.', (input, { mode }) => mode === 'Encode' ?
+  [...input].map(char => 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')).join(' ') :
+  readCodePoints(input), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 tools.base64 = tool('Encode text or a file as Base64 or a data URL.', [editor, files('', false, 'Open file'), choice('format', 'Output', ['Base64', 'Data URL', 'Base64URL'])], async ({ input, files, format }) => {
   const file = files[0];
   const content = toBase64(file ? await bytesOf(file) : utf8(input));
@@ -223,18 +218,12 @@ tools['regex-library'] = tool('Copy a ready-made regular expression for email ad
   'Hex color': '#(?:[A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})\\b', Integer: String.raw`[+-]?\d+`,
 })[key]);
 
-for (const [id, about] of Object.entries({
-  'timestamp-converter': 'Turn a Unix or epoch timestamp into a readable date, or a date into seconds and milliseconds.',
-  'unix-timestamp': 'Convert Unix time (seconds or milliseconds since 1970) to a date, or a date to Unix time.',
-  'iso-8601-formatter': 'Write a date or Unix timestamp in ISO 8601 format, such as 2026-01-01T00:00:00Z.',
-})) {
-  tools[id] = tool(about, [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], async ({ value }) => {
-    const source = value.trim();
-    const { date, note } = !source ? { date: new Date() } : /^-?\d+(?:\.\d+)?$/.test(source) ? { date: new Date(Number(source) * (Math.abs(Number(source)) < 1e11 ? 1000 : 1)) } : (await import('../shared/timestamps.js')).readTimestamp(source);
-    if (Number.isNaN(+date)) throw new Error('Enter a valid date or timestamp.');
-    return { ...(note && { note }), stats: { 'ISO 8601': date.toISOString(), 'Unix seconds': Math.floor(+date / 1000), 'Unix milliseconds': +date, Local: date.toLocaleString() } };
-  });
-}
+tools['timestamp-converter'] = tool('Turn a Unix or epoch timestamp into a readable date and ISO 8601, or a date into seconds and milliseconds.', [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], async ({ value }) => {
+  const source = value.trim();
+  const { date, note } = !source ? { date: new Date() } : /^-?\d+(?:\.\d+)?$/.test(source) ? { date: new Date(Number(source) * (Math.abs(Number(source)) < 1e11 ? 1000 : 1)) } : (await import('../shared/timestamps.js')).readTimestamp(source);
+  if (Number.isNaN(+date)) throw new Error('Enter a valid date or timestamp.');
+  return { ...(note && { note }), stats: { 'ISO 8601': date.toISOString(), 'Unix seconds': Math.floor(+date / 1000), 'Unix milliseconds': +date, Local: date.toLocaleString() } };
+});
 // An address can hold a password or a key. Then neither it nor the result is stored.
 const urlInput = [field('url', 'URL', '', 'text', { placeholder: 'https://example.test/page?utm_source=newsletter', secretWhen: addressHasLogin })];
 const kept = (holdsLogin, output) => holdsLogin ? { ...typeof output === 'string' ? { text: output } : output, secret: true } : output;
@@ -255,10 +244,7 @@ function withoutTags(query, named = false) {
   const parts = query.split('&'), others = parts.filter(part => named && !part.includes('=') || !trackers.test([...new URLSearchParams(part).keys()][0] ?? ''));
   return others.length < parts.length ? others.join('&') : undefined;
 }
-for (const [id, about] of Object.entries({
-  'url-cleaner': 'Remove tracking parameters such as fbclid, gclid, igshid and utm_ from a link.',
-  'utm-cleaner': 'Remove UTM campaign tags and click IDs from a link, and keep its other parameters.',
-})) tools[id] = tool(about, urlInput, ({ url }) => {
+tools['url-cleaner'] = tool('Remove tracking parameters such as fbclid, gclid, igshid and utm_ from a link and keep the others.', urlInput, ({ url }) => {
   const parsed = readURL(url), search = withoutTags(parsed.search.slice(1));
   // Tags can also stand behind #, as in #utm_source=a and #/page?utm_source=a. A ? inside of a value is no such start.
   const [, route = '', query, rest] = /^#([^=?]*\?)?([^#]*)([^]*)$/.exec(parsed.hash) ?? [], fragment = query && withoutTags(query, true);

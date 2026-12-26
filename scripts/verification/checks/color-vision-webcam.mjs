@@ -33,7 +33,7 @@ export const checks = [
       }
     },
   },
-  ...['color-blindness-simulator', 'image-color-blindness', 'image-filters'].map((tool) => ({
+  ...['color-blindness-simulator', 'image-filters'].map((tool) => ({
     tool,
     name: 'the saved picture has the colors of the published model of color vision',
     async run({ open }) {

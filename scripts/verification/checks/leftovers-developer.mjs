@@ -33,7 +33,6 @@ export const checks = [
     assert.equal(eta.error, undefined);
     assert.match(eta.content, /0h 12m/);
     assert.match((await run({ load: 7.4, capacity: 11.1, kind: 'Runtime from capacity' }, 'battery-runtime-calculator')).content, /1\.35/);
-    assert.equal((await run({ load: 7.4, capacity: 11.1, kind: 'Runtime from capacity' }, 'ups-runtime-calculator')).error, undefined);
     assert.match((await run({ input: '0, 1000', percent: 99.9 }, 'percentile-calculator')).content, /999/);
     const scaled = await run({ files: file('a4.pdf', textPdf(['one']), 'application/pdf'), scale: 70.7 }, 'pdf-scale-pages');
     assert.equal(scaled.error, undefined);

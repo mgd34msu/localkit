@@ -251,7 +251,7 @@ export function fileRouter(catalog, aliases) {
       const all = ranked.filter(id => items.get(id).fields.some(field => takesSeveral(field) && !takesAny(field) && files.every(file => fieldFit(field, file, typesOf(file)))));
       ranked = [...all, ...ranked.filter(id => !all.includes(id) && several.has(id))];
       if (!all.length) ranked.unshift('zip-create');
-      if (allFor('batch-images')) ranked.unshift('batch-images');
+      if (allFor('batch-resize')) ranked.unshift('batch-resize');
     } else ranked.push(...byContent);
     ranked.push('file-inspector');
     // Several files need the same tool for each of them, and one that takes several.

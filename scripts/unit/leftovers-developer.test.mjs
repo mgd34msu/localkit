@@ -102,12 +102,14 @@ test('IPv4 Range Expander reads one range per line', async () => {
 test('measures, percentages and rates take decimals', async () => {
   const wanted = {
     devkit: { 'eta-calculator': ['distance', 'speed'] }, data: { 'percentile-calculator': ['percent'] }, pdf: { 'pdf-scale-pages': ['scale'] },
-    homelab: { 'battery-runtime-calculator': ['load', 'capacity'], 'ups-runtime-calculator': ['load', 'capacity'], 'url-status-batch': ['timeout'] }, utilities: { 'meeting-window-finder': ['startHour', 'endHour'] },
+    homelab: { 'battery-runtime-calculator': ['load', 'capacity'], 'url-status-batch': ['timeout'] }, utilities: { 'meeting-window-finder': ['startHour', 'endHour'] },
   };
   for (const [name, list] of Object.entries(wanted)) for (const [id, ids] of Object.entries(list)) for (const field of ids) assert.ok([0.25, 'any'].includes((await load(name))[id].fields.find(entry => entry.id === field).step), `${id} ${field}`);
   const small = await run('homelab', 'battery-runtime-calculator', { load: 7.4, capacity: 11.1 });
   assert.deepEqual(small.stats, { 'Runtime (hours)': 1.35, 'Runtime (pretty)': '1.4 h', 'Effective capacity (Wh)': 9.99 });
-  assert.equal((await run('homelab', 'ups-runtime-calculator')).stats['Capacity needed (Wh)'], 533);
+  const kind = 'Capacity needed for hours';
+  assert.equal((await run('homelab', 'battery-runtime-calculator', { kind })).stats['Capacity needed (Wh)'], 533);
+  assert.deepEqual(Object.values((await run('homelab', 'battery-runtime-calculator', { kind, load: 90 })).stats).map((value) => Number(Number(value).toFixed(2))), [400, 33.33, 16.67, 8.33]);
   assert.equal((await run('devkit', 'eta-calculator', { distance: 12.5, speed: 62.5 })).stats['Travel time'], '0h 12m');
   assert.equal((await run('data', 'percentile-calculator', { input: '0, 1000', percent: 99.9 })).stats.Value, 999);
   const meeting = await run('utilities', 'meeting-window-finder', { zoneA: 'UTC', zoneB: 'UTC', zoneC: 'UTC', date: '2026-01-05', startHour: 8.5, endHour: 9.25 });

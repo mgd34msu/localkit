@@ -135,10 +135,10 @@ const all = [
     },
   },
   {
-    tool: 'image-watermark',
+    tool: 'add-text-to-image',
     name: 'LK-272 other words in a picture, other loudness and another kind of noise make a tool fail',
     async run({ origin }) {
-      const run = await verify(origin, ['image-watermark', 'instagram-post-image', 'normalize-audio', 'noise-generator', 'tone-generator'], {
+      const run = await verify(origin, ['add-text-to-image', 'instagram-post-image', 'normalize-audio', 'noise-generator', 'tone-generator'], {
         script:
           otherSettings({ 'normalize-audio': { level: -10 }, 'noise-generator': { shape: 'Brown' }, 'tone-generator': { volume: 15 } }) +
           `const { fillText, strokeText } = CanvasRenderingContext2D.prototype;
@@ -147,7 +147,7 @@ const all = [
           };
           Object.assign(CanvasRenderingContext2D.prototype, { fillText: backwards(fillText), strokeText: backwards(strokeText) });`,
       });
-      for (const id of ['image-watermark', 'instagram-post-image', 'normalize-audio', 'noise-generator', 'tone-generator']) failed(run, id);
+      for (const id of ['add-text-to-image', 'instagram-post-image', 'normalize-audio', 'noise-generator', 'tone-generator']) failed(run, id);
     },
   },
   {
@@ -252,14 +252,14 @@ const all = [
     tool: 'json-formatter',
     name: 'LK-700 a server at another address, with a password and a self-signed certificate, is tested itself',
     async run({ origin }) {
-      const run = await verify(origin, ['json-formatter', 'countdown-timer'], {
+      const run = await verify(origin, ['json-formatter', 'timer'], {
         host: '127.0.0.2',
         secure: true,
         password: 'verify me',
         env: { LOCALKIT_TEST_PASSWORD: 'verify me' },
       });
       passed(run, 'json-formatter');
-      passed(run, 'countdown-timer');
+      passed(run, 'timer');
       assert.equal(run.code, 0);
     },
   },

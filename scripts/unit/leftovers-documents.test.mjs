@@ -96,7 +96,7 @@ test('one page is not called pages', async () => {
 });
 
 test('PDF tools need a reader password to protect a file', async () => {
-  for (const id of ['pdf-protect', 'pdf-change-password']) await assert.rejects(pdfTools[id].run({ files: [new File([textPdf(['x'])], 'a.pdf')], owner: 'boss', newKey: '' }, { progress() {} }), /reader password/);
+  await assert.rejects(pdfTools['pdf-protect'].run({ files: [new File([textPdf(['x'])], 'a.pdf')], owner: 'boss', newKey: '' }, { progress() {} }), /reader password/);
 });
 
 test('the indentation of a list does not depend on the lists before it', () => {

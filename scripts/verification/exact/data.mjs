@@ -56,7 +56,7 @@ export const exact = {
       assert.deepEqual(await sqlRows(text, "SELECT name, type FROM pragma_table_info('data')"), [['Name', 'TEXT'], ['City', 'TEXT'], ['Score', 'DOUBLE PRECISION']]);
     },
   },
-  'sql-insert-generator': {
+  'csv-to-sql': {
     text: async (text) => assert.deepEqual(await sqlRows('CREATE TABLE records (Name, City, Score);' + text, 'SELECT * FROM records'), people),
   },
   'outlier-detector': {

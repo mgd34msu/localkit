@@ -43,7 +43,7 @@ export const customIcons = {
 export const aliases = {
   jpg: 'image-convert', jpeg: 'image-convert', png: 'image-convert', webp: 'image-convert',
   avif: 'image-convert', heic: 'image-convert', heif: 'image-convert', gif: 'gif-frames', bmp: 'image-convert', svg: 'svg-tools',
-  pdf: 'pdf-studio', docx: 'docx-to-pdf', pptx: 'pptx-to-pdf', tex: 'latex-editor',
+  pdf: 'pdf-editor', docx: 'docx-to-pdf', pptx: 'pptx-to-pdf', tex: 'latex-editor',
   csv: 'csv-studio', tsv: 'csv-studio', json: 'json-studio', jsonl: 'json-studio',
   yaml: 'yaml-formatter', yml: 'yaml-formatter', xml: 'xml-formatter',
   zip: 'zip-tool', md: 'markdown-editor', markdown: 'markdown-editor', txt: 'text-analyzer',

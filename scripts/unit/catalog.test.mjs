@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { faultIn, usablePart } from '../../src/shared/stored.js';
 import './asset-urls.mjs';
 
 const source = new URL('../../src/', import.meta.url);
@@ -15,7 +14,6 @@ for (const file of readdirSync(new URL('tools/', source))) {
   if (file.endsWith('.js') && !file.endsWith('-worker.js') && file !== 'schema.js') Object.assign(definitions, (await import(new URL('tools/' + file, source))).tools);
 }
 const catalog = referenceEntries.map(([id, name, group]) => ({ id, name, group, ...definitions[id] }));
-const { RETIRED } = await import('../../src/shared/retired.js').catch(() => ({ RETIRED: {} }));
 
 test('LK-855 every id is listed once, has a tool, and every name stands for one tool', () => {
   const repeated = (values) => values.filter((value, at) => values.indexOf(value) !== at);
@@ -23,31 +21,6 @@ test('LK-855 every id is listed once, has a tool, and every name stands for one 
   assert.deepEqual(repeated(catalog.map(({ name }) => name.toLowerCase())), []);
   assert.deepEqual(catalog.filter(({ id }) => !definitions[id]).map(({ id }) => id), []);
   assert.deepEqual(Object.keys(definitions).filter((id) => !catalog.some((item) => item.id === id)), []);
-  for (const [old, successor] of Object.entries(RETIRED)) assert.ok(!definitions[old] && definitions[successor], old);
-  assert.ok(RETIRED['pdf-split-outline']);
-});
-
-test('LK-855 stored values of 1.1.0 name the kept tool', () => {
-  const old = 'pdf-split-outline', kept = 'pdf-split-bookmarks';
-  for (const name of ['favorites', 'history']) assert.deepEqual(usablePart(name, [old, 'a', kept]), [kept, 'a']);
-  assert.deepEqual(usablePart('usage', { [old]: 3, [kept]: 4, a: 1 }), { [kept]: 7, a: 1 });
-  assert.deepEqual(usablePart('usage', { [old]: 3 }), { [kept]: 3 });
-  assert.deepEqual(usablePart('presets', { [old]: { One: {}, Two: { password: 'old' } }, [kept]: { Two: {} } }), { [kept]: { One: {}, Two: {} } });
-  for (const name of ['recent', 'your-files']) assert.equal(usablePart(name, [{ id: 'a', name: 'b.zip', tool: old }])[0].tool, kept);
-  assert.equal(usablePart('result-gallery', [{ tool: old, text: 'x' }])[0].tool, kept);
-  const recipes = [{ id: 'custom-1', title: 'A', steps: [old, { id: old, values: {}, kind: 'auto' }, { id: 'a' }] }];
-  const preferences = usablePart('preferences', { theme: 'light', pinnedTools: [old], defaultTools: { pdf: old }, collections: { Mine: [old, kept] }, dropRules: [{ ext: 'pdf', tool: old }], watchRules: [{ ext: 'pdf', action: 'tool:' + old }, { ext: 'a', action: 'drop' }], recipes });
-  assert.deepEqual(preferences, {
-    theme: 'light', pinnedTools: [kept], defaultTools: { pdf: kept }, collections: { Mine: [kept] }, dropRules: [{ ext: 'pdf', tool: kept }],
-    watchRules: [{ ext: 'pdf', action: 'tool:' + kept }, { ext: 'a', action: 'drop' }],
-    recipes: [{ id: 'custom-1', title: 'A', steps: [kept, { id: kept, values: {}, kind: 'auto' }, { id: 'a' }] }],
-  });
-  assert.equal(usablePart('recipe-draft', { steps: [{ id: old }] }).steps[0].id, kept);
-  // Other keys and values stay as they are, and a backup of 1.1.0 can be imported.
-  const studio = { state: { tool: old } };
-  assert.equal(usablePart('autosave-image', studio), studio);
-  assert.equal(usablePart('usage', null), null);
-  assert.equal(faultIn('favorites', [old]), '');
 });
 
 const result = async (id, values) => {
@@ -65,9 +38,9 @@ test('LK-856 calculators work in every direction their names promise, and the ol
 
 test('LK-775 tools stand under the heading that fits them', () => {
   const wanted = {
-    'Math & science calculators': ['percentage-calculator', 'percentage-change', 'average-calculator', 'weighted-average', 'aspect-ratio', 'ratio-calculator', 'proportion-calculator', 'math-evaluator', 'voltage-drop-calculator', 'bandwidth-calculator'],
+    'Math & science calculators': ['percentage-calculator', 'percentage-change', 'average-calculator', 'weighted-average', 'aspect-ratio', 'ratio-calculator', 'proportion-calculator', 'scientific-calculator', 'voltage-drop-calculator', 'bandwidth-calculator'],
     'Money calculators': ['mortgage-calculator', 'loan-calculator'], 'Date & time': ['age-calculator', 'eta-calculator'], 'Health & body': ['bmi-calculator', 'calorie-calculator'],
-    'Annotate & stamp': ['pdf-add-date', 'pdf-attach-files', 'pdf-studio'], 'Layout & print': ['pdf-margins', 'pdf-scale-pages'], 'Merge, split & pages': ['pdf-rotate'], 'Create PDFs': ['images-to-pdf', 'html-to-pdf'],
+    'Annotate & stamp': ['pdf-add-date', 'pdf-attach-files', 'pdf-editor'], 'Layout & print': ['pdf-resize', 'pdf-scale-pages'], 'Merge, split & pages': ['pdf-rotate'], 'Create PDFs': ['images-to-pdf', 'html-to-pdf'],
     'Encoders & codecs': ['url-encoder', 'url-decoder'], 'HTTP, APIs & requests': ['url-parser', 'basic-auth-header'], 'Hashing & checksums': ['hash-generator', 'hash-identifier'],
     'Scanning & privacy': ['secret-scanner'], 'Passwords & secrets': ['secret-generator', 'token-generator'], 'Encryption & vaults': ['aes-cipher'],
     'Resize & batch': ['batch-crop', 'batch-rotate', 'batch-resize'], 'Audio editing': ['extract-audio'],
@@ -121,11 +94,10 @@ test('values stored by 1.1.0 lack the new fields and get what 1.1.0 did', async 
   }
 });
 
-test('LK-855 LK-857 the search finds the kept tool by the old id and the renamed tools by their new names', async () => {
+test('LK-855 LK-857 the search finds merged and renamed tools by what they do', async () => {
   const { createToolSearch } = await import('../../src/shared/search.js');
   const search = createToolSearch(catalog, { groupName: (id) => groups[id]?.name || '', opens: aliases });
   const found = (query) => search(query, { favorites: [], history: [], usage: {} }).map((item) => item.id);
-  assert.equal(found('pdf-split-outline')[0], 'pdf-split-bookmarks');
   assert.ok(found('split outline').includes('pdf-split-bookmarks'));
-  for (const [query, id] of [['Remove Blank Pages', 'pdf-delete-blank'], ['JSON Schema Validator', 'json-schema'], ['PDF Quick Edit', 'pdf-studio'], ['PDF Studio', 'pdf-suite']]) assert.equal(found(query)[0], id, query);
+  for (const [query, id] of [['Remove Blank Pages', 'pdf-delete-blank'], ['JSON Schema Validator', 'json-schema'], ['PDF Quick Edit', 'pdf-editor'], ['PDF Studio', 'pdf-suite']]) assert.equal(found(query)[0], id, query);
 });

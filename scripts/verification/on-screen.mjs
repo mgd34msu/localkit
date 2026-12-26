@@ -70,7 +70,6 @@ export const screenInputs = {
       'ascii-converter',
       'binary-converter',
       'octal-converter',
-      'unicode-converter',
       'code-point-converter',
       'base64',
       'unicode-inspector',
@@ -108,7 +107,6 @@ const exactText = {
   'binary-converter': '01000001 11000011 10101001',
   'octal-converter': '101 303 251',
   'code-point-converter': 'U+0041 U+00E9',
-  'unicode-converter': 'U+0041 U+00E9',
   'hex-encoder': '41c3a9',
   'hex-decoder': 'Hello',
   'hash-generator': digest('abc'),
@@ -119,7 +117,6 @@ const exactText = {
   'url-encoder': '%E2%9C%93%20%2B%20%2F',
   'url-decoder': '✓ Hello World',
   'url-cleaner': 'https://example.test/path?original=a#fragment',
-  'utm-cleaner': 'https://example.test/path?original=a#fragment',
   'utm-builder':
     'https://example.test/path?original=a&utm_source=newsletter&utm_medium=email&utm_campaign=summer+launch#fragment',
   'conventional-commit': 'feat: Add a fixture',
@@ -193,7 +190,6 @@ const exactText = {
   'json-schema': 'Valid against schema.',
   'json-to-typescript': /name: string;\s+score: number;/,
   'clamp-generator': /clamp\(16px, 12\.0000px \+ 1\.1111vw, 28px\)/,
-  'responsive-font-calculator': /clamp\(16px, 12\.0000px \+ 1\.1111vw, 28px\)/,
 };
 const dimensions = { Width: 384, Height: 256, 'Aspect ratio': 1.5, Type: 'image/png' };
 const stats = {
@@ -202,8 +198,6 @@ const stats = {
   'character-counter': { Characters: 27, 'Without spaces': 22, Bytes: 27 },
   'image-viewer': dimensions,
   'image-metadata': dimensions,
-  'image-dimensions': dimensions,
-  'exif-viewer': dimensions,
   'pdf-compare': { 'Original pages': 3, 'Compared pages': 3 },
   'pdf-inspector': { Pages: 3, Title: 'LocalKit PDF fixture', Author: 'Test fixture', Version: '1.7' },
   'pdf-page-dimensions': { Pages: 3 },
@@ -219,7 +213,6 @@ const stats = {
   'video-inspector': { Name: 'film.mp4', Format: /MOV/, 'Duration (s)': 2 },
   'file-type-detector': { 'Detected MIME': 'image/png', 'Detected extension': 'png' },
   'file-inspector': { Name: 'alpha.txt', Bytes: 14, 'Reported MIME': 'text/plain' },
-  'hex-viewer': { Name: 'alpha.txt', Bytes: 14 },
   'github-url-parser': { Owner: 'example', Repository: 'fixture', Branch: 'main', Path: 'readme.md' },
   'subnet-calculator': {
     Network: '192.168.1.0/24',
@@ -248,7 +241,6 @@ const stats = {
   'user-agent': { Browser: 'Firefox/127.0', Mobile: 'No' },
   'http-client': { Status: '200 OK' },
   'jwt-decoder': { Algorithm: 'HS256', Signature: 'Valid', Expired: 'No' },
-  'jwt-inspect': { Algorithm: 'HS256', Signature: 'Valid', Expired: 'No' },
   'social-character-counter': { Characters: 10, Words: 2 },
   'csv-validator': { Rows: 4, Columns: 3, 'Duplicate headers': 0 },
 };

@@ -253,7 +253,7 @@ test('u-data 16: repeated keys in JSON are named', async () => {
 
 test('u-data 19, u-developer 20: SQL needs a table name', async () => {
   for (const tableName of ['', '  ']) await assert.rejects(run('csv-to-ddl', { input: 'a\n1', tableName }), /^Error: Enter a table name\.$/);
-  for (const [tool, input] of [['csv-to-sql', 'a\n1'], ['sql-insert-generator', 'a\n1'], ['json-to-sql', '[{"a":1}]']]) await assert.rejects(run(tool, { input, table: '' }), /^Error: Enter a table name\.$/, tool);
+  for (const [tool, input] of [['csv-to-sql', 'a\n1'], ['json-to-sql', '[{"a":1}]']]) await assert.rejects(run(tool, { input, table: '' }), /^Error: Enter a table name\.$/, tool);
   await assert.rejects(run('csv-to-sql', { input: 'a,\n1,2' }), /Column 2 has no name/);
   assert.match((await run('csv-to-sql', { input: 'a\n1', table: 'my t' })).text, /^INSERT INTO "my t" \("a"\)/);
 });
@@ -417,13 +417,13 @@ test('look-data-4: amounts with a space between thousands and a decimal comma ge
 });
 
 test('look-data-4: SQL inserts write numbers as the table definition reads them', async () => {
-  for (const tool of ['csv-to-sql', 'sql-insert-generator']) for (const [input, values, note] of [
+  for (const [input, values, note] of [
     ['Item,Amount\na,"1,250.50"\nb,99.90', "('a', '1250.50'),('b', '99.90')", 'Commas were read as thousands separators in Amount, so 1,250.50 is 1250.50.'],
     ['Item;Amount\na;1,50\nb;2,25', "('a', '1.50'),('b', '2.25')", undefined], ['Item;Amount\na;1,250\nb;0,5', "('a', '1.250'),('b', '0.5')", 'The comma in the numbers of Amount is the decimal sign: 1,250 is 1.250.'],
     ['Item,Amount\na,5\nb,', "('a', '5'),('b', NULL)", undefined], ['Item,Code\na,00501\n,10001\nc,', "('a', '00501'),('', '10001'),('c', '')", undefined],
     ['Item,Amount\na,$5\nb,"$1,250"', "('a', '$5'),('b', '$1,250')", '"Amount" counts as text because of $5.'],
   ]) {
-    const made = await run(tool, { input, table: 't' });
+    const made = await run('csv-to-sql', { input, table: 't' });
     assert.equal(made.text.split('VALUES\n')[1].replace(/\n? {2}/g, ''), values + ';', input);
     assert.equal(made.note, note);
     assert.equal((await run('csv-to-ddl', { input, tableName: 't' })).note, note);

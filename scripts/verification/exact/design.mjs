@@ -89,15 +89,12 @@ const contrasts = [
 
 export const exact = {
   'gradient-generator': { ...likeCSS, text: 'background: linear-gradient(130deg, #d3f578, #6268d4, #ff8c85);' },
-  'background-generator': { ...likeCSS, text: 'background: radial-gradient(ellipse, #d3f578, #6268d4, #ff8c85);' },
   'mesh-gradient-generator': {
     ...likeCSS,
     // Two spots of the first colours on the third one
     text: 'background: radial-gradient(circle at 20% 20%, #d3f578, transparent 66%), radial-gradient(circle at 80% 70%, #6268d4, transparent 66%), #ff8c85;',
   },
   'pattern-generator': dots,
-  'css-pattern-generator': dots,
-  'css-noise-generator': noise,
   'noise-texture-generator': noise,
   'css-shadow': styled('box-shadow: 8px 9px 20px 0px #576650'),
   'border-radius': { input: { tl: 1, tr: 2, br: 3, bl: 4 }, ...styled('border-radius: 1px 2px 3px 4px') },
@@ -113,7 +110,6 @@ export const exact = {
   'css-button-generator': styled('background: #d3f578', 'color: #202624', 'border: 0', 'border-radius: 12px', 'padding: 18px'),
   'css-blob-generator': styled('background: #aebefa', 'border-radius: 62% 38% 62% 38% / 45% 55% 45% 55%', 'min-width: 180px', 'min-height: 120px'),
   'svg-tools': svg([['rect', '1']], '110'),
-  'svg-inspector': svg([['rect', '1']], '110'),
   'svg-optimizer': svg([['path', '1']], '105'),
   'svg-to-png': {
     stats: { Dimensions: '120 × 50' },

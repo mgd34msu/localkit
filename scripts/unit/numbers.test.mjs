@@ -201,10 +201,8 @@ test('meanNumbers is exact, also above 2^53', () => {
 
 test('LK-110 statistics of long lists of amounts have no false digits', async () => {
   const repeated = Array(3000).fill('98765432.17').join(', ');
-  for (const tool of ['statistics-calculator', 'standard-deviation']) {
-    const { stats } = await run(tool, { input: repeated });
-    assert.deepEqual([stats.Sum, stats.Mean, stats['Population SD'], stats['Sample SD']], [296296296510, 98765432.17, 0, 0]);
-  }
+  const { stats } = await run('statistics-calculator', { input: repeated });
+  assert.deepEqual([stats.Sum, stats.Mean, stats['Population SD'], stats['Sample SD']], [296296296510, 98765432.17, 0, 0]);
   assert.equal((await run('average-calculator', { input: repeated })).stats.Mean, 98765432.17);
   // Cents are added as whole numbers for the exact total, which csv-pivot has to give as well.
   let seed = 1;
@@ -239,14 +237,12 @@ test('LK-110 statistics of whole numbers with 13 to 19 digits', async () => {
 
 test('LK-110 JWT Decoder and Inspect show the expiry of a token with a 64-bit exp', async () => {
   const token = (exp) => ['{"alg":"HS256"}', `{"exp":${exp},"iat":1}`].map((part) => Buffer.from(part).toString('base64url')).join('.') + '.x';
-  for (const tool of ['jwt-decoder', 'jwt-inspect']) {
-    const stats = async (exp) => (await run(tool, { token: token(exp), secret: '' })).stats;
-    assert.deepEqual(await stats('9223372036854775807'), { Algorithm: 'HS256', Signature: 'Unverified', Expired: 'No' });
-    assert.equal((await stats('-9223372036854775808')).Expired, 'Yes');
-    assert.deepEqual(await stats('4102444800'), { Algorithm: 'HS256', Signature: 'Unverified', Expired: 'No', Expires: '2100-01-01T00:00:00.000Z' });
-    assert.equal((await stats('1')).Expired, 'Yes');
-    assert.ok(!('Expired' in await stats('"4102444800"')));
-  }
+  const stats = async (exp) => (await run('jwt-decoder', { token: token(exp), secret: '' })).stats;
+  assert.deepEqual(await stats('9223372036854775807'), { Algorithm: 'HS256', Signature: 'Unverified', Expired: 'No' });
+  assert.equal((await stats('-9223372036854775808')).Expired, 'Yes');
+  assert.deepEqual(await stats('4102444800'), { Algorithm: 'HS256', Signature: 'Unverified', Expired: 'No', Expires: '2100-01-01T00:00:00.000Z' });
+  assert.equal((await stats('1')).Expired, 'Yes');
+  assert.ok(!('Expired' in await stats('"4102444800"')));
 });
 
 test('LK-145 JSON to SQL writes NULL for null and missing values', async () => {

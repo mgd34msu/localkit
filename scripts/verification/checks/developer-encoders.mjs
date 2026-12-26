@@ -33,12 +33,12 @@ const lookOf = (page, pages) => page.evaluate(async (sources) => {
 }, pages);
 
 export const checks = [
-  check('158', 'unicode-converter', 'decodes escapes written without spaces', async (run) => {
+  check('158', 'code-point-converter', 'decodes escapes written without spaces', async (run) => {
     for (const [input, text] of [['\\u0041\\u0042', 'AB'], ['\\uD83D\\uDE00', '😀'], ['\\u{1F600}\\u{41}', '😀A'], ['U+0041U+00E9', 'Aé'], ['"\\u0041\\u0042"', 'AB'], ['\\U0001F600, 0x41 42', '😀AB']])
       assert.equal((await run({ mode: 'Decode', input })).text, text, input);
     for (const input of ['D800', '\\uDE00\\uD83D', '1234567', 'hello']) assert.ok((await run({ mode: 'Decode', input })).error, input);
   }),
-  check('158', 'unicode-converter', 'reads text beside an escape as text', async (run) => {
+  check('158', 'code-point-converter', 'reads text beside an escape as text', async (run) => {
     for (const [input, text] of [['caf\\u00e9', 'café'], ['\\u0062ad', 'bad'], ['\\u00e9e', 'ée'], ['D\\u00e9j\\u00e0 bad', 'Déjà bad']])
       assert.equal((await run({ mode: 'Decode', input })).text, text, input);
     const long = await run({ mode: 'Decode', input: '\\u1F600' });

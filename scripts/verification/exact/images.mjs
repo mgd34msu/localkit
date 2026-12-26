@@ -229,8 +229,6 @@ export const exact = {
   'batch-rotate': batch(['-rotate', '90']),
   'batch-resize': batch(['-resize', '800x533!'], 3),
   'image-metadata': viewer,
-  'exif-viewer': viewer,
-  'image-dimensions': viewer,
   'image-viewer': viewer,
   'image-redact': drawn(['-fill', 'black', '-draw', 'rectangle 8,10 37,39']),
   'image-pixelate': {
@@ -246,9 +244,6 @@ export const exact = {
       samePixels(run('magick', ['-', ...small], hidden), run('magick', ['-', ...small], before), 12, 'Average colours');
     },
   },
-  'image-watermark': captioned,
-  'meme-generator': captioned,
-  'add-caption': captioned,
   'add-text-to-image': captioned,
   'batch-watermark': {
     input: { files: ['gradient.png', 'sunset.png'], caption: 'Hello world', opacity: 70 },
@@ -277,7 +272,6 @@ export const exact = {
   },
   'image-filters': invert,
   'invert-image': invert,
-  'image-effects': grey,
   'grayscale-image': grey,
   'sepia-filter': formula(matrix([0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131])),
   'duotone-generator': formula(between([0x76, 0x78, 0xed], [0xf8, 0xec, 0xbe])),
@@ -293,7 +287,6 @@ export const exact = {
   'sharpen-image': formula((rgb, x, y, colour) => rgb.map((value, i) => value + 0.5 * edge(value, i, x, y, colour))),
   // Paper stays white, contours become dark.
   'photo-to-sketch': formula((rgb, x, y, colour) => rgb.map((value, i) => 255 - 1.8 * Math.abs(edge(value, i, x, y, colour)))),
-  'image-color-blindness': protanopia,
   'color-blindness-simulator': protanopia,
   'blur-image': {
     input: { files: photo, amount: 20 },
@@ -390,11 +383,8 @@ export const exact = {
     },
   },
   'remove-background': cutOut,
-  'remove-white-background': cutOut,
-  'signature-extractor': cutOut,
   'green-screen-remover': cutOut,
   'image-combine': row,
-  'contact-sheet': row,
   'sprite-sheet-generator': {
     ...row,
     stats: { ...row.stats, Frames: '2', Columns: '2', Rows: '1' },
@@ -411,7 +401,6 @@ export const exact = {
     },
   },
   'color-extractor': palette,
-  'image-palette': palette,
   'gif-maker': {
     async check({ files }, { run, sample }) {
       assert.equal(run('magick', ['identify', '-format', '%T ', '-'], files[0].bytes).toString().trim(), '27 27');
@@ -752,12 +741,12 @@ export const exact = {
     },
   ],
   // The picture fits into each square, in the middle.
-  ...Object.fromEntries(['favicon-generator', 'image-to-ico', 'png-to-ico'].map((id) => [id, {
+  'favicon-generator': {
     async check({ files }, { run, sample }) {
       const chart = await sample('chart.png');
       sameIcons(files, run, (size) => run('magick', ['-', '-background', 'none', '-resize', `${size}x${size}`, '-gravity', 'center', '-extent', `${size}x${size}`, 'png:-'], chart));
     },
-  }])),
+  },
   'text-favicon': {
     async check({ files }, tools) {
       const { run } = tools;

@@ -78,8 +78,8 @@ export const checks = [
     assert.deepEqual(inOrder(last[2]), inOrder(first[2]));
     assert.deepEqual(inOrder(first[2]), ['blank.png,blank2.jpg', 'copy0.jpg,scan1.png', 'copy1.jpg,scan3.png', 'copy2.jpg,scan5.png']);
   }),
-  check('text-diff', 'the page answers while 20,000 lines are compared that all differ, and Stop ends it', async (run, { page, openTool }) => {
-    await openTool('text-diff');
+  check('diff-checker', 'the page answers while 20,000 lines are compared that all differ, and Stop ends it', async (run, { page, openTool }) => {
+    await openTool('diff-checker');
     await fillText(page.locator('#tool-form [name="before"]'), lines('left'));
     await fillText(page.locator('#tool-form [name="after"]'), lines('right'));
     await page.locator('#tool-form #run').click();
@@ -90,10 +90,8 @@ export const checks = [
     await page.locator('#tool-form #run').click();
     await page.waitForFunction(() => document.querySelector('#result .diff-output'), null, { timeout: 120000 });
     assert.match(await page.locator('#result').innerText(), /20,?000[\s\S]*20,?000/);
-    for (const id of ['diff-checker', 'markdown-diff']) {
-      const { stats, text } = await run({ before: 'a\nb', after: 'a\nc', mode: 'Lines' }, id);
-      assert.deepEqual([stats.Added, stats.Removed, text], ['1', '1', 'a\nb\nc'], id);
-    }
+    const { stats, text } = await run({ before: 'a\nb', after: 'a\nc', mode: 'Lines' }, 'diff-checker');
+    assert.deepEqual([stats.Added, stats.Removed, text], ['1', '1', 'a\nb\nc']);
     const letters = await run({ before: 'x'.repeat(3000) + 'cat', after: 'x'.repeat(3000) + 'cut', mode: 'Characters' });
     assert.deepEqual([letters.stats.Added, letters.stats.Removed], ['1', '1']);
     const json = await run({ before: JSON.stringify({ a: Array.from({ length: 3000 }, (_, i) => i) }), after: JSON.stringify({ a: Array.from({ length: 3000 }, (_, i) => i).slice(1) }) }, 'json-diff');

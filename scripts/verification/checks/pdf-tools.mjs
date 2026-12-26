@@ -121,12 +121,10 @@ export const checks = [
   {
     tool: 'pdf-editor', name: 'LK-126 replaced text is gone from the file, in the editor and in PDF Studio', async run({ open }) {
       const session = await open();
-      for (const tool of ['pdf-editor', 'pdf-studio']) {
-        const { bytes, content } = await make(session, tool, { files: invoice, ...oldLine });
-        assert.equal(said(bytes), 'Heading that stays Total due 10 USD Last line that stays');
-        assert.doesNotMatch((await readPdf(bytes)).text, /1499|Jane/);
-        assert.match(content, /24 characters of the old text were taken out/);
-      }
+      const { bytes, content } = await make(session, 'pdf-editor', { files: invoice, ...oldLine });
+      assert.equal(said(bytes), 'Heading that stays Total due 10 USD Last line that stays');
+      assert.doesNotMatch((await readPdf(bytes)).text, /1499|Jane/);
+      assert.match(content, /24 characters of the old text were taken out/);
     },
   },
   {
@@ -194,14 +192,12 @@ export const checks = [
       assert.equal((await make(session, 'pdf-form-filler', { files: form, valuesToFill: 'pay=Cheque' })).table[1][2], 'Failed: Choose one of “Card”, “Cash”, “Bank transfer”, or no.');
       const listed = (files) => make(session, 'pdf-form-inspector', { files }).then(({ table }) => table[1]);
       assert.deepEqual(await listed(form), ['pay', 'Checkbox', 'Unchecked', 'Card, Cash, Bank transfer']);
-      for (const tool of ['pdf-editor', 'pdf-studio']) {
-        const fill = (formField, label) => make(session, tool, { files: form, action: 'Fill form field', formField, label });
-        for (const name of ['who ', 'who']) assert.match(said((await fill(name, 'Zed')).bytes), /Zed/, `${tool}: “${name}”`);
-        const { bytes, content } = await fill('pay', 'Cash');
-        assert.deepEqual(ticked(bytes), [false, true, false]);
-        assert.match(content, /Checked “Cash” in the field “pay”\./);
-        assert.deepEqual(await listed(file('filled.pdf', bytes)), ['pay', 'Checkbox', 'Cash', 'Card, Cash, Bank transfer']);
-      }
+      const fill = (formField, label) => make(session, 'pdf-editor', { files: form, action: 'Fill form field', formField, label });
+      for (const name of ['who ', 'who']) assert.match(said((await fill(name, 'Zed')).bytes), /Zed/, `pdf-editor: “${name}”`);
+      const { bytes, content } = await fill('pay', 'Cash');
+      assert.deepEqual(ticked(bytes), [false, true, false]);
+      assert.match(content, /Checked “Cash” in the field “pay”\./);
+      assert.deepEqual(await listed(file('filled.pdf', bytes)), ['pay', 'Checkbox', 'Cash', 'Card, Cash, Bank transfer']);
     },
   },
   {
@@ -318,13 +314,11 @@ export const checks = [
   {
     tool: 'pdf-editor', name: 'LK-475 rectangles and images follow the opacity setting', async run({ open }) {
       const session = await open(), white = pdf('white', [{ content: '' }]), black = file('black.png', execFileSync('magick', ['-size', '40x40', 'xc:black', 'png:-']), 'image/png');
-      for (const tool of ['pdf-editor', 'pdf-studio']) {
-        for (const [opacity, light] of [[20, 204], [100, 0]]) {
-          const image = render((await make(session, tool, { files: white, action: 'Image', overlay: black, opacity, x: 100, y: 100, width: 80, height: 80 })).bytes);
-          assert.ok(Math.abs(at(image, 140, 140)[0] - light) <= 2, `${tool}, image at ${opacity}%: ${at(image, 140, 140)}`);
-          const frame = render((await make(session, tool, { files: white, action: 'Rectangle', ink: '#000000', opacity, x: 100, y: 100, width: 80, height: 80 })).bytes, 1, 288);
-          assert.ok(Math.abs(at(frame, 560, 400)[0] - light) <= 2, `${tool}, rectangle at ${opacity}%: ${at(frame, 560, 400)}`);
-        }
+      for (const [opacity, light] of [[20, 204], [100, 0]]) {
+        const image = render((await make(session, 'pdf-editor', { files: white, action: 'Image', overlay: black, opacity, x: 100, y: 100, width: 80, height: 80 })).bytes);
+        assert.ok(Math.abs(at(image, 140, 140)[0] - light) <= 2, `pdf-editor, image at ${opacity}%: ${at(image, 140, 140)}`);
+        const frame = render((await make(session, 'pdf-editor', { files: white, action: 'Rectangle', ink: '#000000', opacity, x: 100, y: 100, width: 80, height: 80 })).bytes, 1, 288);
+        assert.ok(Math.abs(at(frame, 560, 400)[0] - light) <= 2, `pdf-editor, rectangle at ${opacity}%: ${at(frame, 560, 400)}`);
       }
     },
   },
@@ -416,7 +410,7 @@ export const checks = [
       assert.match(content, /15 characters of the old text were taken out of the file\./);
       assert.doesNotMatch((await readPdf(bytes)).text, /1499/);
       assert.doesNotMatch(said(bytes), /1499/);
-      for (const tool of ['pdf-n-up', 'pdf-resize', 'pdf-margins', 'pdf-stamp-overlay']) assert.match(said((await make(session, tool, { files: emptyPart, ...(tool === 'pdf-stamp-overlay' ? { stamp: emptyPart } : {}) })).bytes), /Total due 1499 USD/, tool);
+      for (const tool of ['pdf-n-up', 'pdf-resize', 'pdf-stamp-overlay']) assert.match(said((await make(session, tool, { files: emptyPart, ...(tool === 'pdf-stamp-overlay' ? { stamp: emptyPart } : {}) })).bytes), /Total due 1499 USD/, tool);
       assert.match((await session.runTool('pdf-n-up', { files: twoParts('broken.pdf', 'not packed') })).error, /^A damaged part of this PDF cannot be read\. Validate PDF can tell more\.$/);
     },
   },
@@ -520,7 +514,7 @@ export const checks = [
   {
     tool: 'pdf-protect', name: 'LK-839 new passwords may begin with - or @', async run({ open }) {
       const session = await open(), opens = (password, bytes) => run('qpdf', [`--password=${password}`, '--show-encryption', 'IN'], bytes);
-      for (const [tool, values, password] of [['pdf-protect', { newKey: '-Abc123' }, '-Abc123'], ['pdf-protect', { newKey: 'x', owner: '@abc' }, '@abc'], ['pdf-change-password', { files: locked, password: 'open', newKey: '@abc' }, '@abc'], ['pdf-restrict', { newKey: '--', owner: '-' }, '--']]) {
+      for (const [tool, values, password] of [['pdf-protect', { newKey: '-Abc123' }, '-Abc123'], ['pdf-protect', { newKey: 'x', owner: '@abc' }, '@abc'], ['pdf-protect', { files: locked, password: 'open', newKey: '@abc' }, '@abc'], ['pdf-restrict', { newKey: '--', owner: '-' }, '--']]) {
         const result = await session.runTool(tool, { files: letter, ...values });
         assert.equal(result.error, undefined, `${tool} ${password}`);
         assert.match(opens(password, result.files[0].bytes), /R = 6/);

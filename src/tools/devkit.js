@@ -286,15 +286,6 @@ tools['ipv6-ula-generator'] = tool('Generate random IPv6 Unique Local Addresses 
   return { text: out.join('\n'), stats: { Generated: out.length, 'Prefix length': '/' + bits, Range: 'fd00::/8' } };
 });
 
-// --- Math evaluator ---
-tools['math-evaluator'] = tool('Calculate the result of a math expression with parentheses, powers and functions such as sqrt.', [
-  text('input', 'Expression', '(1.25 + 2.75) * 3 ^ 2 - sqrt(16)'),
-], async ({ input }) => {
-  const { calculate, showResults } = await import('../shared/expressions.js');
-  const { results, notes } = calculate(input);
-  return results.length > 1 ? showResults(results, notes) : { text: `${results[0].text} = ${results[0].value}`, stats: { Result: results[0].value }, ...notes.length ? { note: notes.join(' ') } : {} };
-});
-
 // --- Meta tag generator ---
 tools['meta-tag-generator'] = tool('Generate HTML meta, Open Graph, and Twitter card tags.', [
   field('title', 'Title', ''), text('description', 'Description', 'A short summary of this page.'), field('url', 'Canonical URL', 'https://example.com/'),

@@ -142,8 +142,7 @@ calc('savings-goal', 'Calculate how much to put aside each month to reach a savi
 });
 calc('rule-of-72', 'Estimate how many years money takes to double at an interest rate, next to the exact time.', [['rate', 'Annual rate (%)', 6, .001]], ({ rate }) => ({ 'Rule of 72 (years)': 72 / rate, 'Exact (years)': Math.log(2) / Math.log1p(rate / 100) }));
 for (const [id, about] of Object.entries({
-  'loan-calculator': 'Calculate the monthly payment, total interest and total cost of a fixed-rate loan.',
-  'emi-calculator': 'Calculate the equated monthly instalment (EMI) of a loan, its interest and total cost.',
+  'loan-calculator': 'Calculate the monthly payment (EMI), total interest and total cost of a fixed-rate loan.',
   'mortgage-calculator': 'Calculate the monthly payment and interest of a home loan from the property price and down payment.',
 })) {
   calc(id, about, [amount('principal', id === 'mortgage-calculator' ? 'Property price' : 'Loan amount', id === 'mortgage-calculator' ? 360000 : 20000), ...(id === 'mortgage-calculator' ? [amount('down', 'Down payment', 72000)] : []), rate, years], ({ principal, rate, years, down = 0 }) => {
@@ -268,16 +267,11 @@ tools['fraction-calculator'] = tool('Add, subtract, multiply or divide fractions
   const decimal = quotient(numerator, denominator);
   return stats({ Fraction: `${numerator}/${denominator}`, Decimal: Number.isFinite(decimal) ? decimal : '—' });
 }, { auto: true, live: true });
-for (const [id, about] of Object.entries({
-  'scientific-calculator': 'Calculate with powers, roots, logarithms, brackets and sine, cosine or tangent.',
-  'scientific-calculator-pro': 'Work out a long typed formula with functions such as sqrt, log, sin and atan2.',
-})) {
-  tools[id] = tool(about, [text('input', 'Expression', 'sqrt(64) + sin(PI / 2)'), toggle('degrees', 'Use degrees for trigonometry')], async ({ input, degrees }) => {
-    const { calculate, showResults } = await import('../shared/expressions.js');
-    const { results, notes } = calculate(input, { degrees });
-    return results.length > 1 ? showResults(results, notes) : { ...stats({ Result: String(results[0].value) }), ...notes.length ? { note: notes.join(' ') } : {} };
-  });
-}
+tools['scientific-calculator'] = tool('Calculate a typed formula with powers, roots, logarithms, brackets and sine, cosine or tangent, in radians or degrees.', [text('input', 'Expression', 'sqrt(64) + sin(PI / 2)'), toggle('degrees', 'Use degrees for trigonometry')], async ({ input, degrees }) => {
+  const { calculate, showResults } = await import('../shared/expressions.js');
+  const { results, notes } = calculate(input, { degrees });
+  return results.length > 1 ? showResults(results, notes) : { text: `${results[0].text} = ${results[0].value}`, ...stats({ Result: String(results[0].value) }), ...notes.length ? { note: notes.join(' ') } : {} };
+});
 
 const dateField = (id, label, value) => field(id, label, value, 'date');
 const dayMs = 86400000;
@@ -394,10 +388,7 @@ function parseClock(value) {
   return parts.reduce((total, value, i) => total + value * 60 ** i, 0);
 }
 const clock = seconds => (seconds < 0 ? '−' : '') + [Math.floor(Math.abs(seconds) / 3600), Math.floor(Math.abs(seconds) / 60) % 60, Math.floor(Math.abs(seconds)) % 60].map(value => String(value).padStart(2, '0')).join(':');
-for (const [id, about] of Object.entries({
-  'time-calculator': 'Add two times in hours, minutes and seconds, or subtract one from the other.',
-  'duration-calculator': 'Subtract or add two durations and get the result in h:mm:ss, seconds and decimal hours.',
-})) tools[id] = tool(about, [field('a', 'First duration', '1:15:00'), choice('op', 'Operation', ['Add', 'Subtract'], id === 'duration-calculator' ? 'Subtract' : 'Add'), field('b', 'Second duration', '0:22:30')], ({ a, op, b }) => {
+tools['time-calculator'] = tool('Add two times or durations, or subtract one from the other, and get h:mm:ss, seconds and decimal hours.', [field('a', 'First duration', '1:15:00'), choice('op', 'Operation', ['Add', 'Subtract']), field('b', 'Second duration', '0:22:30')], ({ a, op, b }) => {
   const seconds = parseClock(a) + parseClock(b) * (op === 'Add' ? 1 : -1);
   return stats({ Duration: clock(seconds), Seconds: seconds, Hours: seconds / 3600 });
 }, { auto: true, live: true });
@@ -415,7 +406,6 @@ for (const [id, widget, description] of [
   ['world-clock', 'world-clock', 'Show the current time and date in a chosen time zone.'],
   ['stopwatch', 'stopwatch', 'Measure elapsed time and capture lap times.'],
   ['timer', 'timer', 'Set a number of minutes, then start, pause and reset the countdown.'],
-  ['countdown-timer', 'countdown-timer', 'Count down to zero from a number of minutes that you choose.'],
   ['pomodoro-timer', 'pomodoro-timer', 'Work in focused 25-minute sessions with 5-minute breaks.'],
   ['metronome', 'metronome', 'Play an adjustable tempo click.'],
 ]) tools[id] = tool(description, [], null, { widget });

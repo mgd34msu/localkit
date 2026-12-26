@@ -66,7 +66,6 @@ const pagesPerPDF = {
   'pdf-extract': 2,
   'pdf-flatten': 3,
   'pdf-header-footer': 3,
-  'pdf-organizer': 2,
   'pdf-page-numbers': 3,
   'pdf-redact': 3,
   'pdf-remove-metadata': 3,
@@ -74,7 +73,6 @@ const pagesPerPDF = {
   'pdf-reverse': 3,
   'pdf-rotate': 3,
   'pdf-sign': 3,
-  'pdf-studio': 3,
   'pdf-unlock': 3,
 };
 const pdfStamps = {
@@ -90,7 +88,6 @@ const contentOrder = {
   'pdf-delete-blank': [1, 2],
   'pdf-delete-pages': [1, 2],
   'pdf-extract': [2, 1],
-  'pdf-organizer': [2, 1],
   'pdf-reorder': [2, 1],
   'pdf-reverse': [3, 1],
   'pdf-duplicate': [1, 5],
@@ -110,13 +107,13 @@ function assertContains(value, required) {
 }
 // exact/pdf.mjs compares the drawn pages of these.
 const comparedPages = new Set(
-  ('pdf-merge pdf-interleave pdf-extract-odd-even pdf-n-up pdf-booklet pdf-resize pdf-margins pdf-crop pdf-scale-pages ' +
+  ('pdf-merge pdf-interleave pdf-extract-odd-even pdf-n-up pdf-booklet pdf-resize pdf-crop pdf-scale-pages ' +
     'pdf-color-adjust pdf-stamp-overlay pdf-watermark pdf-attach-files pdf-form-filler crop-marks').split(' '),
 );
 async function pdfResult(id, bytes, context) {
   const path = join(context.output, id + '-assert.pdf');
   await writeFile(path, bytes);
-  if (['pdf-restrict', 'pdf-protect', 'pdf-change-password'].includes(id)) {
+  if (['pdf-restrict', 'pdf-protect'].includes(id)) {
     const key = id === 'pdf-restrict' ? '' : 'new-fixture-pass';
     const result = toolCommand('qpdf', ['--password=' + key, '--show-encryption', path]).toString();
     assert.match(result, /AESv3/);
@@ -382,7 +379,7 @@ const jsonResults = {
   'json-flatten': { '0.name': 'Ada', '0.score': 8, '1.name': 'Lin', '1.score': 12 },
   'json-unflatten': { a: { b: 1 }, list: ['x', 'y'] },
 };
-const markdownExports = new Set(['markdown-editor', 'markdown-preview', 'markdown-to-html']);
+const markdownExports = new Set(['markdown-editor', 'markdown-to-html']);
 
 export async function verifyDownloads(id, files, context) {
   if (!files.length) return false;
@@ -482,11 +479,11 @@ export async function verifyDownloads(id, files, context) {
     if (id === 'mock-csv') generatedRecords(parsed.data);
     else assert.deepEqual(parsed.data, csvResults[id]);
     if (id === 'csv-studio') assert.deepEqual(JSON.parse(namedBytes(files, /\.json$/)), csvObjects);
-  } else if (Object.hasOwn(jsonResults, id) || id === 'mock-json' || id === 'mock-data-generator') {
+  } else if (Object.hasOwn(jsonResults, id) || id === 'mock-data-generator') {
     const parsed = JSON.parse(bytes);
     if (Object.hasOwn(jsonResults, id)) assert.deepEqual(parsed, jsonResults[id]);
     else generatedRecords(parsed);
-  } else if (id === 'json-to-sql' || id === 'csv-to-sql' || id === 'sql-insert-generator') {
+  } else if (id === 'json-to-sql' || id === 'csv-to-sql') {
     const value = bytes.toString();
     const expected =
       id === 'json-to-sql'
@@ -502,7 +499,7 @@ export async function verifyDownloads(id, files, context) {
     assert.match(bytes.toString(), /<h1>(?:Hello from )?LocalKit<\/h1>/);
     assert.match(bytes.toString(), /h1 \{ color: #416c20; \}/);
     assert.match(bytes.toString(), /default-src 'none'/);
-  } else if (['svg-tools', 'svg-inspector', 'svg-optimizer'].includes(id)) {
+  } else if (['svg-tools', 'svg-optimizer'].includes(id)) {
     assert.deepEqual(imageDimensions(bytes), [[20, 10]]);
     const pixel = execFileSync('magick', ['-', '-crop', '1x1+5+5', '+repage', '-depth', '8', 'rgb:-'], {
       input: bytes,

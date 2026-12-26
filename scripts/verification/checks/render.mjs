@@ -59,7 +59,7 @@ const visible = (locator) => locator.evaluate((node) => { const box = node.getBo
 
 export const checks = [
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'LK-016 a button inside a document runs no action of the app',
     async run({ open }) {
       const session = await open();
@@ -71,7 +71,7 @@ export const checks = [
         requests.push(route.request().postData());
         return route.fulfill({ json: { ok: true } });
       });
-      const page = await openLink(session, 'markdown-preview', '<button class="camera-intake" data-action="clear-gallery">Loading, click to continue</button>\n\n'
+      const page = await openLink(session, 'markdown-editor', '<button class="camera-intake" data-action="clear-gallery">Loading, click to continue</button>\n\n'
         + '<input data-server-password value="chosen-by-link"><button data-action="server-set-password">Set</button> <b data-path="$.a" data-action="server-clear-password">Clear</b>');
       await page.mouse.click(300, 600);
       for (const word of ['Loading', 'Set', 'Clear']) await page.locator('.prose-preview').getByText(word).first().click();
@@ -82,21 +82,21 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'LK-016 the click handler ignores elements with app attributes inside any shown document',
     async run({ open }) {
       const session = await open();
       await session.runTool('json-formatter', { input: '{"a":1}' });
       await session.page.waitForFunction(() => localStorage.getItem('localkit:your-files')?.includes('json-formatter'));
       const before = await session.page.evaluate(() => localStorage.getItem('localkit:your-files'));
-      const page = await openLink(session, 'markdown-preview', 'Text');
+      const page = await openLink(session, 'markdown-editor', 'Text');
       await page.locator('.prose-preview').evaluate((node) => {
         node.innerHTML = '<button data-action="clear-gallery">x</button><a href="/elsewhere">y</a>';
       });
       await page.locator('.prose-preview button').click();
       await page.locator('.prose-preview a').click();
       await page.waitForTimeout(200);
-      assert.match(page.url(), /#\/tool\/markdown-preview/);
+      assert.match(page.url(), /#\/tool\/markdown-editor/);
       assert.ok((await page.evaluate(() => localStorage.getItem('localkit:your-files'))).includes(JSON.parse(before)[0].id));
     },
   },
@@ -134,7 +134,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const input = `# T\n\n![logo](logo.png)\n\n![web](https://example.com/a.png)\n\n![inside](${picture})\n\n<img src="b.png" srcset="b2.png 2x" alt="both">`;
-      for (const tool of ['markdown-to-html', 'markdown-preview', 'markdown-editor']) {
+      for (const tool of ['markdown-to-html', 'markdown-editor']) {
         const result = await session.runTool(tool, { input });
         const file = text(result, 'document.html');
         for (const tag of ['<img src="logo.png" alt="logo">', '<img src="https://example.com/a.png" alt="web">', `<img src="${picture}" alt="inside">`, 'srcset="b2.png 2x"']) assert.ok(file.includes(tag), tag);
@@ -465,7 +465,7 @@ export const checks = [
     name: 'LK-483 an opened file fills the text box, and typing changes the result',
     async run({ open }) {
       const session = await open();
-      for (const tool of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
+      for (const tool of ['markdown-editor', 'markdown-to-html']) {
         const page = await session.openTool(tool);
         const box = page.locator('#tool-form [name="input"]'), sample = await box.inputValue();
         await page.locator('#tool-form [name="files"]').setInputFiles(upload('up.md', '# From file\n\nBody'));
@@ -484,13 +484,13 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'LK-483 a sample replaces an opened file, a preset leaves it open',
     async run({ open }) {
       const session = await open();
       const file = upload('up.md', '# From file');
-      let page = await session.openTool('markdown-preview');
-      await page.evaluate(() => localStorage.setItem('localkit:presets', JSON.stringify({ 'markdown-preview': { mine: { input: '# Preset text' } }, 'csv-to-json': { mine: { input: '', delimiter: 'Semicolon' } } })));
+      let page = await session.openTool('markdown-editor');
+      await page.evaluate(() => localStorage.setItem('localkit:presets', JSON.stringify({ 'markdown-editor': { mine: { input: '# Preset text' } }, 'csv-to-json': { mine: { input: '', delimiter: 'Semicolon' } } })));
       await page.reload();
       const open_ = async (contents = file) => { await page.locator('#tool-form [name="files"]').setInputFiles(contents); await page.locator('[data-remove-file]').waitFor(); };
       const shown = page.locator('.prose-preview'), box = page.locator('#tool-form [name="input"]');
@@ -638,7 +638,7 @@ export const checks = [
       }
       assert.equal((await session.runTool('markdown-toc', { input: '---\n\nWords\n\n---\n\n# Intro' })).text, '- [Intro](#intro)');
       // Every link leads to a heading in LocalKit's own preview, too.
-      const page = await openLink(session, 'markdown-preview', toc + '\n\n' + input);
+      const page = await openLink(session, 'markdown-editor', toc + '\n\n' + input);
       const missing = await page.locator('.prose-preview a[href^="#"]').evaluateAll((nodes) => nodes.filter((node) => !document.getElementById('doc-' + decodeURIComponent(node.hash.slice(1)))).map((node) => node.hash));
       assert.deepEqual(missing, []);
       assert.equal(await page.locator('.prose-preview a[href^="#"]').count(), 8);
@@ -711,16 +711,16 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'shown documents work over plain HTTP, and result tables in them can be sorted',
     async run({ open }) {
       const session = await open({ plainHttp: true });
-      const page = await openLink(session, 'markdown-preview', '[In](#in)\n\n| n |\n| --- |\n| 2 |\n| 1 |\n\n<details><summary>More</summary>\n\n## In\n\n</details>');
+      const page = await openLink(session, 'markdown-editor', '[In](#in)\n\n| n |\n| --- |\n| 2 |\n| 1 |\n\n<details><summary>More</summary>\n\n## In\n\n</details>');
       await page.locator(view).locator('th').first().click();
       assert.deepEqual(await page.locator('.prose-preview td').allInnerTexts(), ['1', '2']);
       await page.locator('.prose-preview a', { hasText: 'In' }).click();
       assert.equal(await page.locator('.prose-preview h2').isVisible(), true);
-      assert.match(page.url(), /markdown-preview/);
+      assert.match(page.url(), /markdown-editor/);
     },
   },
 ];

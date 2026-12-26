@@ -91,7 +91,7 @@ export const checks = [
       assert.match(await ended(page), /Done\.$/);
       await page.locator('#recipe-result a[download$=".pdf"]').waitFor();
       // The step values stay open for the new tool.
-      await page.locator('[data-step-tool="0"]').selectOption('image-watermark');
+      await page.locator('[data-step-tool="0"]').selectOption('add-text-to-image');
       await page.locator('[data-step-field="0:caption"]').waitFor();
     },
   },
@@ -919,7 +919,7 @@ export const checks = [
       const fields = page.locator('#recipe-input, [data-recipe-draft-name], [data-step-field]:is(textarea, [type="text"])');
       const styled = () => fields.evaluateAll((all) => all.map((node) => [node.dataset.stepField || node.id || 'name', getComputedStyle(node).unicodeBidi === 'plaintext'].join(' ')).sort());
       const everywhere = async (text) => { for (const field of await fields.all()) await field.fill(text); return styled(); };
-      for (const [tool, field] of [['openpgp-tool', '0:key'], ['image-watermark', '0:caption']]) {
+      for (const [tool, field] of [['openpgp-tool', '0:key'], ['add-text-to-image', '0:caption']]) {
         await page.locator('[data-step-tool="0"]').selectOption(tool);
         await page.locator('.recipe-step-values').first().evaluate((node) => { node.open = true; });
         const plain = await everywhere('plain words'), hebrew = await everywhere('שלום עולם.');
@@ -1108,10 +1108,10 @@ export const checks = [
       assert.equal(await save('[data-recipe-save-result]'), 'image-metadata-result.txt');
       assert.match(await readFile(join(folder, 'image-metadata-result.txt'), 'utf8'), /"Canon"/);
       const wide = { name: 'wide.png', mimeType: 'image/png', buffer: execFileSync('magick', ['-size', '3000x200', 'xc:red', 'png:-']) }, small = { name: 'small.jpg', mimeType: 'image/jpeg', buffer: jpeg };
-      await run('image-dimensions', wide);
-      assert.equal(await save('[data-recipe-save-result]'), 'image-dimensions-result.txt');
-      assert.match(await readFile(join(folder, 'image-dimensions-result.txt'), 'utf8'), /^Width: 3000\nHeight: 200\n/);
-      await run('image-dimensions', [wide, small], true);
+      await run('image-viewer', wide);
+      assert.equal(await save('[data-recipe-save-result]'), 'image-viewer-result.txt');
+      assert.match(await readFile(join(folder, 'image-viewer-result.txt'), 'utf8'), /^Width: 3000\nHeight: 200\n/);
+      await run('image-viewer', [wide, small], true);
       assert.deepEqual(list(join(folder, await save('[data-recipe-zip]'))), ['small.txt', 'wide.txt']);
     }),
   },

@@ -19,7 +19,7 @@ export const checks = [
     name: 'texts that take minutes leave the page free, and Stop ends the work',
     async run({ open }) {
       const session = await open();
-      for (const [id, name, text] of [['markdown-formatter', 'input', '['.repeat(100000)], ['html-formatter', 'input', '<p>'.repeat(300000)], ['markdown-preview', 'input', '/*a'.repeat(100000)]]) {
+      for (const [id, name, text] of [['markdown-formatter', 'input', '['.repeat(100000)], ['html-formatter', 'input', '<p>'.repeat(300000)], ['markdown-editor', 'input', '/*a'.repeat(100000)]]) {
         const page = await session.openTool(id);
         await put(field(page, name), text);
         await start(page);
@@ -33,10 +33,10 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'typing replaces the reading of a text that takes long, and Stop shows for it as well',
     async run({ open }) {
-      const page = await (await open()).openTool('markdown-preview');
+      const page = await (await open()).openTool('markdown-editor');
       await put(field(page, 'input'), '/*a'.repeat(100000));
       await page.locator('#stop-run').waitFor();
       await put(field(page, 'input'), '# Next');
@@ -135,7 +135,7 @@ export const checks = [
     name: 'long rows of one sign and long words in Arabic are laid out at once, in fields, results, messages and Text Studio',
     async run({ open }) {
       const session = await open();
-      for (const [id, text, wraps] of [['yaml-json', '='.repeat(60000), true], ['yaml-json', '\u0628'.repeat(50000), false], ['css-formatter', '$'.repeat(60000), true], ['css-formatter', '\u0628'.repeat(50000), false], ['markdown-preview', '$'.repeat(60000), true]]) {
+      for (const [id, text, wraps] of [['yaml-json', '='.repeat(60000), true], ['yaml-json', '\u0628'.repeat(50000), false], ['css-formatter', '$'.repeat(60000), true], ['css-formatter', '\u0628'.repeat(50000), false], ['markdown-editor', '$'.repeat(60000), true]]) {
         const page = await session.openTool(id), input = field(page, 'input');
         await put(input, text);
         await start(page);
@@ -172,7 +172,7 @@ export const checks = [
     },
   },
   {
-    tool: 'markdown-preview',
+    tool: 'markdown-editor',
     name: 'HTML and CSS that the browser cannot read in time get a message, and what it can read is shown soon',
     async run({ open }) {
       const session = await open(), long = 'https://a.a/'.repeat(12000);
@@ -184,11 +184,11 @@ export const checks = [
         return (await page.locator('#result').textContent()).trim();
       };
       const open3 = '<b><i>'.repeat(60000), message = /elements in this text have no end tag, such as <\w+>.*Add the end tags/;
-      for (const [id, name, text] of [['markdown-preview', 'input', '<x/>'.repeat(100000)], ['html-to-markdown', 'input', open3], ['html-article-extractor', 'input', open3], ['html-table-extractor', 'input', '<table><tr><td>'.repeat(30000)], ['alt-text-checker', 'input', '<b><img>'.repeat(60000)], ['html-playground', 'html', open3], ['svg-optimizer', 'input', '<g>'.repeat(100000)]]) assert.match(await tell(id, name, text), message, id);
+      for (const [id, name, text] of [['markdown-editor', 'input', '<x/>'.repeat(100000)], ['html-to-markdown', 'input', open3], ['html-article-extractor', 'input', open3], ['html-table-extractor', 'input', '<table><tr><td>'.repeat(30000)], ['alt-text-checker', 'input', '<b><img>'.repeat(60000)], ['html-playground', 'html', open3], ['svg-optimizer', 'input', '<g>'.repeat(100000)]]) assert.match(await tell(id, name, text), message, id);
       // The tab ended with these.
       for (const [id, name, text] of [['css-playground', 'css', 'a{'.repeat(25000)], ['css-playground', 'html', '<style>' + 'a{'.repeat(25000)], ['svg-optimizer', 'input', `<svg xmlns="http://www.w3.org/2000/svg"><style>${'a{'.repeat(25000)}</style></svg>`]]) assert.match(await tell(id, name, text), /More than 1,000 brackets/, id);
       assert.match(await tell('html-article-extractor', 'input', '<div><p>a'.repeat(6000)), /Article words6,?000/);
-      assert.match(await tell('markdown-preview', 'input', '<p>'.repeat(60000)), /document\.html/);
+      assert.match(await tell('markdown-editor', 'input', '<p>'.repeat(60000)), /document\.html/);
       assert.match(await tell('markdown-to-pdf', 'input', long), /document\.pdf/);
       assert.match(await tell('epub-builder', 'title', '1,'.repeat(50000)), /1-1-1\.epub/);
       assert.match(await tell('og-image-maker', 'caption', 'a '.repeat(400000)), /its end is missing/);

@@ -89,29 +89,24 @@ function readToken(token) {
   if (!header || typeof header !== 'object' || Array.isArray(header)) throw new Error('This is not a JWT: its first part does not name an algorithm.');
   return { parts, header, payload };
 }
-for (const [id, about] of Object.entries({
-  'jwt-decoder': 'Decode the header and the claims of a JSON Web Token (JWT) and optionally check its HMAC signature.',
-  'jwt-inspect': 'Look into a JWT: header, claims and expiry, with an optional check of its HMAC signature.',
-})) {
-  tools[id] = tool(about, [tokenField, { ...secretField, label: 'Verification secret (optional)', optional: true }], async ({ token, secret }) => {
-    const { parts, header, payload } = readToken(token);
-    const stats = { Algorithm: header.alg || 'Unknown', Signature: 'Unverified' };
-    if (['number', 'bigint'].includes(typeof payload?.exp)) {
-      const expires = Number(payload.exp) * 1000;
-      stats.Expired = expires <= Date.now() ? 'Yes' : 'No';
-      const date = new Date(expires);
-      if (Number.isFinite(+date)) stats.Expires = date.toISOString();
-    }
-    if (secret) {
-      const expected = await jwtSignature(header.alg, parts.slice(0, 2).join('.'), secret);
-      let different = expected.length ^ parts[2].length;
-      for (let i = 0; i < expected.length; i++) different |= expected.charCodeAt(i) ^ (parts[2].charCodeAt(i) || 0);
-      stats.Signature = different === 0 ? 'Valid' : 'Invalid';
-    }
-    const { addRepeatedNote } = await import('../shared/repeated-keys.js'), [first, second] = parts.slice(0, 2).map(part => decoder.decode(fromBase64(part)));
-    return addRepeatedNote(addRepeatedNote({ stats, text: pretty({ header, payload }) }, second, { label: 'Claims: ' }), first, { label: 'Header: ' });
-  });
-}
+tools['jwt-decoder'] = tool('Decode the header, the claims and the expiry of a JSON Web Token (JWT) and optionally check its HMAC signature.', [tokenField, { ...secretField, label: 'Verification secret (optional)', optional: true }], async ({ token, secret }) => {
+  const { parts, header, payload } = readToken(token);
+  const stats = { Algorithm: header.alg || 'Unknown', Signature: 'Unverified' };
+  if (['number', 'bigint'].includes(typeof payload?.exp)) {
+    const expires = Number(payload.exp) * 1000;
+    stats.Expired = expires <= Date.now() ? 'Yes' : 'No';
+    const date = new Date(expires);
+    if (Number.isFinite(+date)) stats.Expires = date.toISOString();
+  }
+  if (secret) {
+    const expected = await jwtSignature(header.alg, parts.slice(0, 2).join('.'), secret);
+    let different = expected.length ^ parts[2].length;
+    for (let i = 0; i < expected.length; i++) different |= expected.charCodeAt(i) ^ (parts[2].charCodeAt(i) || 0);
+    stats.Signature = different === 0 ? 'Valid' : 'Invalid';
+  }
+  const { addRepeatedNote } = await import('../shared/repeated-keys.js'), [first, second] = parts.slice(0, 2).map(part => decoder.decode(fromBase64(part)));
+  return addRepeatedNote(addRepeatedNote({ stats, text: pretty({ header, payload }) }, second, { label: 'Claims: ' }), first, { label: 'Header: ' });
+});
 tools['jwt-generator'] = tool('Create a JWT signed locally with an HMAC secret.', [text('payload', 'JSON claims', '{"sub":"local-user"}'), secretField, choice('algorithm', 'Algorithm', Object.keys(jwtAlgs)), number('expires', 'Expires in minutes (0 to use claims as given)', 60, { min: 0 })], async ({ payload, secret, algorithm, expires }) => {
   if (secret.length < 32) throw new Error('Use a random secret with at least 32 characters.');
   let claims;

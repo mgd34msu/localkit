@@ -96,7 +96,6 @@ const defaults = {
   'image-compare': { other: 'chart2.png' },
   'image-resize': { resizeMode: 'Percentage', scale: 50 },
   'remove-metadata': { files: ['metadata.jpg', 'metadata.png', 'metadata.webp'] },
-  'exif-remover': { files: ['metadata.png'] },
   'pdf-compare': { other: 'sample.pdf', mode: 'Difference' },
   'pdf-form-inspector': { files: 'sample-form.pdf' },
   'archive-converter': { files: 'archive.zip' },
@@ -111,7 +110,6 @@ const defaults = {
   'gif-frames': { files: 'animation.gif' },
   'svg-to-png': { files: 'vector.svg' },
   'color-extractor': { count: 4 },
-  'image-palette': { count: 4 },
   'circle-crop': { width: 90 },
   'photo-editor': {
     files: 'chart.png',
@@ -120,7 +118,7 @@ const defaults = {
     shape: 'Rectangle',
     caption: 'Fixture photo',
   },
-  'image-watermark': { caption: 'LocalKit' },
+  'add-text-to-image': { caption: 'LocalKit' },
   'image-redact': { x: 8, y: 10, width: 30, height: 30 },
   'image-pixelate': { x: 8, y: 10, width: 30, height: 30 },
   'batch-rename': { find: 'alpha', replace: 'result' },
@@ -134,12 +132,10 @@ const defaults = {
   'pdf-delete-pages': { pages: '2' },
   'pdf-extract': { pages: '3,1' },
   'pdf-reorder': { pages: '3,1,2' },
-  'pdf-organizer': { pages: '3,1' },
   'pdf-sign': { label: 'Fixture Signer' },
   'pdf-header-footer': { header: 'Header fixture', footer: 'Footer fixture' },
   'pdf-redact': { pages: '1', x: 35, y: 24, width: 170, height: 40 },
   'pdf-unlock': { files: 'protected.pdf', password: 'fixture-pass' },
-  'pdf-change-password': { files: 'protected.pdf', password: 'fixture-pass', newKey: 'new-fixture-pass' },
   'pdf-protect': { newKey: 'new-fixture-pass' },
   'pdf-restrict': { owner: 'owner-fixture-pass' },
   'text-to-pdf': { input: 'Plain fixture text.' },
@@ -171,8 +167,6 @@ const defaults = {
   'html-entities': { input: '<p>a & b</p>' },
   'query-string-builder': { input: 'search=blue sky\npage=2' },
   'timestamp-converter': { value: '1704067200' },
-  'unix-timestamp': { value: '1704067200' },
-  'iso-8601-formatter': { value: '1704067200' },
   'sql-formatter': { input: 'select name from accounts where id=1' },
   'sql-minifier': { input: 'SELECT *\nFROM records\n WHERE id = 1;' },
   'yaml-formatter': { input: 'a:\n  - 1\n  - 2' },
@@ -205,7 +199,6 @@ const defaults = {
   'qr-scanner': { files: 'qrcode.png' },
   'jwt-generator': { secret: jwtSecret },
   'jwt-decoder': { token, secret: jwtSecret },
-  'jwt-inspect': { token, secret: jwtSecret },
   'file-hash': { files: 'alpha.txt' },
   'encrypt-file': { files: 'alpha.txt', secret },
   'file-vault': { secret },
@@ -226,7 +219,6 @@ const defaults = {
   'video-trim': { start: 0.25, duration: 0.75 },
   'svg-tools': { input: svg },
   'svg-optimizer': { input: svg },
-  'svg-inspector': { input: svg },
   'spreadsheet-studio': { files: 'spreadsheet.xlsx' },
   'sqlite-viewer': { files: 'sample.sqlite' },
   'parquet-viewer': { files: 'sample.parquet' },
@@ -266,7 +258,6 @@ const defaults = {
 const expected = {
   'image-resize': { file: /\.png$/, stats: { Dimensions: '192 × 128' } },
   'image-convert': { file: /\.png$/ },
-  'image-dimensions': { stats: { Width: '384', Height: '256' } },
   'image-viewer': { stats: { Width: '384' } },
   'file-type-detector': { contains: 'image/png' },
   'file-hash': {
@@ -290,7 +281,6 @@ const expected = {
   'file-vault': { stats: { Files: '2' } },
   'shamir-secret-sharing': { stats: { Shares: '5', Threshold: '3' } },
   'iban-validator': { stats: { Valid: 'Yes', Country: 'DE' } },
-  'math-evaluator': { stats: { Result: '32' } },
   'safelink-decoder': { stats: { 'Redirects unwrapped': '1' } },
   'password-strength': { stats: { Verdict: 'Weak' }, contains: 'swapped characters' },
   'token-generator': { stats: { Tokens: '10' } },
@@ -314,7 +304,6 @@ const expected = {
   'pdf-extract': { pages: 2, pdfText: /Last visible page.*My test record/s },
   'pdf-delete-pages': { pages: 2 },
   'pdf-duplicate': { pages: 6 },
-  'pdf-organizer': { pages: 2 },
   'pdf-interleave': { pages: 6 },
   'pdf-delete-blank': { pages: 2 },
   'pdf-redact': { pages: 3, pdfText: /^(?![\s\S]*My test record)[\s\S]*Last visible page/ },
@@ -338,7 +327,6 @@ const expected = {
   'query-string-builder': { text: 'search=blue+sky&page=2' },
   'ip-range-to-cidr': { text: /192\.168\./ },
   'time-calculator': { contains: '01:37:30' },
-  'duration-calculator': { contains: '00:52:30' },
   'semver-parser': { contains: 'alpha.2' },
   'json-minifier': { text: json },
   'yaml-json': { contains: '"a": 2' },
@@ -455,7 +443,7 @@ function optionsFor(id, tool) {
           ? csv
           : tool.fields.some((f) => f.accept?.includes('.json'))
             ? json
-            : ['statistics-calculator', 'standard-deviation', 'percentile-calculator'].includes(id)
+            : ['statistics-calculator', 'percentile-calculator'].includes(id)
               ? '2 4 8 10'
               : prose;
     }
@@ -470,7 +458,7 @@ function optionsFor(id, tool) {
   return {
     ...options,
     ...defaults[id],
-    ...(['markdown-editor', 'markdown-preview', 'markdown-to-html'].includes(id) ? { input: markdown } : {}),
+    ...(['markdown-editor', 'markdown-to-html'].includes(id) ? { input: markdown } : {}),
     ...screenInputs[id],
     ...imageInputs[id],
     ...mediaInputs[id],

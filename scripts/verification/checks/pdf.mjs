@@ -366,7 +366,7 @@ export const checks = [
         ['pdf-sign', { x: 1000, y: 20, label: 'Jo' }, wide(1000)], ['pdf-sign', { x: 20000, y: 20, label: 'Jo' }, wide(20000)], ['pdf-sign', { x: 20, y: 1000, label: 'Jo' }, high],
         ['pdf-sign', { x: 1000, y: 20, overlay: picture }, wide(1000)], ['pdf-annotate', { x: 20000, y: 20, label: 'Jo' }, wide(20000)], ['pdf-annotate', { action: 'Highlight', x: 20000, y: 1000 }, `${wide(20000)} ${high}`],
         ['pdf-annotate', { action: 'Rectangle', x: 299.8, y: 20 }, 'Left 299.8 lies at the edge of page 1, which is 300 points wide.'], ['pdf-add-date', { x: 1000, y: 20 }, wide(1000)],
-        ['pdf-editor', { action: 'Text', x: 1000, y: 20 }, wide(1000)], ['pdf-studio', { action: 'Replace text', x: 1000, y: 20 }, wide(1000)],
+        ['pdf-editor', { action: 'Text', x: 1000, y: 20 }, wide(1000)], ['pdf-editor', { action: 'Replace text', x: 1000, y: 20 }, wide(1000)],
       ]) {
         const { error, files } = await session.runTool(tool, { files: one, ...values });
         assert.deepEqual([error, files?.length || 0], [message, 0], `${tool} ${JSON.stringify({ ...values, overlay: undefined })}`);

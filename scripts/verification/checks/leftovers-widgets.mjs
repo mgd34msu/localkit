@@ -307,7 +307,7 @@ export const checks = [
       await page.keyboard.type('40');
       await page.keyboard.press('Tab');
       assert.equal(await face(), '240 BPM');
-      page = await session.openTool('countdown-timer');
+      page = await session.openTool('timer');
       await page.clock.pauseAt(new Date('2026-03-10T12:15:00Z'));
       await page.click('[data-start]');
       await page.clock.runFor(60000);

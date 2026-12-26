@@ -374,7 +374,7 @@ export const checks = [
       const label = file('label.svg', svg('<rect width="60" height="60" fill="gold"/><foreignObject width="60" height="20"><div xmlns="http://www.w3.org/1999/xhtml">Label</div></foreignObject><image href="http://example.test/a.png" width="9" height="9"/><script>1</script>'));
       const parts = 'embedded HTML, pictures from outside the file, scripts.';
       const session = await open();
-      for (const tool of ['svg-to-png', 'batch-convert', 'image-combine', 'image-viewer', 'favicon-generator', 'images-to-pdf', 'cursor-generator', 'image-palette']) {
+      for (const tool of ['svg-to-png', 'batch-convert', 'image-combine', 'image-viewer', 'favicon-generator', 'images-to-pdf', 'cursor-generator', 'color-extractor']) {
         const { content } = await session.runTool(tool, { files: label });
         assert.equal(content.split('Left out of this SVG: ' + parts).length, 2, tool + ' shows ' + content.slice(0, 200));
       }
@@ -624,16 +624,15 @@ const [one, two] = [circle(), bar()].map(path => alphas(readFileSync(path)));
         return file('old.png', Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', head), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))]));
       })();
       const session = await open();
-      const tools = [['stego-tool', { mode: 'Hide message', message }, 'Reveal message'], ['steganography-tool', { mode: 'Embed text', secret: message }, 'Extract text']];
-      for (const [id, hide, reveal] of tools) {
-        assert.equal((await session.runTool(id, { files: old, mode: reveal })).text, message);
-        for (const source of [circle(), photo('cover.png', '90x60')]) {
-          const path = file('hidden.png', only(await session.runTool(id, { files: source, ...hide })));
-          for (const [other, , mode] of tools) assert.equal((await session.runTool(other, { files: path, mode })).text, message);
-        }
-        const empty = picture('empty.png', '-size', '90x60', 'xc:none');
-        assert.match((await session.runTool(id, { files: empty, ...hide })).content, /opaque pixels/);
+      const hide = { mode: 'Hide message', message }, reveal = async (files) => (await session.runTool('stego-tool', { files, mode: 'Reveal message' })).text;
+      assert.equal(await reveal(old), message);
+      for (const source of [circle(), photo('cover.png', '90x60')]) {
+        const hidden = await session.runTool('stego-tool', { files: source, ...hide });
+        assert.match(hidden.content, /Anyone can reveal this message/);
+        assert.equal(await reveal(file('hidden.png', only(hidden))), message);
       }
+      const empty = picture('empty.png', '-size', '90x60', 'xc:none');
+      assert.match((await session.runTool('stego-tool', { files: empty, ...hide })).content, /opaque pixels/);
     },
   },
   {
@@ -665,7 +664,7 @@ const [one, two] = [circle(), bar()].map(path => alphas(readFileSync(path)));
       const wide = picture('wide.png', '-size', '5000x2', 'xc:#336699'), tall = picture('tall.png', '-size', '2x5000', 'xc:#336699');
       const session = await open();
       session.page.setDefaultTimeout(60000); // The browser needs seconds to lay out the longest results.
-      for (const id of ['image-viewer', 'image-dimensions', 'image-metadata']) assert.equal((await session.runTool(id, { files: wide })).stats.Width, '5000');
+      for (const id of ['image-viewer', 'image-metadata']) assert.equal((await session.runTool(id, { files: wide })).stats.Width, '5000');
       assert.deepEqual(sizeOf(only(await session.runTool('image-resize', { files: wide }))), [800, 1]);
       assert.deepEqual(sizeOf(only(await session.runTool('pixel-art-maker', { files: wide }))), [5000, 2]);
       assert.match((await session.runTool('image-resize', { files: tall })).content, /800 × 2000000/);

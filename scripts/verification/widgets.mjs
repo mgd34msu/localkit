@@ -148,7 +148,6 @@ const boxes = (t, selector) =>
 
 const flows = {
   timer: countdown,
-  'countdown-timer': countdown,
   'pomodoro-timer': timed(async (t) => {
     await t.click('[data-start]');
     await t.wait(60000);

@@ -47,7 +47,6 @@ import { withLongWork } from './shared/long-work.js';
 import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
-import { currentId, RETIRED } from './shared/retired.js';
 import { playStream } from './shared/stream-video.js';
 import { KEEP_OPEN } from './shared/leaving.js';
 import { isTouchSafari } from './shared/touch-safari.js';
@@ -58,8 +57,7 @@ import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(withLongWork(Object.assign({}, ...Object.values(modules).filter(Boolean))));
-// The id of a removed tool still leads to its successor.
-const isTaken = id => Object.hasOwn(definitions, id) || Object.hasOwn(RETIRED, id);
+const isTaken = id => Object.hasOwn(definitions, id);
 const isBuiltIn = id => isTaken(id) && !customDefs?.[id];
 // Why a stored definition was not loaded, by its id. Settings shows it.
 const customProblems = new Map();
@@ -92,7 +90,7 @@ const SAMPLES = {
   'csv-to-json': { input: 'name,city,score\nAda,London,9\nBo,Oslo,7' },
   'case-converter': { input: 'LocalKit offline tools', style: 'title-case' },
   'hash-generator': { input: 'hello localkit', algorithm: 'SHA-256' },
-  'markdown-preview': { input: '# Heading\n\nSome **bold** text and a [link](https://example.test).' },
+  'markdown-editor': { input: '# Heading\n\nSome **bold** text and a [link](https://example.test).' },
   'sql-formatter': { input: 'select name,score from people where score>5 order by score desc', dialect: 'sql' },
   'regex-tester': { input: 'Order 42 shipped on 2026-01-05', pattern: '\\d{4}-\\d{2}-\\d{2}', flags: 'g' },
   'semver-parser': { input: 'v1.4.2-beta.1+build.7' },
@@ -114,7 +112,7 @@ const AUTO_SAMPLE_PATTERNS = [
   [/html-decode/, '&lt;p&gt;Fish &amp;amp; chips &copy; 2026&lt;/p&gt;'],
   [/html-minifier/, '<!-- Greeting -->\n<p>\n  Hello   <b>World</b>\n</p>\n'],
   [/url-decoder/, 'https%3A%2F%2Fexample.test%2Fsearch%3Fq%3Dhello%20world'],
-  [/(?:url|utm)-cleaner/, 'https://example.test/article?id=7&utm_source=newsletter&utm_medium=email&fbclid=abc123'],
+  [/url-cleaner/, 'https://example.test/article?id=7&utm_source=newsletter&utm_medium=email&fbclid=abc123'],
   [/query-string-builder/, 'q=hello world\nlang=en\npage=2'],
   [/sql-minifier/, '-- Best scores\nSELECT name,\n       score\nFROM people\nWHERE score > 5;'],
   [/markdown-formatter/, 'Shopping\n===\n* milk\n* bread\n\nSome __bold__ text.'],
@@ -125,7 +123,6 @@ const AUTO_SAMPLE_PATTERNS = [
   [/invisible-char/, 'pass\u200bword and\u00a0a hidden space'],
   [/unicode-normalizer/, 'Cafe\u0301 ﬁne №5'],
   [/fancy-to-plain/, '𝐋𝐨𝐜𝐚𝐥𝐊𝐢𝐭 𝓇𝓊𝓃𝓈 ⓞⓕⓕⓛⓘⓝⓔ'],
-  [/jwt/, SAMPLES['jwt-decoder'].token],
   [/github-url/, 'https://github.com/nodejs/node/tree/main/doc'],
   [/markdown-(?:toc|link)/, '# Guide\n\n## Install\n\nRead the [manual](https://example.test/manual).\n\n## Use\n\nSee the [examples](https://example.test/examples "Examples").'],
   [/base64-decode/, 'SGVsbG8sIHdvcmxkIQ=='],
@@ -141,7 +138,7 @@ const AUTO_SAMPLE_PATTERNS = [
   [/extract-hex-colors/, 'Palette: #ec3d25, #297cfc and #ffffff'],
   [/extract-phone/, 'Call 415-555-0132 any time'],
   [/extract-dates/, 'Meet on 2026-01-05 and again on 12/20/2026'],
-  [/extract-numbers|statistics|standard-deviation|percentile/, '12, 45, 7, 99, 23, 45, 61, 3'],
+  [/extract-numbers|statistics|percentile/, '12, 45, 7, 99, 23, 45, 61, 3'],
   [/semver/, 'v1.4.2-beta.1+build.7'],
   [/^sql-/, 'select name,score from people where score>5 order by score desc'],
   [/yaml/, 'owner:\n  name: Ada\nport: 8080\n'],
@@ -150,7 +147,7 @@ const AUTO_SAMPLE_PATTERNS = [
   [/css/, 'body { color: #333; margin: 0; }'],
   [/json-escape/, '{"quote":"say \\"hi\\""}'],
   [/json-unescape/, '"He said \\"hello\\".\\nThen he left."'],
-  [/timestamp|unix|iso-8601/, '2026-01-05T12:30:00Z'],
+  [/timestamp/, '2026-01-05T12:30:00Z'],
   [/mime-lookup/, 'image/png'],
   [/http-status/, '200'],
   [/user-agent/, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'],
@@ -935,7 +932,7 @@ function refreshSettings(otherwise) {
 }
 function routeChain() {
   const params = currentRoute()[3];
-  return (params?.has('chain') ? params.get('chain').split(',') : [params?.get('second')]).map(currentId).filter(id => byID.has(id));
+  return (params?.has('chain') ? params.get('chain').split(',') : [params?.get('second')]).filter(id => byID.has(id));
 }
 let openRoute = null;
 // The values of a link stay in the address, for a reload or a bookmark, until the user changes something. After that
@@ -2967,7 +2964,7 @@ app.addEventListener('click', async event => {
         const trimmed = line.trim();
         if (!trimmed) continue;
         const match = trimmed.match(/^([a-z0-9.]+)\s*=\s*(\S+)$/i);
-        if (match && byID.has(currentId(match[2]))) rules.push({ ext: match[1].toLowerCase().replace(/^\./, ''), tool: currentId(match[2]) });
+        if (match && byID.has(match[2])) rules.push({ ext: match[1].toLowerCase().replace(/^\./, ''), tool: match[2] });
         else skipped.push(trimmed);
       }
       if (!changePrefs({ dropRules: rules })) break;

@@ -336,9 +336,9 @@ export const checks = [
   }),
   check('home', 'LK-740 several pictures open the batch tool, and the banner counts them once', async (session, { fixtures }) => {
     const photo = await readFile(join(await fixtures(), 'chart.jpg'));
-    assert.equal(await intake(session, ['a.jpg', 'b.jpg'].map((name) => upload(name, photo, 'image/jpeg'))), 'batch-images');
+    assert.equal(await intake(session, ['a.jpg', 'b.jpg'].map((name) => upload(name, photo, 'image/jpeg'))), 'batch-resize');
     assert.match(await session.page.locator('.drop-banner').textContent(), /^\s*Dropped 2 files (?!dropped)/);
-    assert.equal(await intake(session, ['a.png', 'b.png', 'c.png'].map((name) => upload(name, PNG, 'image/png'))), 'batch-images');
+    assert.equal(await intake(session, ['a.png', 'b.png', 'c.png'].map((name) => upload(name, PNG, 'image/png'))), 'batch-resize');
   }),
   check('home', 'LK-326 LK-740 files of different types open Create ZIP, and Attach Files to PDF gets the PDF and the rest in their fields', async (session, { fixtures }) => {
     const { page } = session, photo = upload('a.jpg', await readFile(join(await fixtures(), 'chart.jpg')), 'image/jpeg'), pdf = upload('d.pdf', pdfOf('Report'), 'application/pdf'), notes = upload('n.txt', 'hello', 'text/plain');
@@ -364,8 +364,8 @@ export const checks = [
   check('home', 'LK-733 LK-762 pasted dates, phone numbers and letters', async (session) => {
     const { page } = session;
     for (const [text, expected, not] of [
-      ['2026-01-05', null, 'math-evaluator'], ['415-555-0132', null, 'math-evaluator'], ['Dear Sam,\nthank you for the invoice.\nBest', 'word-counter', 'csv-studio'],
-      ['name,city\nAda,London', 'csv-studio'], ['{"a":1}', 'json-studio'], ['3*4+2', 'math-evaluator'], ['A=1\nB=2', 'env-studio'],
+      ['2026-01-05', null, 'scientific-calculator'], ['415-555-0132', null, 'scientific-calculator'], ['Dear Sam,\nthank you for the invoice.\nBest', 'word-counter', 'csv-studio'],
+      ['name,city\nAda,London', 'csv-studio'], ['{"a":1}', 'json-studio'], ['3*4+2', 'scientific-calculator'], ['A=1\nB=2', 'env-studio'],
     ]) {
       await show(session);
       await paste(page, text);
@@ -556,7 +556,7 @@ export const checks = [
     const { page } = session;
     await intake(session, upload('report.pdf', pdfOf('Report'), 'application/pdf'));
     await page.click('[data-action="drop-alt"][data-drop-tool="pdf-to-text"]').catch(() => page.locator('[data-action="drop-alt"]').first().click());
-    await page.waitForFunction(() => location.hash !== '#/tool/pdf-studio');
+    await page.waitForFunction(() => location.hash !== '#/tool/pdf-editor');
     const before = await toolOf(page);
     await page.click('[data-action="drop-send-tab"]');
     await wait(1200);
@@ -566,7 +566,7 @@ export const checks = [
     await show(session, 'browse', other);
     await page.click('[data-action="drop-send-tab"]');
     await says(page, /Sent to another LocalKit tab/);
-    await other.waitForFunction(() => location.hash === '#/tool/pdf-studio');
+    await other.waitForFunction(() => location.hash === '#/tool/pdf-editor');
     assert.equal(await toolOf(page), before);
   }),
   check('data-suite', 'a file dropped beside the drop areas of a Studio stays in the Studio', async (session) => {

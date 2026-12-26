@@ -25,21 +25,19 @@ const only = (input, options) => {
 
 // ---- Typed expressions ----
 
-const calculators = ['math-evaluator', 'scientific-calculator', 'scientific-calculator-pro'];
-test('all calculators read an expression in the same way, and log is base 10', async () => {
+const calculator = (input) => run('scientific-calculator', { input });
+test('the calculator reads an expression, and log is base 10', async () => {
   for (const [input, expected] of [['log(100)', 2], ['log10(1000)', 3], ['ln(100)', 4.60517018598809], ['log(8, 2)', 3], ['log 1000', 3], ['sqrt(64) + sin(PI / 2)', 9], ['(1.25 + 2.75) * 3 ^ 2 - sqrt(16)', 32], ['0.1 + 0.2', 0.3], ['e ^ 0', 1], ['1e-7 * 3', 3e-7]]) {
-    for (const id of calculators) assert.equal(Number((await run(id, { input })).stats.Result), expected, `${id}: ${input}`);
+    assert.equal(Number((await calculator(input)).stats.Result), expected, input);
   }
-  for (const id of calculators) {
-    assert.match((await run(id, { input: 'log(100)' })).note, /log is base 10; ln is the natural logarithm/);
-    assert.equal((await run(id, { input: 'ln(100)' })).note, undefined);
-  }
+  assert.match((await calculator('log(100)')).note, /log is base 10; ln is the natural logarithm/);
+  assert.equal((await calculator('ln(100)')).note, undefined);
 });
 test('a function refuses more or fewer values than it takes', async () => {
   for (const [input, message] of [
     ['sqrt(6,25)', /sqrt\(\) takes one value, not 2\. Write decimals with a point: 6\.25\./], ['round(2.567,2)', /round\(\) takes one value, not 2\. To round to decimals, use roundTo/],
     ['sqrt(16,9)', /takes one value/], ['atan2(1)', /atan2\(\) takes two values, not 1/], ['pow(1,2,3)', /takes two values, not 3/], ['max()', /at least one value/], ['log(1,2,3)', /one or two values/], ['if(1,2)', /three values/],
-  ]) for (const id of calculators) await assert.rejects(run(id, { input }), message, `${id}: ${input}`);
+  ]) await assert.rejects(calculator(input), message, input);
   assert.equal(only('roundTo(2.567, 2)'), 2.57);
 });
 test('signs and functions of expressions', () => {
@@ -71,15 +69,15 @@ test('a comma is a decimal comma only where it cannot separate two values', () =
   assert.throws(() => read('3, 5'), /separates nothing/);
 });
 test('several expressions have a result each', async () => {
-  for (const id of calculators) for (const input of ['1 + 1; log(1000)', '1 + 1\nlog(1000)\n', '1 + 1;\n\nlog(1000);', '1 + 1 \n\t\n log(1000) \r\n']) {
-    const { text, table } = await run(id, { input });
+  for (const input of ['1 + 1; log(1000)', '1 + 1\nlog(1000)\n', '1 + 1;\n\nlog(1000);', '1 + 1 \n\t\n log(1000) \r\n']) {
+    const { text, table } = await calculator(input);
     assert.equal(text, '1 + 1 = 2\nlog(1000) = 3', input);
     assert.deepEqual(table.rows, [['1 + 1', 2], ['log(1000)', 3]]);
   }
   assert.match(calculate('5\n-3').notes[0], /begins with - continues the one above/);
 });
 test('a % is a percentage at the end of a line and beside another percentage', async () => {
-  for (const id of calculators) assert.deepEqual((await run(id, { input: '5%\n10%' })).table.rows, [['5%', 0.05], ['10%', 0.1]]);
+  assert.deepEqual((await calculator('5%\n10%')).table.rows, [['5%', 0.05], ['10%', 0.1]]);
   const values = (input) => calculate(input).results.map(({ value }) => value);
   for (const [input, expected] of [
     ['10%\n20%\n30%\n', [0.1, 0.2, 0.3]], ['5% \n\n 10%; 15%', [0.05, 0.1, 0.15]], ['200 * 5%\n(3)', [10, 3]], ['5%\n+ 10%', [0.15]], ['5%\n-3', [-2.95]], ['5%%\n3', [0.0005, 3]], ['(17 %\n5)', [2]],
@@ -89,14 +87,15 @@ test('a % is a percentage at the end of a line and beside another percentage', a
   ]) assert.deepEqual(values(input), expected, input);
   assert.match(calculate('5% + 3').notes.join(' '), /remainder of a division\. For percent write \(5%\)/);
 });
-test('common ways to type an expression work in every calculator', async () => {
-  for (const id of calculators) {
-    for (const [input, expected] of [['pi*2', '6.28318530717959'], ['2 × 3', '6'], ['6 ÷ 3', '2'], ['3,5 + 1', '4.5'], ['50% * 200', '100'], ['0.1+0.2', '0.3'], ['cos(pi/2)', '0'], ['1e-20*3', '3e-20']]) {
-      assert.equal(String((await run(id, { input })).stats.Result), expected, `${id}: ${input}`);
-    }
-    assert.equal((await run(id, { input: '2+2;3+3' })).text, '2+2 = 4\n3+3 = 6');
-    await assert.rejects(run(id, { input: '2(3+4)' }), /Write a sign such as \* between "2" and "\("/);
+test('common ways to type an expression work', async () => {
+  for (const [input, expected] of [['pi*2', '6.28318530717959'], ['2 × 3', '6'], ['6 ÷ 3', '2'], ['3,5 + 1', '4.5'], ['50% * 200', '100'], ['0.1+0.2', '0.3'], ['cos(pi/2)', '0'], ['1e-20*3', '3e-20']]) {
+    assert.equal(String((await calculator(input)).stats.Result), expected, input);
   }
+  assert.equal((await calculator('2+2;3+3')).text, '2+2 = 4\n3+3 = 6');
+  await assert.rejects(calculator('2(3+4)'), /Write a sign such as \* between "2" and "\("/);
+});
+test('Time Calculator subtracts the second duration', async () => {
+  assert.deepEqual((await run('time-calculator', { a: '1:15:00', op: 'Subtract', b: '0:22:30' })).stats, { Duration: '00:52:30', Seconds: 3150, Hours: 0.875 });
 });
 test('messages about expressions name the place in plain words', () => {
   for (const [input, message] of [

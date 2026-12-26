@@ -402,7 +402,7 @@ export function findLinks(source) {
   return found;
 }
 
-// The text and address of every link that Markdown Preview shows, read by the same package: [text](address), [text][name], <address>, addresses in the
+// The text and address of every link that Markdown Editor shows, read by the same package: [text](address), [text][name], <address>, addresses in the
 // text and <a href>. Nothing from code. The text is what a reader sees, without its marks. Images are left out, and one inside a link stands for its
 // description. In order, as [{ label, url }]. Settings at the start of the text have to be taken away before, with splitFrontmatter() in frontmatter.js.
 export function markdownLinks(source) {

@@ -91,10 +91,10 @@ export const checks = [
   }),
   check('573', 'caddyfile-generator', 'serves plain HTTP when TLS is off', async (run) => {
     assert.equal(file(await run({ tls: false }), 'Caddyfile.snippet'), 'http://app.example.local {\n  reverse_proxy 127.0.0.1:3000\n}\n');
-    assert.equal((await run({ tls: false, server: 'Caddy' }, 'reverse-proxy-generator')).text, 'http://app.example.local {\n  reverse_proxy 127.0.0.1:3000\n}\n');
+    assert.equal((await run({ tls: false, server: 'Caddy' }, 'nginx-generator')).text, 'http://app.example.local {\n  reverse_proxy 127.0.0.1:3000\n}\n');
     assert.match((await run({ tls: true })).text, /^app\.example\.local \{/);
     for (const upstreamHost of ['{$UPSTREAM}', 'h2c://10.0.0.1']) assert.ok((await run({ upstreamHost })).text.includes(`reverse_proxy ${upstreamHost}:3000`), upstreamHost);
-    assert.match((await run({ server: 'Nginx', domain: '{$DOMAIN}' }, 'reverse-proxy-generator')).error, /Caddy placeholder/);
+    assert.match((await run({ server: 'Nginx', domain: '{$DOMAIN}' }, 'nginx-generator')).error, /Caddy placeholder/);
   }),
   check('574', 'proxy-config-checker', 'accepts an HTTP redirect beside the HTTPS server', async (run) => {
     const result = await run({ input: nginxPair });
