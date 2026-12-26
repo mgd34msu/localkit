@@ -22,7 +22,7 @@ const signed = value => {
 };
 const get = local => [0x20, ...unsigned(local)], set = local => [0x21, ...unsigned(local)], tee = local => [0x22, ...unsigned(local)];
 const number = value => [0x41, ...signed(value | 0)];
-const ADD = 0x6a, TAKE = 0x6b, AND = 0x71, XOR = 0x73, SHIFT_LEFT = 0x74, SHIFT_RIGHT = 0x76, TURN_LEFT = 0x77, TURN_RIGHT = 0x78;
+const ADD = 0x6a, TAKE = 0x6b, TIMES = 0x6c, AND = 0x71, XOR = 0x73, SHIFT_RIGHT = 0x76, TURN_LEFT = 0x77, TURN_RIGHT = 0x78;
 // Memory at the address in a local, plus a fixed distance
 const load = (local, distance) => [...get(local), 0x28, 2, ...unsigned(distance)];
 const store = (local, distance, value) => [...get(local), ...value, 0x36, 2, ...unsigned(distance)];
@@ -179,7 +179,7 @@ function mixing({ blockSize, size }) {
       ...get(AGAIN), 0x04, 0x40,
       ...repeat(COUNT, [
         // The entry: the first word of the last block, as far as the table goes
-        ...load(PART, length - 64), ...number(size - 1), AND, ...number(Math.log2(length)), SHIFT_LEFT, ...set(OTHER),
+        ...load(PART, length - 64), ...number(size - 1), AND, ...number(length), TIMES, ...set(OTHER),
         ...get(PART), ...set(FROM), ...number(length / 16), ...set(BLOCKS),
         ...repeat(BLOCKS, [...each(4, i => store(FROM, i * 4, [...load(FROM, i * 4), ...load(OTHER, i * 4), XOR])), ...step(FROM, 16), ...step(OTHER, 16)]),
         ...mix, ...over(mixed),
