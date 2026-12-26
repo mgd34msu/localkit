@@ -1,12 +1,21 @@
-Sat Dec 26 15:51:11 UTC 2026
-== part 1: 436 begun
-15:47:14 428 of 455 checks passed, 26 cannot work in webkit and were left out
-15:47:14 exit 1
-15:31:31 FAIL leftovers-media / filmstrip-sheet / fine patterns get smaller evenly in sheets of video pictures and in timelapses
-15:31:31      gray levels 163 apart
-15:31:31      At leftovers-media.mjs:257
-15:31:31      The page shows: #/tool/timelapse; message "Result: Frames 2, FPS 1. File timelapse.mp4, 1.8 KB."; focus in <button class="button primary-button" id="run" type="submit"></button>
-15:47:14 428 of 455 checks passed, 26 cannot work in webkit and were left out
-15:47:14 exit 1
-15:49:58 frames in 3 s: 174 4.91 9.32 12.27
-15:51:02 frames in 3 s: 173 3.82 8.08 11.59
+4dc1014 For the test machines [skip ci]
+{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
+
+== the check
+2 of 2 checks passed
+== the probe
+0 
+saved 370x208 253..253
+saved 370x208 127..127
+1 
+saved 370x208 253..253
+saved 370x208 127..127
+== tools
+Progress 50 / 131, 0 failed
+Progress 100 / 131, 0 failed
+131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
+Progress 50 / 131, 0 failed
+Progress 100 / 131, 0 failed
+131 tools checked: 131 gave the exact result, 0 load only, 0 with a known fault, 0 failed
+Report: /tmp/even/results.json
+17:25  up  2:13, 1 user, load averages: 12.16 4.98 2.69
