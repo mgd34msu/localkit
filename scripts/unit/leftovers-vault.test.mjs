@@ -37,7 +37,7 @@ const FINE = {
   'result-view.js': ['catch { /* The result itself is there. */ }'], // a button of a result
   'suite-text.js': ['() => [null, text]'], // the outline is made from the whole text then
   'suite-vault.js': ['catch { continue; }'], // the note of a closed tab stays stored, and the next unlocking reads it
-  'suite-video.js': ['() => null'], // the next file is tried, and its message counts
+  'suite-video.js': ['() => null', "() => { corrections.delete(file); return ''; }", "() => ''"], // the next file is tried, and its message counts. The others only correct the colors of the preview
   // Drags, serial ports and motion sensors. The last one reads the notes again that were stored a moment before.
   'widgets.js': ['() => {}', 'catch { /* Ignore foreign drops. */ }', '() => { allow.hidden = false; }', '() => null'],
   'shared/document-metadata.js': ["catch { left.add('an embedded file", 'catch (error) { if (!/is encrypted/'], // the ZIP reader and the PDF engine are loaded by then

@@ -8,7 +8,8 @@ import { nextTurn } from '../shared/turns.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec;
-const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); };
+const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); ({ colorsFor, intoColors, keepColors, pictureColors, sharedColors, statement } = await import('../shared/film-colors.js')); };
+let colorsFor, intoColors, keepColors, pictureColors, sharedColors, statement;
 let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
 const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
 let flattenLayers, psdNotes, readPsdFile;
@@ -327,10 +328,9 @@ async function picturesFrom(job, start) {
 }
 async function collectFrames(values, job) {
   const filename = 'frame-%04d.png';
-  needTrack(await job.probe(), 'video');
-  const { before, filter } = await picturesFrom(job, values.start);
+  const picture = needTrack(await job.probe(), 'video'), { before, filter } = await picturesFrom(job, values.start);
   // Rounding up gives the picture that is on screen at each time, not the one half an interval later.
-  await job.exec([...before, '-i', job.names[0], '-vf', `${filter}fps=1/${values.interval}:start_time=0:round=up,${squarePixels},scale='min(${values.width},iw)':-2`, '-frames:v', String(values.count), filename]);
+  await job.exec([...before, '-i', job.names[0], '-vf', pictureColors(picture, `${filter}fps=1/${values.interval}:start_time=0:round=up,${squarePixels},scale='min(${values.width},iw)':-2`), '-frames:v', String(values.count), filename]);
   const list = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
   if (!list.length) throw new Error('No frames were found in that interval.');
   const results = [];
@@ -365,9 +365,8 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
   return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))], ...(frames.note ? { note: frames.note } : {}) };
 }, context); });
 tools['video-to-gif'] = tool('Turn up to 45 seconds of a video into an animated GIF with your frame rate and width.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
-  needTrack(await job.probe(), 'video');
-  const { before, filter } = await picturesFrom(job, values.start);
-  const animated = `${filter}fps=${values.fps},${squarePixels},scale='min(${values.width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`;
+  const picture = needTrack(await job.probe(), 'video'), { before, filter } = await picturesFrom(job, values.start);
+  const animated = pictureColors(picture, `${filter}fps=${values.fps},${squarePixels},scale='min(${values.width},iw)':-1:flags=lanczos`) + ',split[a][b];[a]palettegen[p];[b][p]paletteuse';
   await job.exec([...before, '-i', job.names[0], '-t', String(values.duration), '-filter_complex', animated, '-an', '-loop', '0', 'clip.gif'], { seconds: values.duration });
   const bytes = await job.result('clip.gif', { video: true }), note = await job.brokenOff(undefined, 'clip.gif', values.duration);
   return { files: [download(basename(values.files[0].name) + '.gif', bytes, 'image/gif')], ...(note ? { note } : {}) };
@@ -721,7 +720,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const args = ['-fflags', '+genpts', '-i', job.names[0], ...inputs, ...tracks.video.flatMap(stream => ['-map', '0:' + stream.index]), ...tracks.audio.flatMap(stream => ['-map', '0:' + stream.index]), ...subtitles.flatMap(({ map }) => ['-map', map])];
   // Fonts and other attachments belong to styled subtitles.
   if (format === 'MKV') args.push('-map', '0:t?', '-c:t', 'copy');
-  tracks.video.forEach((stream, track) => args.push(...(canCopy(format, stream) && orderKnown(info, stream) ? ['-c:v:' + track, 'copy', ...hevcMark(format, stream, track)] : ['-filter:v:' + track, evenSizeOf(stream), ...pictureArgs(format, undefined, track)])));
+  tracks.video.forEach((stream, track) => args.push(...(canCopy(format, stream) && orderKnown(info, stream) ? ['-c:v:' + track, 'copy', ...hevcMark(format, stream, track)] : ['-filter:v:' + track, `${keepColors(stream, format)},${evenSizeOf(stream)}`, ...pictureArgs(format, undefined, track)])));
   tracks.audio.forEach((stream, track) => args.push(...(canCopy(format, stream) ? ['-c:a:' + track, 'copy'] : audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track }))));
   tracks.audio.forEach((stream, track) => args.push(...flagArgs('a:' + track, stream)));
   subtitles.forEach((subtitle, track) => args.push(...subtitle.args(track)));
@@ -906,9 +905,9 @@ tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when
   if (!bytes) {
     // Everything follows the size of the first clip and the highest frame rate.
     const shown = playedSize(first), [width, height] = [shown.width, shown.height].map(value => Math.max(2, Math.ceil(value / 2) * 2));
-    const rate = Math.min(60, Math.max(...clips.map(clip => frameRate(clip.picture))));
+    const rate = Math.min(60, Math.max(...clips.map(clip => frameRate(clip.picture)))), colors = colorsFor(values.format, sharedColors(clips.map(({ picture }) => picture)));
     const parts = clips.flatMap((clip, i) => [
-      `[${i}:${clip.picture.index}]scale='if(gt(sar,0),iw*sar,iw)':ih,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${rate}:start_time=0,format=yuv420p[v${i}]`,
+      `[${i}:${clip.picture.index}]${intoColors(clip.picture, colors).join(',')},scale='if(gt(sar,0),iw*sar,iw)':ih,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${rate}:start_time=0,format=yuv420p[v${i}]`,
       ...(!sound ? [] : [clip.sound ? `[${i}:${clip.sound.index}]aresample=48000:async=1:first_pts=0,${stereoFilter(clip.sound)}[a${i}]` : `anullsrc=r=48000:cl=stereo,atrim=duration=${clip.seconds}[a${i}]`]),
     ]);
     const join = clips.map((_, i) => `[v${i}]` + (sound ? `[a${i}]` : '')).join('') + `concat=n=${clips.length}:v=1:a=${sound ? 1 : 0}[v]` + (sound ? '[a]' : '');
@@ -938,11 +937,12 @@ tools['video-compare'] = tool('Place two videos side by side or stacked for comp
   const side = Math.max(2, Math.floor(Math.min(...sizes.map(size => stacked ? size.width : size.height)) / 2) * 2);
   // With two frame rates the engine would repeat frames thousands of times per second.
   const rate = Math.min(60, Math.max(...pictures.map(frameRate)));
-  const parts = pictures.map((picture, i) => `[${i}:${picture.index}]scale=${stacked ? `${side}:${even(side * sizes[i].height / sizes[i].width)}` : `${even(side * sizes[i].width / sizes[i].height)}:${side}`},setsar=1,fps=${rate},format=yuv420p[p${i}]`);
+  const colors = colorsFor(values.format, sharedColors(pictures));
+  const parts = pictures.map((picture, i) => `[${i}:${picture.index}]${intoColors(picture, colors).join(',')},scale=${stacked ? `${side}:${even(side * sizes[i].height / sizes[i].width)}` : `${even(side * sizes[i].width / sizes[i].height)}:${side}`},setsar=1,fps=${rate},format=yuv420p[p${i}]`);
   const sound = tracksOf(infos[0]).audio;
   // The shorter picture stands still at its end until the longer one is over. The sound does not change the length.
   const seconds = Math.max(await playedSeconds(job, job.names[0], ['video']), await playedSeconds(job, job.names[1], ['video']));
-  await job.exec(['-i', job.names[0], '-i', job.names[1], '-filter_complex', [...parts, `[p0][p1]${stacked ? 'vstack' : 'hstack'}=inputs=2[v]`].join(';'), '-map', '[v]', ...sound.flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs('a:' + track, stream)]), ...tagArgs(infos[0], 'video'), ...videoArgs(values.format, { audio: sound }), '-t', String(seconds), output], { seconds });
+  await job.exec(['-i', job.names[0], '-i', job.names[1], '-filter_complex', [...parts, `[p0][p1]${stacked ? 'vstack' : 'hstack'}=inputs=2,${statement(colors)}[v]`].join(';'), '-map', '[v]', ...sound.flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs('a:' + track, stream)]), ...tagArgs(infos[0], 'video'), ...videoArgs(values.format, { audio: sound }), '-t', String(seconds), output], { seconds });
   const short = [];
   for (const name of job.names) short.push(await job.brokenOff(name));
   const lost = [tracksOf(infos[1]).audio.length && 'the sound of the second video', infos.some(info => tracksOf(info).subtitle.length) && 'the subtitles'].filter(Boolean);
@@ -950,11 +950,11 @@ tools['video-compare'] = tool('Place two videos side by side or stacked for comp
   return { files: [download(basename(values.files[0].name) + '-compare.' + values.format.toLowerCase(), await job.result(output, { video: true }), videoTypes[values.format])], ...(note ? { note } : {}) };
 }, context); });
 tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and tile them into one contact sheet.', [video, integer('frames', 'Frames to sample', 12, 1, 96), integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
-  needTrack(await job.probe(), 'video');
+  const picture = needTrack(await job.probe(), 'video');
   const duration = await job.duration('video');
   const count = Math.min(Number(values.frames), 96);
   const columns = Math.min(Number(values.columns), 12);
-  await job.exec(['-i', job.names[0], '-vf', `fps=1/${duration / count},${squarePixels}`, '-frames:v', String(count), 'frame-%04d.png']);
+  await job.exec(['-i', job.names[0], '-vf', pictureColors(picture, `fps=1/${duration / count},${squarePixels}`), '-frames:v', String(count), 'frame-%04d.png']);
   const frameList = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
   if (!frameList.length) throw new Error('No frames could be extracted from this video.');
   // Every picture is shown whole, 316 pixels on its longer side if they fit, with a gap of 4 pixels.
@@ -1023,7 +1023,7 @@ async function filterVideo(job, filter, format, output, { start = 0, duration = 
   const opened = openChapters(format, moveChapters(chapters, time => time / speed), start, duration || undefined);
   const marks = chapters.length && (speed !== 1 || opened.note) ? await chapterArgs(job, opened.chapters, 1 + first + count(inputs)) : { inputs: [], args: [] };
   const args = [...pictures, ...sound].flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs(track, stream)]);
-  pictures.forEach((stream, i) => args.push('-filter:v:' + i, [filter(stream, i), evenSizeOf(stream)].filter(Boolean).join(',')));
+  pictures.forEach((stream, i) => args.push('-filter:v:' + i, [keepColors(stream, format), filter(stream, i), evenSizeOf(stream)].filter(Boolean).join(',')));
   if (speed !== 1) args.push('-fps_mode', 'vfr', '-enc_time_base', '1:1000');
   // Subtitles are read from files that stand behind those with the covers.
   for (const [track, subtitle] of subtitles.entries()) args.push('-map', subtitle.map.replace(/^[1-9]\d*/, input => Number(input) + first), ...subtitle.args(track));
@@ -1054,8 +1054,8 @@ for (const [id, description, filterOf] of [
   }, context); });
 }
 tools['video-to-webp'] = tool('Convert a video clip to a looping animated WebP.', [video, dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Width (px)', 480, 16, 1920), integer('quality', 'Quality (0-100)', 80, 1, 100)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
-  needTrack(await job.probe(), 'video');
-  await job.exec(['-i', job.names[0], '-vf', `fps=${values.fps},${squarePixels},scale=${values.width}:-2`, '-c:v', 'libwebp', '-quality', String(values.quality), '-loop', '0', 'output.webp']);
+  const picture = needTrack(await job.probe(), 'video');
+  await job.exec(['-i', job.names[0], '-vf', pictureColors(picture, `fps=${values.fps},${squarePixels},scale=${values.width}:-2`, { formats: 'bgra' }), '-c:v', 'libwebp', '-quality', String(values.quality), '-loop', '0', 'output.webp']);
   const bytes = await job.result('output.webp');
   const note = await job.brokenOff();
   return { files: [download(basename(values.files[0].name) + '.webp', bytes, 'image/webp')], ...(note ? { note } : {}) };
@@ -1149,8 +1149,9 @@ tools['sticker-maker'] = tool('Turn a short clip or still image into a square st
   // The plain WebP encoder lays every picture over the one before. Soft shadows then get darker each time, and what moves
   // in a clip with transparent parts leaves a trail.
   const seeThrough = faintest < 255 || (!still && kind !== 'GIF' && (await job.probe()).streams.some(({ pix_fmt }) => /^(yuva|ya|gbrap|rgba|bgra|argb|abgr)/.test(pix_fmt)));
+  const square = `fps=${palette && still ? 2 / values.seconds : 12},${squarePixels},scale=512:512:force_original_aspect_ratio=increase,crop=512:512`;
   const codecArgs = gif ? ['-gifflags', '-transdiff', ...(gray && !clear ? ['-pix_fmt', 'gray'] : [])] : ['-c:v', seeThrough ? 'libwebp_anim' : 'libwebp', '-quality', '80', '-loop', '0'];
-  await job.exec([...input, '-t', String(values.seconds), '-vf', `fps=${palette && still ? 2 / values.seconds : 12},${squarePixels},scale=512:512:force_original_aspect_ratio=increase,crop=512:512${palette}`, ...codecArgs, output]);
+  await job.exec([...input, '-t', String(values.seconds), '-vf', (still || kind === 'GIF' ? square : pictureColors(needTrack(await job.probe(), 'video'), square, gif ? {} : { formats: 'bgra' })) + palette, ...codecArgs, output]);
   const bytes = await job.result(output, { video: true, empty: 'This clip is too short for a sticker.' });
   return { files: [download(basename(file.name) + '-sticker.' + values.format.toLowerCase(), bytes, values.format === 'WebP' ? 'image/webp' : 'image/gif')], ...(note ? { note } : {}) };
 }, context); });
@@ -1185,7 +1186,7 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
     const folder = `hls${height}/`;
     await ffmpeg.createDir(`hls${height}`, { signal }).catch(() => {});
     // Every version is cut at the same times, so that a player can change between them.
-    await exec(['-i', names[0], ...(cues ? ['-i', cues] : []), '-map', '0:' + picture.index, ...(sound.length ? ['-map', '0:a:0'] : []), ...(subtitle ? ['-map', cues ? '1:0' : '0:' + subtitle.index, '-c:s', cues ? 'copy' : subtitleCodec('WebM', subtitle)] : []), '-vf', `scale=-2:${height},${samePixels(picture)}`, ...videoArgs('MKV', { audio: sound }), '-force_key_frames', 'expr:gte(t,n_forced*6)', '-hls_time', '6', '-hls_list_size', '0', folder + 'index.m3u8'], { seconds });
+    await exec(['-i', names[0], ...(cues ? ['-i', cues] : []), '-map', '0:' + picture.index, ...(sound.length ? ['-map', '0:a:0'] : []), ...(subtitle ? ['-map', cues ? '1:0' : '0:' + subtitle.index, '-c:s', cues ? 'copy' : subtitleCodec('WebM', subtitle)] : []), '-vf', `${keepColors(picture, 'MKV')},scale=-2:${height},${samePixels(picture)}`, ...videoArgs('MKV', { audio: sound }), '-force_key_frames', 'expr:gte(t,n_forced*6)', '-hls_time', '6', '-hls_list_size', '0', folder + 'index.m3u8'], { seconds });
     const sizes = new Map();
     let codec = '';
     for (const entry of await ffmpeg.listDir(`hls${height}`, { signal })) {
@@ -1281,7 +1282,7 @@ tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frame
       } finally { img.close?.(); }
     }
     for (const [i, png] of pngs.entries()) await job.ffmpeg.writeFile(`frame${String(i + 1).padStart(4, '0')}.png`, png);
-    await job.exec(['-framerate', String(fps), '-i', 'frame%04d.png', '-vf', evenSize, ...videoArgs('MP4', { audio: [] }), 'output.mp4'], { seconds: list.length / fps });
+    await job.exec(['-framerate', String(fps), '-i', 'frame%04d.png', '-vf', `${keepColors({ pix_fmt: 'rgba' })},${evenSize}`, ...videoArgs('MP4', { audio: [] }), 'output.mp4'], { seconds: list.length / fps });
     const bytes = await job.result('output.mp4', { video: true });
     return { stats: { Frames: list.length, FPS: fps }, files: [download('timelapse.mp4', bytes, 'video/mp4')] };
   }, context);

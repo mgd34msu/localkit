@@ -1,15 +1,15 @@
 // When each picture of a video file begins, read from the lists in the file. Browsers tell the time of a picture only while
 // they show it, some of them not exactly and some not at all. Knows MP4, MOV and 3GP, MKV and WebM, and gives the times that
 // FFmpeg gives. Nothing touches the page, so Node can test it.
-const bytesAt = async (file, from, to) => new Uint8Array(await file.slice(from, Math.min(to, file.size)).arrayBuffer());
-const letters = (bytes, at, length = 4) => String.fromCharCode(...bytes.subarray(at, at + length));
-const big = (bytes, at, length) => { let value = 0; for (let i = 0; i < length; i++) value = value * 256 + (bytes[at + i] || 0); return value; };
+export const bytesAt = async (file, from, to) => new Uint8Array(await file.slice(from, Math.min(to, file.size)).arrayBuffer());
+export const letters = (bytes, at, length = 4) => String.fromCharCode(...bytes.subarray(at, at + length));
+export const big = (bytes, at, length) => { let value = 0; for (let i = 0; i < length; i++) value = value * 256 + (bytes[at + i] || 0); return value; };
 const signed = (bytes, at) => big(bytes, at, 4) | 0;
 // The lists take a few megabytes at most, also in files of several hours.
 const MOST = 64 * 1024 ** 2;
 
 // ---- MP4: boxes with a length and a name of four letters
-function* boxes(bytes, from, to) {
+export function* boxes(bytes, from, to) {
   for (let at = from; at + 8 <= to;) {
     let size = big(bytes, at, 4), head = 8;
     if (size === 1) { size = big(bytes, at + 8, 8); head = 16; } else if (size === 0) size = to - at;
@@ -20,10 +20,29 @@ function* boxes(bytes, from, to) {
 }
 const inside = (bytes, box, ...path) => path.reduce((at, type) => { for (const part of at ? boxes(bytes, at.from, at.to) : []) if (part.type === type) return part; return null; }, box);
 
-function readTrack(bytes, trak) {
+// The number of the first picture or sound of which a part is behind the end of the file, or Infinity.
+function firstMissing(bytes, table, size) {
+  const get = type => inside(bytes, table, type), sizes = get('stsz'), groups = get('stsc'), wide = get('co64'), places = wide || get('stco');
+  if (!sizes || !groups || !places) return Infinity;
+  const each = big(bytes, sizes.from + 4, 4), count = big(bytes, sizes.from + 8, 4), step = wide ? 8 : 4;
+  let sample = 0, first = Infinity;
+  for (let group = 0, chunk = 0, chunks = big(bytes, places.from + 4, 4), at = groups.from + 8; chunk < chunks && sample < count; chunk++) {
+    // A group holds for all chunks from its first one on.
+    while (group + 1 < big(bytes, groups.from + 4, 4) && big(bytes, at + 12, 4) <= chunk + 1) { group++; at += 12; }
+    let end = big(bytes, places.from + 8 + chunk * step, step);
+    for (let n = big(bytes, at + 4, 4); n > 0 && sample < count; n--, sample++) {
+      end += each || big(bytes, sizes.from + 12 + sample * 4, 4);
+      // The chunks can stand in any order.
+      if (end > size) { first = Math.min(first, sample); n = 0; }
+    }
+    if (first < Infinity) return first;
+  }
+  return first;
+}
+function readTrack(bytes, trak, size) {
   const get = (...path) => inside(bytes, trak, ...path), header = get('mdia', 'mdhd'), kind = get('mdia', 'hdlr'), table = get('mdia', 'minf', 'stbl'), number = get('tkhd');
   if (!header || !kind || !table || !number) return null;
-  const track = { id: big(bytes, number.from + (bytes[number.from] ? 20 : 12), 4), kind: letters(bytes, kind.from + 8), scale: big(bytes, header.from + (bytes[header.from] ? 20 : 12), 4), starts: [], next: 0, early: 0, edits: [] };
+  const track = { id: big(bytes, number.from + (bytes[number.from] ? 20 : 12), 4), kind: letters(bytes, kind.from + 8), scale: big(bytes, header.from + (bytes[header.from] ? 20 : 12), 4), starts: [], next: 0, early: 0, edits: [], missing: Infinity };
   const durations = inside(bytes, table, 'stts'), offsets = inside(bytes, table, 'ctts'), edits = get('edts', 'elst');
   // Both lists hold runs: how many pictures, and the value for each of them.
   const later = [];
@@ -40,6 +59,7 @@ function readTrack(bytes, trak) {
       track.last = each;
     }
   }
+  track.missing = firstMissing(bytes, table, size);
   if (edits) {
     const wide = bytes[edits.from] === 1 ? 8 : 4;
     for (let i = 0, at = edits.from + 8; i < big(bytes, edits.from + 4, 4) && at + wide * 2 + 4 <= edits.to; i++, at += wide * 2 + 4) {
@@ -50,20 +70,28 @@ function readTrack(bytes, trak) {
   return track;
 }
 // Files that were written while they were recorded have further lists between the pictures.
-function readFragment(bytes, moof, tracks, usual) {
+function readFragment(bytes, moof, tracks, usual, { at: begin, size: most }) {
   for (const traf of boxes(bytes, moof.from, moof.to)) if (traf.type === 'traf') {
     const head = inside(bytes, traf, 'tfhd'), track = head && tracks.find(({ id }) => id === big(bytes, head.from + 4, 4));
     if (!track) continue;
-    const flags = big(bytes, head.from + 1, 3), base = inside(bytes, traf, 'tfdt');
-    const each = flags & 8 ? big(bytes, head.from + 8 + (flags & 1 ? 8 : 0) + (flags & 2 ? 4 : 0), 4) : usual.get(track.id) || 0;
+    const flags = big(bytes, head.from + 1, 3), base = inside(bytes, traf, 'tfdt'), { length: often = 0, size: usually = 0 } = usual.get(track.id) || {};
+    let place = head.from + 8;
+    const next = flag => { if (!(flags & flag)) return undefined; const length = flag === 1 ? 8 : 4; place += length; return big(bytes, place - length, length); };
+    const from = next(1) ?? begin;
+    next(2);
+    const each = next(8) ?? often, large = next(16) ?? usually;
+    let end = from;
     if (base) track.next = big(bytes, base.from + 4, bytes[base.from] ? 8 : 4);
     for (const trun of boxes(bytes, traf.from, traf.to)) if (trun.type === 'trun') {
       const has = big(bytes, trun.from + 1, 3), count = big(bytes, trun.from + 4, 4), width = 4 * [0x100, 0x200, 0x400, 0x800].filter(flag => has & flag).length;
       let at = trun.from + 8 + (has & 1 ? 4 : 0) + (has & 4 ? 4 : 0);
+      if (has & 1) end = from + signed(bytes, trun.from + 8);
       if (at + count * width > trun.to || track.starts.length + count > 1e7) return;
       for (let n = 0; n < count; n++, at += width) {
         const length = has & 0x100 ? big(bytes, at, 4) : each;
         const later = has & 0x800 ? signed(bytes, at + width - 4) : 0;
+        end += has & 0x200 ? big(bytes, at + (has & 0x100 ? 4 : 0), 4) : large;
+        if (end > most) track.missing = Math.min(track.missing, track.starts.length);
         track.starts.push(track.next + later);
         track.early = Math.max(track.early, -later);
         track.next += length;
@@ -97,7 +125,7 @@ function placeTrack({ starts, last = 0, early, scale, edits }, movieScale) {
   return times.length ? { times, end } : null;
 }
 async function inMp4(file) {
-  let tracks = null, movieScale = 0;
+  let tracks = null, movieScale = 0, isCut = false;
   const usual = new Map();
   for (let at = 0; at + 8 <= file.size;) {
     const head = await bytesAt(file, at, at + 16), type = letters(head, 4);
@@ -111,15 +139,23 @@ async function inMp4(file) {
         const movie = inside(bytes, box, 'mvhd');
         if (!movie) return null;
         movieScale = big(bytes, movie.from + (bytes[movie.from] ? 20 : 12), 4);
-        tracks = [...boxes(bytes, box.from, box.to)].filter(part => part.type === 'trak').map(trak => readTrack(bytes, trak)).filter(track => /^(?:vide|soun)$/.test(track?.kind));
+        tracks = [...boxes(bytes, box.from, box.to)].filter(part => part.type === 'trak').map(trak => readTrack(bytes, trak, file.size)).filter(track => /^(?:vide|soun)$/.test(track?.kind));
         const more = inside(bytes, box, 'mvex');
-        for (const part of more ? boxes(bytes, more.from, more.to) : []) if (part.type === 'trex') usual.set(big(bytes, part.from + 4, 4), big(bytes, part.from + 12, 4));
-      } else readFragment(bytes, box, tracks, usual);
+        for (const part of more ? boxes(bytes, more.from, more.to) : []) if (part.type === 'trex') usual.set(big(bytes, part.from + 4, 4), { length: big(bytes, part.from + 12, 4), size: big(bytes, part.from + 16, 4) });
+      } else readFragment(bytes, box, tracks, usual, { at, size: file.size });
       if (type === 'moov' && !usual.size) break;
     }
     at += size;
+    isCut ||= type === 'mdat' && at > file.size;
   }
-  return tracks && { pictures: placeTrack(tracks.find(({ kind }) => kind === 'vide') || { starts: [] }, movieScale), others: tracks.filter(({ kind }) => kind === 'soun').map(track => placeTrack(track, movieScale)) };
+  if (!tracks) return null;
+  // Of a file that was cut off, `last` counts only what is there.
+  const place = track => {
+    const placed = placeTrack(track, movieScale);
+    if (placed && track.missing < track.starts.length) placed.last = placeTrack({ ...track, starts: track.starts.slice(0, track.missing) }, movieScale)?.end ?? placed.times[0];
+    return placed;
+  };
+  return { pictures: place(tracks.find(({ kind }) => kind === 'vide') || { starts: [] }), others: tracks.filter(({ kind }) => kind === 'soun').map(place), isCut: isCut || tracks.some(track => track.missing < track.starts.length) };
 }
 
 // ---- MKV and WebM: elements with a number, a length and what they hold
@@ -183,17 +219,17 @@ function readEntry(bytes) {
   return track;
 }
 
-// { times, begin, end, isCut } in seconds: when each picture of the first video track begins, and where the first and the last
-// of picture and sound begin and end. null when the file does not say. Of a file that was cut off, MKV and WebM give what is
-// there, with `isCut`, and MP4 and MOV what was there before. MKV and WebM have no list for the whole file, so with `most` only
-// what begins in so many bytes is read.
+// { times, begin, end, isCut, last } in seconds: when each picture of the first video track begins, and where the first and the
+// last of picture and sound begin and end. null when the file does not say. Of a file that was cut off, with `isCut`, MKV and WebM give
+// what is there, and MP4 and MOV what was there before. `last` is then the end of what is there. MKV and WebM have no list for the
+// whole file, so with `most` only what begins in so many bytes is read.
 export async function pictureTimes(file, most = Infinity) {
   const head = await bytesAt(file, 0, 16);
   const isMp4 = /^(?:ftyp|moov|mdat|wide|free|skip|pnot|styp)$/.test(letters(head, 4));
   const read = big(head, 0, 4) === 0x1a45dfa3 ? await inMatroska(file, most) : isMp4 ? await inMp4(file) : null;
   if (!read?.pictures?.times.length) return null;
   const all = [read.pictures, ...read.others.filter(Boolean)];
-  return { times: read.pictures.times, begin: Math.min(...all.map(({ times }) => times[0])), end: Math.max(...all.map(({ end }) => end)), isCut: Boolean(read.isCut) };
+  return { times: read.pictures.times, begin: Math.min(...all.map(({ times }) => times[0])), end: Math.max(...all.map(({ end }) => end)), isCut: Boolean(read.isCut), ...(all.some(({ last }) => last !== undefined) && { last: Math.max(...all.map(({ end, last = end }) => last)) }) };
 }
 // The place in `times` of the picture that is shown at a time, or -1 before the first one. Browsers count in millionths.
 export function pictureAt(times, at) {

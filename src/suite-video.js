@@ -10,6 +10,8 @@ import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { drawSmooth, imageBlob } from './shared/canvas.js';
 import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
+import { correction, FULL_COLORS_FROM, pictureColors, trackIn } from './shared/film-colors.js';
+import { filmToShow, webmTrack } from './shared/stated-film.js';
 import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, reasonOf, sameState, showFiles, showPresets, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
@@ -17,7 +19,7 @@ import { reportEveryNumber } from './shared/number-fields.js';
 import { burnSubtitles, readSubtitleFile as readSubtitles } from './shared/subtitles.js';
 import { chosenEncoding, convertFile, encodingNote } from './shared/decode.js';
 import { showEncodings } from './shared/encoding-choice.js';
-import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
+import { areaInFile, areaOnScreen, clipLength, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 import { needsCanvas, prepareFilm } from './shared/film-player.js';
@@ -94,6 +96,7 @@ export function mountVideoStudio(host) {
           <div class="video-zoombox" data-zoombox>
             <div class="video-stage" data-stage>
               <div class="video-picture" data-picture hidden><video data-preview playsinline></video></div>
+              <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="film-colors" color-interpolation-filters="sRGB" x="0" y="0" width="1" height="1"><feColorMatrix data-film-colors values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0"/></filter></svg>
               <div class="crop-box" data-crop-box hidden></div>
               <div class="text-marker" data-text-marker hidden></div>
             </div>
@@ -269,17 +272,22 @@ export function mountVideoStudio(host) {
   let shown = null; // the file in the preview, the only one that has a link
   let shownAt = null; // the time of the picture on the screen, which can be a little before the playhead
   // What the player gets for a file. In a recording that does not state its length, WebKit on Linux jumps to no place behind the
-  // part that it has read, so the length is written in. The export reads the file itself.
-  const played = new WeakMap();
+  // part that it has read, so the length is written in. Other films would have other colors or times, see filmToShow(). The export
+  // reads the file itself.
+  const played = new WeakMap(), toShow = new WeakMap();
   const playedAs = async file => {
-    if (!played.has(file)) played.set(file, await withLength(file).catch(() => file));
+    if (!played.has(file)) {
+      const whole = await withLength(file).catch(() => file), known = whole === file ? await filmToShow(file, { from: FULL_COLORS_FROM, fromStart: isFirefox }).catch(() => null) : null;
+      toShow.set(file, known);
+      played.set(file, known?.film || whole);
+    }
     return played.get(file);
   };
   const showFile = (file, from) => {
     if (file === shown) return;
     shown = file;
     shownAt = null;
-    if (file) { prepareFilm(video, file); video.src = filmAddress(links.url(played.get(file) || file, 'clip'), from); return; }
+    if (file) { prepareFilm(video, file); video.src = filmAddress(links.url(played.get(file) || file, 'clip'), pictureNear(file, from)); return; }
     video.removeAttribute('src');
     video.load();
     links.release('clip');
@@ -415,7 +423,12 @@ export function mountVideoStudio(host) {
   // How much later than in the file the browser shows the pictures. Firefox counts from the beginning of the content, others
   // keep the times in the file, and Safari does the one or the other. `shown` is the time at which the browser shows the first
   // picture, if it tells, and `fromStart` whether it counts from the beginning.
-  const shiftOf = ({ times: [first], begin }, shown, fromStart = isFirefox) => !fromStart ? 0 : (isFirefox ? [-begin, -first, 0].find(by => Math.abs(first + by - shown) < 0.005) : undefined) ?? -begin;
+  // Firefox leaves out the first moment of some sounds, so there the time that it tells counts when it is near one of these.
+  const shiftOf = ({ times: [first], begin }, shown, fromStart = isFirefox) => {
+    if (!fromStart) return 0;
+    const near = isFirefox ? [-begin, -first, 0].find(by => Math.abs(first + by - shown) < 0.005) : undefined;
+    return near === undefined ? -begin : Math.abs(first + near - shown) < 0.0005 ? near : shown - first;
+  };
   // `start` is the time at which the browser shows the first picture, and `sure` whether it can be remembered.
   const probeVideo = file => new Promise((resolve, reject) => {
     const v = document.createElement('video');
@@ -429,6 +442,8 @@ export function mountVideoStudio(host) {
     v.onloadedmetadata = async () => {
       const { videoWidth: w, videoHeight: h } = v;
       try {
+        // WebKit on Linux opens pictures as films without a length.
+        if (v.duration === 0) throw new Error('probe');
         // Most files begin at 0, and then there is nothing to ask. Browsers report no pictures while the tab is hidden, and
         // one that cannot be decoded is no reason to refuse the file.
         let list = w ? await beginningOf(file) : null;
@@ -448,18 +463,22 @@ export function mountVideoStudio(host) {
       done();
     };
     v.onerror = () => { reject(new Error('probe')); done(); };
+    // WebKit on Linux waits without end for the subtitles of some MKV files.
+    v.onstalled = () => setTimeout(() => { if (!v.readyState) v.onerror(); }, 10000);
     playedAs(file).then(blob => { url = URL.createObjectURL(blob); v.src = filmAddress(url); });
   });
   // When the browser shows the first picture of a file. Parts that were cut out of a recording can begin at any time.
-  const firstPictures = new WeakMap();
+  const firstPictures = new WeakMap(), begins = new WeakMap(); // `begins` has those that are known already, for Safari
   const firstPicture = file => {
     if (!firstPictures.has(file)) firstPictures.set(file, probeVideo(file).then(({ start, sure }) => { if (!sure) firstPictures.delete(file); return start; }, () => undefined));
     return firstPictures.get(file);
   };
   const av1Files = new WeakSet(); // They play here, but the engine cannot export their picture.
   const readClip = async (file, signal) => {
+    await playedAs(file);
     let { duration, w, h, start, sure } = await probeVideo(file), hidden = !w, trimStart = 0;
     if (sure) firstPictures.set(file, Promise.resolve(start));
+    if (start !== undefined) begins.set(file, start);
     let list = hidden ? null : await beginningOf(file);
     const shift = list ? start - list.times[0] : 0;
     if (start > 0.5 || shift < -0.5) list &&= await listOf(file);
@@ -543,6 +562,30 @@ export function mountVideoStudio(host) {
         URL.revokeObjectURL(url);
       }
     }).catch(() => {});
+  };
+
+  // How the preview has to change the colors of a file for which filmToShow() could not do it, because the browser reads its numbers in another way than its pictures were
+  // made and than the export shows them, see correction(). Only files that can need it are shown to the engine.
+  const corrections = new WeakMap();
+  const correctionOf = async ({ file, w, h, hidden }) => {
+    if (hidden || !(/\.(?:webm|mkv)$/i.test(file.name) || (FULL_COLORS_FROM < 720 && Math.min(w, h) < 720))) return '';
+    const webm = await webmTrack(file, h);
+    if (webm) return correction({ format: { format_name: 'matroska' } }, webm);
+    // The others read nothing else in another way.
+    if (FULL_COLORS_FROM === 720 || toShow.get(file)?.isRight) return '';
+    if (toShow.get(file)?.track) return correction({ format: { format_name: 'mov' } }, toShow.get(file).track);
+    if (!corrections.has(file)) corrections.set(file, engineTask([file], async job => { const info = await job.probe(); return correction(info, needTrack(info, 'video')); }, { signal: reading.signal, inPlace: true }).catch(() => { corrections.delete(file); return ''; }));
+    return corrections.get(file);
+  };
+  let colored = null; // the file whose colors the preview shows
+  const showColors = async c => {
+    if (colored === c.file) return;
+    colored = c.file;
+    video.style.filter = '';
+    const values = await correctionOf(c).catch(() => '');
+    if (!values || clip()?.file !== c.file) return;
+    $('[data-film-colors]').setAttribute('values', values);
+    video.style.filter = 'url(#film-colors)';
   };
 
   // ---- What the page shows
@@ -665,6 +708,7 @@ export function mountVideoStudio(host) {
       recent.add(c.key);
       goTo(startOf(c));
       setSound();
+      showColors(c);
     }
     refresh();
   };
@@ -715,10 +759,12 @@ export function mountVideoStudio(host) {
     if (video.error) { stopped(); return; }
     if (!isOver()) { setSound(); showTime(); reached = video.currentTime; return; }
     // At the end of what is there, browsers jump to the length that the file states.
-    const c = clip(), at = reached;
-    if (video.ended && at > startOf(c) && at < endOf(c) - 0.5 - 0.3 * c.speed) Promise.all([listOf(c.file), firstPicture(c.file)]).then(([list, first]) => {
-      const { times: [begin], end, isCut } = list || { times: [] };
-      say(!list || isCut || end + first - begin > at + 0.5 + 0.3 * c.speed ? `"${c.name}" ends at ${clock(at, true)}, although it states ${clock(c.duration)}. ${MAYBE_DAMAGED}` : `The ${contentOf(c)} at ${clock(at, true)}.`);
+    // Safari goes on to that length with the last picture on the screen, so there the lists in the file tell the place.
+    const c = clip(), at = reached, slack = 0.5 + 0.3 * c.speed;
+    if (at > startOf(c)) Promise.all([listOf(c.file), firstPicture(c.file)]).then(([list, first]) => {
+      const last = list ? (list.last ?? list.end) + first - list.times[0] : Infinity, place = Math.min(at, last);
+      if (place >= endOf(c) - slack || (!list && !video.ended)) return;
+      say(!list || list.isCut || last > at + slack ? `"${c.name}" ends at ${clock(place, true)}, although it states ${clock(c.duration)}. ${MAYBE_DAMAGED}` : `The ${contentOf(c)} at ${clock(place, true)}.`);
     });
     goOn();
   };
@@ -733,7 +779,8 @@ export function mountVideoStudio(host) {
   const stopped = () => {
     const c = clip(), at = video.currentTime;
     if (!c || !video.error || at <= startOf(c) + 0.05) return;
-    say(`The preview of "${c.name}" stops at ${clock(at, true)}, because the rest cannot be read. ${MAYBE_DAMAGED}`);
+    // Firefox gives up a file that was cut off long before its last picture.
+    Promise.all([listOf(c.file), firstPicture(c.file)]).then(([list, first]) => say(`${list?.isCut ? `"${c.name}" ends at ${clock((list.last ?? list.end) + first - list.times[0], true)}, although it states ${clock(c.duration)}. ` : ''}The preview of "${c.name}" stops at ${clock(at, true)}, because the rest cannot be read. ${MAYBE_DAMAGED}`));
     // Only a new link makes the player usable again.
     showFile(null);
     if (playing && selected < clips.length - 1) { goOn(); return; }
@@ -774,9 +821,29 @@ export function mountVideoStudio(host) {
   video.addEventListener('pause', () => { if (playing && video.paused && !video.ended && !video.error) setPlaying(false); });
   // Some files state a shorter length than they have. Browsers go no further than that until they have read more.
   let wish = 0;
-  // At the beginning of a picture, and shortly after it, Safari often still shows the one before.
-  const goTo = seconds => { wish = seconds; video.currentTime = isSafari && seconds > 0 ? seconds + 0.001 : seconds; };
-  const playhead = () => isSafari && Math.abs(video.currentTime - wish - 0.001) < 0.0001 ? wish : video.currentTime || 0;
+  // Where Safari has no picture yet, such as at the first 20 milliseconds of sound of many files, it shows nothing, and also
+  // nothing after the next jump. So it goes to the first picture when that is near, and otherwise jumps twice after such a place.
+  let landed = 0, isEmpty = false;
+  const pictureNear = (file, seconds) => { const first = begins.get(file); return first > seconds && first - seconds < 0.1 ? first : seconds; };
+  const jump = seconds => { landed = video.currentTime = seconds; };
+  const goTo = seconds => {
+    wish = seconds;
+    if (!isSafari) { video.currentTime = seconds; return; }
+    const file = clip()?.file, near = pictureNear(file, seconds);
+    // At the beginning of a picture, and shortly after it, Safari often still shows the one before.
+    jump(near > 0 ? near + 0.001 : near);
+    if (file && !begins.has(file)) firstPicture(file).then(begin => {
+      begins.set(file, begin);
+      if (begin > seconds && wish === seconds && !playing && clip()?.file === file) { isEmpty = true; goTo(seconds); }
+    });
+  };
+  if (isSafari) video.addEventListener('seeked', () => {
+    if (video.currentTime < begins.get(shown)) isEmpty = true;
+    else if (isEmpty) { isEmpty = false; if (!playing) jump(video.currentTime + 0.001); }
+  });
+  const playhead = () => isSafari && Math.abs(video.currentTime - landed) < 0.0001 ? wish : video.currentTime || 0;
+  // Firefox sometimes forgets a place that was set before it knew the file.
+  video.addEventListener('loadedmetadata', () => { if (wish > video.currentTime + 0.05 && video.duration > wish) video.currentTime = wish; });
   video.addEventListener('durationchange', () => { if (!playing && wish > video.currentTime + 0.05 && video.duration > video.currentTime + 0.05) video.currentTime = wish; });
   const seekTo = seconds => { setPlaying(false); goTo(clampN(seconds, 0, clip().duration || 0)); showTime(); };
   $('[data-seek]').addEventListener('input', e => { if (clip()) seekTo(Number(e.target.value) / 1000 * clip().duration); });
@@ -1334,12 +1401,16 @@ export function mountVideoStudio(host) {
         if (!audioOnly) rate = fps === 'auto' ? exportRate(parts, { gif: format === 'gif' }) : isTooFast ? GIF_MOST : Number(fps);
         const seconds = timelineLength(list, rate);
         damaged = await cutOff(job, parts, audioOnly ? 'silent' : 'a still picture without sound');
-        const { inputs, filters } = timelineGraph(parts, frame, { picture: !audioOnly, sound: format !== 'gif', rate });
+        const { inputs, filters, colors } = timelineGraph(parts, frame, { picture: !audioOnly, sound: format !== 'gif', rate, format });
         const out = 'video-studio-out.' + format;
         let shown = 'picture';
         if (subtitles) {
           filters.push(`[picture]${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h })}[titled]`);
           shown = 'titled';
+        }
+        if (format === 'gif') {
+          filters.push(`[${shown}]${pictureColors(trackIn(colors))}[colored]`);
+          shown = 'colored';
         }
         const render = (more, last, ...args) => job.exec([...inputs, ...more, '-filter_complex', [...filters, ...last].join(';'), ...args], { seconds });
         if (format === 'gif') {
@@ -1348,9 +1419,9 @@ export function mountVideoStudio(host) {
           await render([], [`[${shown}]palettegen[colors]`], '-map', '[colors]', 'colors.png');
           await render(['-i', 'colors.png'], [`[${shown}][${inputs.filter(arg => arg === '-i').length}:v]paletteuse=dither=bayer:bayer_scale=3[gif]`], '-map', '[gif]', out);
         } else if (audioOnly) await render([], [], '-map', '[sound]', '-c:a', 'libmp3lame', '-b:a', '192k', out);
-        else if (format === 'webm') await render([], [], '-map', `[${shown}]`, '-map', '[sound]', ...pictureArgs('WebM', crf), ...colorArgs, ...audioArgs('WebM'), out);
+        else if (format === 'webm') await render([], [], '-map', `[${shown}]`, '-map', '[sound]', ...pictureArgs('WebM', crf), ...audioArgs('WebM'), out);
         // H.264 below 1 is a lossless kind that phones and many players cannot show. This is the best one that they can.
-        else await render([], [], '-map', `[${shown}]`, '-map', '[sound]', ...pictureArgs('MP4', Math.max(1, crf)), ...(crf < 1 ? ['-qmax', '1'] : []), ...colorArgs, '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out);
+        else await render([], [], '-map', `[${shown}]`, '-map', '[sound]', ...pictureArgs('MP4', Math.max(1, crf)), ...(crf < 1 ? ['-qmax', '1'] : []), '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out);
         const data = await job.result(out, { video: !audioOnly, audio: audioOnly });
         // The engine can stop at a damaged place in a clip and still report success.
         const made = storedDuration(await job.probe(out));
@@ -1391,13 +1462,14 @@ export function mountVideoStudio(host) {
     const run = startJob();
     try {
       const blob = await withEngine([moment], frame, async (job, parts) => {
-        const { inputs, filters } = timelineGraph(parts, frame, { sound: false });
+        const { inputs, filters, colors } = timelineGraph(parts, frame, { sound: false });
         let shown = 'picture';
         if (subtitles) {
           filters.push(`[picture]setpts=PTS+${passed.toFixed(3)}/TB,${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h })}[titled]`);
           shown = 'titled';
         }
-        await job.exec([...inputs, '-filter_complex', filters.join(';'), '-map', `[${shown}]`, '-frames:v', '1', 'frame.png']);
+        filters.push(`[${shown}]${pictureColors(trackIn(colors))}[colored]`);
+        await job.exec([...inputs, '-filter_complex', filters.join(';'), '-map', '[colored]', '-frames:v', '1', 'frame.png']);
         const data = await job.ffmpeg.readFile('frame.png');
         return new Blob([data], { type: 'image/png' });
       }, { signal: run.signal, progress: report });

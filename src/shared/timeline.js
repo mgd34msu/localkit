@@ -6,6 +6,7 @@
 // Trims are seconds of the source file, fades are seconds as they are heard. `crop` is { x, y, w, h } in shares of the picture in the file. Crop
 // comes first, then the flips, then the rotation (clockwise). `text` is { str, size, color, x, y } in the exported frame.
 import { clamp } from '../tools/schema.js';
+import { colorsFor, intoColors, letteringColors, sharedColors } from './film-colors.js';
 import { frameRate, stereoFilter, tempoFilter, tracksOf } from './media.js';
 
 // Pictures per second of the preview, and of an export whose clips do not say theirs.
@@ -57,7 +58,8 @@ export const rateText = rate => RATES.find(([value]) => Math.abs(value - rate) <
 export function engineLead(info, shown) {
   const start = Number(info.format?.start_time) || 0, first = Number(tracksOf(info).video[0]?.start_time) || 0;
   const moved = [-start, -first].find(by => by && Math.abs(first + by - shown) < 0.005 && Math.abs(first - shown) > 0.005) || 0;
-  return 0 - start - moved;
+  // Firefox leaves out the first moment of some sounds. Smaller differences come from times in milliseconds.
+  return 0 - start - (moved && Math.abs(first + moved - shown) >= 0.0005 ? shown - first : moved);
 }
 
 // ---- Picture
@@ -112,19 +114,14 @@ export function soundLevel(clip, at) {
 }
 
 // ---- FFmpeg
-const HDR = /^(?:smpte2084|arib-std-b67)$/;
-// Files that do not state their colors are read as browsers read them. The result is always BT.709.
-const matrixOf = track => /^(?:bt709|bt470bg|smpte170m|smpte240m|fcc|bt2020nc)$/.test(track.color_space) ? track.color_space : track.height < 720 ? 'smpte170m' : 'bt709';
-const TONE_MAP = 'zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv';
-export const colorArgs = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
 // The engine moves the times of a track so that `seek` seconds become 0, but only by whole steps of the clock of this track.
 // Returns what is missing after that.
 function roundedBy(track, info, seek) {
   const [count, below] = String(track.time_base).split('/').map(Number), step = count / below, at = seek + (Number(info.format?.start_time) || 0);
   return step > 0 ? Math.round(at / step) * step - at : 0;
 }
-function pictureFilters(clip, track, frame, rate, later) {
-  const { x, y, w, h } = placeInFrame(clip, frame), { crop } = clip, hdr = HDR.test(track.color_transfer), time = 'PTS' + later, speed = short(clip.speed);
+function pictureFilters(clip, track, frame, rate, later, colors) {
+  const { x, y, w, h } = placeInFrame(clip, frame), { crop } = clip, time = 'PTS' + later, speed = short(clip.speed);
   return [
     // The input starts at a keyframe before the clip, with times below 0. The last picture before 0 is the one shown
     // when the clip begins, and the last one of all stays until the clip ends. As in the preview, a picture is shown from
@@ -135,9 +132,7 @@ function pictureFilters(clip, track, frame, rate, later) {
     crop && `crop=iw*${short(crop.w)}:ih*${short(crop.h)}:iw*${short(crop.x)}:ih*${short(crop.y)}`,
     clip.flipH && 'hflip', clip.flipV && 'vflip',
     { 90: 'transpose=1', 180: 'hflip,vflip', 270: 'transpose=2' }[clip.rot],
-    hdr ? TONE_MAP : `setparams=colorspace=${matrixOf(track)}`,
-    `scale=${w}:${h}${hdr ? '' : ':out_color_matrix=bt709:out_range=tv'}`, 'format=yuv420p', `pad=${frame.w}:${frame.h}:${x}:${y}`, 'setsar=1',
-    'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv',
+    ...intoColors(track, colors, { size: `${w}:${h}` }), 'format=yuv420p', `pad=${frame.w}:${frame.h}:${x}:${y}`, 'setsar=1',
   ].filter(Boolean).join(',');
 }
 function soundFilters(clip, track, rate, later) {
@@ -156,9 +151,10 @@ function soundFilters(clip, track, rate, later) {
 }
 // Inputs and filters that play the clips one after the other, as [picture] and [sound] of the graph.
 // `parts` are { clip, name, info, text, lead }: the name of the file in the engine, what job.probe() says about it,
-// { name, x, y } of the picture that holds the text, and engineLead().
-export function timelineGraph(parts, frame, { picture = true, sound = true, rate = RATE } = {}) {
+// { name, x, y } of the picture that holds the text, and engineLead(). `format` is the kind of file that is made.
+export function timelineGraph(parts, frame, { picture = true, sound = true, rate = RATE, format = 'mp4' } = {}) {
   const inputs = [], filters = [];
+  const colors = colorsFor(format, sharedColors(parts.map(({ info }) => tracksOf(info).video[0]).filter(Boolean), { hdr: false }));
   let count = 0;
   const input = (...args) => { inputs.push(...args); return count++; };
   const labels = parts.map(({ clip, name, info, text, lead = 0 }, i) => {
@@ -171,12 +167,12 @@ export function timelineGraph(parts, frame, { picture = true, sound = true, rate
     const from = input(...(seek ? ['-noaccurate_seek', '-ss', short(seek)] : []), '-i', name);
     if (picture) {
       const letters = text && input('-i', text.name);
-      filters.push(`[${from}:${shown.index}]${pictureFilters(clip, shown, frame, rate, moved(by + roundedBy(shown, info, seek)))}[${text ? 'p' : 'v'}${i}]`);
-      if (text) filters.push(`[p${i}][${letters}:v]overlay=${text.x}:${text.y}[v${i}]`);
+      filters.push(`[${from}:${shown.index}]${pictureFilters(clip, shown, frame, rate, moved(by + roundedBy(shown, info, seek)), colors)}[${text ? 'p' : 'v'}${i}]`);
+      if (text) filters.push(`[${letters}:v]${letteringColors(colors)}[t${i}]`, `[p${i}][t${i}]overlay=${text.x}:${text.y}[v${i}]`);
     }
     if (sound) filters.push((heard && !clip.mute ? `[${from}:${heard.index}]${soundFilters(clip, heard, rate, later)}` : `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=end=${short(clipLength(clip, rate))},aformat=sample_fmts=fltp`) + `[a${i}]`);
     return (picture ? `[v${i}]` : '') + (sound ? `[a${i}]` : '');
   });
   filters.push(`${labels.join('')}concat=n=${parts.length}:v=${Number(picture)}:a=${Number(sound)}${picture ? '[picture]' : ''}${sound ? '[sound]' : ''}`);
-  return { inputs, filters };
+  return { inputs, filters, colors };
 }

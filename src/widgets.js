@@ -1,5 +1,7 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { canvasWorks, drawFiltered, drawSmooth } from './shared/canvas.js';
+import { FULL_COLORS_FROM, keepColors, pictureColors } from './shared/film-colors.js';
+import { filmToShow } from './shared/stated-film.js';
 import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSizeOf, needTrack, openChapters, playableDuration, tracksOf, videoArgs, wavCodec } from './shared/media.js';
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay, solidOnWhite } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
@@ -2225,9 +2227,11 @@ function mountTrimWidget(host, kind) {
     preview.removeAttribute('src');
     status.textContent = 'Loading preview…';
     // In a recording that does not state its length, WebKit on Linux jumps to no place behind the part that it has read.
-    const played = await withLength(chosen).catch(() => chosen);
+    const whole = await withLength(chosen).catch(() => chosen);
+    // And small films would have other colors than the result.
+    const known = audio || whole !== chosen ? null : await filmToShow(chosen, { from: FULL_COLORS_FROM }).catch(() => null);
     if (file !== chosen) return;
-    objectUrl = URL.createObjectURL(played);
+    objectUrl = URL.createObjectURL(known?.film || whole);
     if (!audio) prepareFilm(preview, file);
     preview.src = audio ? objectUrl : filmAddress(objectUrl);
     try {
@@ -2294,7 +2298,7 @@ function mountTrimWidget(host, kind) {
         const opened = openChapters('MP4', chapters, from, length);
         const marks = opened.note ? await chapterArgs(job, opened.chapters, 1 + covers.inputs.filter(value => value === '-i').length) : { inputs: [], args: [] };
         if (opened.note) notes.push(opened.note);
-        await job.exec(['-i', job.names[0], ...covers.inputs, ...marks.inputs, ...part, ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((stream, i) => ['-filter:v:' + i, evenSizeOf(stream)]), ...marks.args, ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
+        await job.exec(['-i', job.names[0], ...covers.inputs, ...marks.inputs, ...part, ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((stream, i) => ['-filter:v:' + i, `${keepColors(stream, 'MP4')},${evenSizeOf(stream)}`]), ...marks.args, ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
         return finish('trimmed.mp4', 'video/mp4');
       }, { signal: controller.signal, progress: text => { if (before === result.changes) status.textContent = text; } });
       if (before !== result.changes) throw new Error('Stopped.');
@@ -3945,7 +3949,7 @@ function mountGifEditor(host) {
       return complete ? { found, loop, cut } : null;
     }
     await engineTask([file], async job => {
-      await job.exec(['-i', job.names[0], '-fps_mode', 'passthrough', 'frame-%04d.png']);
+      await job.exec(['-i', job.names[0], '-vf', pictureColors(needTrack(await job.probe(), 'video')), '-fps_mode', 'passthrough', 'frame-%04d.png']);
       const entries = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         const bitmap = await createImageBitmap(new Blob([await job.ffmpeg.readFile(entry.name)], { type: 'image/png' }));

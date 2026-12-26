@@ -4,6 +4,7 @@ import { closeSync, mkdtempSync, openSync, rmSync, statSync, truncateSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const timeout = 150000;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -140,6 +141,28 @@ const preview = async (page) => {
   writeFileSync(to, await page.screenshot({ clip, fullPage: true }));
   return { pixels: raw(to, 'null'), w: clip.width, h: clip.height };
 };
+// A made film at these seconds, or a made picture, as this browser shows it. In Safari that is not the numbers in the file.
+const shownFile = async (page, name, w, h, times = [0]) => {
+  await page.evaluate(() => { document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: 'made-file' })); });
+  await page.locator('#made-file').setInputFiles(name);
+  await page.evaluate(async ([w, h]) => {
+    const [file] = document.querySelector('#made-file').files, isFilm = !/\.png$/.test(file.name), node = window.madeFile = document.createElement(isFilm ? 'video' : 'img');
+    node.style.cssText = `position: fixed; left: 0; top: 0; width: ${w}px; height: ${h}px; max-width: none; z-index: 2147483647`;
+    if (isFilm) Object.assign(node, { muted: true, playsInline: true, preload: 'auto' });
+    document.body.append(node);
+    await new Promise((resolve, reject) => { node[isFilm ? 'onloadeddata' : 'onload'] = resolve; node.onerror = () => reject(new Error('The browser does not show ' + file.name)); node.src = URL.createObjectURL(file); });
+  }, [w, h]);
+  const all = [];
+  for (const time of times) {
+    if (time) await page.evaluate((to) => new Promise((resolve) => { const video = window.madeFile; video.requestVideoFrameCallback(() => setTimeout(resolve, 60)); video.currentTime = to; setTimeout(resolve, 3000); }), time);
+    const to = path(`${++results}-shown.png`);
+    writeFileSync(to, await page.screenshot({ clip: { x: 0, y: 0, width: w, height: h } }));
+    all.push(raw(to, 'null'));
+  }
+  await page.evaluate(() => { window.madeFile.remove(); document.querySelector('#made-file').remove(); });
+  return all;
+};
+const apart = (one, other) => { assert.equal(one.length, other.length); return one.reduce((sum, value, i) => sum + Math.abs(value - other[i]), 0) / one.length; };
 // Moves the playhead of the selected clip, in seconds of its file, and waits until the picture is there.
 const seek = (page, seconds) => page.evaluate((time) => new Promise((resolve) => {
   const video = document.querySelector('[data-preview]');
@@ -333,7 +356,7 @@ const list = [
       near(first[0].at, 1, 0.3, 'start of the first clip');
       assert.ok(first.every((entry) => entry.at < 3.4), `the first clip played until ${first.at(-1).at}`);
       assert.deepEqual([first.at(-1).rate, first.at(-1).muted], [2, true]);
-      assert.deepEqual([second.at(-1).rate, second.at(-1).muted, second.at(-1).volume], [1, false, 0.5]);
+      assert.deepEqual([second.at(-1).rate, second.at(-1).muted, Number(second.at(-1).volume.toFixed(4))], [1, false, 0.5]);
       assert.ok(second.at(-1).at > 1.5, `the second clip played until ${second.at(-1).at}`);
       assert.match(await text(page, '[data-time-display]'), /timeline 0:03(\.0)? \/ 0:03$/);
       // Play begins again with the first clip.
@@ -455,8 +478,10 @@ const list = [
       await page.evaluate(() => { document.querySelector('[data-export-status]').textContent = ''; });
       const video = await exported(page), { size } = streams(video), [w, h] = size.split('x').map(Number);
       assert.deepEqual([streams(frame).size, w < h], [size, true]);
-      const [still, moving] = [raw(frame, 'null'), frameOf(video, 45, w, h)];
-      near(still.reduce((sum, value, i) => sum + Math.abs(value - moving[i]), 0) / still.length, 0, 4, 'difference between the frame and the export');
+      const [[still], [moving]] = [await shownFile(page, frame, w, h), await shownFile(page, video, w, h, [1.504])];
+      near(apart(still, moving), 0, 4, 'difference between the frame and the export on the screen');
+      // The players of Apple show a film lighter than a picture with the same numbers.
+      if (!onMac) near(apart(raw(frame, 'null'), frameOf(video, 45, w, h)), 0, 4, 'difference between the frame and the export');
     },
   },
   {
@@ -643,7 +668,7 @@ const list = [
       // 2.5 s, 4 s, 0.5 s and 3 s.
       near(picture, 10, 0.04, 'length of the picture');
       near(sound, 10, 0.04, 'length of the sound');
-      const differences = [];
+      const differences = [], previews = [], times = [];
       for (const [i, trim, speed, length, first] of [[0, 1.5, 1, 2.5, 0], [1, 0, 0.5, 4, 75], [2, 0, 2, 0.5, 195], [3, 0, 1, 3, 210]]) {
         await click(page, '.clip-card', i);
         await set(page, '[data-preview-zoom]', '100');
@@ -652,14 +677,17 @@ const list = [
           await seek(page, trim + (number / 30) * speed + 0.004);
           const shown = await preview(page);
           assert.deepEqual([shown.w, shown.h], [w, h]);
-          const pixels = frameOf(name, first + number, w, h);
-          let sum = 0;
-          for (let k = 0; k < pixels.length; k++) sum += Math.abs(pixels[k] - shown.pixels[k]);
-          differences.push(sum / pixels.length);
+          if (!onMac) differences.push(apart(frameOf(name, first + number, w, h), shown.pixels));
+          previews.push(shown.pixels);
+          times.push((first + number) / 30 + 0.004);
         }
       }
-      if (process.env.LOCALKIT_TEST_DETAILS) console.log('mean difference per color value of 255: ' + differences.map((value) => value.toFixed(2)).join(' '));
-      assert.ok(Math.max(...differences) < 6, 'mean difference per color value: ' + differences.map((value) => value.toFixed(2)).join(' '));
+      const films = await shownFile(page, name, w, h, times);
+      for (const [label, values] of [['numbers in the file', differences], ['on the screen', previews.map((pixels, i) => apart(pixels, films[i]))]]) {
+        const all = `${label}, mean difference per color value of 255: ` + values.map((value) => value.toFixed(2)).join(' ');
+        if (process.env.LOCALKIT_TEST_DETAILS) console.log(all);
+        assert.ok(values.every((value) => value < 6), all);
+      }
     },
   },
   {
