@@ -25,7 +25,7 @@ export const checks = [
       await studio.choose('[data-subject]', photo);
       await studio.fill('[data-text-str="0"]', '');
       // Without the lines that show the safe area
-      await studio.at('[data-guides]').setChecked(false, { force: true });
+      await studio.at('[data-guides]').uncheck();
       // The photo fills the post. The middle part of its height stays.
       await studio.select('[data-preset]', '4');
       const plain = await exported();

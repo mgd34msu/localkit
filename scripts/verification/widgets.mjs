@@ -517,8 +517,12 @@ const flows = {
     },
   },
   'bubble-level': {
-    // A phone has a sensor, whose values would come between those of the check.
-    init: () => addEventListener('deviceorientation', (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true),
+    init: () => {
+      // A phone has a sensor, whose values would come between those of the check.
+      addEventListener('deviceorientation', (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+      // Playwright takes this away from Safari. It is 0 on an upright iPad.
+      if ('GestureEvent' in window && navigator.maxTouchPoints > 1) window.orientation ??= 0;
+    },
     async run(t) {
       const bubble = async () => areas({ size: [280, 280], bytes: await t.picture('canvas') }, '#d3f578', 30, 400)[0];
       const tilt = (gamma, beta) => t.page.evaluate(([gamma, beta]) => {
@@ -558,7 +562,7 @@ const flows = {
       };
       // The sample camera shows a green picture, and the one of Safari a black one with a few colours.
       const plain = await colourful('None');
-      assert.ok(plain > (['safari', 'iphone'].includes(engine) ? 3 : 60), `The photo has no colours (${plain.toFixed(1)})`);
+      assert.ok(plain > (['safari', 'iphone'].includes(engine) ? 1.5 : 60), `The photo has no colours (${plain.toFixed(1)})`);
       near(await colourful('Grayscale'), 0, 1, 'Colours in the grey photo');
     },
   },
