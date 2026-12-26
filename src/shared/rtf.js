@@ -7,6 +7,7 @@
 // words such as \rquote. Footnotes become [1] in the text and are listed at the end. Text boxes follow their paragraph.
 // `unread` lists character sets that cannot be read, `struck` counts pieces of struck-out text, `links` those links to
 // other files that have no address in a PDF, and `lost` the links to places that the document does not have. No page access.
+import { hasRight, toward } from './bidi.js';
 import { bytesToBinary, isUtf8 } from './decode.js';
 import { pieceReader } from './pieces.js';
 import { bulletChar, cellText, connectLinks, endPlaces, symbolChar, symbolFont, trimmed } from './text-blocks.js';
@@ -201,6 +202,7 @@ export function readRtf(bytes, marks) {
     if (marks && heading > 0 && heading < 10) ids.push({ kind: 'outline', name: text, level: heading });
     return [{
       text, ...(heading > 0 && heading < 10 ? { heading } : {}), ...(marker ? { marker } : {}),
+      ...(state.right && hasRight(text) ? { direction: 'rtl' } : {}),
       ...(marker && !(heading > 0) ? { level: Math.min(8, state.depth || 0) } : {}), ...(indent ? { indent } : {}), ...(ids.length ? { ids } : {}),
     }, ...boxes];
   };
@@ -208,13 +210,13 @@ export function readRtf(bytes, marks) {
     const { context } = state, own = levelOf(context, level);
     own.parts.push(...takeParagraph());
     context.tableIds.push(...own.parts.flatMap(({ ids = [] }) => ids));
-    own.cells.push(cellText(own.parts));
+    own.cells.push(cellText(marks ? own.parts.map(part => (part.direction ? { ...part, text: toward(part.text, 'right') } : part)) : own.parts));
     own.parts = [];
   };
   const endRow = () => {
     const { context } = state, own = levelOf(context, 1);
     if (context.text.trim() || own.parts.length) endCell(1);
-    if (own.cells.length) context.table.push({ cells: own.cells, edges: context.edges });
+    if (own.cells.length) context.table.push({ cells: own.cells, edges: context.edges, right: context.right });
     own.cells = [];
   };
   const endTable = () => {
@@ -235,9 +237,9 @@ export function readRtf(bytes, marks) {
       });
       return out;
     }).filter(cells => cells.some(({ text }) => text));
-    const ids = context.tableIds;
+    const ids = context.tableIds, right = context.table[0].right && hasRight(rows.flat().map(({ text }) => text).join(' '));
     Object.assign(context, { table: [], tableIds: [] });
-    if (rows.length) context.blocks.push({ rows, ...(ids.length ? { ids } : {}) });
+    if (rows.length) context.blocks.push({ rows, ...(right ? { direction: 'rtl' } : {}), ...(ids.length ? { ids } : {}) });
   };
   const endParagraph = () => {
     const { context } = state, level = tableLevel();
@@ -254,7 +256,7 @@ export function readRtf(bytes, marks) {
     if (isHidden()) { counts.hidden++; state.skip = true; return; }
     if (kind === 'note') { notes.push([]); emit(`[${notes.length}]`); }
     flush();
-    Object.assign(state, { context: newContext(), opened: kind, note: notes.length - 1, sink: 'text', field: null, inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, letters: undefined, hidden: undefined, dropped: false, ...unformatted });
+    Object.assign(state, { context: newContext(), opened: kind, note: notes.length - 1, sink: 'text', field: null, inTable: false, nested: 0, depth: 0, left: 0, right: false, style: undefined, outline: undefined, letters: undefined, hidden: undefined, dropped: false, ...unformatted });
   };
   const closeGroup = () => {
     flush();
@@ -284,7 +286,8 @@ export function readRtf(bytes, marks) {
     fcharset: value => { if (font && state.sink === 'font') font.charset = value; }, cpg: value => { if (font && state.sink === 'font') font.page = value; },
     plain: () => Object.assign(state, { font: usualFont, letters: undefined, hidden: undefined, deleted: false, ...unformatted, link: state.link, leading: state.leading }),
     v: value => { (state.sheet || state).hidden = value !== 0; }, deleted: value => { state.deleted = value !== 0; }, mvf: value => { state.deleted = value !== 0; },
-    pard: () => Object.assign(state, { inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, dropped: false }),
+    pard: () => Object.assign(state, { inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, dropped: false, right: false }),
+    rtlpar: () => { state.right = true; }, ltrpar: () => { state.right = false; },
     b: value => { state.bold = value !== 0; }, ab: value => { state.rightBold = value !== 0; }, i: value => { state.italic = value !== 0; }, ai: value => { state.rightItalic = value !== 0; },
     rtlch: () => { state.fromRight = true; }, ltrch: () => { state.fromRight = false; },
     strike: value => { state.struck = value !== 0; }, striked: value => { state.twice = value !== 0; },
@@ -300,7 +303,7 @@ export function readRtf(bytes, marks) {
     intbl: () => { state.inTable = true; }, itap: value => { state.nested = value; },
     par: endParagraph,
     sect: () => (tableLevel() ? emit('\n') : endParagraph()), page: () => (tableLevel() ? emit('\n') : endParagraph()), column: () => (tableLevel() ? emit('\n') : endParagraph()),
-    trowd: () => { if (!state.properties) state.context.edges = []; },
+    trowd: () => { if (!state.properties) Object.assign(state.context, { edges: [], right: false }); }, rtlrow: () => { if (!state.properties) state.context.right = true; },
     clmrg: () => { state.context.merged = true; },
     cellx(value) { if (!state.properties) state.context.edges.push({ right: value, merged: state.context.merged }); state.context.merged = false; },
     cell: () => endCell(1), nestcell: () => endCell(Math.max(2, state.nested || 0)), row,

@@ -846,6 +846,8 @@ const lineUp = text => withoutMarks(text) === text || !text.includes('\t') ? tex
 const usesColumns = text => /\t|^ {2,}\S|\S {3,}\S/m.test(text) || (text.match(/^.*[^\s.!?:;,…"'”’)] {2}\S.*$/gm) || []).length > 1;
 const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/main', links = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const slideText = paragraph => [...paragraph.getElementsByTagNameNS(drawing, '*')].map(node => node.localName === 't' ? node.textContent : node.localName === 'br' ? '\n' : '').join('').replace(/^\s*\n/, '').trimEnd();
+// Whether the slide says that a paragraph is read from the right
+const slideSide = paragraph => (/^(?:1|true)$/.test([...paragraph.children].find(({ localName }) => localName === 'pPr')?.getAttribute('rtl')) ? { direction: 'rtl' } : {});
 // The slides in the order of the presentation. File names give the order only when the presentation does not list any slide.
 async function slideOrder(entries, read) {
   const byName = new Map(entries.map(entry => [entry.filename.toLowerCase(), entry]));
@@ -923,8 +925,9 @@ for (const [id, format, mime, about] of [
           if (i > 0) blocks.push({ type: 'page' });
           const xml = new DOMParser().parseFromString(await slide.getData(new TextWriter(), { useWebWorkers: false }), 'application/xml');
           if (xml.getElementsByTagName('parsererror').length) damaged.push(i + 1);
-          const content = [...xml.getElementsByTagNameNS(drawing, 'p')].map(slideText).filter(Boolean);
-          blocks.push({ type: 'heading', text: content[0]?.trim() || 'Slide ' + (i + 1) }, ...content.slice(1).map(text => ({ text, tabs: true })));
+          const content = [...xml.getElementsByTagNameNS(drawing, 'p')].map(node => ({ text: slideText(node), node })).filter(({ text }) => text)
+            .map(({ text, node }) => ({ text, ...(hasRight(text) ? slideSide(node) : {}) }));
+          blocks.push({ ...content[0], type: 'heading', text: content[0]?.text.trim() || 'Slide ' + (i + 1) }, ...content.slice(1).map(block => ({ ...block, tabs: true })));
         }
       } finally { await zip.close(); }
       note = 'This export preserves slide order and text using a simple layout. Artwork and presentation effects require a desktop presentation app.'

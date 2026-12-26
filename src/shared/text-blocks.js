@@ -2,11 +2,13 @@
 //
 //   { text, heading, marker, level, indent }   a paragraph. heading is 1 to 9, marker the number or bullet of a list item,
 //                                              level its depth from 0, indent the distance from the left edge in points
-//   { rows: [[{ text, span }]] }               a table. span is the number of columns a cell covers
+//                                              direction is 'rtl' if the file says that it is read from the right
+//   { rows: [[{ text, span }]] }               a table. span is the number of columns a cell covers.
+//                                              The table and its cells can have a direction as well
 //
 // Both can have `ids`, the names that links inside the document use for them. Texts that textStyles() of text-styles.js has
 // marked are for blocksForPDF() and blocksWords(). The others take the texts as they are. No page access.
-import { hasRight } from './bidi.js';
+import { hasRight, isRight, toward } from './bidi.js';
 import { withoutMarks } from './text-styles.js';
 import { countWords } from './words.js';
 
@@ -66,25 +68,33 @@ export function blocksForPDF(blocks) {
   const indents = listIndents(blocks);
   return blocks.map(block => {
     const ids = block.ids ? { ids: block.ids } : {};
-    if (!isText(block)) return { type: 'table', headers: block.rows[0], rows: block.rows.slice(1), ...ids };
-    if (block.heading) return { type: 'heading', ...ids, size: headingSize(block.heading), text: [block.marker, block.text.trim()].filter(Boolean).join(' ') };
+    const side = block.direction ? { direction: block.direction } : {};
+    if (!isText(block)) {
+      const [headers, ...rows] = block.rows.map(cells => cells.map(({ direction, ...cell }) => (direction ? { ...cell, text: toward(cell.text, 'right') } : cell)));
+      return { type: 'table', headers, rows, ...side, ...ids };
+    }
+    if (block.heading) return { type: 'heading', ...side, ...ids, size: headingSize(block.heading), text: [block.marker, block.text.trim()].filter(Boolean).join(' ') };
     const indent = Math.max(indents.get(block) || 0, block.indent || 0), text = trimmed(block.text);
-    return { text, ...(text.includes('\t') ? { tabs: true } : {}), ...(indent ? { indent } : {}), ...(block.marker ? { marker: block.marker } : {}), ...ids };
+    return { text, ...(text.includes('\t') ? { tabs: true } : {}), ...(indent ? { indent } : {}), ...(block.marker ? { marker: block.marker } : {}), ...side, ...ids };
   });
 }
 
 const escaped = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 // A simple page for the preview.
 export function blocksMarkup(blocks) {
-  const indents = listIndents(blocks), side = text => (hasRight(text) ? ' dir="auto"' : '');
+  const indents = listIndents(blocks), side = (text, direction) => (direction ? ` dir="${direction}"` : hasRight(text) ? ' dir="auto"' : '');
+  // The same sides as in the PDF: the first letter of a table decides where its first column is, and numbers stand on the side
+  // where the words of the table begin. dir="auto" would pass over cells that have a dir of their own.
+  const cellSide = (text, direction, fromRight) => (direction || !fromRight ? side(text, direction) : /\p{L}/u.test(text) ? ' dir="auto"' : ' dir="ltr" style="text-align:right"');
   return blocks.map(block => {
     if (!isText(block)) {
-      return `<table${side(tableText(block.rows))}><tbody>${block.rows.map(cells => `<tr>${cells.map(({ text, span = 1 }) => `<td${span > 1 ? ` colspan="${span}"` : ''}${side(text)}>${escaped(text).replaceAll('\n', '<br>')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+      const fromRight = block.direction === 'rtl' || isRight(block.rows.flat().find(({ text }) => /\p{L}/u.test(text))?.text || '');
+      return `<table${fromRight ? ' dir="rtl"' : ''}><tbody>${block.rows.map(cells => `<tr>${cells.map(({ text, span = 1, direction }) => `<td${span > 1 ? ` colspan="${span}"` : ''}${cellSide(text, direction, fromRight)}>${escaped(text).replaceAll('\n', '<br>')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     }
     const text = escaped([block.marker, trimmed(block.text)].filter(Boolean).join(' '));
-    if (block.heading) { const tag = 'h' + Math.min(6, block.heading + 1); return `<${tag}${side(text)}>${text.trim()}</${tag}>`; }
+    if (block.heading) { const tag = 'h' + Math.min(6, block.heading + 1); return `<${tag}${side(text, block.direction)}>${text.trim()}</${tag}>`; }
     const indent = Math.max(indents.get(block) || 0, block.indent || 0);
-    return `<p${side(text)} style="white-space:pre-wrap${indent ? `;padding-inline-start:${Math.round(Math.min(indent, 240))}pt` : ''}">${text}</p>`;
+    return `<p${side(text, block.direction)} style="white-space:pre-wrap${indent ? `;padding-inline-start:${Math.round(Math.min(indent, 240))}pt` : ''}">${text}</p>`;
   }).join('\n');
 }
 

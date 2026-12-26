@@ -7,6 +7,7 @@
 // and are listed at the end. Text boxes follow their paragraph. `struck` counts pieces of
 // struck-out text, `links` those links to other files that have no address in a PDF, and `lost` the links to places that the
 // document does not have. No page access.
+import { hasRight } from './bidi.js';
 import { bulletChar, cellText, connectLinks, endPlaces, symbolChar, symbolFont } from './text-blocks.js';
 import { linkTarget } from './text-styles.js';
 import { roman } from './word-lists.js';
@@ -49,6 +50,8 @@ const looks = {
   underline: node => set(node, 'style:text-underline-style', value => value !== 'none') ?? set(node, 'style:text-underline-type', value => value !== 'none'),
   rise: node => set(node, 'style:text-position', value => (/^super|^\+?0*[1-9.]/.test(value) ? 'super' : /^sub|^-/.test(value) ? 'sub' : '')),
 };
+// Whether the properties of a paragraph, a table or a page say that it is read from the right. undefined if they leave it open
+const fromRight = node => set(node, 'style:writing-mode', value => (/^rl/.test(value) ? true : /^(?:lr|tb)/.test(value) ? false : undefined));
 // The numbering of lists and headings: name of the style => what its levels look like.
 function listStyles(documents, families) {
   const found = new Map();
@@ -84,10 +87,12 @@ export function readOdt(content, styles, marks) {
   const documents = [styles, content].filter(Boolean);
   const families = new Map(documents.flatMap(root => all(root, 'style:font-face')).map(face => [read(face, 'style:name'), read(face, 'svg:font-family')]));
   const lists = listStyles(documents, families), styleOf = new Map();
-  for (const style of documents.flatMap(root => all(root, 'style:style'))) {
+  const pageRight = documents.flatMap(root => all(root, 'style:page-layout-properties')).some(fromRight);
+  for (const style of documents.flatMap(root => [...all(root, 'style:style'), ...all(root, 'style:default-style')])) {
     const family = read(style, 'style:family') + ' ', properties = all(style, 'style:text-properties');
     styleOf.set(family + read(style, 'style:name'), {
       parent: family + read(style, 'style:parent-style-name'), list: style.hasAttributeNS(uris.style, 'list-style-name') ? read(style, 'style:list-style-name') : undefined,
+      right: [...all(style, 'style:paragraph-properties'), ...all(style, 'style:table-properties')].map(fromRight).find(value => value !== undefined),
       display: properties.map(node => read(node, 'text:display')).find(Boolean), font: properties.map(node => fontIn(node, families)).find(Boolean),
       ...Object.fromEntries(Object.entries(looks).map(([name, look]) => [name, properties.map(look).find(value => value !== undefined)])),
     });
@@ -95,12 +100,14 @@ export function readOdt(content, styles, marks) {
   // What the style of an element says, or the nearest style it is based on that says it.
   const fromStyle = (node, family, what) => {
     const seen = new Set();
-    for (let style = styleOf.get(`${family} ${read(node, 'text:style-name')}`); style && !seen.has(style); style = styleOf.get(style.parent)) {
+    for (let style = styleOf.get(`${family} ${read(node, family === 'table' ? 'table:style-name' : 'text:style-name')}`); style && !seen.has(style); style = styleOf.get(style.parent)) {
       if (style[what] !== undefined) return style[what];
       seen.add(style);
     }
     return undefined;
   };
+  // { direction: 'rtl' } for a paragraph or table with Hebrew or Arabic letters that the file reads from the right
+  const sideOf = (node, family, text) => (hasRight(text) && (fromStyle(node, family, 'right') ?? styleOf.get(family + ' ')?.right ?? pageRight) ? { direction: 'rtl' } : {});
   // `around` tells whether the text around the element is hidden.
   const isHidden = (node, family, around = false) => { const display = fromStyle(node, family, 'display'); return display ? display === 'none' : around; };
   // The formatting of an element inside text that looks like `outer`
@@ -206,7 +213,7 @@ export function readOdt(content, styles, marks) {
     if (!text.trim()) { if (ids.length) boxes[0].ids = [...ids, ...(boxes[0].ids || [])]; return boxes; }
     counts.paragraphs++;
     if (marks && heading) ids.push({ kind: 'outline', name: text, level: heading });
-    return [{ text, ...(heading ? { heading } : {}), ...(marker ? { marker } : {}), ...(level !== undefined && !heading ? { level } : {}), ...(ids.length ? { ids } : {}) }, ...boxes];
+    return [{ text, ...sideOf(node, 'paragraph', text), ...(heading ? { heading } : {}), ...(marker ? { marker } : {}), ...(level !== undefined && !heading ? { level } : {}), ...(ids.length ? { ids } : {}) }, ...boxes];
   }
   function list(node, level, outer) {
     const items = Array.from(node.childNodes).filter(child => ['text:list-item', 'text:list-header'].includes(kindOf(child)));
@@ -253,7 +260,7 @@ export function readOdt(content, styles, marks) {
           if (type === 'table:table-cell') {
             const span = Math.max(1, whole(read(cell, 'table:number-columns-spanned'), 1)), found = walk(cell), text = cellText(found);
             ids.push(...found.flatMap(block => block.ids || []));
-            for (let i = 0; i < repeated; i++) cells.push({ text, span });
+            for (let i = 0; i < repeated; i++) cells.push({ text, span, ...(found[0]?.direction ? { direction: 'rtl' } : {}) });
             covered = span - 1;
           } else if (type === 'table:covered-table-cell') {
             for (let i = 0; i < repeated; i++) if (covered) covered--; else cells.push({ text: '', span: 1 });
@@ -263,7 +270,7 @@ export function readOdt(content, styles, marks) {
       }
     };
     visit(node);
-    return rows.length ? [{ rows, ...(ids.length ? { ids } : {}) }] : [];
+    return rows.length ? [{ rows, ...sideOf(node, 'table', rows.flat().map(({ text }) => text).join(' ')), ...(ids.length ? { ids } : {}) }] : [];
   }
   // LibreOffice also stores the condition of a section, and whether it hid the section when the file was saved.
   const hiddenSection = node => { const display = read(node, 'text:display'); return display === 'none' || (display === 'condition' && read(node, 'text:is-hidden') === 'true'); };

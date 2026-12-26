@@ -5,7 +5,8 @@
 //   '<li>\ufdd02:7.\ufdd1seventh</li>'                        // what mammoth makes of it; wordMarker finds label and width
 //
 // It also takes out hidden text, which mammoth would show, and counts in `lost` what mammoth leaves out (wordLeftOut()).
-//
+import { hasRight, isRight } from './bidi.js';
+
 // The label stands between two code points that no text contains, after the length of the longest label of its list.
 export const wordMarker = /\ufdd0(\d+):([^\ufdd1]*)\ufdd1/;
 
@@ -194,6 +195,40 @@ function readFormats(styles) {
     return { ...out, ...own(properties) };
   };
 }
+// Whether the properties of a paragraph, or those of its styles, say that it is read from the right
+function readSides(styles) {
+  const known = new Map(kids(styles, 'style').map(node => [attribute(node, 'styleId'), node])), usually = kid(kid(kid(kid(styles, 'docDefaults'), 'pPrDefault'), 'pPr'), 'bidi');
+  const usual = [...known.values()].find(node => attribute(node, 'type') === 'paragraph' && /^(?:1|true|on)$/.test(attribute(node, 'default')));
+  return properties => {
+    const seen = new Set();
+    let own = kid(properties, 'bidi');
+    for (let style = known.get(value(properties, 'pStyle')) || usual; !own && style && !seen.has(style); style = known.get(value(style, 'basedOn'))) { seen.add(style); own = kid(kid(style, 'pPr'), 'bidi'); }
+    own ??= usually;
+    return Boolean(own) && isOn(own);
+  };
+}
+// Marks the paragraphs and tables with Hebrew or Arabic letters that begin with another one and are read from the right all the
+// same, which mammoth does not tell. The mark is a sign that nobody sees, in front of the text, or of the first letters of a table.
+function markSides(root, styles) {
+  const isFromRight = readSides(styles), space = root.namespaceURI, textOf = node => inside(node, 't').map(({ textContent }) => textContent).join('');
+  const paragraphs = inside(root, 'p').filter(node => node.namespaceURI === space);
+  const wanted = new Set(paragraphs.filter(node => hasRight(textOf(node)) && isFromRight(kid(node, 'pPr'))));
+  for (const table of inside(root, 'tbl')) {
+    const turned = kid(kid(table, 'tblPr'), 'bidiVisual'), first = turned && isOn(turned) && hasRight(textOf(table)) && inside(table, 'p').find(node => /\p{L}/u.test(textOf(node)));
+    if (first) wanted.add(first);
+  }
+  let changed = false;
+  for (const paragraph of wanted) {
+    if (isRight(textOf(paragraph))) continue;
+    const [run, text] = ['r', 't'].map(name => root.ownerDocument.createElementNS(space, (paragraph.prefix ? paragraph.prefix + ':' : '') + name));
+    text.appendChild(root.ownerDocument.createTextNode('\u200f'));
+    run.appendChild(text);
+    const properties = kid(paragraph, 'pPr');
+    paragraph.insertBefore(run, properties ? properties.nextSibling : paragraph.firstChild);
+    changed = true;
+  }
+  return changed;
+}
 // Takes the hidden text out of a text part, writes the formats that come from styles into the runs, because mammoth knows only
 // those of the runs themselves, and adds to `lost` what mammoth leaves out. Returns whether it has changed the part.
 export function prepareWordText(root, styles, lost) {
@@ -245,7 +280,7 @@ export function prepareWordText(root, styles, lost) {
     const kind = inside(node, 'graphicData')[0]?.getAttribute('uri') || '';
     if (/\/chart(?:ex)?$/.test(kind)) lost.charts++; else if (/\/diagram$/.test(kind)) lost.diagrams++; else lost.drawings++;
   }
-  return changed;
+  return markSides(root, styles) || changed;
 }
 function nearest(node, name) { for (let up = node.parentNode; up; up = up.parentNode) if (up.localName === name) return up; return null; }
 // Whether a header or footer shows more than the number of the page, which the PDF has as well.
