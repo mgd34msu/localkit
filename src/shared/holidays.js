@@ -140,6 +140,8 @@ export function readHolidays(input) {
     entries++;
     const wrong = message => new Error(`Holiday dates, line ${i + 1}: ${message}`);
     const text = typed.normalize('NFC').replace(clock, ' '), matches = [...text.matchAll(isoDate)], beside = text.replace(isoDate, '\n').split('\n');
+    if (!matches.length && text.length > 1000) throw wrong(`"${typed.trim().slice(0, 60)}" is not a date such as 2026-12-25.`);
+    if (beside.some(name => name.length > 1000)) throw wrong('a name beside a date can have at most 1,000 characters.');
     // The number of a line in a list: "2. 2027-01-01"
     if (Number(/^\s*\(?(\d{1,4})\s*[.),:;]?\s*$/.exec(beside[0])?.[1]) === entries && matches.length) beside[0] = '';
     const dates = new Set(matches.map(([, , month, day]) => `${Number(month)}-${Number(day)}`));
