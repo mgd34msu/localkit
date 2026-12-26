@@ -401,7 +401,8 @@ export const exact = {
       madeInRun(arrival - 90 * 60000, { since }, 60000);
       const [weekday, name] = [{ weekday: 'short' }, { month: 'short' }].map((part) => arrival.toLocaleDateString('en-GB', part));
       const [date, ...clock] = [day, hour, minute].map((part) => String(part).padStart(2, '0'));
-      assert.equal(text.replace(' at ', ', '), `Travel time: 1h 30m\nArrival: ${weekday} ${date} ${name}, ${clock.join(':')}`);
+      // Some versions of a browser write "Sat, 26 Dec" and "26 Dec at 08:19".
+      assert.equal(text.replace(' at ', ', ').replace(/(Arrival: \p{L}+),/u, '$1'), `Travel time: 1h 30m\nArrival: ${weekday} ${date} ${name}, ${clock.join(':')}`);
     },
   },
   'iban-validator': {

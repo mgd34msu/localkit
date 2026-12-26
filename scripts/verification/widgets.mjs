@@ -789,12 +789,15 @@ const flows = {
     async run(t) {
       for (const [name, value] of Object.entries({ margin: 10, border: 5, padding: 20, width: 200, height: 100 })) await t.slide(`[data-${name}]`, value);
       assert.match(await t.text('[data-output]'), /width: 200px;\s*height: 100px;\s*padding: 20px;\s*border: 5px solid;\s*margin: 10px;/);
-      const size = async (selector) => (await boxes(t, selector)).map(({ width, height }) => [width, height])[0];
+      const size = async (selector) => (await boxes(t, selector)).map(({ width, height }) => [width, height].map((value) => Math.round(value * 100) / 100))[0];
+      // A browser makes a border as wide as a whole number of dots of the screen. A phone may have 2.625 dots in a pixel.
+      const dots = await t.at('[data-content-box]').evaluate(() => devicePixelRatio), drawn = (border) => Math.max(1, Math.floor(border * dots)) / dots;
+      const around = (more) => [200 + more, 100 + more].map((value) => Math.round(value * 100) / 100);
       assert.deepEqual(await size('[data-content-box]'), [200, 100]);
       assert.deepEqual(await size('[data-padding-box]'), [240, 140]);
-      assert.deepEqual(await size('[data-border-box]'), [250, 150]);
+      assert.deepEqual(await size('[data-border-box]'), around(40 + 2 * drawn(5)));
       // With the dashed line of one pixel around it
-      assert.deepEqual(await size('[data-margin-box]'), [272, 172]);
+      assert.deepEqual(await size('[data-margin-box]'), around(60 + 2 * drawn(5) + 2 * drawn(1)));
     },
   },
   'flexbox-playground': {
