@@ -59,6 +59,10 @@ export const checks = [
       await page.getByText(/^Loaded live\.webm \((?:2\.9|3\.0)\d?s\)/).waitFor({ timeout: 15000 });
       const jump = (at) => page.locator('#tool-widget video').first().evaluate((video, at) => new Promise((done) => { video.addEventListener('seeked', () => done(Math.round(video.currentTime * 10) / 10), { once: true }); video.currentTime = at; }), at);
       assert.equal(await jump(2.5), 2.5);
+      // The last second, which WebKit did not reach
+      await page.locator('#tool-widget [data-start-time]').fill('2');
+      await page.locator('#tool-widget [data-export]').click();
+      await page.getByText(/^Trim exported \((?:0\.9|1\.0)\d?s\)/).waitFor({ timeout: 60000 });
       page = await session.openTool('video-suite');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles(live);
       await page.locator('[data-clip]').first().waitFor({ timeout: 30000 });
