@@ -10,6 +10,7 @@ runs:
         cache: npm
     - shell: bash
       run: |
+        sudo mdutil -a -i off > /dev/null # Spotlight would read all new files, on the few processors of this computer.
         npm ci --no-audit --no-fund
         HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q imagemagick-full ffmpeg-full qpdf poppler librsvg zbar zstd gnupg libheif ios-webkit-debug-proxy gnu-tar openssl@3 > /tmp/brew.log 2>&1 || tail -20 /tmp/brew.log
         npx playwright install webkit
