@@ -84,4 +84,66 @@ export const checks = [
       await neverPlaced(page);
     },
   },
+  {
+    tool: 'image-editor',
+    name: 'before Safari quits, a page answers at once: it keeps a small picture and asks for a large one',
+    async run({ open }) {
+      // After Cmd+Q, Safari waits less than 0.1 seconds for the answer, and packing a picture of two megapixels takes longer.
+      const session = await open({ init: () => {
+        window.GestureEvent ??= class {};
+        window.packed = [];
+        const { toDataURL } = HTMLCanvasElement.prototype;
+        HTMLCanvasElement.prototype.toDataURL = function (...values) { if (values[0] === 'image/png') window.packed.push(this.width * this.height); return toDataURL.apply(this, values); };
+      } });
+      for (const [width, height, isLarge] of [[1600, 1200, true], [400, 300, false]]) {
+        const page = await session.openTool('image-editor');
+        await page.locator('#tool-widget [data-open]').first().setInputFiles(await page.evaluate(([w, h]) => {
+          const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h }), context = canvas.getContext('2d');
+          context.fillStyle = '#c00000';
+          context.fillRect(0, 0, w / 2, h);
+          return canvas.toDataURL().split(',')[1];
+        }, [width, height]).then((data) => ({ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })));
+        await page.waitForFunction(() => /^Loaded/.test(document.querySelector('#tool-widget [role=status]').textContent));
+        const last = await page.evaluate(() => {
+          window.packed = [];
+          document.querySelector('[data-menu-action="rotate-right"]').click();
+          const event = new Event('beforeunload', { cancelable: true });
+          dispatchEvent(event);
+          return { asks: event.defaultPrevented, packed: window.packed.filter((pixels) => pixels > 600000).length, left: Object.keys(localStorage).some((key) => key.startsWith('localkit-leaving:')) };
+        });
+        assert.deepEqual(last, { asks: isLarge, packed: 0, left: !isLarge }, `${width} × ${height}`);
+        // What was asked for is stored a moment later.
+        if (isLarge) await until(() => page.evaluate(() => { const event = new Event('beforeunload', { cancelable: true }); dispatchEvent(event); return !event.defaultPrevented; }));
+      }
+    },
+  },
+  {
+    tool: 'vault-suite',
+    name: 'what was typed right before Safari quits is stored, although the page hears only that it may be closed',
+    async run({ open }) {
+      const session = await open();
+      // Types twice, because the first change is stored without a wait, and returns what is stored after the last word.
+      const typed = (page, selector, word) => page.evaluate(([selector, word]) => {
+        const field = document.querySelector(selector), all = () => JSON.stringify({ ...localStorage });
+        const type = (text) => { field.value = text; field.dispatchEvent(new Event('input', { bubbles: true })); return all(); };
+        type('first');
+        const before = type(word);
+        dispatchEvent(new Event('beforeunload', { cancelable: true }));
+        return { before, after: all() };
+      }, [selector, word]);
+      for (const [tool, selector] of [['case-converter', '#tool-form textarea'], ['scratchpad', '#tool-widget textarea']]) {
+        const { before, after } = await typed(await session.openTool(tool), selector, `last word of ${tool}`);
+        assert.ok(!before.includes('last word of ' + tool) && after.includes('last word of ' + tool), tool);
+      }
+      const page = await session.openTool('vault-suite'), at = (selector) => page.locator('#tool-widget ' + selector);
+      await at('[data-create-open]').click();
+      for (const [name, text] of [['label', 'Home'], ['master', 'correct horse battery']]) await at(`[data-new-${name}]`).fill(text);
+      await at('[data-confirm-master]').fill('correct horse battery');
+      await at('[data-create]').click();
+      await until(async () => /^Vault unlocked/.test(await at('[role=status]').first().textContent()));
+      await at('[data-add-entry]').click();
+      const { before, after } = await typed(page, '#tool-widget [data-entry] [data-f=title]', 'last word');
+      assert.notEqual(after, before, 'vault-suite');
+    },
+  },
 ];

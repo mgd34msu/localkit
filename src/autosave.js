@@ -63,8 +63,9 @@ const KEEPS_LITTLE = NEEDS_EARLY || IS_FIREFOX;
 // free there for the texts that other parts of the page store at the same moment. Packing a picture takes about 0.1 seconds
 // for a million pixels, and in Safari three times as long.
 const HERE_BYTES = 5 * 1024 ** 2, HERE_FREE = 300000, HERE_PIXELS = 32 * 1024 ** 2;
-// The same before the browser can ask, because Firefox closes the tab without a question when that takes a second.
-const ASK_PIXELS = 10 * 1024 ** 2;
+// The same before the browser can ask, because Firefox closes the tab without a question when that takes a second. After
+// Cmd+Q, Safari sends the page nothing but `beforeunload`, and waits less than 0.1 seconds for the answer.
+const ASK_PIXELS = (NEEDS_EARLY ? 1 : 10) * 1024 ** 2;
 // How long the files of a tab that neither answers nor has closed are kept. After a power failure nobody can tell it from one
 // that stands still.
 const HELD_FOR = 7 * 24 * 3600 * 1000;
@@ -909,7 +910,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   // Leaves it in localStorage. Returns false when that has no room, or when a file cannot be read at once.
   const leaveHere = (job, pixels = HERE_PIXELS) => {
     const { project: of } = job, missing = job.files.filter(entry => !entry.stored), files = [];
-    if (missing.reduce((sum, { id, how }) => sum + (of.leftFiles.has(id) ? 0 : how.size), 0) > pixels) return false;
+    if (missing.reduce((sum, { id, how }) => sum + (how.png && !of.leftFiles.has(id) ? how.size : 0), 0) > pixels) return false;
     // The page asks up to three times while it closes, and packing takes a while.
     const tried = job.body + missing.map(entry => entry.id).join();
     if (of.tooLarge === tried) return false;
@@ -1270,7 +1271,8 @@ export function saveSoon(store, pause = 300, longest = 1000) {
   };
   const hidden = () => { if (document.visibilityState === 'hidden') flush(); };
   document.addEventListener('visibilitychange', hidden);
-  addEventListener('pagehide', flush);
+  const leaving = ['pagehide', 'beforeunload']; // Safari sends only the second one when the user quits it.
+  for (const name of leaving) addEventListener(name, flush);
   return {
     later() {
       const now = Date.now();
@@ -1283,7 +1285,7 @@ export function saveSoon(store, pause = 300, longest = 1000) {
     close() {
       flush();
       document.removeEventListener('visibilitychange', hidden);
-      removeEventListener('pagehide', flush);
+      for (const name of leaving) removeEventListener(name, flush);
     },
   };
 }

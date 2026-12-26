@@ -3336,7 +3336,8 @@ window.addEventListener('keydown', event => {
 document.addEventListener('click', event => {
   if (event.target.closest('[data-create-go], [data-create]')) setTimeout(() => window.scrollTo(0, 0), 80);
 });
-window.addEventListener('pagehide', () => { for (const pane of panes) pane.save?.(); });
+// Safari sends only `beforeunload` when the user quits it.
+for (const name of ['pagehide', 'beforeunload']) window.addEventListener(name, () => { for (const pane of panes) pane.save?.(); });
 // What another app shared, from the service worker, or null.
 function takeShare() {
   const worker = navigator.serviceWorker?.controller;

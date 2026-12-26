@@ -66,6 +66,7 @@ addEventListener('storage', ({ key, oldValue, newValue }) => {
   passed.push(next);
   while (passed.length > 100 || (passed.length > 2 && passed.reduce((sum, { data }) => sum + data.length, 0) > 2e7)) passed.splice(1, 1);
 }, true); // before the listener in storage.js, which reads the vault at once
+const LEAVING = ['pagehide', 'beforeunload']; // Safari sends only the second one when the user quits it.
 addEventListener('pagehide', () => {
   const list = leadingHere(passed);
   if (list) try { sessionStorage.setItem(PASSED, JSON.stringify({ time: Date.now(), list })); } catch { /* no room */ }
@@ -629,7 +630,7 @@ export function mountVaultSuite(host) {
   addEventListener('storage', onLeft);
   const onHidden = () => { if (document.visibilityState === 'hidden') storeNow(); };
   document.addEventListener('visibilitychange', onHidden);
-  addEventListener('pagehide', storeNow);
+  for (const name of LEAVING) addEventListener(name, storeNow);
   const endWatch = watchStored(STORED, async () => {
     if (storing) return;
     if (!vault) { showVaultState(); return; }
@@ -1402,7 +1403,7 @@ export function mountVaultSuite(host) {
     typed.close();
     storeNow();
     document.removeEventListener('visibilitychange', onHidden);
-    removeEventListener('pagehide', storeNow);
+    for (const name of LEAVING) removeEventListener(name, storeNow);
     removeEventListener('storage', onLeft);
     closed = true;
     if (vault) { closeVault(); restart(); }
