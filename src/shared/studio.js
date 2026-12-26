@@ -100,7 +100,7 @@ function onLayerKey(event) {
   const from = document.activeElement, { stop, around } = nextStop(layer, from, event.shiftKey);
   if (stop && !around && !layer.extra) {
     if (!passesOver()) return;
-    if (isField(stop) || hasSteps(from)) { leaving = { from, stop }; return; }
+    if (isField(stop) || hasSteps(from)) { leaving = { from, stop, inside: layer.element }; return; }
   }
   event.preventDefault();
   stop?.focus();
@@ -116,9 +116,31 @@ function nextStop({ element, extra }, from, back) {
 }
 function onLayerFocus({ target }) {
   if (!leaving || target === leaving.from) return;
-  const { stop } = leaving;
+  const { stop, inside } = leaving;
   leaving = null;
-  if (target !== stop && topLayer()?.element.contains(stop)) stop.focus();
+  if (target !== stop && inside.contains(stop) && (topLayer()?.element || document.body) === inside) stop.focus();
+}
+let hearsLeaving = false;
+function hearLeaving() {
+  if (hearsLeaving) return;
+  hearsLeaving = true;
+  document.addEventListener('focusin', onLayerFocus, true);
+  for (const type of ['keyup', 'pointerdown']) document.addEventListener(type, () => { leaving = null; }, true);
+}
+const skipsColors = 'GestureEvent' in globalThis; // Only WebKit knows it.
+// Outside dialogs, Tab goes to the color fields too. On a Mac this is for Option+Tab, the keys for all controls. The window
+// hears a key last, so an editor that has its own use for Tab keeps it.
+export function followColorFields(page) {
+  if (!skipsColors) return;
+  hearLeaving();
+  page.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey !== onMac() || !document.querySelector('input[type=color]') || layerOpen()) return;
+    const from = document.activeElement, inside = document.body, { stop, around } = nextStop({ element: inside }, from, event.shiftKey);
+    if (around || stop?.type !== 'color') return;
+    if (hasSteps(from)) { leaving = { from, stop, inside }; return; }
+    event.preventDefault();
+    stop.focus();
+  });
 }
 
 // The Back button of Android closes what lies on top of the page, as Escape does on a keyboard, and goes to the page before only
@@ -136,8 +158,7 @@ function addLayer({ element, close, opener = document.activeElement, extra }) {
   if (!watching) {
     watching = true;
     document.addEventListener('keydown', onLayerKey, true);
-    document.addEventListener('focusin', onLayerFocus, true);
-    for (const type of ['keyup', 'pointerdown']) document.addEventListener(type, () => { leaving = null; }, true);
+    hearLeaving();
   }
   const layer = { element, close, extra }, noBack = onBackButton(close);
   layers.push(layer);
