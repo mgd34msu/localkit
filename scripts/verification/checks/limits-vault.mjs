@@ -1,5 +1,6 @@
 // Tabs that still run version 1.1.0 beside Vault Studio and other tools: what is deleted there.
 import assert from 'node:assert/strict';
+import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
 
 const PASSWORD = 'correct horse';
 const status = '#tool-widget [role=status]';
@@ -16,29 +17,34 @@ const unlock = async (page) => {
   await page.click('[data-unlock]');
   await says(page, 'Vault unlocked');
 };
+// The vault as version 1.1.0 stored it, made by the OpenSSL of Node, because over plain HTTP the browser does not encrypt.
+const keyOf = (salt) => pbkdf2Sync(PASSWORD, salt, 150000, 32, 'sha256');
+const seal = (text) => {
+  const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', keyOf(salt), iv);
+  const data = Buffer.concat([cipher.update(text), cipher.final(), cipher.getAuthTag()]);
+  return { app: 'localkit-backup', v: 1, salt: salt.toString('base64'), iv: iv.toString('base64'), data: data.toString('base64') };
+};
+const unseal = (payload) => {
+  const [salt, iv, data] = ['salt', 'iv', 'data'].map((name) => Buffer.from(payload[name], 'base64')), cipher = createDecipheriv('aes-256-gcm', keyOf(salt), iv);
+  cipher.setAuthTag(data.subarray(-16));
+  return Buffer.concat([cipher.update(data.subarray(0, -16)), cipher.final()]).toString();
+};
 // The code of version 1.1.0 for reading and storing, without its page. It keeps what it has read until it is opened again.
 const oldTab = async (session, start = true) => {
   const page = await session.context.newPage();
+  await page.exposeFunction('seal', seal);
+  await page.exposeFunction('unseal', unseal);
   await page.goto(`${session.origin}/#/`);
-  await page.evaluate((password) => {
-    const toB64 = (bytes) => btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')), fromB64 = (text) => Uint8Array.from(atob(text), (char) => char.codePointAt(0));
+  await page.evaluate(() => {
     const channel = new BroadcastChannel('localkit-state');
-    async function backupKey(salt) {
-      const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
-      return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    }
     window.old = {
       save(key, value) { localStorage.setItem('localkit:' + key, JSON.stringify(value)); channel.postMessage({ key, profile: 'main' }); },
       async open() {
-        const payload = JSON.parse(localStorage.getItem('localkit:vault-suite-blob'));
-        const text = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(payload.iv) }, await backupKey(fromB64(payload.salt)), fromB64(payload.data)));
-        const { label, entries, files, keys } = JSON.parse(text);
+        const { label, entries, files, keys } = JSON.parse(await window.unseal(JSON.parse(localStorage.getItem('localkit:vault-suite-blob'))));
         this.vault = { label: String(label || ''), entries, files, keys };
       },
       async persist() {
-        const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-        const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await backupKey(salt), new TextEncoder().encode(JSON.stringify(this.vault)));
-        this.save('vault-suite-blob', { app: 'localkit-backup', v: 1, salt: toB64(salt), iv: toB64(iv), data: toB64(new Uint8Array(data)) });
+        this.save('vault-suite-blob', await window.seal(JSON.stringify(this.vault)));
       },
       async remove(name) {
         for (const list of ['entries', 'files', 'keys']) this.vault[list] = this.vault[list].filter((item) => (item.title ?? item.name) !== name);
@@ -49,7 +55,7 @@ const oldTab = async (session, start = true) => {
         await this.persist();
       },
     };
-  }, PASSWORD);
+  });
   if (start) await page.evaluate(() => window.old.open());
   return { remove: (name) => page.evaluate((name) => window.old.remove(name), name), add: (name) => page.evaluate((name) => window.old.add(name), name), page };
 };
@@ -85,10 +91,10 @@ const settled = (page) => page.waitForFunction(() => new Promise((done) => {
   const text = localStorage.getItem('localkit:vault-suite-blob');
   setTimeout(() => done(text === localStorage.getItem('localkit:vault-suite-blob')), 700);
 }));
-const vaultCheck = (name, run) => ({ tool: 'vault-suite', name, async run({ open: start }) { await run(await start()); } });
+const vaultCheck = (name, run) => [false, true].map((plainHttp) => ({ tool: 'vault-suite', name: `${name}, ${plainHttp ? 'plain HTTP' : 'localhost'}`, async run({ open: start }) { await run(await start({ plainHttp })); } }));
 
 export const checks = [
-  vaultCheck('the last entry deleted in a tab of 1.1.0 stays with a question that names it, and "Keep" counts everywhere', async (session) => {
+  ...vaultCheck('the last entry deleted in a tab of 1.1.0 stays with a question that names it, and "Keep" counts everywhere', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
     await settled(page);
@@ -115,7 +121,7 @@ export const checks = [
     await old.add('Last');
     for (const tab of [page, other]) await until(tab, ['Bank', 'Last', 'Later', 'Only here'], []);
   }),
-  vaultCheck('"Delete" for what a tab of 1.1.0 has emptied counts in every tab, and Undo takes it back', async (session) => {
+  ...vaultCheck('"Delete" for what a tab of 1.1.0 has emptied counts in every tab, and Undo takes it back', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
     await add(page, 'Mail');
@@ -144,7 +150,7 @@ export const checks = [
     await page.click('[data-menu-action="undo"]:visible');
     for (const tab of [page, other]) await until(tab, [], ['Signing key']);
   }),
-  vaultCheck('a tab of 1.1.0 that puts another entry in the place of the only one does not bring that back', async (session) => {
+  ...vaultCheck('a tab of 1.1.0 that puts another entry in the place of the only one does not bring that back', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
     await settled(page);
@@ -156,7 +162,7 @@ export const checks = [
     await settled(page);
     await until(page, ['New bank'], []);
   }),
-  vaultCheck('what a tab of 1.1.0 stores while the vault is locked here is joined at the next unlocking, also after a reload', async (session) => {
+  ...vaultCheck('what a tab of 1.1.0 stores while the vault is locked here is joined at the next unlocking, also after a reload', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
     await settled(page);
@@ -185,7 +191,7 @@ export const checks = [
     await page.waitForFunction(() => ![...document.querySelectorAll('[data-entry] [data-f=title]')].some((node) => node.value === 'Bank'));
     assert.ok((await titles(page)).includes('Only here'));
   }),
-  vaultCheck('an entry that was deleted here and that a tab of 1.1.0 stores again after a reload comes with a question', async (session) => {
+  ...vaultCheck('an entry that was deleted here and that a tab of 1.1.0 stores again after a reload comes with a question', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
     await add(page, 'Mail');
@@ -208,7 +214,7 @@ export const checks = [
     tool,
     name: 'what a tab of 1.1.0 deletes right after it was added here stays deleted',
     async run({ open: start }) {
-      const session = await start(), page = await open(session, tool), old = await oldTab(session, false);
+      const session = await start({ plainHttp: true }), page = await open(session, tool), old = await oldTab(session, false);
       if (tool === 'snippets') await make(page, 'first');
       await remove(page);
       await make(page, 'second');
