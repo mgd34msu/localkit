@@ -1,8 +1,6 @@
-Sat Dec 26 15:31:12 UTC 2026
-15:31  up  1:26, 1 user, load averages: 1.77 15.94 22.09
-1
-81ada05 For the test machines [skip ci]
-{"ok":true,"version":"8cf80ce751af1b34","appVersion":"1.2.1","profile":"full","host":"0.0.
-
-frames in 3 s: 178
-Sat Dec 26 15:31:45 UTC 2026
+Sat Dec 26 15:39:37 UTC 2026
+== part 1: 138 begun
+15:37:53 138 of 455 checks passed, 317 cannot work in webkit and were left out
+15:37:53 exit 0
+15:39:19 frames in 3 s: 173 3.71 9.57 16.25
+15:39:23 frames in 3 s: 179 3.57 9.44 16.17

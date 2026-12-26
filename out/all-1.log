@@ -1,0 +1,140 @@
+15:31:49 begins 43899 pdf-tools.mjs / LK-917 pictures stay as they are when the setting is off
+15:31:49 begins 43898 pdf-tools.mjs / A damaged object gives a plain message (found while fixing LK-630)
+15:31:51 begins 43898 pdf.mjs / a box whose value and state differ is listed as readers show it
+15:31:53 begins 43899 pdf.mjs / a PDF for fast web view without its end gets the note as well
+15:31:53 begins 43898 personal.mjs / LK-232 finds no address in the characters behind a dump, and the one that is there
+15:31:56 begins 43898 personal.mjs / LK-231 amounts, years and sizes beside phone numbers and cards stay, numbers below "Phone line" and behind 002 are hidden
+15:31:57 begins 43899 phones.mjs / an extension, a trunk 8, a date, a row number and an amount tear no phone number, mixed numbers stay
+15:31:59 begins 43898 phones.mjs / a phone number in front of an amount or a social security number and behind a date is hidden
+15:32:00 begins 43899 phones.mjs / no digits stay beside a name, an age, a customer number, a postcode or a year
+15:32:02 begins 43898 phones.mjs / time stamps in one long line take no longer than in many lines
+15:32:03 begins 43899 playgrounds.mjs / LK-639 console output stays when the script fails
+15:32:07 begins 43899 playgrounds.mjs / LK-219 handlers, scripts and elements that a script adds keep the page and end their loops
+15:32:14 begins 43898 playgrounds.mjs / LK-219 the console output goes on to the next step of a recipe
+15:32:16 begins 43899 playgrounds.mjs / LK-632 a long result is shown as a table and saved in full
+15:32:18 begins 43898 playgrounds.mjs / LK-224 every kind of diagram has its words on screen, in diagram.svg and in diagram.png
+15:32:21 begins 43899 psd.mjs / LK-290 shows Linear Dodge, Subtract, Divide and the other Photoshop blend modes
+15:32:33 begins 43898 psd.mjs / LK-300 applies Fill the way Photoshop does in Linear Dodge, Color Burn and Difference, and names Hard Mix
+15:32:36 begins 43899 psd.mjs / LK-603 draws the layers when the file ends inside its merged picture
+15:32:41 begins 43898 quoting.mjs / LK-182 reads options it has no field for and its own output
+15:32:41 begins 43899 quoting.mjs / LK-538 keeps messages, names and paths as typed
+15:32:45 begins 43898 quoting.mjs / LK-578 splits a long DKIM key in the zone text only
+15:32:46 begins 43899 reach.mjs / the faded sidebar of focus mode comes back under the pointer and with the keyboard focus
+15:32:49 begins 43899 recipes.mjs / LK-309 the values of a copied link do not come back after an edit
+15:32:49 begins 43898 recipes.mjs / LK-044 the notes of a tool are shown with the result of a recipe
+15:32:53 begins 43898 recipes.mjs / a recipe over plain HTTP runs, and results with keys are not kept
+15:32:56 begins 43899 recipes.mjs / a text result of a recipe can be copied and downloaded, and one good file of a batch makes a ZIP
+15:32:56 begins 43898 recipes.mjs / a step with a field of one line uses the first line of what it receives, and says so
+15:33:00 begins 43898 recipes.mjs / one file with Batch ticked gives results that are named after it, in the ZIP and in Your Files
+15:33:00 begins 43899 recorders-trackers.mjs / LK-137 two tabs of countdown-board keep each other's entries
+15:33:04 begins 43898 recorders-trackers.mjs / LK-138 Scratchpad, Clipboard Manager and Habit Tracker ask before they delete everything
+15:33:06 begins 43899 recorders-trackers.mjs / LK-261 older entries can be shown and deleted
+15:33:08 begins 43899 recorders-trackers.mjs / LK-486 tones come in time while the timers of the page are slowed down as in a hidden tab
+15:33:10 begins 43898 render.mjs / LK-241 text that looks like a tag or an entity is read back unchanged
+15:33:15 begins 43898 render.mjs / LK-412 contents links scroll inside the preview and work in the saved file
+15:33:18 begins 43898 render.mjs / LK-483 HTML tools use the text typed after opening a file
+15:33:20 begins 43899 results.mjs / LK-317 sizes with a bare 0 and times with AM and PM sort by value
+15:33:22 begins 43898 results.mjs / LK-494 the value labels of a chart fit beside it, with their minus sign
+15:33:23 begins 43899 results.mjs / the date of a photo is shown and copied as the photo states it, whatever the zone of this computer is
+15:33:27 begins 43899 results.mjs / a result with a date in German, Spanish or Japanese form offers the calendar button
+15:33:33 begins 43899 running-tools.mjs / LK-049 secrets that 1.1.0 stored in drafts and presets are removed, everything else stays
+15:33:34 begins 43898 running-tools.mjs / LK-313 figures about a picture or PDF are not passed on as if they were its text
+15:33:35 begins 43899 running-tools.mjs / LK-319 a decrypted picture reaches Image Editor, which does not store it
+15:33:42 begins 43898 running-tools.mjs / LK-324 a failed run, Stop and Reset also work in front of a Studio, and the tool behind it says that its result is for earlier input
+15:33:44 begins 43899 running-tools.mjs / LK-748 a pasted image goes to the tool that the message names
+15:33:46 begins 43899 scanners-ciphers.mjs / LK-231 LK-232 reads values behind written line breaks, and addresses below the heading Version
+15:33:49 begins 43899 scanners-ciphers.mjs / LK-229 LK-646 says which files of a ZIP were not scanned
+15:33:49 begins 43898 scanners-ciphers.mjs / LK-236 LK-928 gives the published values
+15:33:52 begins 43899 search.mjs / the list of all tools finds tools by everyday words and former names, and stays short
+15:33:53 begins 43898 security.mjs / a photo with a block of the camera maker besides its EXIF block is not called unreadable
+15:33:56 begins 43899 security.mjs / a tree has the same entries as its copied text, also when a value is missing
+15:33:58 begins 43899 server.mjs / LK-332 the update check says when LocalKit itself does not answer
+15:33:59 begins 43898 server.mjs / LK-283 LK-306 IPv6 addresses are named, and the link to one opens
+15:34:01 begins 43899 shared-controls.mjs / LK-052 single letters stay on the page in widgets, games and forms, and still work on lists
+15:34:01 begins 43898 shared-controls.mjs / LK-096 c works in video-suite while the page itself has the focus
+15:34:03 begins 43898 shared-controls.mjs / LK-096 in the fields of Document Studio Ctrl+Z takes back typed text first, then the last change
+15:34:05 begins 43899 shared-controls.mjs / LK-296 dialogs and menus of audio-suite close with Escape and keep the Tab key inside
+15:34:05 begins 43898 shared-controls.mjs / LK-296 the menus of the GIF Editor close with Escape and with a press elsewhere in the editor
+15:34:08 begins 43898 shared-controls.mjs / LK-135 a file from Your Files stays in pdf-suite when the last session takes long to come back
+15:34:08 begins 43899 shared-controls.mjs / LK-292 the name of a collection appears whole in the hint of its filter field
+15:34:11 begins 43899 shared-controls.mjs / LK-419 Copy all copies the text in every mode of Text Studio over plain HTTP
+15:34:14 begins 43899 shared-controls.mjs / LK-724 a picture that opens late does not replace what was painted or set in the meantime
+15:34:20 begins 43899 shared-controls.mjs / LK-724 sound, video and picture files with less common endings are offered and open
+15:34:21 begins 43898 social-studio.mjs / LK-085 exported pictures have no guides and otherwise equal the preview
+15:34:24 begins 43899 social-studio.mjs / LK-405 letters are not squeezed, and dragging a wrapped headline has no dead stretch
+15:34:25 begins 43898 social-studio.mjs / the menu bar and its export button scroll below the header of the page, and its menus stay above the tools
+15:34:28 begins 43898 spreadsheets-maps.mjs / LK-073 a part that cannot be loaded is not called a fault in the workbook: exceljs
+15:34:30 begins 43899 spreadsheets-maps.mjs / LK-377 Your Files does not send .xls files to Data Studio
+15:34:32 begins 43898 spreadsheets-maps.mjs / LK-514 the gap between two segments is no distance and no climb
+15:34:34 begins 43899 spreadsheets-maps.mjs / LK-154 every node fits into the picture
+15:34:35 begins 43898 start-size.mjs / 001 a part that is missing for pictures is named once, and no file is blamed for it
+15:34:41 begins 43899 storage.mjs / LK-039 a profile backup brings the stored files along
+15:34:49 begins 43899 storage.mjs / LK-039 a design imported without its picture is not shown with the picture of another design
+15:35:01 begins 43899 storage.mjs / LK-054 words typed just before a reload stay in a document of 400,000 characters
+15:35:04 begins 43899 storage.mjs / LK-054 no notice about a full storage while file storage takes the autosave
+15:35:10 begins 43899 storage.mjs / LK-054 theme, size and other switches work until the page closes when browser storage is blocked
+15:35:12 begins 43899 storage.mjs / LK-057 a one-time password secret without a usable character is invalid
+15:35:14 begins 43899 storage.mjs / LK-336 a reopened copy has its own name, type and date, and the tool can read it more than once, on localhost and over plain HTTP
+15:35:22 begins 43898 storage.mjs / LK-286 text typed just before a profile switch stays in its own profile
+15:35:26 begins 43898 storage.mjs / in Safari a brush stroke is handed over right after it, and the files of a deleted layer go although nothing else was stored
+15:35:32 begins 43898 text-studio.mjs / LK-012 Tab indents the selected lines, Shift+Tab takes it back, and Escape then Tab leaves the editor over plain HTTP
+15:35:32 begins 43899 studio-gif.mjs / opens a GIF, reverses, deletes and slows frames down, exports it and restores the frames after a reload
+15:35:35 begins 43898 text-studio.mjs / LK-409 every line has its number beside it when lines wrap with scrollbars, a serif font of 17 pixels and an interface at 125 percent
+15:35:38 begins 43898 text-studio.mjs / LK-416, LK-417, LK-812 transforms handle accents and addresses, and keep the selection
+15:35:38 begins 43899 text-studio.mjs / LK-813 Document Studio names a PDF after a title in another script
+15:35:40 begins 43898 text-studios.mjs / each press of a key on a slider is one undo step, also when the browser does not report the change back to an earlier value, as Firefox
+15:35:41 begins 43899 text-studios.mjs / Bold and the list buttons leave code, tables, rules and underlined headings whole
+15:35:43 begins 43898 text-studios.mjs / the switches of the New document dialog in Document Studio stand 8 pixels apart
+15:35:45 begins 43899 text-tools.mjs / LK-237 a thread keeps line breaks
+15:35:45 begins 43898 text-tools.mjs / LK-665 a no-break space between words comes back as a space
+15:35:47 begins 43899 text-tools.mjs / LK-663 quoted pairs work and a single word deletes nothing
+15:35:49 begins 43898 text-tools.mjs / LK-251 trunk prefixes, Italian landlines and US national form
+15:35:50 begins 43899 text.mjs / extract-hashtags says when there is nothing to find
+15:35:53 begins 43899 text.mjs / an address with written signs is listed once
+15:35:54 begins 43898 text.mjs / baking times and pans keep their size
+15:35:55 begins 43899 text.mjs / a file name with a dot keeps its last part in the download and the title
+15:35:56 begins 43898 timers-planners.mjs / LK-267 one click changes the day, and typed notes survive a reload
+15:35:59 begins 43899 timers-planners.mjs / LK-948 the editable preview has a name and a focus outline
+15:36:00 begins 43898 timers-planners.mjs / LK-954 every Wrap, Align and Justify value moves the boxes
+15:36:02 begins 43899 utilities.mjs / log is base 10 in every calculator, and the result says so
+15:36:08 begins 43899 utilities.mjs / a column of amounts is not split at the commas between thousands
+15:36:08 begins 43898 utilities.mjs / holidays may stand on one line and have names, and a wrong line is named
+15:36:11 begins 43899 utilities.mjs / the note about a repeating event has the present name of the time zone
+15:36:11 begins 43898 values.mjs / cuts %XX, the rest of a file name and line breaks in code from addresses
+15:36:13 begins 43899 values.mjs / the calendar button reads dates with month names of other languages
+15:36:16 begins 43899 values.mjs / leaves names in program code behind the number of a line
+15:36:16 begins 43898 vault-studio.mjs / LK-421 the generator limits the length to 4 to 128, and short passwords do not stop the page
+15:36:18 begins 43898 vault-studio.mjs / LK-090 a replaced vault can be brought back from the lock screen
+15:36:18 begins 43899 vault-studio.mjs / LK-425 a file or backup downloaded from the Vault does not go into Your Files
+15:36:23 begins 43899 vector-studio-drawing.mjs / LK-097 LK-430 points lie where they were pressed, on small and large artboards and at every zoom
+15:36:26 begins 43898 vector-studio-drawing.mjs / LK-432 closing on the first point keeps every corner
+15:36:29 begins 43898 vector-studio-drawing.mjs / LK-818 every control that is shown has an effect
+15:36:29 begins 43899 vector-studio-files.mjs / LK-098 currentColor stays in the exported SVG until another color is chosen, unless the file says what it is
+15:36:32 begins 43898 vector-studio-files.mjs / LK-436 text has the same weight on the artboard, in PNG files and in SVG files
+15:36:33 begins 43899 vector-studio-files.mjs / LK-817 a shape that is undone, deleted or converted while it is drawn ends the drawing
+15:36:37 begins 43898 vector.mjs / a key that is held down is one step, Enter adds once, and shapes in a row do not cover each other
+15:36:39 begins 43898 vector.mjs / Delete in the list of elements removes the element, although one of its anchors was chosen
+15:36:40 begins 43899 vector.mjs / elements stay together when a rule that stays asks for their neighbors or their position
+15:36:41 begins 43898 vector.mjs / a clip path and a filter of an inner picture with a viewBox cut what they cut in this browser
+15:36:44 begins 43898 verifier-parts.mjs / LK-272 words in pictures are read with a monospace font, and one wrong letter makes a tool fail
+15:36:50 begins 43899 verifier.mjs / LK-272 tools that show BROKEN instead of every value fail
+15:37:01 begins 43899 verifier.mjs / LK-854 a running server shown as Unreachable and a step that the page policy stops make a tool fail
+15:37:09 begins 43899 video-studio.mjs / LK-441 a crop takes the area that was dragged on a flipped and on a rotated clip
+15:37:19 begins 43899 video-studio.mjs / LK-448 LK-829 new projects get the shape that the dialog names
+15:37:20 begins 43898 video-studio.mjs / volume and fades are as loud in the export as entered
+15:37:28 begins 43899 widgets-use.mjs / the beats are even and as fast as the number says, and a new tempo is taken over while it runs
+15:37:28 begins 43898 widgets-use.mjs / cards move between columns and in their order with the keyboard, and the focus goes with them
+15:37:30 begins 43898 widgets-use.mjs / cd follows .., ~ and full paths like a shell
+15:37:32 begins 43898 widgets.mjs / the CSS can be copied with a button, over plain HTTP too
+15:37:34 begins 43898 widgets.mjs / the waveform is a picture with a name, and the trim keeps the bits of the recording
+15:37:38 begins 43899 widgets.mjs / "Copied." goes away when the recorded notes go on
+15:37:41 begins 43899 words.mjs / LK-238 case converter uses the same title case
+15:37:44 begins 43899 words.mjs / LK-242 extractor finds accented addresses
+15:37:44 begins 43898 words.mjs / LK-482 identifiers keep vowel signs
+15:37:47 begins 43898 words.mjs / LK-655 abbreviations and domain names are one word
+15:37:47 begins 43899 words.mjs / LK-658 numbers in Chinese text behind a date
+15:37:49 begins 43898 words.mjs / LK-660 cleaned copy keeps emoji and Persian words
+15:37:50 begins 43899 words.mjs / LK-931 negative numbers
+15:37:51 begins 43898 words.mjs / LK-485 a log with many different addresses is read a few times, not once per address
+15:37:53 138 of 455 checks passed, 317 cannot work in webkit and were left out
+15:37:53 exit 0
