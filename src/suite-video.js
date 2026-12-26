@@ -20,6 +20,7 @@ import { showEncodings } from './shared/encoding-choice.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
+import { placeWhenRead } from './shared/film-start.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 // 64.5 gives 1:04.5. Whole seconds come without the tenths unless `tenths` asks for them.
 const clock = (seconds, tenths = false) => {
@@ -269,7 +270,7 @@ export function mountVideoStudio(host) {
     if (file === shown) return;
     shown = file;
     shownAt = null;
-    if (file) { video.src = links.url(file, 'clip'); return; }
+    if (file) { placeWhenRead(video, file); video.src = links.url(file, 'clip'); return; }
     video.removeAttribute('src');
     video.load();
     links.release('clip');
@@ -502,6 +503,7 @@ export function mountVideoStudio(host) {
         watch();
         v.muted = true;
         v.preload = 'auto';
+        placeWhenRead(v, file);
         v.src = url;
         await event('loadedmetadata', 15000);
         if (v.videoWidth) await picture(undefined, most);

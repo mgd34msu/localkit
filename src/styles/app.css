@@ -69,6 +69,7 @@
 /* Keeps what gets the focus or is scrolled to clear of the sticky top bar and of the storage notice. */
 html { scroll-padding: calc(var(--header-height) * var(--ui-zoom) + 8px) 0 calc(var(--notice-room) * var(--ui-zoom)); }
 [hidden] { display: none !important; }
+video[data-unread] { display: none !important; } /* see src/shared/film-start.js */
 body { margin: 0; min-width: calc(300px / var(--ui-zoom)); background: var(--bg); color: var(--ink); font: 500 16px/1.5 var(--font); }
 button, input, select, textarea { font: inherit; }
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }

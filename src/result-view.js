@@ -10,6 +10,7 @@ import { diffTextLines } from './shared/diff.js';
 import { esc } from './shared/studio.js';
 import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './shared/results.js';
 import { loadProblem } from './shared/loading.js';
+import { placeWhenRead } from './shared/film-start.js';
 import { showDirection } from './shared/direction.js';
 import { fitDrawing, revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { say } from './shared/spoken.js';
@@ -265,7 +266,7 @@ export function showResult(pane, value) {
     const filename = esc(file.name);
     const preview = file.blob.type.startsWith('image/') ? `<img src="${url}" alt="${filename}" loading="lazy">`
       : file.blob.type.startsWith('audio/') ? `<audio src="${url}" controls></audio>`
-      : file.blob.type.startsWith('video/') ? `<video src="${url}" controls playsinline></video>` : '';
+      : file.blob.type.startsWith('video/') ? `<video controls playsinline></video>` : '';
     const saveBack = 'showSaveFilePicker' in window ? `<button type="button" class="button secondary-button" data-action="save-back" data-save-index="${index}">Save to file…</button>` : '';
     return `<div>${preview}<div class="download-row"><a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div></div>`;
   }).join('')}</div>`);
@@ -281,6 +282,7 @@ export function showResult(pane, value) {
     if (live) node.querySelector('[data-live]').replaceWith(live);
   }
   node.querySelectorAll(':scope > .download-list > div').forEach((row, i) => { const picture = row.querySelector(':scope > img'); if (picture) fitDrawing(picture, result.files[i].blob, pane.urls); });
+  node.querySelectorAll(':scope > .download-list > div').forEach((row, i) => { const video = row.querySelector(':scope > video'); if (video) { placeWhenRead(video, result.files[i].blob); video.src = row.querySelector('.download-link').href; } });
   const textNode = node.querySelector(':scope > .text-output'), diffNode = node.querySelector(':scope > .diff-output');
   if (textNode) showText(textNode, String(result.text));
   if (diffNode) showDirection(diffNode, diffNode.textContent);
