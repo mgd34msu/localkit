@@ -146,6 +146,24 @@ export const checks = [
     },
   })),
   {
+    tool: 'document-suite',
+    name: 'menus without a style of their own have the text color of the page, not the blue of iOS 18, which is hard to read',
+    async run({ open }) {
+      const session = await open();
+      for (const id of ['document-suite', 'kanban-board', 'video-suite']) {
+        const page = await session.openTool(id), menu = page.locator('#tool-widget select').first();
+        await menu.waitFor();
+        const [color, ink] = await menu.evaluate((node) => {
+          const sample = document.body.appendChild(document.createElement('i'));
+          sample.style.color = 'var(--ink)';
+          return [node, sample].map((part) => getComputedStyle(part).color);
+        });
+        assert.equal(color, ink, id);
+      }
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
     tool: 'bubble-level',
     name: 'on an iPad, which counts the angle of its screen from the long side, sideways is not taken for forward',
     async run({ open }) {
