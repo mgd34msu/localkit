@@ -46,7 +46,7 @@ const slowRecorder = () => {
     state = 'inactive';
     mimeType = 'audio/wav';
     constructor() { super(); for (const name of ['start', 'stop', 'dataavailable']) this.addEventListener(name, (event) => this['on' + name]?.(event)); }
-    start() { this.state = 'recording'; setTimeout(() => { if (this.state === 'recording' && !window.isSilent) { this.hasPart = true; this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: sound() })); } }, 1000); }
+    start() { this.state = 'recording'; setTimeout(() => this.dispatchEvent(new Event('start'))); setTimeout(() => { if (this.state === 'recording' && !window.isSilent) { this.hasPart = true; this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: sound() })); } }, 1000); }
     pause() { this.state = 'paused'; this.pausedAt = performance.now(); }
     stop() {
       const isWhole = this.state === 'paused' && performance.now() - this.pausedAt > 200;

@@ -80,7 +80,7 @@ const recorder = {
     await t.click('[data-start]');
     // Browsers on phones give no page a picture of the screen.
     if (id === 'screen-recorder' && !(await t.page.evaluate(() => 'getDisplayMedia' in navigator.mediaDevices))) return t.until('[role=status]', /^This browser cannot record the screen\.$/);
-    await t.page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled);
+    await t.until('[role=status]', id === 'webcam-photo' ? /^Camera ready\.$/ : /^Recording…$/);
     if (id === 'webcam-photo') await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0);
     // The sample microphone beeps once in a second. On a busy computer the first beeps can be missing.
     else await t.page.waitForTimeout(id === 'voice-recorder' ? 3300 : 1300);

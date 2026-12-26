@@ -188,9 +188,9 @@ export function mountAudioStudio(host, app) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = oneStop(text); };
-  const RECORDING = 'Recording… click again to stop.';
+  const STARTING = 'Starting the recording…', RECORDING = 'Recording… click again to stop.';
   // For what ends by itself, maybe after a recording has begun: the line goes on saying that the microphone is on.
-  const sayDone = text => say(recording?.recorder.state === 'recording' ? `${text} ${RECORDING}` : text);
+  const sayDone = text => say(recording?.recorder.state === 'recording' ? `${text} ${recording.hasBegun ? RECORDING : STARTING}` : text);
   // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let actx = null;
@@ -689,6 +689,12 @@ export function mountAudioStudio(host, app) {
       if (left) { microphoneOff(stream); return; }
       const recorder = new MediaRecorder(stream), end = recordingEnd(recorder), parts = [], { signal } = reading;
       recorder.ondataavailable = event => parts.push(event.data);
+      // Firefox opens the microphone after start(), and that can take two seconds. What was said before this event is not in the file.
+      recorder.onstart = () => {
+        if (recording?.recorder !== recorder || recorder.state !== 'recording') return;
+        recording.hasBegun = true;
+        if (status.textContent.includes(STARTING)) say(status.textContent.replace(STARTING, RECORDING));
+      };
       recorder.onstop = async () => {
         microphoneOff(stream);
         recording = null;
@@ -717,10 +723,10 @@ export function mountAudioStudio(host, app) {
         } finally { unsaved--; }
       };
       recorder.start(200);
-      recording = { recorder, end };
+      recording = { recorder, end, hasBegun: false };
       recordButton.textContent = 'Stop recording';
       recordButton.setAttribute('aria-pressed', 'true');
-      say(RECORDING);
+      say(STARTING);
     } catch {
       if (stream) microphoneOff(stream);
       say(whyUnavailable('Microphone access was denied or unavailable.'));

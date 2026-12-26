@@ -81,6 +81,7 @@ export const cannotWork = [
   ['webkit', 'recorders-trackers', 'LK-487 a recorder that makes MP4', noRecorder],
   ['webkit', 'screens', 'files with pictures are the same on a screen with another', 'A screen of WebKit on Linux has a size and a place, but no color profile.'],
   ['webkit', 'widgets-use', 'a recording has a length', noRecorder],
+  ['webkit', 'widgets-use', 'a recorder says that it records', noRecorder],
   ['webkit', 'leftovers-test-programs', 'when a tab crashes', crashes],
   ['webkit', 'leftovers-widgets', 'while a recording runs', noRecorder],
   ['mac', 'leftovers-start', 'a camera or screen picture that the browser cannot save', noCamera],

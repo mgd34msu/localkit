@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { engine } from '../other-browsers.mjs';
 
 const widget = '#tool-widget';
 const goTo = (page, hash) => page.evaluate((value) => { location.hash = value; }, hash);
@@ -254,7 +253,7 @@ export const checks = [
       } });
       const page = await session.openTool(tool);
       await page.click('[data-start]');
-      await page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled);
+      await says(page, /^Recording…$/);
       const begin = Date.now();
       await page.waitForTimeout(2500);
       await page.click('[data-stop]');
@@ -262,13 +261,29 @@ export const checks = [
       const media = page.locator(widget + ' :is(audio, video)[controls]');
       await media.evaluate((node) => new Promise((done) => { if (node.readyState) done(); else node.onloadedmetadata = done; }));
       const seen = await media.evaluate((node) => [node.duration, node.seekable.end(0)]);
-      // Firefox can take a second until the first sound comes.
-      for (const seconds of seen) assert.ok(seconds > (engine === 'firefox' ? 1 : 1.5) && seconds < longest, `The player shows ${seen}`);
+      for (const seconds of seen) assert.ok(seconds > 1.5 && seconds < longest, `The player shows ${seen}`);
       assert.equal(await media.evaluate((node) => new Promise((done) => { node.onseeked = () => done(node.currentTime); node.currentTime = 1; })), 1);
       const download = page.waitForEvent('download');
       await page.click(widget + ' a[download]');
       const { duration } = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', await (await download).path()])).format;
       assert.ok(Math.abs(Number(duration) - seen[0]) < 0.01, `ffprobe says ${duration}, the player ${seen[0]}`);
+    },
+  })),
+  ...['voice-recorder', 'audio-suite'].map((tool) => ({
+    tool,
+    name: 'a recorder says that it records when the browser has begun, not before',
+    async run({ open }) {
+      // Firefox opens the microphone after start(), which took 1.7 seconds on a busy computer.
+      const session = await open({ init: () => {
+        const { set } = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstart');
+        Object.defineProperty(MediaRecorder.prototype, 'onstart', { configurable: true, set(act) { set.call(this, (event) => { window.begin = () => act.call(this, event); }); } });
+      } });
+      const page = await session.openTool(tool), status = page.locator(widget + ' [role=status]').first();
+      await page.click(tool === 'audio-suite' ? '[data-record]' : '[data-start]');
+      await page.waitForFunction(() => window.begin);
+      assert.equal(await status.textContent(), 'Starting the recording…');
+      await page.evaluate(() => window.begin());
+      assert.match(await status.textContent(), /^Recording…/);
     },
   })),
   {

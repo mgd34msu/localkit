@@ -395,7 +395,7 @@ export const checks = [
         BaseAudioContext.prototype.decodeAudioData = () => Promise.reject(new Error('Unable to decode audio data'));
       } });
       await page.locator('[data-record]').click();
-      await page.waitForFunction(() => document.querySelector('[data-record]').textContent === 'Stop recording');
+      await says(page, /^Recording…/);
       await page.waitForTimeout(700);
       await page.locator('[data-record]').click();
       await says(page, /kept in Your Files as audio-recording-[-\dT]+\.\w+\.$/);

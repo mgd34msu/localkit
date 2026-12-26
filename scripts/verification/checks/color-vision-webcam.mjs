@@ -59,8 +59,10 @@ export const checks = [
       await session.page.evaluate(() => localStorage.setItem('localkit:preferences', JSON.stringify({ keepResults: false })));
       const page = await session.openTool('webcam-recorder');
       await page.click('[data-start]');
+      await page.locator('#tool-widget [role=status]').filter({ hasText: /^Recording…$/ }).waitFor();
       // Some pictures have to be there, so that the length is not 0.
-      await page.waitForFunction(() => document.querySelector('#tool-widget video').currentTime > 1.5);
+      const shown = await page.evaluate(() => document.querySelector('#tool-widget video').currentTime);
+      await page.waitForFunction((from) => document.querySelector('#tool-widget video').currentTime > from + 1.5, shown);
       const download = page.waitForEvent('download');
       await page.evaluate(() => { location.hash = '#/tool/word-counter'; });
       const file = await (await download).path();

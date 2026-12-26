@@ -176,7 +176,7 @@ const typeInto = async (page, name, value) => {
 // Records from the test microphone of the browser. Without `stop` the recording goes on.
 const record = async (page, stop = true) => {
   await page.locator('[data-record]').click();
-  await page.waitForFunction(() => document.querySelector('[data-record]').textContent === 'Stop recording');
+  await says(page, /Recording… click again to stop\.$/);
   await page.waitForTimeout(600);
   if (!stop) return;
   await page.locator('[data-record]').click();

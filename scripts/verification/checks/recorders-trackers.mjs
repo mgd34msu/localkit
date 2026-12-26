@@ -203,7 +203,7 @@ export const checks = [
       } });
       const page = await session.openTool('webcam-recorder');
       await page.click('[data-start]');
-      await page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled);
+      await says(page, /^Recording…$/);
       await pause(1200);
       await page.click('[data-stop]');
       const link = page.locator(widget + ' a[download]');

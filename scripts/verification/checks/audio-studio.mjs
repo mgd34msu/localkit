@@ -247,7 +247,7 @@ export const checks = [
       const { page } = await studio(open, { init: watchMicrophone(150) });
       await click(page, '[data-record]');
       await click(page, '[data-record]');
-      await page.waitForFunction(() => document.querySelector('[data-record]').textContent === 'Stop recording');
+      await says(page, /^Recording…/);
       await wait(700);
       assert.deepEqual(await microphones(page), ['live']);
       await click(page, '[data-record]');

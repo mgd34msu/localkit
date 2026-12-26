@@ -641,7 +641,8 @@ function mountRecorder(host, widget, app) {
         const chunks = [], own = recorder = new MediaRecorder(stream);
         endRecording = recordingEnd(own);
         let startedAt = 0;
-        own.onstart = () => { startedAt = performance.now(); };
+        // Firefox opens the devices after start(), and that can take two seconds. What was said before this event is not in the file.
+        own.onstart = () => { startedAt = performance.now(); if (recorder === own) status.textContent = 'Recording…'; };
         own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
         own.onstop = async () => {
           if (!chunks.length) { sayDone('Nothing was recorded.'); return; }
@@ -658,7 +659,7 @@ function mountRecorder(host, widget, app) {
       end.disabled = false;
       handOver(start, end);
       start.disabled = true;
-      status.textContent = snapshot ? 'Camera ready.' : 'Recording…';
+      status.textContent = snapshot ? 'Camera ready.' : 'Starting the recording…';
     } catch (error) { stop(); status.textContent = screen ? error.message : whyNotRecorded(error, camera ? snapshot ? 'camera' : 'camera or microphone' : 'microphone'); } finally { release(); }
   });
   end.addEventListener('click', async () => {
