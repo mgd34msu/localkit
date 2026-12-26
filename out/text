@@ -1,81 +1,60 @@
-as now    1950 pre first 1096 lost 867 | {"ended":1959,"film":1092,"at":[1096],"late":0,"ok":true,"waited":9}
-as now    1950 pre first 1141 lost -38 | {"ended":1957,"film":1995,"at":[1141,1970],"late":0,"ok":true,"waited":7}
-as now    1950 pre first 1165 lost -39 | {"ended":1956,"film":1995,"at":[1165,1964],"late":0,"ok":true,"waited":5}
-as now    1950 pre first 1171 lost -19 | {"ended":1953,"film":1972,"at":[1171,1965],"late":0,"ok":true,"waited":5}
-as now    2000 pre first 1096 lost -39 | {"ended":2003,"film":2042,"at":[1096,2010],"late":0,"ok":true,"waited":6}
-as now    2000 pre first 1107 lost 919 | {"ended":2009,"film":1090,"at":[1107],"late":0,"ok":true,"waited":9}
-as now    2000 pre first 1107 lost 938 | {"ended":2005,"film":1067,"at":[1107],"late":0,"ok":true,"waited":6}
-as now    2000 pre first 1164 lost -35 | {"ended":2007,"film":2042,"at":[1164,2019],"late":0,"ok":true,"waited":8}
-as now    2050 pre first 1072 lost -53 | {"ended":2059,"film":2112,"at":[1072,2062],"late":0,"ok":true,"waited":8}
-as now    2050 pre first 1097 lost -55 | {"ended":2057,"film":2112,"at":[1097,2067],"late":0,"ok":true,"waited":5}
-as now    2050 pre first 1150 lost -57 | {"ended":2055,"film":2112,"at":[1150,2061],"late":0,"ok":true,"waited":5}
-as now    2100 pre first 1059 lost -49 | {"ended":2109,"film":2158,"at":[1059,2119],"late":0,"ok":true,"waited":9}
-as now    2100 pre first 1162 lost -52 | {"ended":2106,"film":2158,"at":[1162,2120],"late":0,"ok":true,"waited":6}
-as now    2100 pre first 1166 lost -31 | {"ended":2104,"film":2135,"at":[1166,2112],"late":0,"ok":true,"waited":8}
-as now    2150 pre first 1074 lost -51 | {"ended":2153,"film":2204,"at":[1074,2159],"late":0,"ok":true,"waited":5}
-as now    2150 pre first 1105 lost -47 | {"ended":2157,"film":2204,"at":[1105,2167],"late":0,"ok":true,"waited":5}
-as now    2150 pre first 1174 lost -46 | {"ended":2158,"film":2204,"at":[1174,2165],"late":0,"ok":true,"waited":5}
-as now    2200 pre first 1066 lost -46 | {"ended":2205,"film":2251,"at":[1066,2168,2212],"late":0,"ok":true,"waited":4}
-as now    2200 pre first 1105 lost 1114 | {"ended":2204,"film":1090,"at":[1105],"late":0,"ok":true,"waited":4}
-as now    2200 pre first 1147 lost -46 | {"ended":2205,"film":2251,"at":[1147,2214],"late":0,"ok":true,"waited":6}
-next part 1950 pre first 1101 lost -75 | {"ended":2199,"film":2274,"at":[1101,2199,2207],"late":0,"ok":true,"waited":248}
-next part 1950 pre first 1115 lost -65 | {"ended":2209,"film":2274,"at":[1115,2209,2215],"late":0,"ok":true,"waited":256}
-next part 1950 pre first 1156 lost -68 | {"ended":2276,"film":2344,"at":[1156,2276,2287],"late":0,"ok":true,"waited":327}
-next part 1950 pre first 1164 lost -60 | {"ended":2284,"film":2344,"at":[1164,2284,2290],"late":0,"ok":true,"waited":331}
-next part 2000 pre first 1068 lost -68 | {"ended":2206,"film":2274,"at":[1068,2206,2213],"late":0,"ok":true,"waited":207}
-next part 2000 pre first 1074 lost -51 | {"ended":2270,"film":2321,"at":[1074,2270,2279],"late":0,"ok":true,"waited":273}
-next part 2000 pre first 1077 lost -58 | {"ended":2170,"film":2228,"at":[1077,2170,2181],"late":0,"ok":true,"waited":170}
-next part 2000 pre first 1147 lost -58 | {"ended":2286,"film":2344,"at":[1147,2286,2291],"late":0,"ok":true,"waited":288}
-next part 2050 pre first 1157 lost -66 | {"ended":2278,"film":2344,"at":[1157,2278,2284],"late":0,"ok":true,"waited":231}
-next part 2050 pre first 1166 lost -78 | {"ended":2266,"film":2344,"at":[1166,2266,2277],"late":0,"ok":true,"waited":224}
-next part 2050 pre first 1198 lost -66 | {"ended":2301,"film":2367,"at":[1198,2301,2309],"late":0,"ok":true,"waited":251}
-next part 2100 pre first 1089 lost -58 | {"ended":2286,"film":2344,"at":[1089,2286,2290],"late":0,"ok":true,"waited":189}
-next part 2100 pre first 1101 lost -57 | {"ended":2194,"film":2251,"at":[1101,2194,2197],"late":0,"ok":true,"waited":94}
-next part 2100 pre first 1172 lost -69 | {"ended":2275,"film":2344,"at":[1172,2275,2280],"late":0,"ok":true,"waited":177}
-next part 2150 pre first 1072 lost -67 | {"ended":2230,"film":2297,"at":[1072,2230,2235],"late":0,"ok":true,"waited":81}
-next part 2150 pre first 1090 lost -83 | {"ended":2191,"film":2274,"at":[1090,2191,2194],"late":0,"ok":true,"waited":47}
-next part 2150 pre first 1151 lost -62 | {"ended":2235,"film":2297,"at":[1151,2235,2238],"late":0,"ok":true,"waited":87}
-next part 2200 pre first 1069 lost -62 | {"ended":2259,"film":2321,"at":[1069,2259,2264],"late":0,"ok":true,"waited":60}
-next part 2200 pre first 1095 lost -72 | {"ended":3270,"film":3342,"at":[1095,2190,3269,3278],"late":0,"ok":true,"waited":1073}
-next part 2200 pre first 1145 lost -55 | {"ended":2266,"film":2321,"at":[1145,2266,2272],"late":0,"ok":true,"waited":68}
-pause     1950 pre first 1065 lost -115 | {"ended":2356,"film":2065,"at":[1065,1956,2365],"late":0,"ok":true,"waited":403}
-pause     1950 pre first 1078 lost -115 | {"ended":2349,"film":2065,"at":[1078,1951,2356],"late":0,"ok":true,"waited":401}
-pause     1950 pre first 1136 lost -92 | {"ended":2352,"film":2042,"at":[1136,2356],"late":0,"ok":true,"waited":401}
-pause     1950 pre first 1162 lost -115 | {"ended":2357,"film":2065,"at":[1162,2366],"late":0,"ok":true,"waited":403}
-pause     2000 pre first 1061 lost -135 | {"ended":2399,"film":2135,"at":[1061,2001,2403],"late":0,"ok":true,"waited":402}
-pause     2000 pre first 1063 lost -135 | {"ended":2399,"film":2135,"at":[1063,2406],"late":0,"ok":true,"waited":401}
-pause     2000 pre first 1096 lost -135 | {"ended":2400,"film":2135,"at":[1096,2407],"late":0,"ok":true,"waited":403}
-pause     2000 pre first 1101 lost -135 | {"ended":2406,"film":2135,"at":[1101,2418],"late":0,"ok":true,"waited":406}
-pause     2050 pre first 1066 lost -131 | {"ended":2450,"film":2181,"at":[1066,2458],"late":0,"ok":true,"waited":404}
-pause     2050 pre first 1097 lost -131 | {"ended":2448,"film":2181,"at":[1097,2460],"late":0,"ok":true,"waited":403}
-pause     2050 pre first 1144 lost -131 | {"ended":2453,"film":2181,"at":[1144,2461],"late":0,"ok":true,"waited":404}
-pause     2100 pre first 1063 lost -128 | {"ended":2500,"film":2228,"at":[1063,2510],"late":0,"ok":true,"waited":402}
-pause     2100 pre first 1083 lost -128 | {"ended":2503,"film":2228,"at":[1083,2511],"late":0,"ok":true,"waited":403}
-pause     2100 pre first 1109 lost -104 | {"ended":2504,"film":2204,"at":[1109,2518],"late":0,"ok":true,"waited":402}
-pause     2150 pre first 1067 lost -124 | {"ended":2553,"film":2274,"at":[1067,2155,2566],"late":0,"ok":true,"waited":403}
-pause     2150 pre first 1105 lost -124 | {"ended":2554,"film":2274,"at":[1105,2558],"late":0,"ok":true,"waited":403}
-pause     2150 pre first 1142 lost -124 | {"ended":2555,"film":2274,"at":[1142,2561],"late":0,"ok":true,"waited":404}
-pause     2200 pre first 1060 lost -144 | {"ended":2600,"film":2344,"at":[1060,2160,2605],"late":0,"ok":true,"waited":401}
-pause     2200 pre first 1083 lost -144 | {"ended":2601,"film":2344,"at":[1083,2177,2605],"late":0,"ok":true,"waited":402}
-pause     2200 pre first 1140 lost -144 | {"ended":2603,"film":2344,"at":[1140,2614],"late":0,"ok":true,"waited":403}
-stop      1950 pre first 1101 lost -45 | {"ended":1950,"film":1995,"at":[1101,1967],"late":0,"ok":true,"waited":0}
-stop      1950 pre first 1107 lost -44 | {"ended":1951,"film":1995,"at":[1107,1961],"late":0,"ok":true,"waited":0}
-stop      1950 pre first 1165 lost -44 | {"ended":1951,"film":1995,"at":[1165,1959],"late":0,"ok":true,"waited":0}
-stop      1950 pre first 1635 lost 451 | {"ended":1936,"film":1485,"at":[1635,1953],"late":0,"ok":true,"waited":1}
-stop      2000 pre first 1066 lost -67 | {"ended":1998,"film":2065,"at":[1066,2005],"late":0,"ok":true,"waited":0}
-stop      2000 pre first 1068 lost -65 | {"ended":2000,"film":2065,"at":[1068,2010],"late":0,"ok":true,"waited":0}
-stop      2000 pre first 1068 lost -65 | {"ended":2000,"film":2065,"at":[1068,2011],"late":0,"ok":true,"waited":0}
-stop      2000 pre first 1100 lost -68 | {"ended":1997,"film":2065,"at":[1100,2005],"late":0,"ok":true,"waited":0}
-stop      2050 pre first 1058 lost -66 | {"ended":2046,"film":2112,"at":[1058,2054],"late":0,"ok":true,"waited":0}
-stop      2050 pre first 1106 lost -60 | {"ended":2052,"film":2112,"at":[1106,2059],"late":0,"ok":true,"waited":0}
-stop      2050 pre first 1106 lost -62 | {"ended":2050,"film":2112,"at":[1106,2054],"late":0,"ok":true,"waited":0}
-stop      2050 pre first 1144 lost -63 | {"ended":2049,"film":2112,"at":[1144,2056],"late":0,"ok":true,"waited":0}
-stop      2100 pre first 1103 lost -58 | {"ended":2100,"film":2158,"at":[1103,2105],"late":0,"ok":true,"waited":0}
-stop      2100 pre first 1619 lost 450 | {"ended":2097,"film":1647,"at":[1619,2103],"late":0,"ok":true,"waited":0}
-stop      2100 pre first 1631 lost 475 | {"ended":2099,"film":1624,"at":[1631,2107],"late":0,"ok":true,"waited":0}
-stop      2150 pre first 1065 lost -53 | {"ended":2151,"film":2204,"at":[1065,2160],"late":0,"ok":true,"waited":0}
-stop      2150 pre first 1068 lost -53 | {"ended":2151,"film":2204,"at":[1068,2161],"late":0,"ok":true,"waited":0}
-stop      2150 pre first 1163 lost -52 | {"ended":2152,"film":2204,"at":[1163,2159],"late":0,"ok":true,"waited":0}
-stop      2200 pre first 1141 lost -75 | {"ended":2199,"film":2274,"at":[1141,2208],"late":0,"ok":true,"waited":0}
-stop      2200 pre first 1144 lost -74 | {"ended":2200,"film":2274,"at":[1144,2208],"late":0,"ok":true,"waited":0}
-stop      2200 pre first 1158 lost -74 | {"ended":2200,"film":2274,"at":[1158,2206],"late":0,"ok":true,"waited":0}
+dd67cfd For the test machines [skip ci]
+{"ok":true,"version":"58b62a10d453da56","appVersion":"1.2.0","profile":"full","host":"0.0.
+
+webcam-recorder 300 {"said":"Ready to download.","after":1980,"film":1252,"pictureAt":34}
+webcam-recorder 300 {"said":"Ready to download.","after":1326,"film":1229,"pictureAt":39}
+voice-recorder 1950 {"said":"Ready to download.","after":579,"film":2018}
+audio-suite 1950 {"said":"Added Recording 1 (0:01.5).","after":408,"film":null}
+webcam-recorder 2050 {"said":"Ready to download.","after":554,"film":2181,"pictureAt":14}
+webcam-recorder 2050 {"said":"Ready to download.","after":499,"film":2181,"pictureAt":31}
+voice-recorder 2000 {"said":"Ready to download.","after":499,"film":1600}
+audio-suite 2000 {"said":"Added Recording 2 (0:02.0).","after":355,"film":null}
+webcam-recorder 1100 {"said":"Ready to download.","after":575,"film":1276,"pictureAt":59}
+webcam-recorder 1100 {"said":"Ready to download.","after":541,"film":1229,"pictureAt":36}
+voice-recorder 2150 {"said":"Ready to download.","after":531,"film":2273}
+audio-suite 2150 {"said":"Added Recording 3 (0:01.6).","after":336,"film":null}
+webcam-recorder 700 {"said":"Ready to download.","after":943,"film":1252,"pictureAt":59}
+webcam-recorder 700 {"said":"Ready to download.","after":853,"film":1183,"pictureAt":41}
+voice-recorder 3150 {"said":"Ready to download.","after":547,"film":3295}
+audio-suite 3150 {"said":"Added Recording 4 (0:03.2).","after":355,"film":null}
+webcam-recorder 300 {"said":"Ready to download.","after":1330,"film":1229,"pictureAt":45}
+webcam-recorder 300 {"said":"Ready to download.","after":1325,"film":1229,"pictureAt":33}
+voice-recorder 1950 {"said":"Ready to download.","after":546,"film":2065}
+audio-suite 1950 {"said":"Added Recording 5 (0:01.5).","after":338,"film":null}
+webcam-recorder 2050 {"said":"Ready to download.","after":520,"film":2181,"pictureAt":30}
+webcam-recorder 2050 {"said":"Ready to download.","after":475,"film":2181,"pictureAt":49}
+webcam-recorder 300 {"said":"Ready to download.","after":1799,"film":1183,"pictureAt":43}
+webcam-recorder 300 {"said":"Ready to download.","after":1251,"film":1183,"pictureAt":34}
+voice-recorder 1950 {"said":"Ready to download.","after":480,"film":2065}
+audio-suite 1950 {"said":"Added Recording 1 (0:01.5).","after":381,"film":null}
+webcam-recorder 2050 {"said":"Ready to download.","after":504,"film":2181,"pictureAt":30}
+webcam-recorder 2050 {"said":"Ready to download.","after":477,"film":2181,"pictureAt":40}
+voice-recorder 2000 {"said":"Ready to download.","after":496,"film":1600}
+audio-suite 2000 {"said":"Added Recording 2 (0:02.0).","after":355,"film":null}
+webcam-recorder 1100 {"said":"Ready to download.","after":518,"film":1229,"pictureAt":42}
+webcam-recorder 1100 {"said":"Ready to download.","after":527,"film":1229,"pictureAt":52}
+voice-recorder 2150 {"said":"Ready to download.","after":458,"film":2273}
+/tmp/scripts/run.sh: line 5: 45211 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' 90 node app.mjs 70
+webcam-recorder 300 {"said":"Ready to download.","after":1923,"film":1276,"pictureAt":48}
+webcam-recorder 300 {"said":"Ready to download.","after":1336,"film":1252,"pictureAt":31}
+voice-recorder 1950 {"said":"Ready to download.","after":561,"film":2065}
+audio-suite 1950 {"said":"Added Recording 1 (0:01.5).","after":386,"film":null}
+webcam-recorder 2050 {"said":"Ready to download.","after":498,"film":2181,"pictureAt":42}
+webcam-recorder 2050 {"said":"Ready to download.","after":491,"film":2181,"pictureAt":40}
+voice-recorder 2000 {"said":"Ready to download.","after":521,"film":1553}
+audio-suite 2000 {"said":"Added Recording 2 (0:02.0).","after":342,"film":null}
+webcam-recorder 1100 {"said":"Ready to download.","after":549,"film":1276,"pictureAt":40}
+webcam-recorder 1100 {"said":"Ready to download.","after":516,"film":1229,"pictureAt":35}
+voice-recorder 2150 {"said":"Ready to download.","after":478,"film":2273}
+audio-suite 2150 {"said":"Added Recording 3 (0:01.7).","after":348,"film":null}
+webcam-recorder 700 {"said":"Ready to download.","after":940,"film":1252,"pictureAt":39}
+webcam-recorder 700 {"said":"Ready to download.","after":865,"film":1183,"pictureAt":50}
+voice-recorder 3150 {"said":"Ready to download.","after":562,"film":3295}
+audio-suite 3150 {"said":"Added Recording 4 (0:03.2).","after":367,"film":null}
+webcam-recorder 300 {"said":"Ready to download.","after":1299,"film":1229,"pictureAt":44}
+webcam-recorder 300 {"said":"Ready to download.","after":1284,"film":1183,"pictureAt":43}
+voice-recorder 1950 {"said":"Ready to download.","after":496,"film":2065}
+audio-suite 1950 {"said":"Added Recording 5 (0:01.5).","after":348,"film":null}
+webcam-recorder 2050 {"said":"Ready to download.","after":507,"film":2181,"pictureAt":39}
+webcam-recorder 2050 {"said":"Ready to download.","after":485,"film":2181,"pictureAt":32}
+voice-recorder 2000 {"said":"Ready to download.","after":478,"film":1577}
