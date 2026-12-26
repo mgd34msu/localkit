@@ -164,6 +164,55 @@ export const checks = [
   },
   {
     tool: 'image-editor',
+    name: 'a layer that was undone a moment after it was added stays away at the next visit',
+    timeout: 60000,
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), layers = (page) => page.locator('[data-layer-name]').evaluateAll((nodes) => nodes.map((node) => node.value));
+      let page = await session.openTool('image-editor');
+      await picker(page, '[data-open]').setInputFiles(await picture(page, 'photo.png', '#00a000', 600, 400));
+      await says(page, /^Loaded/);
+      await settled(page, 'image');
+      await page.locator('[data-add-image-file]').setInputFiles(await picture(page, 'added.png', '#c00000', 500, 300));
+      await page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 2);
+      // Long enough for Safari to have it, and shorter than the pause before everything is stored
+      await wait(250);
+      await page.keyboard.press('Control+z');
+      await page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 1);
+      await settled(page, 'image');
+      page = await LEAVE['closing the tab'](session, page, 'image-editor');
+      await says(page, /^Restored/);
+      assert.deepEqual(await layers(page), ['photo']);
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'what a closing Studio leaves makes room for other tools, although nobody opens a Studio again',
+    timeout: 90000,
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      let page = await session.openTool('image-editor');
+      await page.mouse.click(5, 5);
+      await picker(page, '[data-open]').setInputFiles(await colored(page, 'photo.png', '#00a000', 1150, 1150, true));
+      await page.waitForFunction(() => document.querySelector('[data-layer-name]')?.value === 'photo');
+      await settled(page, 'image');
+      await EDITS['image-editor'].edit(page);
+      const next = await session.context.newPage(), closed = page.waitForEvent('close');
+      await page.close({ runBeforeUnload: true });
+      await closed;
+      page = next;
+      await page.goto(session.origin + '/#/tool/scratchpad');
+      await page.waitForSelector('#tool-widget textarea');
+      await until(async () => !(await leftHere(page)).length, 'localStorage should have its room again');
+      await editor(page).evaluate((box) => { box.value = 'my notes '.repeat(150000); box.dispatchEvent(new InputEvent('input', { bubbles: true })); });
+      await page.waitForFunction(() => localStorage.getItem('localkit:scratchpad')?.length > 1300000);
+      assert.equal(await page.locator('#storage-notice').count(), 0);
+      await page.goto(session.origin + '/#/tool/image-editor');
+      await says(page, /^Restored/);
+      await until(async () => /^2\d\d,\d{1,2},/.test(await page.evaluate(() => [...document.querySelector('#tool-widget canvas[data-stage]').getContext('2d').getImageData(517, 345, 1, 1).data].join())), 'the last stroke should be there');
+    },
+  },
+  {
+    tool: 'image-editor',
     name: 'a large picture is stored also while the browser clears its memory',
     timeout: 90000,
     async run({ open }) {

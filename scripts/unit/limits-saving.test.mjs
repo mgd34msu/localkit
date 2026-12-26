@@ -262,3 +262,95 @@ test('a late state of a tab that was busy becomes an earlier project, and the op
   assert.match(second.said.at(-1), /newer changes/);
   second.kill();
 });
+
+const titles = () => Object.keys(stored).filter((key) => key.startsWith('localkit:autosave-')).sort().map((key) => JSON.parse(stored[key]).projectTitle);
+const isHandedOver = () => files.get('main:autosave:video-leaving')?.files.length === 1;
+
+test('what was undone a moment after it was handed over does not come back at the next visit', async () => {
+  clear();
+  let page = await openPage();
+  page.items.push({ name: 'stays', source: { bytes: everyByte } });
+  await page.run(() => page.saver.flush());
+  page.slow = true;
+  page.items.push({ name: 'undone', source: { bytes: everyByte.slice(5) } });
+  page.run(() => page.saver.schedule());
+  await until(isHandedOver);
+  await wait();
+  page.items.pop();
+  await page.close();
+  page = await openPage();
+  assert.deepEqual(names(page), ['stays']);
+  // The same for a tab that stays open for longer
+  page.slow = true;
+  page.items.push({ name: 'undone', source: { bytes: everyByte.slice(5) } });
+  page.run(() => page.saver.schedule());
+  await until(isHandedOver);
+  await wait();
+  page.items.pop();
+  await page.run(() => page.saver.flush());
+  page.kill();
+  page = await openPage();
+  assert.deepEqual(names(page), ['stays']);
+  page.kill();
+});
+
+test('a tab that was busy and leaves two states becomes one earlier project, also when several look at once', async () => {
+  clear();
+  const first = await openPage();
+  first.items.push({ name: 'old', source: { bytes: everyByte } });
+  await first.run(() => first.saver.flush());
+  first.still = first.slow = true;
+  const second = await openPage(), mark = stored['localkit-open:main:video'];
+  stored['localkit-open:main:video'] = first.session['localkit-studios'];
+  first.items.push({ name: 'new', source: { bytes: everyByte.slice(9) } });
+  first.run(() => first.saver.schedule());
+  await until(isHandedOver);
+  await wait();
+  first.items[0].name = 'last words';
+  await first.close();
+  stored['localkit-open:main:video'] = mark;
+  assert.equal(left().length, 1);
+  await Promise.all([1, 2, 3].map(() => second.run(() => second.app.finishAutosaves())));
+  assert.deepEqual([titles(), left()], [['old', 'last words,new'], []]);
+  second.kill();
+});
+
+test('any page of LocalKit takes over what a closed tab has left in localStorage, and a tab from the memory of the browser knows its own state', async () => {
+  clear();
+  const first = await openPage();
+  first.items.push({ name: 'one', source: { bytes: everyByte } });
+  first.closing = true;
+  first.run(() => first.listeners.pagehide.forEach((run) => run({ persisted: true })));
+  assert.equal(left().length, 1);
+  // This page shows no Studio.
+  const other = { listeners: {}, session: textStorage({}), number: ++count };
+  await pages.run(other, () => import('../../src/autosave.js?page=' + count));
+  await until(() => !left().length);
+  assert.deepEqual([titles(), clips().length], [['one'], 1]);
+  first.closing = false;
+  first.run(() => first.listeners.pageshow.forEach((run) => run({ persisted: true })));
+  first.items[0].name = 'renamed';
+  await first.run(() => first.saver.flush());
+  assert.deepEqual([titles(), clips().length, first.said], [['renamed'], 1, []]);
+  other.gone = other.closing = true;
+  first.kill();
+});
+
+test('a full storage gives up the files that wait for a tab which does not answer', async () => {
+  clear();
+  const first = await openPage();
+  first.items.push({ name: 'one', source: { bytes: everyByte } }, { name: 'two', source: { bytes: everyByte } });
+  await first.run(() => first.saver.flush());
+  first.kill();
+  const next = await openPage(), put = actions.put;
+  next.items.shift();
+  await next.run(() => next.saver.flush());
+  assert.deepEqual([clips().length, Boolean(stored['localkit-deleted'])], [2, true]);
+  actions.put = actions.add = (value, key) => { if (/-item-[a-z0-9]+$/.test(key) && clips().length >= 2) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); (files.has(key) ? put : add)(value, key); };
+  try {
+    next.items.push({ name: 'three', source: { bytes: everyByte } });
+    await next.run(() => next.saver.flush());
+  } finally { Object.assign(actions, { put, add }); }
+  assert.deepEqual([titles(), clips().length, stored['localkit-deleted']], [['two,three'], 2, undefined]);
+  next.kill();
+});
