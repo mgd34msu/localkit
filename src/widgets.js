@@ -19,6 +19,7 @@ import { downloadFile, recordingKeeper, recordingName, rescue } from './shared/r
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, openSound, waveform } from './shared/sound.js';
+import { playStream } from './shared/stream-video.js';
 import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, goneNote, holdButton, ignoreHeld, isGone, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, setDisabled, showRows, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
@@ -622,7 +623,7 @@ function mountRecorder(host, widget, app) {
         await devices.getUserMedia({ video: camera, audio: !snapshot });
       if (disposed) { result.getTracks().forEach(track => track.stop()); return; }
       stream = result;
-      if (camera || screen) { preview.hidden = false; preview.srcObject = stream; }
+      if (camera || screen) { preview.hidden = false; void playStream(preview, stream); }
       for (const track of result.getTracks()) track.addEventListener('ended', () => {
         if (stream !== result) return;
         stop();
@@ -1010,8 +1011,8 @@ function mountBarcodeScanner(host) {
     if (closed) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media;
     for (const track of media.getTracks()) track.addEventListener('ended', () => { if (stream === media) { stop(); status.textContent = 'The camera has stopped.'; } });
-    video.srcObject = media;
     video.hidden = false;
+    void playStream(video, media);
     stopButton.disabled = false;
     handOver(startButton, stopButton);
     startButton.disabled = true;
@@ -2744,7 +2745,7 @@ function mountCameraFilters(host, app) {
   navigator.mediaDevices?.getUserMedia({ video: true, audio: false }).then(media => {
     if (closed) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media;
-    video.srcObject = media;
+    void playStream(video, media);
     status.textContent = 'The camera is on.';
     for (const track of media.getTracks()) track.addEventListener('ended', () => {
       if (closed) return;

@@ -1,7 +1,34 @@
 // What Firefox and WebKit do in another way than Chromium. GitHub runs these in all three browsers.
 import assert from 'node:assert/strict';
 
+// A camera whose picture comes only when the video element gets the stream a second time, as it happens in WebKit.
+const lateCamera = () => {
+  const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject'), given = new WeakMap();
+  Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+    get() { return given.get(this)?.stream ?? get.call(this); },
+    set(stream) {
+      const times = given.get(this)?.times ?? 0;
+      if (stream) given.set(this, { stream, times: times + 1 }); else if (times) given.set(this, { stream: null, times });
+      set.call(this, stream && !times ? null : stream);
+    },
+  });
+  navigator.mediaDevices.getUserMedia = async () => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 240 }), context = canvas.getContext('2d');
+    setInterval(() => { context.fillStyle = `rgb(200, ${Math.random() * 50}, 0)`; context.fillRect(0, 0, 320, 240); }, 50);
+    return canvas.captureStream(20);
+  };
+};
+
 export const checks = [
+  ...['webcam-photo', 'barcode-scanner', 'camera-filters'].map((tool) => ({
+    tool,
+    name: `the picture of a camera that does not begin at once in ${tool} comes with the next try`,
+    async run({ open }) {
+      const page = await (await open({ init: lateCamera })).openTool(tool);
+      if (tool !== 'camera-filters') await page.click('#tool-widget [data-start]');
+      await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth === 320, null, { timeout: 20000 });
+    },
+  })),
   {
     tool: 'gradient-generator',
     name: 'Tab reaches every color field of a page, forwards and backwards',
