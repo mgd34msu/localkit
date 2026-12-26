@@ -21,6 +21,7 @@ import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exp
 import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 import { needsCanvas, prepareFilm } from './shared/film-player.js';
+import { withLength } from './shared/webm-length.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 // 64.5 gives 1:04.5. Whole seconds come without the tenths unless `tenths` asks for them.
 const clock = (seconds, tenths = false) => {
@@ -266,11 +267,18 @@ export function mountVideoStudio(host) {
   const clip = () => clips[selected] || null;
   let shown = null; // the file in the preview, the only one that has a link
   let shownAt = null; // the time of the picture on the screen, which can be a little before the playhead
+  // What the player gets for a file. In a recording that does not state its length, WebKit on Linux jumps to no place behind the
+  // part that it has read, so the length is written in. The export reads the file itself.
+  const played = new WeakMap();
+  const playedAs = async file => {
+    if (!played.has(file)) played.set(file, await withLength(file).catch(() => file));
+    return played.get(file);
+  };
   const showFile = file => {
     if (file === shown) return;
     shown = file;
     shownAt = null;
-    if (file) { prepareFilm(video, file); video.src = links.url(file, 'clip'); return; }
+    if (file) { prepareFilm(video, file); video.src = links.url(played.get(file) || file, 'clip'); return; }
     video.removeAttribute('src');
     video.load();
     links.release('clip');
@@ -352,7 +360,10 @@ export function mountVideoStudio(host) {
           files.set(name, new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' }));
           session.link(files.get(name), name);
         }
-        const file = files.get(name), c = { ...NEW_CLIP, ...meta, key: ++lastKey, file };
+        const file = files.get(name);
+        await playedAs(file);
+        if (session.stopped) return;
+        const c = { ...NEW_CLIP, ...meta, key: ++lastKey, file };
         // Version 1.1.0 stored browser recordings without their length and the end that follows from it, and no clip
         // with the information whether it has sound.
         if (!(c.duration > 0 && Number.isFinite(c.duration))) {
@@ -409,7 +420,7 @@ export function mountVideoStudio(host) {
     const v = document.createElement('video');
     v.preload = 'auto';
     v.muted = true;
-    const url = URL.createObjectURL(file);
+    let url;
     const done = () => { URL.revokeObjectURL(url); v.removeAttribute('src'); };
     // The time that the browser tells for the picture on the screen, or undefined after so many milliseconds.
     const next = () => new Promise(found => { v.requestVideoFrameCallback?.((_, picture) => found(picture.mediaTime)); }), first = next();
@@ -436,7 +447,7 @@ export function mountVideoStudio(host) {
       done();
     };
     v.onerror = () => { reject(new Error('probe')); done(); };
-    v.src = url;
+    playedAs(file).then(blob => { v.src = url = URL.createObjectURL(blob); });
   });
   // When the browser shows the first picture of a file. Parts that were cut out of a recording can begin at any time.
   const firstPictures = new WeakMap();
@@ -487,7 +498,7 @@ export function mountVideoStudio(host) {
       // The clip was removed meanwhile. Its card asks again when Undo brings it back.
       if (length === undefined) { thumbs.delete(file); return; }
       // Safari draws a video only when it stands in the page and could be seen.
-      const v = document.createElement('video'), url = URL.createObjectURL(file);
+      const v = document.createElement('video'), url = URL.createObjectURL(await playedAs(file));
       v.setAttribute('aria-hidden', 'true');
       v.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none';
       v.toggleAttribute('data-drawn', needsCanvas(file)); // no place on the page

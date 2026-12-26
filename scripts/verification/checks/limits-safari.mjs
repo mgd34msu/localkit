@@ -96,8 +96,8 @@ export const checks = [
       // Written to a pipe, so the length is not stored, as in a recording from the browser.
       writeFileSync(live, toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=10:d=3', '-c:v', 'libvpx', '-f', 'webm', '-live', '1', '-']));
       const session = await open({ init: `(${(value) => {
-        const { get } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration');
-        Object.defineProperty(HTMLMediaElement.prototype, 'duration', { configurable: true, get() { const own = get.call(this); return own === Infinity || Number.isNaN(own) ? value : own; } });
+        // Always, because the player gets the recording with its length written in, and here LocalKit is to measure it.
+        Object.defineProperty(HTMLMediaElement.prototype, 'duration', { configurable: true, get: () => value });
       }})(${none})` });
       let page = await session.openTool('video-trim-widget');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles(live);

@@ -158,6 +158,12 @@ export function channelWeights(count, speakers = 0) {
   return Array.from({ length: count }, (_, i) => bits[i] === 8 ? 0 : bits[i] & 0x730 ? 1.41 : 1);
 }
 
+// Lets the browser read a sound file. WebKit never answers when it is asked to decode nothing.
+export const openSound = async (data, rate = 44100) => {
+  if (!data.byteLength) throw new Error('The file is empty.');
+  return new OfflineAudioContext(1, 1, rate).decodeAudioData(data);
+};
+
 // Samples of the first sound track as { sampleRate, channels, speakers, bits, full }: one Float32Array per channel, at the file's own
 // sample rate or, when that is lower, at `lowest`. `bits` is the depth for a WAV file that is to keep that of the recording, and
 // with `full` wavParts() writes its samples as they were.
@@ -165,7 +171,7 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
   // The browser converts the sound to the rate it is asked for. It does not tell which channel is which, so for more than
   // two the media engine is asked first.
   const decode = async (data, rate, most = 2) => {
-    const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(data);
+    const sound = await openSound(data, rate);
     if (sound.numberOfChannels > most) return undefined;
     await knownFull;
     return { full: browserFull, sampleRate: rate, channels: Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), speakers: speakersOf(sound.numberOfChannels) };
@@ -392,7 +398,7 @@ export function wavBytes(...sound) {
 let browserFull = 32767;
 const knownFull = (async () => {
   if (!globalThis.OfflineAudioContext) return;
-  const loud = await wavBlob([new Float32Array(64).fill(1)], 44100).arrayBuffer(), read = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(loud);
+  const loud = await wavBlob([new Float32Array(64).fill(1)], 44100).arrayBuffer(), read = await openSound(loud);
   if (read.getChannelData(0)[32] < 1) browserFull = 32768;
 })().catch(() => {});
 

@@ -15,7 +15,7 @@ import { afterOlderTab, afterOwnChange, boardParts, dayParts, emptyNote, linePar
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
-import { channelsOf, waveform } from './shared/sound.js';
+import { channelsOf, openSound, waveform } from './shared/sound.js';
 import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, goneNote, isGone, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
@@ -2109,6 +2109,8 @@ function mountSpeech(host) {
   });
   return () => { if (available) { current = null; speech.onvoiceschanged = null; speech.cancel(); } };
 }
+// Why a chosen file could not be read. `otherwise` is for one that the browser does not understand.
+const whyUnread = async (file, otherwise) => !file.size ? `${file.name} is empty.` : await isGone(file) ? goneNote(file.name, { again: 'Choose' }) : otherwise;
 const trimClock = seconds => {
   const total = Math.max(0, Math.round(seconds * 100) / 100);
   const minutes = Math.floor(total / 60);
@@ -2219,14 +2221,19 @@ function mountTrimWidget(host, kind) {
     showControls();
     showSelection();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = URL.createObjectURL(file);
+    objectUrl = '';
+    preview.removeAttribute('src');
+    status.textContent = 'Loading preview…';
+    // In a recording that does not state its length, WebKit on Linux jumps to no place behind the part that it has read.
+    const played = await withLength(chosen).catch(() => chosen);
+    if (file !== chosen) return;
+    objectUrl = URL.createObjectURL(played);
     if (!audio) prepareFilm(preview, file);
     preview.src = objectUrl;
-    status.textContent = 'Loading preview…';
     try {
       let length = 0;
       if (audio) {
-        const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await file.arrayBuffer())
+        const decoded = await openSound(await file.arrayBuffer())
           .catch(() => { throw new Error(`This browser cannot open ${chosen.name}. Audio Converter can turn many other formats into WAV.`); });
         if (file !== chosen) return; // another file was chosen meanwhile
         length = decoded.duration;
@@ -2250,7 +2257,8 @@ function mountTrimWidget(host, kind) {
       showSelection();
       status.textContent = `Loaded ${file.name} (${trimClock(duration)}). Drag the sliders or type the times, then export.`;
     } catch (error) {
-      if (file === chosen) status.textContent = reasonOf(error);
+      const reason = await whyUnread(chosen, reasonOf(error));
+      if (file === chosen) status.textContent = reason;
     }
   }, { keep: true });
   exportButton.addEventListener('click', async () => {
@@ -2304,6 +2312,7 @@ function mountTrimWidget(host, kind) {
     }
   });
   return () => {
+    file = null;
     controller?.abort();
     clearTimeout(timer);
     preview.pause?.();
@@ -3567,7 +3576,7 @@ function mountBpmKey(host) {
     const turns = { signal: controller.signal };
     status.textContent = 'Analyzing…';
     try {
-      const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await file.arrayBuffer());
+      const decoded = await openSound(await file.arrayBuffer());
       const mono = async rate => {
         const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
         const source = offline.createBufferSource();
@@ -3585,7 +3594,10 @@ function mountBpmKey(host) {
       face.textContent = tempo ? readable(tempo) + ' BPM' : '— BPM';
       const silent = !key && Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i)).every(channel => channel.every(value => value === 0));
       status.textContent = !key ? (silent ? 'No sound was found in this file.' : `No ${tempo ? '' : 'beat or '}key was found in this file.`) : `${tempo ? '' : 'No beat was found. '}Estimated key: ${key.key} (match ${Math.max(0, Math.round(key.match * 100))}%). Estimates from a short or noisy clip can be off, and a tempo can read as half or double.`;
-    } catch { if (run === latest) { face.textContent = '— BPM'; status.textContent = 'Could not decode that audio file.'; } }
+    } catch {
+      const reason = await whyUnread(file, 'Could not decode that audio file.');
+      if (run === latest) { face.textContent = '— BPM'; status.textContent = reason; }
+    }
   }, { keep: true });
   return () => { latest++; controller.abort(); };
 }

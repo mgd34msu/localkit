@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
-import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
+import { channelsOf, decibels, edgeFades, fitFades, gainOf, openSound, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
 import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { nextTurn } from './shared/turns.js';
@@ -23,7 +23,7 @@ const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const thousandths = v => Math.round(v * 1000) / 1000;
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 // Decodes at the rate of the mix, so that sound is converted once at most, and without opening an audio device.
-const decode = data => new OfflineAudioContext(1, 1, SR).decodeAudioData(data);
+const decode = data => openSound(data, SR);
 const copyTrack = t => ({ ...t, eq: { ...t.eq } });
 // Changes are heard while the mix plays, unless it is longer than this. The old and the new mix are in memory for a
 // moment, and ten minutes take 200 MB each.
@@ -646,11 +646,11 @@ export function mountAudioStudio(host, app) {
     return names.length ? ` Not added, because ${one ? 'it was' : 'they were'} still being read: ${andMore(names)}. Add ${one ? 'it' : 'them'} again.` : '';
   };
   onFiles($('[data-add-tracks]'), async files => {
-    const added = [], unread = [], gone = [], { signal } = reading;
+    const added = [], unread = [], empty = [], gone = [], { signal } = reading;
     unfinished.push(...files);
     say(files.length === 1 ? `Opening ${files[0].name}…` : `Opening ${files.length} files…`);
     for (const file of files) {
-      try { added.push(newTrack(file.name.replace(/\.[^.]+$/, ''), await decode(await file.arrayBuffer()), file)); } catch { (await isGone(file) ? gone : unread).push(file.name); }
+      try { added.push(newTrack(file.name.replace(/\.[^.]+$/, ''), await decode(await file.arrayBuffer()), file)); } catch { (!file.size ? empty : await isGone(file) ? gone : unread).push(file.name); }
       if (signal.aborted) return;
     }
     unfinished = unfinished.filter(file => !files.includes(file));
@@ -658,6 +658,7 @@ export function mountAudioStudio(host, app) {
     sayDone([
       added.length && `Added ${added.length} track${added.length === 1 ? '' : 's'}.`,
       gone.length && goneNote(gone.join(', '), { many: gone.length > 1, again: 'Add' }),
+      empty.length && `Could not read ${empty.join(', ')}. ${empty.length === 1 ? 'The file is' : 'The files are'} empty.`,
       unread.length && `Could not decode ${unread.join(', ')}. Audio Converter can turn many other formats into WAV.`,
     ].filter(Boolean).join(' '));
   });
