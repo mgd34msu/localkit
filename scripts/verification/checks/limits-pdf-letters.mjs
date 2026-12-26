@@ -18,12 +18,13 @@ const placesOf = (bytes) => [...toolCommand('pdftotext', ['-bbox', '-', '-'], by
 const page = async (...size) => { const document = await PDFDocument.create(); document.addPage(size); return Buffer.from(await document.save()); };
 
 const dark = ({ width, pixels }, x, y) => pixels[(y * width + x) * 3 + 1] < 128;
+const inkIn = (image, [left, top, right, bottom]) => Array.from({ length: bottom - top }, (_, y) => Array.from({ length: right - left }, (_, x) => dark(image, left + x, top + y)));
 // The part of an area with ink, as rows of true and false
 function inkOf(image, [left, top, right, bottom] = [0, 0, image.width, image.height]) {
   const box = [Infinity, Infinity, -1, -1];
   for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) if (dark(image, x, y)) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }
   assert.ok(box[2] >= 0, 'nothing is drawn there');
-  return Array.from({ length: box[3] - box[1] + 1 }, (_, y) => Array.from({ length: box[2] - box[0] + 1 }, (_, x) => dark(image, box[0] + x, box[1] + y)));
+  return inkIn(image, [box[0], box[1], box[2] + 1, box[3] + 1]);
 }
 // The share of the ink in one picture that has none within `near` pixels in the other. 0 means that the letters are the same.
 function unlike(a, b, near = 2) {
@@ -139,9 +140,10 @@ export const checks = [
     for (const word of ['שלום', 'עולם', 'مرحبا', 'LocalKit 1.2', 'كتاب جديد']) assert.ok(read.includes(word), `${word} in ${read}`);
     assert.ok(!/image/.test(toolCommand('pdfimages', ['-list', '-'], bytes).toString().split('\n').slice(2).join('')));
     const [shown, written] = [await screen(app), render(bytes)];
-    // Both have the same scale. At one pixel for a point, letters can lie one pixel apart.
+    // Both have the same scale, so they are compared where they stand. At one pixel for a point, letters can lie one pixel
+    // apart, and macOS draws them a little bolder.
     for (const [name, area] of [...notes.map((note, i) => [note, [30, Math.round((0.11 + i * 0.12) * 792), 560, Math.round((0.2 + i * 0.12) * 792)]]), ['header', [30, 10, 300, 40]]]) {
-      const share = unlike(inkOf(shown, area), inkOf(written, area), name === 'header' ? 2 : 1);
+      const share = unlike(inkIn(shown, area), inkIn(written, area), name === 'header' ? 2 : 1);
       assert.ok(share < (name === 'header' ? 0.08 : 0.03), `${name}: ${share} of the ink is somewhere else`);
     }
   }, 90000),

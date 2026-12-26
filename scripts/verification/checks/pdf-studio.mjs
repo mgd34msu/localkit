@@ -1380,7 +1380,7 @@ export const checks = [
     await page.keyboard.press('ArrowDown');
     await app.shows(2);
     assert.deepEqual([await at(), await selected()], [['page-card', 2], [2]]);
-    for (const key of ['Control+ArrowRight', 'Control+ArrowRight', 'Space']) await page.keyboard.press(key);
+    for (const key of ['ControlOrMeta+ArrowRight', 'ControlOrMeta+ArrowRight', 'Space']) await page.keyboard.press(key);
     await app.shows(4);
     assert.deepEqual([await at(), await selected(), await page.locator('[data-rail-count]').textContent()], [['page-card', 4], [2, 4], '5 pages · 2 selected']);
     // The focus stays on the page when the list changes.
