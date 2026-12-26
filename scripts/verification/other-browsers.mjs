@@ -3,9 +3,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { devices, launchDevice } from './devices.mjs';
 
-// 'firefox' or 'webkit' when the checks run there
+// 'firefox' or 'webkit' when the checks run there, or one of the devices in devices.mjs
 export const engine = process.env.ENGINE;
+export const onDevice = devices.includes(engine);
+// WebKit under Playwright on a Mac has one private file storage for all profiles. There, as on a device, every session gets
+// an address of its own.
+export const ownAddress = onDevice || (engine === 'webkit' && process.platform === 'darwin');
 
 const noCustomTools = 'Under Playwright\'s bypassCSP, WebKit does not run tools that the user added. With LOCALKIT_ALLOW_CUSTOM_TOOLS=1 they run.';
 const noCamera = 'WebKit under Playwright has neither a camera nor a microphone, not even a made-up one.';
@@ -90,8 +95,9 @@ export const cannotWork = [
 // Starts this browser for launchBrowser(). Every context has a profile on disk, because a private window keeps no files. On a
 // Playwright server the contexts are private windows.
 export async function launchOther() {
+  if (onDevice) return launchDevice(engine);
   const type = { firefox: 1, webkit: 1 }[engine] && (await import('playwright'))[engine];
-  if (!type) throw new Error(`ENGINE must be firefox or webkit, not "${engine}".`);
+  if (!type) throw new Error(`ENGINE must be firefox, webkit, ${devices.join(', ')}, not "${engine}".`);
   // Chromium gets the same by its options: a made-up camera and microphone, and lan.test as a name of this computer. For
   // WebKit, that name has to be in the hosts file.
   const settings = engine === 'firefox' ? { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'network.dns.localDomains': 'lan.test' } } : {};
@@ -120,10 +126,30 @@ export function forOther({ isMobile, permissions, ...context }) {
     ...(permissions && { permissions: permissions.filter((name) => allowed.includes(name)) }),
   };
 }
+// The checks name the keys of Windows and Linux. A Mac has others for the same.
+const macKeys = { 'Control+End': 'Meta+ArrowDown', 'Control+Home': 'Meta+ArrowUp', 'Control+ArrowRight': 'Alt+ArrowRight', 'Control+ArrowLeft': 'Alt+ArrowLeft', 'Control+Backspace': 'Alt+Backspace', 'Control+Delete': 'Alt+Delete', 'Control+y': 'Meta+Shift+z' };
+function pressMacKeys(page) {
+  for (const kind of [page.keyboard, page.locator('body'), page].map(Object.getPrototypeOf)) {
+    if (kind.hasMacKeys) continue;
+    kind.hasMacKeys = true;
+    const { press } = kind;
+    // The keys are the first value of keyboard.press() and locator.press(), and the second one of page.press().
+    kind.press = function (...given) {
+      const at = given.findIndex((value) => typeof value === 'string' && value.startsWith('Control+'));
+      if (at >= 0) given[at] = macKeys[given[at]] ?? given[at].replace('Control+', 'Meta+');
+      return press.apply(this, given);
+    };
+  }
+}
+function withoutWorkers() {
+  try { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); } catch { /* a frame without them */ }
+}
 // Gives the pages of a context what the checks use and this browser lacks.
 export async function prepareOther(context, { serviceWorkers } = {}) {
+  if (process.platform === 'darwin' && !onDevice) context.on('page', pressMacKeys);
+  if (onDevice) return serviceWorkers === 'allow' ? undefined : context.addInitScript(withoutWorkers);
   if (engine === 'webkit') {
-    if (serviceWorkers !== 'allow') await context.addInitScript(() => { try { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); } catch { /* a frame without them */ } });
+    if (serviceWorkers !== 'allow') await context.addInitScript(withoutWorkers);
     await context.addInitScript(() => { window.requestIdleCallback ??= (done) => setTimeout(done, 50); });
   } else {
     // Firefox leaves out the content that a script gives to a paste event.

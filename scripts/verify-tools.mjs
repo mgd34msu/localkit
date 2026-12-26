@@ -13,6 +13,7 @@ import { downloadInputs } from './verification/downloads.mjs';
 import { screenInputs } from './verification/on-screen.mjs';
 import { makeFixtures, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
 import { sampleProblem } from './verification/samples.mjs';
+import { engine } from './verification/other-browsers.mjs';
 import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
 import { readOptions, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 
@@ -545,7 +546,7 @@ async function verifyAll() {
   if (options.list) return console.log(selected.map(([id]) => id).join('\n'));
   if (!selected.length) return console.log(`Part ${options.part.part}/${options.part.parts} has no tools, because there are fewer tools than parts.`);
   const target = testServer();
-  await browserPath();
+  if (!engine) await browserPath();
   const missing = missingPrograms();
   if (missing.length) throw new Error(`Missing on this computer: ${missing.join(', ')}. The checks compare results with these programs.`);
   const problem = await serverProblem(target);

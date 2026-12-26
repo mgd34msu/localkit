@@ -6,6 +6,7 @@ import { fillText, firstPage, hasEnded, launchBrowser, openSession, readResult }
 import { checkResult, exact } from './check-result.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
+import { onDevice } from './other-browsers.mjs';
 import { unseenFailure } from './schedule.mjs';
 import { runWidget } from './widgets.mjs';
 
@@ -33,7 +34,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   let errors = [];
   const open = async (options = {}) => {
     const session = await openSession(browser, origin, options);
-    await session.context.route('**/*', (route) => {
+    if (!onDevice) await session.context.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (!['http:', 'https:'].includes(url.protocol) || allowed.has(url.origin)) return route.continue();
       external.add(url.origin);
@@ -51,7 +52,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
           return canvas.captureStream(20);
         };
     });
-    session.page.on('pageerror', (error) => errors.push(error.message));
+    session.page.on('pageerror', (error) => errors.push(error.message + (onDevice && error.stack ? ' ' + error.stack.slice(0, 500) : '')));
     session.page.on('console', (message) => {
       // Chromium reports a request that the page policy stops only here.
       if (message.type() === 'error' && /Content Security Policy/i.test(message.text()))
@@ -61,9 +62,9 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   };
   const categoryOf = (id) => catalog.find((row) => row[0] === id)[2];
   // One page shows the tools with a form one after another. Every other tool gets a profile of its own.
-  const formPage = async () => (await open({ context: { permissions: ['camera', 'microphone'] } })).page;
+  const formPage = () => open({ context: { permissions: ['camera', 'microphone'] } });
   const start = async () => (browser = await launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
-  const page = await firstPage(start, formPage);
+  const { page, origin: address } = await firstPage(start, formPage);
   // The last tool, and the last one in the page for the tools with a form
   let last, lastForm;
 
@@ -118,7 +119,9 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   }
 
   async function runForm(id, tool, wanted, since) {
-    const values = await fill(tool, { ...valuesFor(id, tool), ...wanted?.input });
+    // On a device LocalKit has another address than the server under test.
+    const here = (value) => (onDevice && typeof value === 'string' ? value.replaceAll(origin, address) : value);
+    const values = await fill(tool, Object.fromEntries(Object.entries({ ...valuesFor(id, tool), ...wanted?.input }).map(([key, value]) => [key, here(value)])));
     // Click the real button. The page may already show a result from filling the form, which does not count.
     await page.locator('#result').evaluate((result) => {
       for (const part of result.children) part.dataset.earlier = '';
@@ -134,7 +137,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       { timeout: patience(id, categoryOf(id)) },
     );
     const shown = await readResult(page, { canvases: true });
-    const tools = { values, page, output, fixture, origin, localServer, wanted, since, expected: expected[id] };
+    const tools = { values, page, output, fixture, origin: address, localServer, wanted, since, expected: expected[id] };
     const summary = {
       status: (await checkResult(id, shown, tools)) ? 'pass' : 'loads only',
       content: shown.content.slice(0, 350),
@@ -219,7 +222,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       const tool = definitions[id];
       if (tool.run) {
         const opened = async () => {
-          await page.goto(`${origin}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
+          await page.goto(`${address}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
           await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name);
         };
         await whileUsable(opened());

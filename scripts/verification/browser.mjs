@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { alteredServer } from './altered-server.mjs';
-import { engine, forOther, launchOther, prepareOther } from './other-browsers.mjs';
+import { openPort, scriptText } from './devices.mjs';
+import { engine, forOther, launchOther, onDevice, ownAddress, prepareOther } from './other-browsers.mjs';
 import { browserPath, notStarted, signIn, startProblem } from './target.mjs';
 
 // Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
@@ -201,14 +202,14 @@ export async function exportedFile(page, act, { timeout = 60000 } = {}) {
   await act();
   const started = Date.now();
   while (!download && Date.now() - started < timeout) {
-    const link = await page.evaluateHandle(
-      (old) =>
-        window.savedLinks > 0 ||
-        [...document.querySelectorAll('#tool-widget a[download]')].find((node) => !old.includes(node.href) && node.checkVisibility()),
-      old,
-    );
-    if (link.asElement()) await link.asElement().click();
-    if (await link.evaluate((found) => Boolean(found))) old.push(...(await page.locator('#tool-widget a[download]').evaluateAll((nodes) => nodes.map((node) => node.href))));
+    const found = await page.evaluate((old) => {
+      if (window.savedLinks > 0) return 'saved';
+      const link = [...document.querySelectorAll('#tool-widget a[download]')].find((node) => !old.includes(node.href) && node.checkVisibility());
+      link?.setAttribute('data-to-save', '');
+      return link && 'link';
+    }, old);
+    if (found === 'link') await page.locator('[data-to-save]').first().click();
+    if (found) old.push(...(await page.locator('#tool-widget a[download]').evaluateAll((nodes) => nodes.map((node) => { node.removeAttribute('data-to-save'); return node.href; }))));
     await page.waitForTimeout(100);
   }
   if (!download) throw new Error('Nothing was exported');
@@ -218,6 +219,14 @@ export async function exportedFile(page, act, { timeout = 60000 } = {}) {
 // What stands on the page when a tool, widget or Studio is there, or the message that its code could not be loaded. While
 // the code is on its way, "Loading…" stands in its place.
 export const openedTool = '#tool-form, #tool-widget > :not([data-studio-wait])';
+
+// An empty page beside `page`. An iPhone has no room for one, so WebKit of this computer draws it.
+export async function blankPage(page) {
+  if (engine !== 'iphone') return page.context().newPage();
+  const browser = await (await import('playwright')).webkit.launch(), other = await browser.newPage();
+  other.once('close', () => browser.close().catch(() => {}));
+  return other;
+}
 
 // Waits until the browser can hold a file of this many megabytes. Chromium has room for about 500 in the first seconds
 // after the first file of a new browser, before it looks how much the computer has. The pages of one session share the room.
@@ -256,11 +265,14 @@ const isHarmless = (text, origin) => /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
 export async function openSession(browser, origin, options = {}) {
   const { plainHttp = false, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
-  const standIn = plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
+  let browserContext;
+  // Where all sessions have one storage, an address of its own gives each of them an empty one.
+  const standIn = ownAddress ? await alteredServer(origin, engine === 'safari' ? { script: () => scriptText(browserContext.scripts) } : {}) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
+  if (onDevice) openPort(engine, new URL(standIn.origin).port);
   const address = new URL(standIn?.origin ?? origin);
-  if (plainHttp) address.hostname = LAN_HOST;
+  if (plainHttp && !onDevice) address.hostname = LAN_HOST;
   const target = address.origin;
-  const browserContext = await browser.newContext({
+  browserContext = await browser.newContext({
     viewport,
     acceptDownloads: true,
     serviceWorkers: 'block',

@@ -1,0 +1,31 @@
+name: Prepare a Mac
+description: Installs Node.js, the npm packages and the programs that the tests compare results with, and starts the server on port 8318.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: npm
+    - shell: bash
+      run: |
+        npm ci --no-audit --no-fund
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q imagemagick-full ffmpeg-full qpdf poppler librsvg zbar zstd gnupg libheif ios-webkit-debug-proxy gnu-tar openssl@3 > /tmp/brew.log 2>&1 || tail -20 /tmp/brew.log
+        npx playwright install webkit
+        echo '127.0.0.1 lan.test' | sudo tee -a /etc/hosts
+        for name in openssl@3 imagemagick-full ffmpeg-full; do echo "$(brew --prefix)/opt/$name/bin" >> "$GITHUB_PATH"; export PATH="$(brew --prefix)/opt/$name/bin:$PATH"; done
+        echo "$(brew --prefix)/opt/gnu-tar/libexec/gnubin" >> "$GITHUB_PATH"
+        for p in magick ffmpeg ffprobe qpdf pdftotext pdftoppm pdfinfo ssh-keygen ssh openssl gpg tar gtar bsdtar zbarimg rsvg-convert; do command -v "$p" || echo "missing: $p"; done
+        magick -size 200x60 xc:white -pointsize 30 -annotate +10+40 'A font' /tmp/font.png && echo 'ImageMagick writes text.'
+    - uses: actions/download-artifact@v8
+      with:
+        name: dist
+        run-id: ${{ env.DIST_RUN || github.run_id }}
+        github-token: ${{ github.token }}
+    - shell: bash
+      run: |
+        tar -xf dist.tar
+        rm dist.tar
+        node server.mjs > /tmp/localkit.log 2>&1 &
+        curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8318/healthz || { cat /tmp/localkit.log; exit 1; }

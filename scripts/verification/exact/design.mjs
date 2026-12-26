@@ -1,11 +1,12 @@
 // Design tools. Colour values from Python (colorsys and the published OKLab, WCAG and Display P3 formulas). Pictures are
 // compared with the browser's own drawing of the CSS that the tool shows.
 import assert from 'node:assert/strict';
+import { blankPage } from '../browser.mjs';
 import { defaultExport, json, near } from '../compare.mjs';
 import { pixelData, pixelOf, samePixels } from '../images.mjs';
 
 async function drawn(css, [width, height], page) {
-  const other = await page.context().newPage();
+  const other = await blankPage(page);
   try {
     await other.setViewportSize({ width, height });
     await other.setContent(`<style>html,body{margin:0;height:100%}body{${css}}</style>`);
