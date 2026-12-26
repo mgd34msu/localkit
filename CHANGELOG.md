@@ -33,6 +33,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - SVG Optimizer keeps the style rules that Safari reads differently for reused shapes.
 - PNG files with a wrong checksum show all of their rows in every browser, and in PDFs, when the pixels are all there.
 - Safari on a Mac no longer opens camera files and TIFF files as the small preview that they contain.
+- Pictures with fine patterns no longer get false stripes when they are made smaller in Safari.
 - Cut-off GIF, AVIF, and HEIC files open in Safari as far as they go, or get a message. Before, they were black or refused without a reason.
 - In Firefox on a screen with a color profile, such as the screen of every Mac, files made from photos, scans, AVIF, and BMP files have the right colors.
 - Brackets in lines that mix Hebrew or Arabic with English stand at the right place in pictures made in Safari.
@@ -46,6 +47,7 @@ Patch release. It repairs what 1.2.0 left open, and the faults that showed in Sa
 - Video Studio shows films whose times do not begin at 0 at the right moment in Safari and Firefox, and says there too where a cut-off film ends.
 - A film that the browser cannot open no longer holds up the other files added to Video Studio. On a Mac without AV1, AV1 films are always added, with a note.
 - The preview reaches the end of recordings that do not state their length.
+- In Firefox on a busy computer, the preview of Video Studio sometimes played a clip from the beginning of its file. It now always begins at the trim start.
 - WebM and MKV films no longer freeze the tab in Safari 27. LocalKit shows them with its own controls there.
 - In Safari, recordings of the camera, the screen, and the microphone are kept when you press Stop within the first second, and longer ones no longer miss their last second.
 - The recorders and Audio Studio say "Recording…" when the browser has begun to record, not before. Firefox can take two seconds until then, and what was said in that time is missing in the recording.
