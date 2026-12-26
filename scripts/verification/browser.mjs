@@ -344,16 +344,21 @@ export async function openSession(browser, origin, options = {}) {
       else if (tag === 'SELECT') await control.selectOption(String(value));
       else await fillText(control, value);
     }
-    // Filling the form may already have shown a result, which does not count.
-    await page.locator('#result').evaluate((result) => {
-      for (const part of result.children) part.dataset.earlier = '';
+    // Click the real button. The result of a run that followed the filling does not count, also when it comes just before the press.
+    await page.locator('#tool-form').evaluate((form) => {
+      delete form.dataset.pressed;
+      const press = () => {
+        for (const part of document.querySelector('#result').children) part.dataset.earlier = '';
+        form.dataset.pressed = '';
+      };
+      form.addEventListener('submit', press, { capture: true, once: true });
     });
     await page.locator('#tool-form #run').click();
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');
         const part = document.querySelector('#result')?.firstElementChild;
-        return form && !form.hasAttribute('aria-busy') && part && !part.matches('[data-earlier], .result-empty');
+        return form?.matches('[data-pressed]:not([aria-busy])') && part && !part.matches('[data-earlier], .result-empty');
       },
       null,
       { timeout },

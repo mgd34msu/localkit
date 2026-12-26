@@ -125,16 +125,21 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     // On a device LocalKit has another address than the server under test.
     const here = (value) => (onDevice && typeof value === 'string' ? value.replaceAll(origin, address) : value);
     const values = await fill(tool, Object.fromEntries(Object.entries({ ...valuesFor(id, tool), ...wanted?.input }).map(([key, value]) => [key, here(value)])));
-    // Click the real button. The page may already show a result from filling the form, which does not count.
-    await page.locator('#result').evaluate((result) => {
-      for (const part of result.children) part.dataset.earlier = '';
+    // Click the real button. The result of a run that followed the filling does not count, also when it comes just before the press.
+    await page.locator('#tool-form').evaluate((form) => {
+      delete form.dataset.pressed;
+      const press = () => {
+        for (const part of document.querySelector('#result').children) part.dataset.earlier = '';
+        form.dataset.pressed = '';
+      };
+      form.addEventListener('submit', press, { capture: true, once: true });
     });
     await page.locator('#tool-form #run').click();
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');
         const part = document.querySelector('#result')?.firstElementChild;
-        return form && !form.hasAttribute('aria-busy') && part && !part.matches('[data-earlier], .result-empty');
+        return form?.matches('[data-pressed]:not([aria-busy])') && part && !part.matches('[data-earlier], .result-empty');
       },
       null,
       { timeout: patience(id, categoryOf(id)) },
