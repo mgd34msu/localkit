@@ -13,7 +13,8 @@ import { downloadInputs } from './verification/downloads.mjs';
 import { screenInputs } from './verification/on-screen.mjs';
 import { makeFixtures, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
 import { sampleProblem } from './verification/samples.mjs';
-import { engine } from './verification/other-browsers.mjs';
+import { openPort } from './verification/devices.mjs';
+import { engine, onDevice } from './verification/other-browsers.mjs';
 import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
 import { readOptions, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 
@@ -579,6 +580,7 @@ async function verifyAll() {
     discard();
     throw error;
   });
+  if (onDevice) openPort(engine, new URL(localServer.origin).port);
 
   const results = [];
   const repeated = new Set();

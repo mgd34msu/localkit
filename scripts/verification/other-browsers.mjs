@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { devices, launchDevice } from './devices.mjs';
+import { allControls, appleKey, devices, launchDevice } from './devices.mjs';
 
 // 'firefox' or 'webkit' when the checks run there, or one of the devices in devices.mjs
 export const engine = process.env.ENGINE;
@@ -126,12 +126,9 @@ export function forOther({ isMobile, permissions, ...context }) {
     ...(permissions && { permissions: permissions.filter((name) => allowed.includes(name)) }),
   };
 }
-// The checks name the keys of Windows and Linux. A Mac has others for the same.
-const macKeys = { 'Control+End': 'Meta+ArrowDown', 'Control+Home': 'Meta+ArrowUp', 'Control+ArrowRight': 'Alt+ArrowRight', 'Control+ArrowLeft': 'Alt+ArrowLeft', 'Control+Backspace': 'Alt+Backspace', 'Control+Delete': 'Alt+Delete', 'Control+y': 'Meta+Shift+z' };
 // With the usual settings, Tab goes only to text fields and lists there, and with Option to every control, as elsewhere. A check that wants the
 // plain key opens its session with `plainTab: true`.
 let plainTab = false;
-const allControls = { Tab: 'Alt+Tab', 'Shift+Tab': 'Alt+Shift+Tab' };
 function pressMacKeys(page) {
   for (const kind of [page.keyboard, page.locator('body'), page].map(Object.getPrototypeOf)) {
     if (kind.hasMacKeys) continue;
@@ -140,7 +137,7 @@ function pressMacKeys(page) {
     // The keys are the first value of keyboard.press() and locator.press(), and the second one of page.press().
     kind.press = function (...given) {
       const at = given.findIndex((value) => typeof value === 'string' && (value.startsWith('Control+') || Object.hasOwn(allControls, value)));
-      if (at >= 0 && !(plainTab && Object.hasOwn(allControls, given[at]))) given[at] = allControls[given[at]] ?? macKeys[given[at]] ?? given[at].replace('Control+', 'Meta+');
+      if (at >= 0 && !(plainTab && Object.hasOwn(allControls, given[at]))) given[at] = appleKey(given[at]);
       return press.apply(this, given);
     };
   }

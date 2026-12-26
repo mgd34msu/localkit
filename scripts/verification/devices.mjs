@@ -22,6 +22,11 @@ export const devices = ['iphone', 'android', 'safari'];
 export const oneTab = 'This browser has only one tab.';
 const wait = (time) => new Promise((done) => setTimeout(done, time));
 
+// The checks name the keys of Windows and Linux. Apple systems have others for the same, and Tab reaches every control only with Option.
+const appleKeys = { 'Control+End': 'Meta+ArrowDown', 'Control+Home': 'Meta+ArrowUp', 'Control+ArrowRight': 'Alt+ArrowRight', 'Control+ArrowLeft': 'Alt+ArrowLeft', 'Control+Backspace': 'Alt+Backspace', 'Control+Delete': 'Alt+Delete', 'Control+y': 'Meta+Shift+z' };
+export const allControls = { Tab: 'Alt+Tab', 'Shift+Tab': 'Alt+Shift+Tab' };
+export const appleKey = (name) => allControls[name] ?? appleKeys[name] ?? name.replace(/^Control\+/, 'Meta+');
+
 // ---- What the page keeps for the checks
 
 // Safari saves a file without telling Playwright or safaridriver. So the page keeps what it would save, and what went wrong.
@@ -69,10 +74,26 @@ function keepErrors() {
     const tell = console[kind];
     console[kind] = (...parts) => { add(kind === 'warn' ? 'warning' : kind, parts.map((part) => part?.message ?? part).join(' ')); tell.apply(console, parts); };
   }
-  // A dialog would stop everything.
+}
+// A question of the page would stop everything on an iPhone and in Safari. It gets the answer yes.
+function answerQuestions() {
+  const add = (kind, text) => window.kept.errors.push([kind, String(text).slice(0, 400)]);
   window.alert = (text) => { add('dialog alert', text); };
   window.confirm = (text) => { add('dialog confirm', text); return window.kept.accept !== false; };
   window.prompt = (text, value = '') => { add('dialog prompt', text); return window.kept.accept === false ? null : value; };
+}
+// Drag and drop as the page sees it. Neither a phone nor WebDriver begins one of the system for a mouse.
+function dragByEvents(source, target, start, end) {
+  const place = (node, position) => { const box = node.getBoundingClientRect(); return { node, clientX: Math.floor(box.x + (position?.x ?? box.width / 2)), clientY: Math.floor(box.y + (position?.y ?? box.height / 2)) }; };
+  const dataTransfer = new DataTransfer(), send = (name, { node, clientX, clientY }) => node.dispatchEvent(new DragEvent(name, { bubbles: true, cancelable: true, composed: true, dataTransfer, clientX, clientY }));
+  const dragged = { ...place(source, start), node: source.closest('[draggable=true]') };
+  send('dragstart', dragged);
+  return new Promise((done) => (window.__pwClock?.builtins ?? window).setTimeout(done, 50)).then(() => {
+    const over = place(target, end), inside = document.elementFromPoint(over.clientX, over.clientY), goal = { ...over, node: over.node.contains(inside) ? inside : over.node };
+    send('dragenter', goal);
+    if (!send('dragover', goal)) send('drop', goal);
+    send('dragend', dragged);
+  });
 }
 
 // A file that the page kept, as Playwright gives a download
@@ -157,6 +178,12 @@ function lasting(session, steps) {
         if ([given].flat().some((file) => typeof file === 'string' && statSync(file).isDirectory())) await field.evaluate(putFiles, filesFor(given));
         else await field.setInputFiles(given, options);
       };
+      if (key === 'dragTo') return async (target, options = {}) => {
+        const { page } = await session.hold(), from = follow(page, steps), to = follow(page, target[stepsOf]);
+        if (!(await from.evaluate((node) => Boolean(node.closest('[draggable=true]'))))) return from.dragTo(to, options);
+        await to.scrollIntoViewIfNeeded();
+        await from.evaluate(`(from, [to, start, end]) => (${dragByEvents})(from, to, start, end)`, [await to.elementHandle(), options.sourcePosition, options.targetPosition]);
+      };
       return async (...given) => follow((await session.hold()).page, [...steps, [key, given]]);
     },
   });
@@ -172,7 +199,7 @@ function fillDirectly(node, value) {
 
 class PhoneSession {
   constructor(tab, connect) {
-    Object.assign(this, { tab, connect, scripts: [[keepSaved]], listeners: [], routes: [], time: 60000 });
+    Object.assign(this, { tab, connect, scripts: connect === connectAndroid ? [[keepSaved]] : [[keepSaved], [answerQuestions]], listeners: [], routes: [], time: 60000 });
     this.downloads = new Downloads(() => (this.live ? this.live.page.evaluate(() => window.kept?.saved.splice(0)) : []));
     const own = {
       context: () => this.context,
@@ -192,8 +219,8 @@ class PhoneSession {
       setViewportSize: nothing,
       bringToFront: nothing,
       close: () => this.close(),
-      // All tabs of Chrome share one context, and the clock of Playwright would stay in it for good.
-      ...(connect === connectAndroid && { clock: ownClock('chromium', (script) => this.addInitScript(script), async (script) => (await this.hold()).page.evaluate(`(async () => { ${script} })()`)) }),
+      // All tabs share one context, and the clock of Playwright would stay in it for good.
+      clock: ownClock(connect === connectAndroid ? 'chromium' : 'webkit', (script) => this.addInitScript(script), async (script) => (await this.hold()).page.evaluate(`(async () => { ${script} })()`)),
     };
     this.page = new Proxy({}, {
       get: (_, key) => {
@@ -482,21 +509,9 @@ class SafariLocator {
   async hover(options) { const { x, y } = await this.place(options); await this.page_.mouse.move(x, y); }
   async dragTo(target, { sourcePosition, targetPosition } = {}) {
     const from = await this.place({ position: sourcePosition }), { mouse } = this.page_;
-    // WebDriver starts no drag and drop of the system. The page gets the same events from a script.
     if (await this.one((node) => Boolean(node.closest('[draggable=true]')))) {
       await target.scrollIntoViewIfNeeded();
-      await this.page_.run_(`async (from, to, start, end) => {
-        const place = (selector, position) => { const [node] = window.elementsOf(selector), box = node.getBoundingClientRect(); return { node, clientX: Math.floor(box.x + (position?.x ?? box.width / 2)), clientY: Math.floor(box.y + (position?.y ?? box.height / 2)) }; };
-        const dataTransfer = new DataTransfer(), send = (name, { node, clientX, clientY }) => node.dispatchEvent(new DragEvent(name, { bubbles: true, cancelable: true, composed: true, dataTransfer, clientX, clientY }));
-        const source = place(from, start), dragged = { ...source, node: source.node.closest('[draggable=true]') };
-        send('dragstart', dragged);
-        await new Promise((done) => (window.__pwClock?.builtins ?? window).setTimeout(done, 50));
-        const over = place(to, end), inside = document.elementFromPoint(over.clientX, over.clientY), goal = { ...over, node: over.node.contains(inside) ? inside : over.node };
-        send('dragenter', goal);
-        if (!send('dragover', goal)) send('drop', goal);
-        send('dragend', dragged);
-      }`, [this.selector, target.selector, sourcePosition, targetPosition]);
-      return;
+      return this.page_.run_(`async (from, to, start, end) => (${dragByEvents})(window.elementsOf(from)[0], window.elementsOf(to)[0], start, end)`, [this.selector, target.selector, sourcePosition, targetPosition]);
     }
     await mouse.move(from.x, from.y);
     await mouse.down();
@@ -576,7 +591,8 @@ class SafariPage {
     this.keyboard = {
       down: (name) => typed({ type: 'keyDown', value: keyOf(name) }),
       up: (name) => typed({ type: 'keyUp', value: keyOf(name) }),
-      press: (combination) => {
+      press: (given) => {
+        const combination = appleKey(given);
         const parts = (combination.endsWith('++') ? [...combination.slice(0, -2).split('+'), '+'] : combination === '+' ? ['+'] : combination.split('+')).map(keyOf);
         return typed(...parts.map((value) => ({ type: 'keyDown', value })), ...parts.toReversed().map((value) => ({ type: 'keyUp', value })));
       },
@@ -700,7 +716,7 @@ async function launchSafari() {
     isConnected: () => true, on() {}, once() {}, off() {}, version: () => 'safari', contexts: () => [],
     async newContext() {
       const context = {
-        scripts: [[keepSaved], [keepErrors], [selectors]],
+        scripts: [[keepSaved], [keepErrors], [answerQuestions], [selectors]],
         pages: () => [context.page],
         // The first page of a session is the tab that is open. Another one gets a tab of its own, for as long as it is open.
         newPage: async () => {
