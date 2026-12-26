@@ -153,6 +153,24 @@ export const checks = [
       await shows(order[1]);
     },
   })),
+  {
+    tool: 'text-suite',
+    name: 'the last state that a closing page has left in localStorage stays when a tab of 1.1.0 stores in its place',
+    async run({ open: start }) {
+      const session = await start({ plainHttp: true }), old = await oldTab(session, false);
+      await old.page.evaluate(() => {
+        const savedAt = Date.now() - 1000, state = { savedAt, projectTitle: 'Left', text: 'Left by a closing page', name: 'document', wrap: true };
+        localStorage.setItem('localkit-leaving:main:text', JSON.stringify({ savedAt, title: 'Left', text: JSON.stringify(state), by: 'closed', files: [] }) + '\n');
+        window.old.save('autosave-text', { text: 'Work of the old tab', name: 'document', wrap: true });
+      });
+      const page = await open(session, 'text-suite'), shows = (text) => page.waitForFunction((text) => document.querySelector('#tool-widget textarea').value === text, text);
+      await shows('Work of the old tab');
+      assert.deepEqual(await page.locator('.earlier-projects button', { hasText: 'Open' }).allTextContents(), ['Open Left']);
+      assert.equal(await page.evaluate(() => localStorage.getItem('localkit-leaving:main:text')), null);
+      await page.locator('.earlier-projects button', { hasText: 'Open' }).click();
+      await shows('Left by a closing page');
+    },
+  },
   ...vaultCheck('an entry stays when a tab of 1.1.0 stores while no vault page is open', async (session) => {
     const page = await create(session);
     await add(page, 'Bank');
