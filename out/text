@@ -1,1 +1,7 @@
-  mCurrentFocus=Window{aa80aae u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity}
+after a double tap {"tool":"highlight","marks":1,"y":174,"page":"Page 1 of 3 · 360×270 pt · 0 text, 0 ima","says":"Highlight added to page 1, 10% from the left and 10% from the top. The"} [[1,12897,"Add to page"]]
+after a double tap {"tool":"highlight","marks":1,"y":174,"page":"Page 1 of 3 · 360×270 pt · 0 text, 0 ima","says":"Highlight added to page 1, 10% from the left and 10% from the top. The"} [[1,12842,"Add to page"]]
+after a double tap {"tool":"hand","marks":1,"y":145,"page":"Page 1 of 3 · 360×270 pt · 0 text, 0 ima","says":"Highlight added to page 1, 10% from the left and 10% from the top. The"} [[1,12950,"Add to page"],[1,13300,"Hand"]]
+{"ok":true,"version":"77884ba5196b0cc8","appVersion":"1.2.0","profile":"full","host":"0.0.
+
+--- 8318
+after a double tap {"tool":"hand","marks":1,"y":145,"page":"Page 1 of 3 · 360×270 pt · 0 text, 0 ima","says":"Highlight added to page 1, 10% from the left and 10% from the top. The"} [[1,13807,"Add to page"],[2,14103,"Hand"]]
