@@ -294,9 +294,10 @@ function lasting(session, steps) {
     },
   });
 }
+// Not for a field that a person types in: `change` comes when such a field is left, and would be one more step for Undo here.
 function fillDirectly(node, value) {
   if (node.tagName === 'LABEL') node = node.control;
-  if (node.tagName !== 'INPUT' || ['text', 'search', 'password', 'email', 'url', 'tel'].includes(node.type)) return false;
+  if (node.tagName !== 'INPUT' || ['text', 'search', 'password', 'email', 'url', 'tel', 'number'].includes(node.type)) return false;
   node.focus();
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value);
   for (const name of ['input', 'change']) node.dispatchEvent(new Event(name, { bubbles: true }));
