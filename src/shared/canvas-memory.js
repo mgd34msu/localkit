@@ -3,6 +3,8 @@
 // blank, and a tool that was running gave an empty picture without a word. main.js loads this before everything that draws.
 // The live picture of a film asks for the graphics card with `willReadFrequently: false`, because it is drawn
 // again all the time.
+import './canvas-brackets.js';
+
 const canvas = globalThis.HTMLCanvasElement?.prototype;
 if (canvas && ('oncontextlost' in canvas || 'GestureEvent' in globalThis)) { // Safari has no such event.
   const { getContext } = canvas;
@@ -10,4 +12,3 @@ if (canvas && ('oncontextlost' in canvas || 'GestureEvent' in globalThis)) { // 
     return getContext.call(this, kind, kind === '2d' ? { willReadFrequently: true, ...options } : options);
   };
 }
-if (canvas && 'GestureEvent' in globalThis) import('./canvas-brackets.js');

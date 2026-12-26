@@ -318,9 +318,7 @@ export const checks = [
         // The other lines are written from left to right as they should look.
         return [['\u05d0\u05d1 (cd) 12', 'rtl', '12 (cd) \u05d1\u05d0'], ['ab {\u05d0\u05d1}', 'ltr', 'ab {\u05d1\u05d0}'], ['\u05d0\u05d1 {\u05d2}', 'ltr', '{\u05d2} \u05d1\u05d0']].map(([line, direction, look]) => drawn(line, direction) === drawn('\u202d' + look, 'ltr')).join();
       });
-      let seen;
-      await until(async () => (seen = await same()) === 'true,true,true').catch(() => {});
-      assert.equal(seen, 'true,true,true');
+      assert.equal(await same(), 'true,true,true');
     },
   },
 ];
