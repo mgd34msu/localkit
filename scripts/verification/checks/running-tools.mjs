@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pasted } from '../browser.mjs';
+import { pasted, until } from '../browser.mjs';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const library = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').map(({ name, tool }) => ({ name, tool })));
@@ -22,17 +22,6 @@ const copiedLink = async (page, button) => {
 };
 const type = (locator, words, delay = 200) => locator.pressSequentially(words, { delay });
 
-// Waits until `read` returns something that `accept` likes, and fails with the last value otherwise.
-async function until(read, accept, label, timeout = 60000) {
-  const end = Date.now() + timeout;
-  let value;
-  do {
-    value = await read();
-    if (accept(value)) return value;
-    await pause(60);
-  } while (Date.now() < end);
-  assert.fail(`${label}; last seen: ${JSON.stringify(value)?.slice(0, 300)}`);
-}
 const shows = (page, pane, pattern) => until(() => result(page, pane).innerText(), (text) => pattern.test(text), `pane ${pane} does not show ${pattern}`);
 const idle = (page, pane = 0) => until(() => form(page, pane).getAttribute('aria-busy'), (busy) => busy === null, `pane ${pane} stays busy`);
 const linkWorks = (page, pane) => result(page, pane).locator('a.download-link').first().evaluate((link) => fetch(link.href).then((r) => r.text(), () => 'DEAD'));

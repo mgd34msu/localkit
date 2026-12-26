@@ -116,8 +116,9 @@ export async function launchOther(prefs) {
   // The clock of its sound starts only with a sound output. In a container or on GitHub, PULSE_SERVER names a PulseAudio with a silent one.
   const settings = engine === 'firefox' ? { firefoxUserPrefs: { 'gfx.color_management.mode': 2, 'gfx.color_management.rendering_intent': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'network.dns.localDomains': 'lan.test', ...prefs } } : {};
   if (process.env.ENGINE_SERVER) return type.connect(process.env.ENGINE_SERVER, { headers: { 'x-playwright-launch-options': JSON.stringify(settings) }, timeout: 90000 });
+  let hasEnded = false;
   const contexts = new Set(), browser = {
-    isConnected: () => true, on() {}, once() {}, off() {}, version: () => engine, browserType: () => type,
+    isConnected: () => !hasEnded, on() {}, once() {}, off() {}, version: () => engine, browserType: () => type,
     contexts: () => [...contexts],
     async newContext(options = {}) {
       // Firefox writes a few files again after it was closed, and WebKit leaves files of 5 MB and more in the folder for temporary files.
@@ -125,8 +126,12 @@ export async function launchOther(prefs) {
       process.once('exit', remove);
       const context = await type.launchPersistentContext(profile, { ...options, ...settings, ...(process.platform === 'linux' && { env: { ...process.env, TMPDIR: profile } }) });
       contexts.add(context);
-      context.browser = () => browser; // Each one has a process of its own.
-      context.on('close', () => { contexts.delete(context); remove(); });
+      context.browser = () => browser;
+      // Each one has a process of its own. When nobody has closed it, that process has ended by itself.
+      const { close } = context;
+      let isAsked = false;
+      context.close = (...given) => { isAsked = true; return close.apply(context, given); };
+      context.on('close', () => { contexts.delete(context); remove(); hasEnded ||= !isAsked; });
       return context;
     },
     async newPage(options) { return (await this.newContext(options)).newPage(); },

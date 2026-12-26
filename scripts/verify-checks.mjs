@@ -12,6 +12,7 @@
 // LOCALKIT_TEST_ORIGIN    server to test, default http://127.0.0.1:8318, may contain a user name and password
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
+// LOCALKIT_TEST_SLOWER    how many times longer than usual the run waits, for a slow computer or browser
 // ENGINE                  firefox or webkit: runs the checks there. Playwright's own browser is used, which
 //                         "npx playwright install firefox webkit" installs. Checks that cannot work there, see
 //                         verification/other-browsers.mjs, are left out and counted.
@@ -49,7 +50,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
-import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
+import { hasEnded, launchBrowser, openSession, slower } from './verification/browser.mjs';
 import { ownSamples, sharedSamples } from './verification/samples.mjs';
 import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
 import { engine, leftOut as cannotWorkHere, needsChromium } from './verification/other-browsers.mjs';
@@ -59,7 +60,7 @@ const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process
 let slow = job?.slow ?? 1;
 const folder = fileURLToPath(new URL('./verification/checks/', import.meta.url));
 const loadChecks = async (file) =>
-  (await import(join(folder, file))).checks.map((check, index) => ({ file, index, area: file.slice(0, -4), ...check, timeout: Math.max(check.timeout || 0, 180000) * slow }));
+  (await import(join(folder, file))).checks.map((check, index) => ({ file, index, area: file.slice(0, -4), ...check, timeout: Math.max(check.timeout || 0, 180000) * Math.max(slow, slower) }));
 
 // About how many times longer than others the checks of a file take, for an even split into parts
 const costs = { verifier: 8, media: 6, 'media-tools': 6, 'image-tools': 3, offline: 2, 'pdf-tools': 2, results: 2, 'image-formats-design': 2 };

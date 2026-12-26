@@ -3,19 +3,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { until } from '../browser.mjs';
 import { mixedLines, mixedText } from '../pdf-line-samples.mjs';
 
-// Waits until `read` returns something that `accept` likes, and fails with the last value otherwise.
-async function until(read, accept, label) {
-  const end = Date.now() + 60000;
-  let value;
-  do {
-    value = await read();
-    if (accept(value)) return value;
-    await new Promise((resolve) => setTimeout(resolve, 60));
-  } while (Date.now() < end);
-  assert.fail(`${label}; last seen: ${JSON.stringify(value)?.slice(0, 300)}`);
-}
 const stored = (page, key) => page.evaluate((name) => JSON.parse(localStorage.getItem('localkit:' + name)), key);
 const notice = (page) => page.evaluate(() => document.querySelector('#notice:not([hidden])')?.textContent || '');
 const says = (page, pattern) => until(() => notice(page), (text) => pattern.test(text), `the page does not say ${pattern}`);

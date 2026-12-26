@@ -236,6 +236,7 @@ test('npm run verify counts each result once, and an error that comes after a re
 test('npm run verify:checks names the real reason of a failure, and finds what a check did not wait for', async (t) => {
   const { code, lines } = await withModules(t, 'verify-checks.mjs', ['--jobs', '1', 'planted'], {
     '/verification/browser.mjs': `
+      export const slower = 1;
       export const hasEnded = async () => false;
       export const launchBrowser = async () => ({ isConnected: () => true, close: async () => {} });
       export const openSession = async () => {

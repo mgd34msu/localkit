@@ -16,6 +16,7 @@ import { sampleProblem } from './verification/samples.mjs';
 import { openPort } from './verification/devices.mjs';
 import { engine, onDevice } from './verification/other-browsers.mjs';
 import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
+import { slower } from './verification/browser.mjs';
 import { readOptions, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 
 const help = `Runs every tool of a running LocalKit in a browser and compares the results with exact expected ones.
@@ -602,6 +603,7 @@ async function verifyAll() {
     copies: options.jobs,
     limit: (id) =>
       1000 *
+      slower *
       // The self-test compares each result many times.
       (options['self-test'] ? 6 : 1) *
       (options.timeout ?? (['latex-editor', 'duckdb-explorer'].includes(id) ? 300 : definitions[id].run && !mediaTools.has(id) ? 120 : 240)),

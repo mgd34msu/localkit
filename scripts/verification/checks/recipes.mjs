@@ -4,19 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { until } from '../browser.mjs';
 import { toolCommand } from '../fixtures.mjs';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function until(read, accept, label, timeout = 60000) {
-  const end = Date.now() + timeout;
-  let value;
-  do {
-    value = await read();
-    if (accept(value)) return value;
-    await pause(60);
-  } while (Date.now() < end);
-  assert.fail(`${label}; last seen: ${JSON.stringify(value)?.slice(0, 400)}`);
-}
 const textFile = (name, text, mimeType = 'text/plain') => ({ name, mimeType, buffer: Buffer.from(text) });
 const log = (page) => page.locator('#recipe-log').innerText();
 const shown = (page) => page.locator('#recipe-result').innerText();

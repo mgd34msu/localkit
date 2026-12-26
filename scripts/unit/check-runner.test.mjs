@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { firstPage, openSession } from '../verification/browser.mjs';
+import { firstPage, openSession, waitLonger } from '../verification/browser.mjs';
 import { readOptions, readPart, schedule, takePart } from '../verification/schedule.mjs';
 import { startProblem } from '../verification/target.mjs';
 import './asset-urls.mjs';
@@ -154,6 +154,31 @@ const endingBrowser = () => {
   });
   return browser;
 };
+
+test('on a slow computer the limits of a check count as many times longer, and each of them once', async () => {
+  const seen = [];
+  class Frame { waitForFunction(what, arg, options) { seen.push(['frame', arg, options]); } }
+  class Page {
+    frame = new Frame();
+    setDefaultTimeout(time) { seen.push(['default', time]); }
+    async waitForFunction(...given) { await this.frame.waitForFunction(...given); }
+    async goto(...given) { seen.push(given); }
+    evaluate(...given) { seen.push(given); }
+  }
+  const page = new Page(), other = new Page();
+  waitLonger(3, page, page.frame);
+  waitLonger(3, other, other.frame);
+  other.setDefaultTimeout(1000);
+  await page.waitForFunction('what', { timeout: 7 }, { timeout: 5000, polling: 50 });
+  await page.waitForFunction('what', null);
+  page.frame.waitForFunction('what', null, { timeout: 20 });
+  await page.goto('there', { timeout: 100 });
+  page.evaluate('what', { timeout: 7 });
+  assert.deepEqual(seen, [
+    ['default', 3000], ['frame', { timeout: 7 }, { timeout: 15000, polling: 50 }], ['frame', null, undefined], ['frame', null, { timeout: 60 }],
+    ['there', { timeout: 300 }], ['what', { timeout: 7 }],
+  ]);
+});
 
 test('a page that opens while its browser ends is given up, and the browser is started once more', async (t) => {
   const before = process.env.LOCALKIT_TEST_CHROMIUM;

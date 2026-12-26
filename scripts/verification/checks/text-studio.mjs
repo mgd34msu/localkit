@@ -1,6 +1,6 @@
 // Text Studio: undo, Tab and lists, line numbers, search, transforms, statistics, files, and long texts.
 import assert from 'node:assert/strict';
-import { exportedFile } from '../browser.mjs';
+import { exportedFile, until } from '../browser.mjs';
 import { inWebKit } from '../other-browsers.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -14,13 +14,6 @@ const transform = (page, name) => click(page, `[data-transforms] [data-transform
 // Long texts take the browser a long time when they are typed in.
 const setText = (page, value) => editorOf(page).evaluate((node, text) => { node.value = text; node.dispatchEvent(new Event('input', { bubbles: true })); }, value);
 const select = (page, start, end = start) => editorOf(page).evaluate((node, [from, to]) => { node.focus(); node.setSelectionRange(from, to); }, [start, end]);
-// Waits until `read` returns something that `right` accepts.
-async function until(read, right, message, time = 30000) {
-  const end = Date.now() + time;
-  let last;
-  do { last = await read(); if (right(last)) return last; await wait(50); } while (Date.now() < end);
-  return assert.fail(`${message}: ${JSON.stringify(last)?.slice(0, 500)}`);
-}
 const file = (name, content) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
 async function openFile(page, name, content) {
   await page.locator('[data-open]').setInputFiles(file(name, content));

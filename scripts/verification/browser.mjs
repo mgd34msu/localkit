@@ -255,9 +255,38 @@ export async function roomForFile(context, megabytes) {
 }
 
 // How long the page may take for one step. Only a page that hangs reaches it, so it leaves room for a very busy computer.
-// LOCALKIT_TEST_SLOWER=4 waits four times as long, for a slow computer or browser.
+// LOCALKIT_TEST_SLOWER=4 waits four times as long, for a slow computer or browser. That counts for the limits that a check
+// states itself, too.
 export const slower = Number(process.env.LOCALKIT_TEST_SLOWER) || 1;
-export const patience = 60000 * slower;
+const patience = 60000;
+const waiting = ['waitForFunction', 'waitForSelector', 'waitForEvent', 'waitForURL', 'waitForLoadState', 'waitForRequest', 'waitForResponse', 'waitFor', 'goto', 'reload', 'goBack', 'goForward',
+  'click', 'dblclick', 'tap', 'hover', 'fill', 'press', 'pressSequentially', 'check', 'uncheck', 'setChecked', 'selectOption', 'setInputFiles', 'dragTo', 'innerText', 'textContent', 'inputValue', 'screenshot'];
+const longer = new WeakSet();
+let isCounted = false;
+/** Lets the limits in the options of these methods, and those of setDefaultTimeout(), count `times` as long on all objects of the same kinds. */
+export function waitLonger(times, ...objects) {
+  for (const kind of objects.map(Object.getPrototypeOf)) {
+    if (longer.has(kind)) continue;
+    longer.add(kind);
+    const change = (name, make) => { if (Object.hasOwn(kind, name)) kind[name] = make(kind[name]); };
+    change('setDefaultTimeout', (method) => function (time) { return method.call(this, time * times); });
+    for (const name of waiting) change(name, (method) => function (...given) {
+      const options = given.at(-1);
+      // A page hands its work on to its frame, and a locator does that too. Each limit counts once.
+      if (isCounted || !Number.isFinite(options?.timeout)) return method.apply(this, given);
+      isCounted = true;
+      try { return method.apply(this, [...given.slice(0, -1), { ...options, timeout: options.timeout * times }]); } finally { isCounted = false; }
+    });
+  }
+}
+/** Waits until `read` returns something that `accept` likes, and fails with the last value otherwise. */
+export async function until(read, accept, label, timeout = patience) {
+  for (const end = Date.now() + timeout * slower; ; await new Promise((resolve) => setTimeout(resolve, 60))) {
+    const value = await read();
+    if (accept(value)) return value;
+    if (Date.now() > end) throw new Error(`${label}; last seen: ${JSON.stringify(value)?.slice(0, 500)}`);
+  }
+}
 
 // How Chromium, Firefox and WebKit call a request that the page gave up, because it was left or needs the answer no more.
 // A server that does not answer has other words.
@@ -315,10 +344,11 @@ export async function openSession(browser, origin, options = {}) {
   // Where the page answers its questions itself, see answerQuestions() in devices.mjs
   if (onDevice && dialogs === 'dismiss') await browserContext.addInitScript(() => { window.kept.accept = false; });
   if (init) await browserContext.addInitScript(init);
-  browserContext.setDefaultTimeout(patience);
+  browserContext.setDefaultTimeout(patience * slower);
   const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   if (slow > 1) browserContext.on('page', (page) => slowDown(page).catch(() => {}));
   const page = await whileRunning(browser, browserContext.newPage());
+  if (slower !== 1) waitLonger(slower, page, page.mainFrame?.() ?? page, page.locator?.('body') ?? page);
   const log = [];
   page.on('pageerror', (error) => { if (!isHarmless(error.message, origin)) log.push('pageerror: ' + error.message); });
   page.on('console', (message) => {

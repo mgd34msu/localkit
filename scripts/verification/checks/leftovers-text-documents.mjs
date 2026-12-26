@@ -2,7 +2,7 @@
 // of a chain, zoom, page numbers, fonts, crops of turned pages, word counts, and drafts after erasing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { exportedFile } from '../browser.mjs';
+import { exportedFile, until } from '../browser.mjs';
 import { editor, plain } from '../image-editor-page.mjs';
 import { gifFile } from '../gif-samples.mjs';
 import { hasInk, render, words } from '../pdf-read.mjs';
@@ -16,16 +16,6 @@ const set = (page, selector, value) => at(page, selector).evaluate((node, value)
   for (const type of ['input', 'change']) node.dispatchEvent(new Event(type, { bubbles: true }));
 }, value);
 const statusOf = (page) => at(page, '[role=status]').textContent();
-async function until(read, accept, label, timeout = 15000) {
-  const end = Date.now() + timeout;
-  let value;
-  do {
-    value = await read();
-    if (accept(value)) return value;
-    await wait(60);
-  } while (Date.now() < end);
-  assert.fail(`${label}; last seen: ${JSON.stringify(value)?.slice(0, 300)}`);
-}
 const says = (page, pattern, timeout) => until(() => statusOf(page), (text) => pattern.test(text), `the status line does not say ${pattern}`, timeout);
 const links = (page) => page.locator('#tool-widget a[download]').count();
 const offered = async (page) => until(() => links(page), (count) => count > 0, 'no download link is shown', 40000).catch(async (error) => assert.fail(`${error.message}; the status line says "${await statusOf(page)}"`));
