@@ -2,7 +2,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { fillText, firstPage, hasEnded, launchBrowser, openSession, readResult, slower } from './browser.mjs';
+import { fillText, firstPage, hasEnded, isHarmless, launchBrowser, openSession, readResult, slower } from './browser.mjs';
 import { checkResult, exact } from './check-result.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
@@ -48,12 +48,14 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
           canvas.width = 320;
           canvas.height = 200;
           const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#145577';
-          ctx.fillRect(0, 0, 320, 200);
+          // Safari sends a picture of a canvas only when something was drawn. A screen sends its first one in any case.
+          const draw = () => { ctx.fillStyle = '#145577'; ctx.fillRect(0, 0, 320, 200); };
+          draw();
+          setInterval(draw, 50);
           return canvas.captureStream(20);
         };
     });
-    session.page.on('pageerror', (error) => errors.push(error.message + (onDevice && error.stack ? ' ' + error.stack.slice(0, 500) : '')));
+    session.page.on('pageerror', (error) => { if (!isHarmless(error.message, origin)) errors.push(error.message + (onDevice && error.stack ? ' ' + error.stack.slice(0, 500) : '')); });
     session.page.on('console', (message) => {
       // Chromium reports a request that the page policy stops only here.
       if (message.type() === 'error' && /Content Security Policy/i.test(message.text()))

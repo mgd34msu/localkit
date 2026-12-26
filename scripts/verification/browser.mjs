@@ -262,7 +262,7 @@ const givenUp = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request ca
 // notices that and goes on.
 // The same words follow a file of the app that was still on its way when the page was left. A file that really fails comes as `requestfailed`.
 // A ResizeObserver whose work changes a size again gets the rest with the next picture. Chromium keeps that to itself.
-const isHarmless = (text, origin) => /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12} due to access control checks\.$|^ResizeObserver loop completed with undelivered notifications\.$/.test(text)
+export const isHarmless = (text, origin) => /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12} due to access control checks\.$|^ResizeObserver loop completed with undelivered notifications\.$/.test(text)
   || / due to access control checks\.$/.test(text) && ['127.0.0.1', 'localhost', 'lan.test'].some((name) => text.includes(`/${name}:${new URL(origin).port}/`));
 
 // Opens a fresh browser profile. `log` collects page errors, console errors, failed requests except canceled ones, and

@@ -6,11 +6,13 @@ import { defaultExport, json, near } from '../compare.mjs';
 import { pixelData, pixelOf, samePixels } from '../images.mjs';
 
 async function drawn(css, [width, height], page) {
-  const other = await blankPage(page);
+  const other = await blankPage(page), edge = 20;
   try {
-    await other.setViewportSize({ width, height });
-    await other.setContent(`<style>html,body{margin:0;height:100%}body{${css}}</style>`);
-    return pixelData(await other.screenshot());
+    // Safari puts the shadow of its bar on the first line of a page and cuts the corners of the window off.
+    await other.setViewportSize({ width: width + 2 * edge, height: height + 2 * edge });
+    await other.setContent(`<!doctype html><style>html{background:#fff}body{position:absolute;left:${edge}px;top:${edge}px;margin:0;width:${width}px;height:${height}px;${css}}</style>`);
+    const pixels = pixelData(await other.screenshot()), line = 4 * (width + 2 * edge);
+    return Buffer.concat(Array.from({ length: height }, (_, y) => pixels.subarray((y + edge) * line + 4 * edge, (y + edge) * line + 4 * (edge + width))));
   } finally {
     await other.close();
   }

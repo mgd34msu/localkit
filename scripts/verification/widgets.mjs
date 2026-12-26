@@ -11,6 +11,7 @@ import { BarcodeFormat, decodeCode } from './downloads.mjs';
 import { seenWithProtanopia } from './exact/images.mjs';
 import { imageDimensions, pixelData, pixelOf } from './images.mjs';
 import { pcm, pictures, sameFilm, verifyMedia } from './media.mjs';
+import { engine } from './other-browsers.mjs';
 import { leave } from './studio.mjs';
 
 // Notes every tone with its frequency, and measures what reaches the loudspeaker.
@@ -79,9 +80,15 @@ const recorder = {
     }
     const [frame] = pictures(path, 'null', 0);
     const [r, g, b] = [0, 1, 2].map((channel) => frame.filter((_, i) => i % 3 === channel).reduce((sum, value) => sum + value, 0) / (frame.length / 3));
-    // The screen of the test shows one colour, the sample camera is green.
+    // The screen of the test shows one colour, the sample camera is green. The one of Safari shows a row of colours among others.
     if (id === 'screen-recorder') [r, g, b].forEach((value, i) => near(value, [0x14, 0x55, 0x77][i], 14, 'Colour of the screen'));
-    else assert.ok(g > r + 40 && g > b + 40, `The camera picture is not green: ${r}, ${g}, ${b}`);
+    else if (engine === 'safari') {
+      const [part] = pictures(path, 'crop=160:90:22:300', 0), colours = [[255, 255, 255], [255, 255, 0], [0, 255, 255], [0, 128, 0], [255, 0, 255], [255, 0, 0], [0, 0, 255]];
+      for (const [i, colour] of colours.entries()) {
+        const at = 3 * (24 * 160 + Math.round(12 + 23.4 * i));
+        colour.forEach((value, channel) => near(part[at + channel], value, id === 'webcam-photo' ? 4 : 32, `Colour ${i + 1} of the camera, channel ${channel + 1}`));
+      }
+    } else assert.ok(g > r + 40 && g > b + 40, `The camera picture is not green: ${r}, ${g}, ${b}`);
   },
 };
 const trimmer = (sample) => ({

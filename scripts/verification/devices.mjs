@@ -65,7 +65,7 @@ export function keepSaved() {
     return btoa(parts.join(''));
   };
   const keep = (link) => {
-    const file = { name: link.download };
+    const file = { name: link.download, id: crypto.getRandomValues(new Uint32Array(2)).join() };
     // Asked for at once, because the page may take the address back.
     fetch(link.href).then((answer) => answer.blob()).then(async (blob) => { file.base64 = await base64(blob); }, (error) => { file.error = String(error); }).then(() => window.kept.saved.push(file));
   };
@@ -87,6 +87,12 @@ export function keepSaved() {
     clipboard.writeText = async (text) => { await writeText.call(clipboard, text); last = String(text); };
     clipboard.readText = async () => last;
   }
+}
+// Runs in the page. Returns the files that the check does not have yet.
+function savedFiles(told) {
+  if (!window.kept) return [];
+  window.kept.saved = window.kept.saved.filter(({ id }) => !told.includes(id));
+  return window.kept.saved;
 }
 // For Safari on a Mac, where nobody tells about errors either
 function keepErrors() {
@@ -168,7 +174,7 @@ function download({ name, base64, error }) {
 class Downloads extends EventEmitter {
   constructor(ask) {
     super();
-    this.ask = ask;
+    Object.assign(this, { ask, told: [] });
     this.on('newListener', () => this.watch());
   }
   async watch() {
@@ -176,8 +182,9 @@ class Downloads extends EventEmitter {
     this.watching = true;
     await wait(0);
     while (this.listenerCount('download')) {
-      const saved = await this.ask().catch(() => []);
-      for (const file of saved ?? []) this.emit('download', download(file));
+      // An answer can get lost while the page does something else. So a file stays there until the next question names it.
+      const saved = await this.ask(this.told).catch(() => []);
+      for (const file of saved ?? []) if (!this.told.includes(file.id)) { this.told.push(file.id); this.emit('download', download(file)); }
       await wait(150);
     }
     this.watching = false;
@@ -270,7 +277,7 @@ function fillDirectly(node, value) {
 class PhoneSession {
   constructor(tab, connect) {
     Object.assign(this, { tab, connect, scripts: connect === connectAndroid ? [[keepSaved]] : [[keepSaved], [answerQuestions], [addPointers]], listeners: [], routes: [], time: 60000 });
-    this.downloads = new Downloads(() => (this.live ? this.live.page.evaluate(() => window.kept?.saved.splice(0)) : []));
+    this.downloads = new Downloads((told) => (this.live ? this.live.page.evaluate(savedFiles, told) : []));
     const own = {
       context: () => this.context,
       on: (name, act) => { this.listen(name, act); return this.page; },
@@ -561,10 +568,10 @@ class SafariLocator {
     }
   }
   // Where the pointer has to go, as soon as nothing covers the element any more
-  async place({ timeout = this.page_.time, position, force = false } = {}) {
+  async place({ timeout = this.page_.time, position, force = false, guard = false } = {}) {
     const end = Date.now() + timeout;
     for (;;) {
-      const place = await this.one(async (node, [position, force]) => {
+      const place = await this.one(async (node, [position, force, guard]) => {
         if (!node.checkVisibility({ visibilityProperty: true }) || (node.disabled && !force)) return null;
         const seen = node.getBoundingClientRect();
         if (seen.top < 0 || seen.left < 0 || seen.bottom > innerHeight || seen.right > innerWidth) node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -572,15 +579,32 @@ class SafariLocator {
         const { requestAnimationFrame } = window.__pwClock?.builtins ?? window;
         await new Promise((done) => requestAnimationFrame.call(window, () => requestAnimationFrame.call(window, done)));
         const box = node.getBoundingClientRect(), x = Math.floor(box.x + (position?.x ?? box.width / 2)), y = Math.floor(box.y + (position?.y ?? box.height / 2)), top = document.elementFromPoint(x, y);
-        return force || (top && (node.contains(top) || top.contains(node) || top.closest('label')?.control === node)) ? { x, y } : null;
-      }, [position, force], { timeout });
+        const fits = (top) => top && (node.contains(top) || top.contains(node) || top.closest('label')?.control === node);
+        if (!force && !fits(top)) return null;
+        // A picture above that comes meanwhile may push the element away. Then nothing else gets the click.
+        if (guard) {
+          let isMissed;
+          const names = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'contextmenu', 'auxclick'];
+          const look = (event) => { if (!event.isTrusted) return; isMissed ??= !event.composedPath().includes(node) && !fits(event.target); if (isMissed) { event.stopImmediatePropagation(); event.preventDefault(); } };
+          for (const name of names) window.addEventListener(name, look, true);
+          window.endGuard = () => { for (const name of names) window.removeEventListener(name, look, true); return isMissed; };
+        }
+        return { x, y };
+      }, [position, force, guard && !force], { timeout });
       if (place) return place;
       if (Date.now() > end) throw new Error(`Timeout ${timeout}ms exceeded. Something covers ${this.selector}, or it is not shown.`);
       await wait(60);
     }
   }
   // Real clicks, which count as actions of the user
-  async click(options = {}) { const { x, y } = await this.place(options); await this.page_.mouse.click(x, y, options); }
+  async click(options = {}) {
+    for (const end = Date.now() + (options.timeout ?? this.page_.time); ;) {
+      const { x, y } = await this.place({ ...options, guard: true });
+      await this.page_.mouse.click(x, y, options);
+      if (!(await this.page_.run_('async () => { const isMissed = window.endGuard?.(); delete window.endGuard; return isMissed; }'))) return;
+      if (Date.now() > end) throw new Error(`Timeout exceeded. ${this.selector} moves away from every click.`);
+    }
+  }
   dblclick(options) { return this.click({ ...options, clickCount: 2 }); }
   tap(options) { return this.click(options); }
   async hover(options) { const { x, y } = await this.place(options); await this.page_.mouse.move(x, y); }
@@ -597,19 +621,25 @@ class SafariLocator {
     await mouse.move(to.x, to.y, { steps: 10 });
     await mouse.up();
   }
-  fill(value, options) {
-    return this.one((node, value) => {
-      if (node.tagName === 'LABEL') node = node.control;
-      node.focus();
-      if (node.isContentEditable) {
-        getSelection().selectAllChildren(node);
-        if (value) document.execCommand('insertText', false, value); else document.execCommand('delete');
-        return;
-      }
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value);
-      node.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-      if (!['textarea', 'text', 'search', 'password'].includes(node.type)) node.dispatchEvent(new Event('change', { bubbles: true }));
-    }, String(value), options);
+  async fill(value, options) {
+    for (const end = Date.now() + (options?.timeout ?? this.page_.time); ; await wait(60)) {
+      const isDone = await this.one((node, value) => {
+        if (node.tagName === 'LABEL') node = node.control;
+        if (node.disabled || node.readOnly) return false;
+        node.focus();
+        if (node.isContentEditable || ['textarea', 'text', 'search', 'password', 'email', 'tel', 'url'].includes(node.type)) {
+          // As typed: the browser sends `input` now and `change` when the field is left, and keeps to the longest text allowed.
+          if (node.isContentEditable) getSelection().selectAllChildren(node); else node.select();
+          if (value) document.execCommand('insertText', false, value); else document.execCommand('delete');
+          return true;
+        }
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value);
+        for (const name of ['input', 'change']) node.dispatchEvent(new Event(name, { bubbles: true }));
+        return true;
+      }, String(value), options);
+      if (isDone) return;
+      if (Date.now() > end) throw new Error(`Timeout exceeded. ${this.selector} cannot be changed.`);
+    }
   }
   clear(options) { return this.fill('', options); }
   async press(key) { await this.focus(); await this.page_.keyboard.press(key); }
@@ -648,7 +678,7 @@ const keyOf = (name) => keys[name] ?? (/^Key[A-Z]$/.test(name) ? name[3].toLower
 class SafariPage {
   constructor(session, context, tab) {
     Object.assign(this, { session: '/session/' + session, context_: context, tab, time: 60000, news: new EventEmitter() });
-    this.downloads = new Downloads(() => this.run_('async () => window.kept?.saved.splice(0) ?? []'));
+    this.downloads = new Downloads((told) => this.evaluate(savedFiles, told));
     const act = (actions) => ask('POST', this.session + '/actions', { actions });
     const pointer = (...steps) => act([{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: steps }]);
     const at = (x, y, duration = 0) => ({ type: 'pointerMove', duration, x: Math.round(x), y: Math.round(y) });
@@ -735,9 +765,12 @@ class SafariPage {
   once(name, act) { (name === 'download' ? this.downloads : this.news).once(name, act); return this; }
   off(name, act) { (name === 'download' ? this.downloads : this.news).off(name, act); return this; }
   waitForEvent(name, { timeout = this.time } = {}) { return name === 'download' ? this.downloads.next(timeout) : new Promise((done) => this.news.once(name, done)); }
-  async screenshot() { return Buffer.from(await ask('GET', this.session + '/screenshot'), 'base64'); }
+  async screenshot() {
+    await this.run_('async () => { const { requestAnimationFrame } = window.__pwClock?.builtins ?? window; for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame.call(window, done)); }');
+    return Buffer.from(await ask('GET', this.session + '/screenshot'), 'base64');
+  }
   addInitScript(...script) { return this.context_.addInitScript(...script); }
-  setContent(html) { return this.goto('about:blank').then(() => this.run_('async (html) => { document.open(); document.write(html); document.close(); }', [html])); }
+  setContent(html) { return this.goto('about:blank').then(() => this.run_('async (html) => { document.open(); document.write(html); document.close(); }', [html])).then(() => this.waitForLoadState()); }
   // The window has a bar above the page, whose height is only known from the difference.
   async setViewportSize({ width, height }) {
     const [bar, side] = await this.run_('async () => [outerHeight - innerHeight, outerWidth - innerWidth]');
