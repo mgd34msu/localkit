@@ -508,6 +508,8 @@ export async function lengthFrom(job, start, kind) {
 // until the player has seen their end, 0 or nothing in Safari on a Mac, and in WebKit on Linux only the part that is read.
 // When the end does not come within `wait` milliseconds and the file does not say it either, the media engine measures it.
 export async function playableDuration(media, file, wait = 10000) {
+  // WebKit on Linux plays a picture as a film without a length.
+  if (media.duration === 0 && await import('./pictures.js').then(({ contentFormat }) => contentFormat(file))) throw new Error(`This browser cannot play ${file.name}. Video Converter can turn many other formats into MP4.`);
   const isEndless = media.duration === Infinity;
   if (isEndless) {
     await new Promise(resolve => {
