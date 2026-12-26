@@ -289,6 +289,82 @@ export function controlUsesKey(control, event) {
   return press;
 }
 
+// ---- Undo in number, date and time fields ----
+
+// Chromium and WebKit cannot take back what the arrow keys, the mouse wheel or the small buttons of such a field have
+// changed, and no browser can undo a date or a time. followFieldSteps() does that: Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y go
+// through the values of a field one step after the other. A run of typing is one step.
+const STEPPED_INPUTS = /^(?:number|date|time|datetime-local|month|week)$/;
+const fieldSteps = new WeakMap(); // field -> { value, told, undo, redo, typing }
+let place = null; // the step at which the history of createHistory() stands
+
+const isStepped = node => Boolean(node?.matches?.('input') && STEPPED_INPUTS.test(node.type) && !node.disabled && !node.readOnly);
+// What is known about a field. Another value than the one seen last was written by the page, such as by the Undo of a
+// Studio or by a preset, so the steps before it lead nowhere. `told` is the value of the last `change` event.
+function stepsOf(field) {
+  let steps = fieldSteps.get(field);
+  if (steps?.value !== field.value) fieldSteps.set(field, steps = { value: field.value, told: field.value, undo: [], redo: [], typing: false });
+  return steps;
+}
+// Whether Ctrl+Z or Ctrl+Y belongs to the field, although a Studio has a history: the field has a step that was made where
+// that history stands now, as in a setting for what is done next. So the field and the history are taken back, and done
+// again, in the order in which the user did things.
+function holdsStep(node, redo) {
+  const steps = fieldSteps.get(node);
+  return steps !== undefined && steps.value === node.value && (redo ? steps.redo : steps.undo).at(-1)?.place === place;
+}
+
+// Called once for the whole app. `page` is the window, which hears a key after every Studio had it.
+export function followFieldSteps(page) {
+  let typing = false; // whether the last key in a field was one of typing
+  const on = (name, listener, capture = true) => page.addEventListener(name, listener, capture);
+  const look = node => isStepped(node) ? stepsOf(node) : null;
+  const endRun = node => { const steps = look(node); if (steps) steps.typing = false; };
+  on('focusin', ({ target }) => look(target));
+  on('focusout', ({ target }) => endRun(target));
+  for (const name of ['pointerdown', 'wheel']) on(name, ({ target }) => { typing = false; endRun(target); }, { capture: true, passive: true });
+  on('keydown', ({ target, key, ctrlKey, metaKey }) => {
+    if (['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock'].includes(key)) return;
+    typing = !ctrlKey && !metaKey && (key.length === 1 || ['Backspace', 'Delete', 'Unidentified'].includes(key));
+    if (!typing) endRun(target); else look(target);
+  });
+  on('input', event => {
+    const field = event.target, steps = fieldSteps.get(field);
+    if (!event.isTrusted || !isStepped(field)) return;
+    if (!steps) { stepsOf(field); return; }
+    if (steps.value === field.value) return;
+    // Arrow keys send no kind of input, or in Firefox "insertReplacementText". Dates send none while they are typed.
+    const typed = event.inputType ? /^(?:insertText|delete)/.test(event.inputType) : typing;
+    if (!(typed && steps.typing)) steps.undo.push({ value: steps.value, place });
+    if (steps.undo.length > 200) steps.undo.shift();
+    Object.assign(steps, { value: field.value, redo: [], typing: typed });
+  });
+  on('change', ({ target }) => { const steps = fieldSteps.get(target); if (steps) steps.told = target.value; });
+  // After the page has had the event, which may have written the value in its own form or moved it into its limits.
+  for (const name of ['input', 'change']) on(name, ({ target }) => {
+    const steps = fieldSteps.get(target);
+    if (!steps) return;
+    steps.value = target.value;
+    if (name === 'change') steps.told = target.value;
+  }, false);
+  on('keydown', event => {
+    const field = event.target, redo = matchesKeys(event, 'Ctrl+Shift+Z') || matchesKeys(event, 'Ctrl+Y');
+    if (event.defaultPrevented || event.isComposing || !isStepped(field) || !(redo || matchesKeys(event, 'Ctrl+Z'))) return;
+    const steps = stepsOf(field), from = redo ? steps.redo : steps.undo;
+    if (!from.length) return; // the browser's own, as before
+    event.preventDefault();
+    const { value } = from.pop();
+    (redo ? steps.undo : steps.redo).push({ value: steps.value, place });
+    // Noted before the field is written: WebKit then reports the focus of a date anew, which must not find another value.
+    Object.assign(steps, { value, typing: false });
+    field.value = value;
+    steps.value = field.value;
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: redo ? 'historyRedo' : 'historyUndo' }));
+    // As the browser would: a change only where the page was told another value.
+    if (field.value !== steps.told) field.dispatchEvent(new Event('change', { bubbles: true }));
+  }, false);
+}
+
 // Follows the text field that has the focus. What was typed there and not confirmed yet (no `change` event)
 // can be undone by the browser itself; numbers and dates changed with the arrow keys cannot.
 function watchTyping(host) {
@@ -306,8 +382,8 @@ function watchTyping(host) {
   const events = [['focusin', onFocus], ['input', onInput], ['change', onChange]];
   events.forEach(([name, listener]) => host.addEventListener(name, listener));
   return {
-    canUndo: node => node === field && undo,
-    canRedo: node => node === field && (undo || redo),
+    canUndo: node => node === field && undo || holdsStep(node),
+    canRedo: node => node === field && (undo || redo) || holdsStep(node, true),
     restart: () => begin(field),
     dispose: () => events.forEach(([name, listener]) => host.removeEventListener(name, listener)),
   };
@@ -321,7 +397,8 @@ const keyLabel = keys => [keys].flat().map(name => onMac() ? name.replace('Ctrl'
 //   { keys: 'V', label: 'Move', run }            keys may be a list of alternatives
 //   when: () => Boolean                          only then; the key is left alone otherwise
 //   typing: true or control => Boolean           also while that control has the focus and uses the key
-//   typing: 'undo' or 'redo'                     also in a text field where the browser has nothing to undo or redo
+//   typing: 'undo' or 'redo'                     also in a text field where neither the browser nor followFieldSteps()
+//                                                has anything to undo or redo
 //   fields: control => Boolean                   with that, only in these text fields
 //   over: true                                   also while a dialog or menu of the Studio is open
 //   no run                                       only listed; something else handles the key
@@ -361,7 +438,7 @@ export function bindShortcuts(host, table) {
 
 // The rows for undo and redo. A change made in a dialog can be undone while that dialog is open.
 //   inFields: true   also in text fields, or a function that says in which. What was typed there last is left to the
-//                    browser's own undo.
+//                    browser's own undo, and a number that the history does not hold to followFieldSteps().
 export const undoKeys = (undo, redo, { inFields = false } = {}) => [
   { keys: 'Ctrl+Z', label: 'Undo', run: undo, over: true, typing: inFields && 'undo', ...(typeof inFields === 'function' && { fields: inFields }) },
   { keys: ['Ctrl+Shift+Z', 'Ctrl+Y'], label: 'Redo', run: redo, over: true, typing: inFields && 'redo', ...(typeof inFields === 'function' && { fields: inFields }) },
@@ -650,6 +727,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
     steps = [makeStep(label, capture())];
     index = 0;
     sealed = true;
+    place = steps[index];
     onChange(history);
   }
   function commit(label, { merge, amend = false } = {}) {
@@ -668,6 +746,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
       sealed = merge === undefined;
     }
     trim();
+    place = steps[index];
     onChange(history);
     return true;
   }
@@ -681,6 +760,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
     });
     steps = kept;
     index = at;
+    place = steps[index];
     onChange(history);
   }
   const show = () => {
@@ -690,6 +770,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
   function goTo(position) {
     if (!(position >= 0 && position < steps.length) || position === index) return false;
     index = position;
+    place = steps[index];
     sealed = true;
     if (!restoring) {
       const result = show();

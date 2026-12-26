@@ -18,9 +18,12 @@ const ownSizes = 'The browser states the size of the stored answer, or its priva
 const noProfiles = 'The browser of Playwright shows some pictures without their color profile, and the check compares with them.';
 const ownWords = 'The message is in the words of the browser.';
 const noVoices = 'The stand-in for the voices of the system has no effect in WebKit.';
+const stillWheel = 'The mouse wheel does not change a number field in Firefox and WebKit, and Ctrl+Z after it is what the check is about.';
 
 // Browser, check file, how the names of the checks begin, reason
 export const cannotWork = [
+  ['firefox', 'limits-fields', 'Ctrl+Z takes back what the mouse wheel', stillWheel],
+  ['webkit', 'limits-fields', 'Ctrl+Z takes back what the mouse wheel', stillWheel],
   ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],
   ['firefox', 'check-runner', 'verify:checks ', crashes],
   ['firefox', 'check-runner', 'verify repeats', crashes],
