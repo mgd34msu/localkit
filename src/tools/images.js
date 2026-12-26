@@ -57,7 +57,7 @@ export async function imageOf(file) {
   if (content === 'SVG' || !content && (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml')) {
     await needSvg();
     const source = await svgText(file), clean = await readSVG(source, { still: true }), broken = isPartOnly(source);
-    const url = URL.createObjectURL(new Blob([withSize(clean.markup)], { type: 'image/svg+xml' }));
+    const { steadyDrawing } = await import('../shared/svg-frame.js'), url = URL.createObjectURL(new Blob([await steadyDrawing(withSize(clean.markup))], { type: 'image/svg+xml' }));
     try {
       const img = new Image();
       img.src = url;

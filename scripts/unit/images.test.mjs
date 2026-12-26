@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { formatOfBytes, hasAllPixels, inspectPicture, pictureNote } from '../../src/shared/pictures.js';
+import { formatOfBytes, inspectPicture, pictureNote } from '../../src/shared/pictures.js';
+import { mendedPNG } from '../../src/shared/png-mend.js';
 import { indexedPicture } from '../../src/shared/png.js';
 import { rememberNote, rememberRemoved, withRemovedNotes } from '../../src/shared/removed-notes.js';
 import { pageNotes, pageText } from '../../src/tools/images.js';
@@ -119,6 +120,7 @@ test('a picture file tells whether it ends too early', () => {
 });
 
 test('a PNG file that is cut off or damaged tells whether pixels are missing', async () => {
+  const hasAllPixels = async (bytes) => Boolean(await mendedPNG(bytes));
   // Pixels that cannot be packed, 9 × 7 in every kind that a PNG can have, in one or two parts
   const file = (size, raw, { depth = 8, colour = 2, rounds = 0, cut = 0, change = (bytes) => bytes }) => {
     const packed = change(deflateSync(raw)), parts = cut ? [packed.subarray(0, cut), packed.subarray(cut)] : [packed];

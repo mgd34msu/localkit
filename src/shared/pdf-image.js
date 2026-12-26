@@ -154,9 +154,16 @@ function isBlank(canvas, context) {
 // per inch there is reduced to that, because a printer cannot show more, and photos would make every document very large.
 const PRINT_DPI = 300;
 export async function pictureForPDF(blob, name, { keepProfile = false, room } = {}) {
-  const data = await blob.arrayBuffer(), bytes = new Uint8Array(data), kind = pictureKind(bytes);
+  let data = await blob.arrayBuffer(), bytes = new Uint8Array(data);
+  const kind = pictureKind(bytes);
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
-  const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
+  let isWhole = false;
+  if (kind === 'image/png') {
+    const { mendedPNG } = await import('./png-mend.js'), whole = await mendedPNG(bytes).catch(() => null);
+    isWhole = Boolean(whole) && bytes[12] === 0x49; // Files of Apple's programs have another part in front of IHDR.
+    if (whole && whole !== bytes) { bytes = whole; data = whole.buffer; blob = new Blob([whole], { type: kind }); }
+  }
+  const state = isWhole ? 'whole' : kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
   if (state === 'cut off' || state === 'damaged') unreadable();
   // The browser takes the type from the name, which can be wrong. A drawing is text, and any other picture is not.
   const named = /svg/i.test(blob.type), others = kind ? [kind] : contentTypes(bytes.subarray(0, 2048)), isText = !others.length || others.includes('txt');
@@ -184,7 +191,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
     const width = image.naturalWidth || 300, height = image.naturalHeight || 150, longest = Math.max(width, height);
     const fitting = room ? Math.min(room[0] / width, room[1] / height) * PRINT_DPI / 72 : Infinity;
     if (vector) {
-      const drawing = withViewBox(markup, width, height);
+      const { steadyDrawing } = await import('./svg-frame.js'), drawing = await steadyDrawing(withViewBox(markup, width, height), { width, height });
       if (drawing !== markup) {
         URL.revokeObjectURL(url);
         url = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }));

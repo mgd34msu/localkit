@@ -71,12 +71,15 @@ tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in 
 }));
 const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 tools['link-in-bio-generator'] = tool('Build a one-page site with your picture, bio and links, like Linktree, as a single HTML file.', [field('name', 'Name', 'Ada Lovelace'), field('handle', 'Handle', '@ada'), text('bio', 'Bio', 'Building offline tools.'), text('links', 'Links as Label | URL per line', 'Website | https://example.local\nCode | https://github.com/example'), field('accent', 'Accent color', '#7c5cff'), files('image/*,.png,.jpg,.jpeg,.webp,.svg', false, 'Avatar image (optional)', 'logoImage'), files('image/*,.png,.jpg,.jpeg,.webp', false, 'Background image (optional)', 'backgroundImage'), field('footerText', 'Footer text (optional)')], async ({ name, handle, bio, links, accent, logoImage, backgroundImage, footerText }) => {
-  await needPageLink();
+  const [{ pictureKind }, { mendedPNG }, { steadyDrawing }, { svgText }] = await Promise.all([import('../shared/pdf-image.js'), import('../shared/png-mend.js'), import('../shared/svg-frame.js'), import('../shared/pictures.js'), needPageLink()]);
   const accentValue = CSS.supports('color', accent) ? accent : '#7c5cff';
   const dataUrl = async list => {
     const file = list?.[0];
     if (!file) return '';
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bytes = new Uint8Array(await file.arrayBuffer());
+    // Visitors open the page in every browser, and some draw such pictures with parts missing.
+    if (pictureKind(bytes) === 'image/png') bytes = await mendedPNG(bytes).catch(() => null) ?? bytes;
+    else if (file.type === 'image/svg+xml') bytes = new TextEncoder().encode(await steadyDrawing(await svgText(file)));
     let binary = '';
     for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
     return `data:${file.type || 'image/png'};base64,${btoa(binary)}`;

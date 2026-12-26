@@ -50,7 +50,7 @@ export const contentFormat = async file => formatOfBytes(new Uint8Array(await fi
 // What the bytes of a picture file say about its content, for each format as { animated, incomplete, short, later, opaque }.
 //   animated    the file holds further pictures behind the first one, which is the only one that is opened
 //   incomplete  a part of this first picture is missing in the file
-//   short       the file ends too early, but this does not tell whether the first picture is hit. For PNG hasAllPixels() can say it.
+//   short       the file ends too early, but this does not tell whether the first picture is hit. For PNG mendedPNG() can say it.
 //   later       the file ends too early, but behind the first picture. Chromium then draws nothing of a moving WebP.
 //   opaque      the picture has no transparent parts
 const INSPECTED = {
@@ -148,50 +148,6 @@ function boxes(bytes, view) {
 export function inspectPicture(bytes) {
   try { return INSPECTED[formatOfBytes(bytes)]?.(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)) || {}; }
   catch { return { short: true }; } // The file ends inside its header.
-}
-// The parts of a PNG file with the packed pixels, each with the checksum that the file names for it (NaN where it is cut off).
-function pixelParts(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = [];
-  for (let at = 8, size; at + 8 < bytes.length; at += size + 12) {
-    size = view.getUint32(at);
-    const end = at + 8 + size;
-    if (view.getUint32(at + 4) === 0x49444154) parts.push({ data: bytes.subarray(at + 8, end), named: bytes.subarray(at + 4, end), sum: end + 4 > bytes.length ? NaN : view.getUint32(end) }); // IDAT
-    else if (parts.length) break;
-  }
-  return parts;
-}
-// Whether every pixel of a PNG file can be read. Marks and checksums behind them can be missing or wrong.
-export async function hasAllPixels(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = pixelParts(bytes).map(({ data }) => data);
-  if (view.getUint32(12) !== 0x49484452) return true; // Not IHDR: a kind of its own that Apple's programs write
-  const width = view.getUint32(16), height = view.getUint32(20), bits = bytes[24] * [1, 0, 3, 1, 2, 0, 4][bytes[25]];
-  // The first pixel and the distances of the pixels in each round. An interlaced picture is stored in seven.
-  const rounds = bytes[28] ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] : [[0, 0, 1, 1]];
-  const wanted = rounds.reduce((sum, [x, y, across, down]) => {
-    const columns = Math.ceil((width - x) / across), rows = Math.ceil((height - y) / down);
-    return columns > 0 && rows > 0 ? sum + rows * (1 + Math.ceil(columns * bits / 8)) : sum;
-  }, 0);
-  try {
-    const reader = new Blob(parts).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-    for (let count = 0, step; !(step = await reader.read()).done;) {
-      count += step.value.length;
-      if (count >= wanted) { reader.cancel().catch(() => {}); return true; }
-    }
-    return false;
-  } catch { /* Cut off, damaged, or followed by other bytes. The browser does not say how far it came. */ }
-  const { gunzipParts, inflateStart } = await import('./gzip.js');
-  // The packed data with the start of a gzip file instead of its own. The length at the end of one is missing, so the
-  // reader stops behind the data of a cut-off file and hands over what it has read.
-  const data = new Uint8Array(await new Blob([new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0]), ...parts]).arrayBuffer());
-  if ((data[10] & 15) !== 8 || (data[10] << 8 | data[11]) % 31) return false;
-  data.copyWithin(10, 12);
-  const read = await gunzipParts(data.subarray(0, -2)).then(({ bytes }) => bytes, error => error.data || inflateStart(data.subarray(10, -2)).catch(() => null));
-  return read?.length >= wanted;
-}
-// Safari draws nothing of a PNG file with a wrong checksum.
-async function checksumsFit(bytes) {
-  const { crc32 } = await import('./gzip.js');
-  return pixelParts(bytes).every(({ named, sum }) => Number.isNaN(sum) || crc32(named) === sum);
 }
 // Whether the file holds a moving picture, of which only the first frame is opened.
 export const isAnimated = async file => Boolean(inspectPicture(new Uint8Array(await file.arrayBuffer())).animated);
@@ -305,9 +261,10 @@ async function drawing(file, side) {
   const longest = Math.max(own.width, own.height);
   const scale = Math.min(Math.max(1, (side || 0) / longest), 8192 / longest);
   const size = { width: own.width * scale, height: own.height * scale };
-  root.setAttribute('width', size.width);
-  root.setAttribute('height', size.height);
-  return throughElement(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }), { size });
+  const written = sides => { for (const side of ['width', 'height']) root.setAttribute(side, sides[side]); return new XMLSerializer().serializeToString(root); };
+  const { steadyDrawing } = await import('./svg-frame.js'), markup = written(own), steady = await steadyDrawing(markup, own);
+  if (steady !== markup) root.setAttribute('style', parseDrawing(steady).getAttribute('style'));
+  return throughElement(new Blob([written(size)], { type: 'image/svg+xml' }), { size });
 }
 
 const OTHER_TIFF = 'This kind of TIFF file cannot be opened here. Save the picture as PNG and open that.';
@@ -497,22 +454,34 @@ function endsEmpty(image, opaque) {
 export async function pictureOf(file, { side } = {}) {
   if (file.size === 0) throw new Error('This file is empty.');
   const content = await contentFormat(file);
-  let image = await opened(file, side, content);
-  if (!INSPECTED[content]) return image;
+  if (!INSPECTED[content]) return opened(file, side, content);
   const bytes = new Uint8Array(await file.arrayBuffer()), { animated, later, opaque, ...state } = inspectPicture(bytes);
-  let { incomplete, short } = state, whole = false;
-  // Where the pixels of a PNG cannot be read, the rest is empty, or white or black in Firefox.
-  if (content === 'PNG' && !incomplete && (short || isPlain(lastRow(image)))) {
-    whole = await hasAllPixels(bytes).catch(error => { if (isMissingPart(error)) throw error; return false; });
-    incomplete = !whole;
-    short = false;
+  let { incomplete, short } = state, isMended = false;
+  const mended = async () => {
+    const { mendedPNG } = await import('./png-mend.js');
+    const whole = await mendedPNG(bytes).catch(() => null);
+    isMended = Boolean(whole);
+    return whole === bytes ? null : whole && opened(new Blob([whole], { type: 'image/png' }), side, content);
+  };
+  let image = await opened(file, side, content).catch(async error => {
+    const other = content === 'PNG' && !isMissingPart(error) && await mended();
+    if (!other) throw error;
+    return other;
+  });
+  // Where the pixels of a PNG cannot be read, the rest is empty, or white or black in Firefox. In an interlaced one it has the
+  // colors of the pixels around.
+  if (content === 'PNG' && !isMended && !incomplete && (short || bytes[28] || isPlain(lastRow(image)))) {
+    const other = await mended();
+    if (other) { image.close(); image = other; }
+    incomplete = !isMended;
   }
+  if (isMended) incomplete = short = false;
   const nothing = () => { image.close(); throw new Error(`This ${content} file is cut off or damaged, and there is nothing to see in the part that could be read.`); };
-  if ((incomplete || short || later || whole) && isClear(image)) {
+  if ((incomplete || short || later) && isClear(image)) {
     // Safari makes an empty bitmap of a cut-off file, although it draws the part that is there when it shows the file.
     const shown = await throughElement(file, { cutOff: true }).catch(() => null);
     if (shown && !isClear(shown)) { image.close(); image = shown; }
-    else if (!whole || !await checksumsFit(bytes)) nothing();
+    else nothing();
   } else if (incomplete && content === 'PNG' && isPlain(smallPixels(image))) nothing();
   const missing = Boolean(incomplete || (short || opaque) && endsEmpty(image, opaque));
   return Object.assign(image, { animated: Boolean(animated), incomplete: missing, short: Boolean(short && !missing) });
