@@ -1,0 +1,13 @@
+FAIL color-extractor The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
+#000000
+#7f7f7f
+#bebebe
+FAIL image-palette The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
+#000000
+#7f7f7f
+#bebebe
+Progress 50 / 131, 2 failed
+Progress 100 / 131, 2 failed
+Failed, 2 tools: color-extractor, image-palette
+131 tools checked: 129 gave the exact result, 0 load only, 0 with a known fault, 2 failed
+Report: /tmp/even/results.json

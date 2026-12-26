@@ -1,6 +1,48 @@
-Sat Dec 26 15:51:11 UTC 2026
-== part 4: 121 begun
-15:40:08 119 of 456 checks passed, 337 cannot work in webkit and were left out
-15:40:08 exit 0
-15:49:28 frames in 3 s: 176 0.92 3.46 6.13
-15:50:32 frames in 3 s: 172 0.83 2.94 5.73
+4dc1014 For the test machines [skip ci]
+{"ok":true,"version":"a0b1ee7534be0d4f","appVersion":"1.2.1","profile":"full","host":"0.0.
+
+/opt/homebrew/bin/ios_webkit_debug_proxy
+[{
+   "devtoolsFrontendUrl": "",
+   "faviconUrl": "",
+   "thumbnailUrl": "/thumb/about:blank",
+   "title": "",
+   "url": "about:blank",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1",
+   "appId": "PID:87115"
+}]
+== the checks
+FAIL limits-iphone / voice-recorder / an iPhone never asks before a page closes, so the page says that it has to stay open until a recording is downloaded
+     locator.click: Timeout 60000ms exceeded.
+Call log:
+  - waiting for locator('#tool-widget [data-stop]')
+    - locator resolved to <button disabled data-stop="" class="button secondary-button">Stop</button>
+  - attempting click action
+    2 × waiting for element to be visible, enabled and stable
+      - element is not enabled
+    - retrying click action
+    - waiting 20ms
+    2 × waiting for element to be visible, enabled and stable
+      - element is not enabled
+    - retrying click action
+      - waiting 100ms
+    113 × waiting for element to be visible, enabled and stable
+        - element is
+     At devices.mjs:255, devices.mjs:299, limits-iphone.mjs:245
+     The page shows: #/tool/voice-recorder; message "Nothing was recorded."; focus in <button data-start="" class="button primary-button"></button>
+     The browser says: pageerror: A MediaStreamTrack ended due to a capture failure
+12 of 15 checks passed, 2 cannot work in iphone and were left out
+== tools
+FAIL color-extractor The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
+FAIL image-palette The two colours of the sample #fefefe#000000#7f7f7f#bebebe#fefefe
+Progress 50 / 131, 2 failed
+Progress 100 / 131, 2 failed
+Failed, 2 tools: color-extractor, image-palette
+131 tools checked: 129 gave the exact result, 0 load only, 0 with a known fault, 2 failed
+#bebebe
+Progress 50 / 131, 2 failed
+Progress 100 / 131, 2 failed
+Failed, 2 tools: color-extractor, image-palette
+131 tools checked: 129 gave the exact result, 0 load only, 0 with a known fault, 2 failed
+Report: /tmp/even/results.json
+17:33  up  2:22, 1 user, load averages: 101.02 138.70 125.19
