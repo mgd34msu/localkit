@@ -1,7 +1,7 @@
 // Markdown with long pictures in the text, and Mermaid diagrams with many empty lines.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { marked } from 'marked';
+import { Lexer, marked } from 'marked';
 import { leanDiagram } from '../../src/shared/diagram.js';
 import { markdownToDocx } from '../../src/shared/docx.js';
 import { languageOf } from '../../src/shared/epub.js';
@@ -24,21 +24,33 @@ const documents = [base64, coded].flatMap(address => [
   `<img src=${base64} alt="a">`, `<img src="${raw}" alt="r">`, `x <img src="${raw}"> y`,
   `text <svg viewBox="0 0 9 9"><path d="${'M1 2 L3 4 '.repeat(500)}" style="${'fill:red;'.repeat(200)}"/></svg> more\n\n<div>\n<svg><path d="${'M1\n2 '.repeat(500)}"/></svg>\n</div>\n`,
   `a ${'x'.repeat(5000)} b ${'y'.repeat(2000)}@example.com https://example.org/${'q'.repeat(3000)}. end`,
+  // Headings underlined with === or ---, and what only looks like one.
+  'Title\n===\n\ntwo\nlines  \n  --- \n> quote\n===\n\n- item\n---\ntext\n= x\ntext\n\n===\n', 'a\u2028b\n===\n', 'a\n```\n===\n```\n', 'a\n| b |\n|---|\n', '    code\n===\n',
 );
+// As marked alone reads them: before the first use of lexMarkdown, which changes one of its patterns.
+const expected = documents.map(source => marked.parse(source));
 
 test('Markdown with long addresses taken out is read as marked reads the whole text', () => {
-  const lex = text => marked.lexer(text);
-  for (const source of documents) {
-    assert.equal(marked.parser(lexMarkdown(lex, source)), marked.parse(source), source.slice(0, 40));
+  documents.forEach((source, i) => {
+    assert.equal(marked.parser(lexMarkdown(Lexer, source)), expected[i], source.slice(0, 40));
     assert.ok(shortenLong(source).text.length < 400, source.slice(0, 40));
+  });
+});
+
+test('a paragraph of 16 million characters is read, in one line and in many', () => {
+  const start = processorTime();
+  for (const text of ['some words here '.repeat(1e6), 'some words here\n'.repeat(1e6), `${'some words here\n'.repeat(1e6)}===\n`]) {
+    const [first, ...more] = lexMarkdown(Lexer, text);
+    assert.deepEqual([first.type, more.length, first.raw.length], [text.endsWith('===\n') ? 'heading' : 'paragraph', 0, text.length]);
   }
+  assert.ok(processorTime() - start < 20000, 'reading the paragraphs takes too long');
 });
 
 test('pictures of 20 million characters in Markdown are read, also several and as reference links', async () => {
   const data = 'data:image/png;base64,' + 'iVBORw0KGgo+AB/c'.repeat(1.25e6);
   const source = `# Title\n\nText ![one](${data}) and <img src="${data}"> [two](${data})\n\n![three][r]\n\n[r]: ${data}\n`;
   const start = processorTime();
-  const html = marked.parser(lexMarkdown(text => marked.lexer(text), source));
+  const html = marked.parser(lexMarkdown(Lexer, source));
   assert.equal(html.split(data).length - 1, 4);
   assert.deepEqual(markdownLinks(source).map(link => link.url === data), [true]);
   const { files } = await markdownToDocx(source);

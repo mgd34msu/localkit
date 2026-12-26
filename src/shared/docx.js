@@ -154,7 +154,7 @@ export async function markdownToDocx(source) {
     }
   }
   const [, body] = await splitFrontmatter(source);
-  blocks(lexMarkdown(text => marked.lexer(text), body.replace(/^\uFEFF/, '')));
+  blocks(lexMarkdown(marked.Lexer, body.replace(/^\uFEFF/, '')));
   if (!out.length) push('');
 
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', pkg = 'http://schemas.openxmlformats.org/package/2006';

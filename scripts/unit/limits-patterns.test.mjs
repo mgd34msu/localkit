@@ -16,7 +16,7 @@ import { collectPatterns } from './pattern-sources.mjs';
 import { assertEven, processorTime } from './processor-time.mjs';
 
 // Built while the program runs from parts that cannot be read from the source. The parts themselves are read where they are written.
-const unread = ['shared/code-format.js', 'shared/epub.js', 'shared/extract.js', 'shared/personal-data.js', 'shared/pieces.js', 'shared/subtitles.js', 'shared/svg-drawing.js', 'tools/developer.js', 'tools/regex-worker.js'];
+const unread = ['shared/code-format.js', 'shared/epub.js', 'shared/extract.js', 'shared/long-words.js', 'shared/personal-data.js', 'shared/pieces.js', 'shared/subtitles.js', 'shared/svg-drawing.js', 'tools/developer.js', 'tools/regex-worker.js'];
 
 const { found, unread: notRead } = collectPatterns();
 

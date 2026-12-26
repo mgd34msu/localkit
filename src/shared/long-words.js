@@ -5,7 +5,7 @@
 //
 //   const short = shortenLong(text);
 //   short.restore(read(short.text))     strings, arrays, plain objects and Maps, which are changed in place
-//   lexMarkdown(lex, text)              the same for a lexer of marked
+//   lexMarkdown(Lexer, text, links)     the same for the lexer of marked, which also gets long paragraphs read
 //
 // No pattern here repeats over the long text, because that is what runs out of room.
 
@@ -115,7 +115,20 @@ export function shortenLong(source) {
   return { text, restore };
 }
 
-export function lexMarkdown(lex, source) {
-  const short = shortenLong(source);
-  return short.restore(lex(short.text));
+// marked looks at the start of every paragraph for a heading underlined with === or ---, with a pattern that keeps a note
+// for every character of it: a paragraph of some million characters, such as a long log without empty lines, was too much.
+// This pattern finds the same headings and keeps a note for every line only.
+const line = '[^\\n\\r\\u2028\\u2029]*';
+function readLongParagraphs(rules) {
+  const { source, flags } = rules.lheading;
+  rules.lheading = new RegExp(source.replace('((?:.|\\n(?!', `((?=[^\\n])${line}(?:\\n(?!`).replace('))+?)\\n', `)${line})*?)\\n`), flags);
+}
+
+// The tokens of a Markdown text, with the addresses of the "[name]: address" lines, to which `links` can add more.
+export function lexMarkdown(Lexer, source, links) {
+  const short = shortenLong(source), lexer = new Lexer();
+  // The patterns are the same object for every lexer, and a second change finds nothing to replace.
+  readLongParagraphs(lexer.tokenizer.rules.block);
+  Object.assign(lexer.tokens.links, links);
+  return short.restore(lexer.lex(short.text));
 }

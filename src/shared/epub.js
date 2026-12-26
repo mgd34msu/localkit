@@ -20,7 +20,7 @@ const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif'
 export async function splitChapters(markdown) {
   const { marked } = await import('marked');
   const parts = [], [, body] = await splitFrontmatter(markdown);
-  for (const token of lexMarkdown(text => marked.lexer(text), body.replace(/^\uFEFF/, ''))) {
+  for (const token of lexMarkdown(marked.Lexer, body.replace(/^\uFEFF/, ''))) {
     if (!parts.length || (token.type === 'heading' && token.depth === 1)) parts.push('');
     parts[parts.length - 1] += token.raw;
   }
