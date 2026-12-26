@@ -6,7 +6,7 @@
 // per-platform counters. Undo history covers design edits.
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
-import { drawSmooth, imageBlob } from './shared/canvas.js';
+import { drawSmooth, imageBlob, keptPicture } from './shared/canvas.js';
 import { placeHeadline } from './shared/headline.js';
 import { limitsUsed } from './shared/social-text.js';
 import { countCharacters, slug } from './shared/words.js';
@@ -246,7 +246,7 @@ export function mountSocialStudio(host) {
       if (!own) return undefined;
       restored = (async () => {
         const blob = await session.file(subjectFile);
-        own.bitmap = blob && await createImageBitmap(blob).catch(() => null);
+        own.bitmap = blob && await createImageBitmap(blob).then(keptPicture, () => null);
         if (session.stopped) { if (subject === own) refreshAll(); return; }
         if (own.bitmap) session.link(own.bitmap, subjectFile);
         else { own.name = ''; setStatus('Restored your autosaved design. Its picture is no longer stored.'); }
@@ -494,10 +494,11 @@ export function mountSocialStudio(host) {
     const bmp = await openSubject(file);
     if (!bmp) return;
     if (project !== projects) { bmp.close?.(); setStatus(`${file.name} was not opened, because you went on to another design in the meantime. Open it again.` + others); return; }
-    subject = { name: file.name, bitmap: bmp };
+    const { width, height } = bmp;
+    subject = { name: file.name, bitmap: keptPicture(bmp) };
     renderPreview();
     history.commit('Picture');
-    setStatus(`Subject loaded: ${file.name} (${bmp.width}×${bmp.height}).${others}`);
+    setStatus(`Subject loaded: ${file.name} (${width}×${height}).${others}`);
   }
   onFiles($('[data-subject]'), ([file]) => loadSubject(file));
   stage.addEventListener('dragover', e => e.preventDefault());

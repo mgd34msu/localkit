@@ -9,7 +9,7 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { makeAutosaver, storedAs } from './autosave.js';
-import { canvasOf, drawSmooth, imageBlob, isOpaque, keptContext } from './shared/canvas.js';
+import { canvasOf, drawSmooth, imageBlob, isOpaque, keptContext, keptPicture } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
 import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
@@ -333,7 +333,7 @@ export function mountPdfStudio(host) {
         if (!bitmap) { gone++; return null; }
         // A copy in memory, because the stored file is deleted when the picture leaves the document, and Undo brings it back.
         const picture = { blob: new Blob([await stored.arrayBuffer()], { type: stored.type || 'image/png' }), width: bitmap.width, height: bitmap.height };
-        if (keepBitmap) picture.bitmap = bitmap; else bitmap.close();
+        if (keepBitmap) picture.bitmap = keptPicture(bitmap); else bitmap.close();
         session.link(picture, name);
         read.set(name, picture);
         return picture;

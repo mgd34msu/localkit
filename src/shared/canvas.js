@@ -19,6 +19,26 @@ function anyCanvas(width, height) {
 // kept in memory. A canvas on the graphics card is empty when the browser has to start its graphics process again, for
 // example after the computer slept. Where that would make drawing slow, the canvas is drawn anew on 'contextrestored'.
 export const keptContext = canvas => canvas.getContext('2d', { willReadFrequently: true });
+const isSafari = 'GestureEvent' in globalThis;
+// The same for a bitmap that stays open. Safari has all of them in its graphics process.
+export function keptPicture(bitmap) {
+  if (!isSafari) return bitmap;
+  const canvas = anyCanvas(bitmap.width, bitmap.height), ctx = keptContext(canvas);
+  if (!canvasWorks(canvas)) return bitmap;
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  return canvas;
+}
+// Safari sends no 'contextrestored', and iPhones and iPads can end the graphics process while another app is in front. So when the
+// page is back, a canvas that is empty only then tells it. It has this size because small ones are not on the graphics card.
+if (isSafari && globalThis.document) {
+  let sign = null;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { sign ??= anyCanvas(512, 512).getContext('2d'); sign.fillRect(0, 0, 512, 512); return; }
+    if (!sign || sign.getImageData(0, 0, 1, 1).data[3]) return;
+    for (const canvas of document.querySelectorAll('canvas')) canvas.dispatchEvent(new Event('contextrestored'));
+  });
+}
 // A canvas above the browser's limit accepts all drawing calls but stays empty. In Firefox every call on it is an error.
 // Call this before drawing.
 export function canvasWorks(canvas) {
@@ -46,6 +66,12 @@ export function drawSmooth(ctx, image, ...area) {
   let from = area.length === 8 ? area.slice(0, 4) : [0, 0, wide, high];
   const [x, y, width = wide, height = high] = area.length === 8 ? area.slice(4) : area;
   const matrix = ctx.getTransform(), { a, b, c, d } = matrix, across = Math.abs(width) * Math.hypot(a, b), down = Math.abs(height) * Math.hypot(c, d);
+  if (image.large && (across > from[2] || down > from[3])) {
+    const { large } = image, more = [large.width / wide, large.height / high];
+    from = from.map((side, i) => side * more[i % 2]);
+    image = large;
+    area = [...from, x, y, width, height];
+  }
   // One pixel is the end: a line drawn thinner than half a pixel would be halved for ever.
   const tooLong = (length, drawn, factor = 2) => length > 1 && length >= drawn * factor;
   let source = image;

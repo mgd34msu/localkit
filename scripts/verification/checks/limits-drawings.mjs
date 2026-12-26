@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { gifFile } from '../gif-samples.mjs';
+import { inWebKit } from '../other-browsers.mjs';
 
 const at = (page, selector) => page.locator('#tool-widget, #tool-form').locator(selector).first();
 const press = (page, selector) => at(page, selector).evaluate((node) => node.click());
@@ -55,7 +56,63 @@ const stroke = async (page, selector, ...places) => {
   await page.mouse.up();
 };
 
+// Two colors of the design that Social Studio exports: one of the picture, and the upper left corner
+const exported = async (page) => {
+  await page.evaluate(() => document.querySelector('[data-export-link]').replaceChildren());
+  await press(page, '[data-exp-current]');
+  await page.waitForSelector('[data-export-link] a', { state: 'attached' });
+  return page.locator('[data-export-link] a').evaluate(async (link) => {
+    const bitmap = await createImageBitmap(await (await fetch(link.href)).blob()), canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height }), ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    return [[canvas.width / 2, canvas.height * .3], [5, 5]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data].join());
+  });
+};
+// Safari has every ImageBitmap in its graphics process and says nothing when that has ended.
+const inSafari = [
+  {
+    tool: 'social-suite',
+    name: 'the picture of a design does not depend on the graphics process of Safari',
+    async run({ open, fixtures }) {
+      const session = await open({ init: () => {
+        window.bitmaps = [];
+        const make = window.createImageBitmap;
+        window.createImageBitmap = async (...given) => { const bitmap = await make(...given); window.bitmaps.push(bitmap); return bitmap; };
+      } }), page = await session.openTool('social-suite');
+      await at(page, 'input[type=file]').setInputFiles(join(await fixtures(), 'photo.png'));
+      await says(page, /^Subject loaded/);
+      const before = await exported(page);
+      assert.ok(await page.evaluate(() => { for (const bitmap of window.bitmaps) bitmap.close(); return window.bitmaps.length; }));
+      assert.deepEqual(await exported(page), before);
+      assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
+    },
+  },
+  {
+    tool: 'vector-suite',
+    name: 'a drawing comes back when Safari has ended its graphics process while the page was hidden',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        window.made = new Set();
+        const { getContext } = HTMLCanvasElement.prototype;
+        HTMLCanvasElement.prototype.getContext = function (...given) { window.made.add(this); return getContext.apply(this, given); };
+        window.show = (isShown) => { Object.defineProperty(document, 'hidden', { configurable: true, value: !isShown }); document.dispatchEvent(new Event('visibilitychange')); };
+      } }), page = await session.openTool('vector-suite');
+      await press(page, '[data-vector-tool=rect]');
+      await stroke(page, '[data-stage]', [.2, .2], [.7, .7]);
+      const inked = () => at(page, '[data-stage]').evaluate((stage) => new Uint32Array(stage.getContext('2d').getImageData(0, 0, stage.width, stage.height).data.buffer).filter(Boolean).length), before = await inked();
+      assert.ok(before > 1000);
+      await page.evaluate(() => {
+        window.show(false);
+        for (const canvas of window.made) if (!canvas.getContext('2d')?.getContextAttributes().willReadFrequently) canvas.width = canvas.width;
+      });
+      assert.equal(await inked(), 0);
+      await page.evaluate(() => window.show(true));
+      await page.waitForFunction((count) => { const stage = document.querySelector('[data-stage]'); return new Uint32Array(stage.getContext('2d').getImageData(0, 0, stage.width, stage.height).data.buffer).filter(Boolean).length === count; }, before);
+    },
+  },
+];
+
 export const checks = [
+  ...inWebKit ? inSafari : [],
   {
     tool: 'whiteboard',
     name: 'a drawing, and every step back, is kept in memory and not on the graphics card',
