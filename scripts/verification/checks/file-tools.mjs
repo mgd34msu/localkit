@@ -62,6 +62,8 @@ function pixels(png) {
 const words = (...values) => { const out = Buffer.alloc(values.length * 2); values.forEach((value, i) => out.writeUInt16LE(value & 0xffff, i * 2)); return out; };
 const PIXELS = 0x7fe00010;
 const chooses = onMac ? 'Space' : 'Enter'; // the key that opens a file field
+// Firefox and Safari have no such picker, and the page looks for it when it makes the form.
+const withPicker = { init: () => { window.showDirectoryPicker ??= async () => { throw new DOMException('', 'AbortError'); }; } };
 const check = (tool, name, run, options = {}) => ({ tool, name, run: async ({ open }) => { const session = await open(options); await run((values, id = tool) => session.runTool(id, values), session); } });
 
 export const checks = [
@@ -215,7 +217,7 @@ export const checks = [
     await page.keyboard.press(chooses);
     await page.locator('[data-selected="files"] small').waitFor();
     assert.deepEqual((await submit(page)).table, [['mine', 'Only subfolders', '1'], ['mine/void', 'Empty', '0']]);
-  }),
+  }, withPicker),
   check('folder-size-report', 'LK-559 other tools take dropped folders with their paths', async (_, session) => {
     await withFolder({ 'tree/sub/a.txt': 'aaa', 'tree/b.txt': 'b' }, async (root) => {
       const page = await session.openTool('folder-size-report');
@@ -267,7 +269,7 @@ export const checks = [
     await page.evaluate(() => window.finished.third());
     await page.locator('#result tbody tr').first().waitFor();
     assert.equal(await page.locator('#result tbody tr td').first().textContent(), 'third');
-  }),
+  }, withPicker),
   check('cbz-creator', 'LK-172 LK-559 a dropped folder gives the files that fit, and other fields say that they take none', async (run, session) => {
     await withFolder({ 'pages/p1.png': PNG, 'pages/extra/p2.png': PNG, 'pages/notes.txt': 'text', 'texts/a.txt': 'a' }, async (root) => {
       const page = await session.openTool('cbz-creator'), notice = page.locator('#notice');

@@ -575,9 +575,16 @@ check('LK-066 text that is still being typed is not lost when a file opens', 'a\
 });
 // Makes the page wait before it reads the next file, until goOn() is called.
 const holdFiles = page => page.evaluate(() => {
+  const own = {};
+  let held;
+  // In Safari and Firefox the Studios read more than the chosen file, so all that is read waits.
   for (const name of ['arrayBuffer', 'text']) {
-    const read = Blob.prototype[name];
-    Blob.prototype[name] = async function () { Blob.prototype[name] = read; await new Promise(done => { globalThis.goOn = done; }); return read.call(this); };
+    const read = own[name] = Blob.prototype[name];
+    Blob.prototype[name] = async function () {
+      held ??= new Promise(done => { globalThis.goOn = () => { Object.assign(Blob.prototype, own); done(); }; });
+      await held;
+      return read.call(this);
+    };
   }
 });
 check('LK-365 a file that is still being read when the page is left does not come back', 'a\nstays\n', async (studio, page) => {

@@ -10,7 +10,8 @@ export const engine = process.env.ENGINE;
 export const onDevice = devices.includes(engine);
 // WebKit under Playwright on a Mac has one private file storage for all profiles. There, as on a device, every session gets
 // an address of its own.
-export const onMac = engine === 'webkit' && process.platform === 'darwin';
+export const inWebKit = engine === 'webkit';
+export const onMac = inWebKit && process.platform === 'darwin';
 export const ownAddress = onDevice || onMac;
 /** The canvas on an iPhone keeps pictures in the colors of its screen, so a value can come back one step higher or lower. */
 export const roundedColors = engine === 'iphone' ? 1 : 0;
