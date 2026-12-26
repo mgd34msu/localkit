@@ -368,11 +368,14 @@ export async function openSession(browser, origin, options = {}) {
     // Click the real button. The result of a run that followed the filling does not count, also when it comes just before the press.
     await page.locator('#tool-form').evaluate((form) => {
       delete form.dataset.pressed;
-      const press = () => {
+      const press = (event) => {
+        if (!event.target.closest('#run')) return;
+        removeEventListener('click', press, true);
         for (const part of document.querySelector('#result').children) part.dataset.earlier = '';
         form.dataset.pressed = '';
       };
-      form.addEventListener('submit', press, { capture: true, once: true });
+      // Before every other part of the page hears of it
+      addEventListener('click', press, true);
     });
     await page.locator('#tool-form #run').click();
     await page.waitForFunction(
