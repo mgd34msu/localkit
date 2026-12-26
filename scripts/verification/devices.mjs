@@ -13,6 +13,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative } from 'node:path';
@@ -200,10 +201,20 @@ class Downloads extends EventEmitter {
 
 // ---- Phones, with Playwright
 
+// The list of Safari's tabs. iOS 18 also names service workers there. Playwright would connect to them too, and they never answer.
+let tabList;
+const tabsOnly = (address) => tabList ??= new Promise((resolve, reject) => {
+  const server = createServer(async (request, response) => {
+    try {
+      const tabs = await (await fetch(address + request.url)).json();
+      response.end(JSON.stringify(tabs.filter((tab) => tab.title !== 'ServiceWorker')));
+    } catch (error) { response.writeHead(502).end(error.message); }
+  }).once('error', reject).listen(0, '127.0.0.1', () => { server.unref(); resolve(`http://127.0.0.1:${server.address().port}`); });
+});
 // Starts the connection and returns { page, context, close }.
 async function connectPhone() {
   const { webkit } = await import('playwright');
-  const browser = await webkit.connectOverCDP(process.env.ENGINE_SERVER || 'http://127.0.0.1:9222', { timeout: 60000 });
+  const browser = await webkit.connectOverCDP(await tabsOnly(process.env.ENGINE_SERVER || 'http://127.0.0.1:9222'), { timeout: 60000 });
   const [context] = browser.contexts();
   // Safari may have further tabs behind the one that is shown.
   const isShown = (page) => Promise.race([page.evaluate(() => document.visibilityState === 'visible').catch(() => false), wait(5000)]);
