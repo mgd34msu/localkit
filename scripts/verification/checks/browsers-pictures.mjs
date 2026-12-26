@@ -32,10 +32,10 @@ export async function inStudio(page, markup) {
 }
 // Counts the pixels of 200 by 200 that are clearly different from those of `wanted`, on white. An edge may lie one pixel beside
 // its place, so a pixel counts only when none around it is alike.
-// The preview lies on a background of its own, so with `isPreview` only what is opaque in `wanted` counts.
+// With two of `wanted` a pixel may be as in one of them or, at a soft edge, a mix of both. The preview lies on a background of its own, so with `isPreview` only what is opaque in `wanted` counts.
 export const different = (page, wanted, seen, isPreview = false) => page.evaluate(async ([sources, isPreview]) => {
   let solid;
-  const [a, b] = await Promise.all(sources.map(async (source, i) => {
+  const shown = await Promise.all(sources.map(async (source, i) => {
     const image = Object.assign(new Image(), { src: source });
     await image.decode();
     const to = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }).getContext('2d', { willReadFrequently: true });
@@ -45,14 +45,16 @@ export const different = (page, wanted, seen, isPreview = false) => page.evaluat
     to.drawImage(image, 0, 0, 200, 200);
     return to.getImageData(0, 0, 200, 200).data;
   }));
-  const isOther = (i, j) => [0, 1, 2].some(k => Math.abs(a[i + k] - b[j + k]) > 90);
+  const b = shown.pop();
+  if (shown[1]) for (const part of [.25, .5, .75]) shown.push(shown[0].map((value, i) => value * part + shown[1][i] * (1 - part)));
+  const isOther = (a, i, j) => [0, 1, 2].some(k => Math.abs(a[i + k] - b[j + k]) > 90);
   let count = 0;
   for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) {
     const near = [-1, 0, 1].flatMap(dx => [-1, 0, 1].map(dy => [x + dx, y + dy])).filter(place => place.every(value => value >= 0 && value < 200));
-    if ((!isPreview || solid[(y * 200 + x) * 4 + 3] === 255) && near.every(([nx, ny]) => isOther((y * 200 + x) * 4, (ny * 200 + nx) * 4))) count++;
+    if ((!isPreview || solid[(y * 200 + x) * 4 + 3] === 255) && shown.every(a => near.every(([nx, ny]) => isOther(a, (y * 200 + x) * 4, (ny * 200 + nx) * 4)))) count++;
   }
   return count;
-}, [[wanted, seen], isPreview]);
+}, [[wanted, seen].flat(), isPreview]);
 export const pngLink = base64 => 'data:image/png;base64,' + base64;
 
 const star = '<path d="M100 40l18 40 44 5-33 30 9 43-38-22-38 22 9-43-33-30 44-5z" fill="#fc0"/>', full = '<rect width="200" height="200" fill="#c00"/>', media = css => `<style>@media (min-width:1px){${css}}</style>`;
@@ -93,11 +95,19 @@ const roundCheck = files => ({
   tool: 'vector-suite', name: `round corners of the svg element cut off its background, its border and the drawing, as in a web page: ${files.map(([name]) => name).join('; ')}`, timeout,
   async run({ open }) {
     const session = await open(), page = await session.openTool('vector-suite'), beside = await page.context().newPage(), faults = [];
+    const isChromium = await page.evaluate(() => /Chrome/.test(navigator.userAgent));
     for (const [name, [markup, count, isAlone]] of files) {
       // In a page, rules for * and :root reach the page itself. The one without a background looks the same alone.
-      const wanted = isAlone ? 'data:image/svg+xml,' + encodeURIComponent(markup) : pngLink(await shownInPage(beside, markup)), first = await inStudio(page, markup), again = await inStudio(page, first.text);
+      let wanted = isAlone ? 'data:image/svg+xml,' + encodeURIComponent(markup) : pngLink(await shownInPage(beside, markup)), first = await inStudio(page, markup), again = await inStudio(page, first.text);
       if (/round corners/.test(first.said) || count && first.kinds.length !== count) faults.push(`${name}: ${first.kinds.length} elements. ${first.said}`);
       assert.ok(await different(page, wanted, 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"/%3E') > 2000, `${name}: the page shows something`);
+      // The Studio draws dashes and dots as Chromium does. The others have lengths of their own for them, so there each pixel
+      // of the border may be as with a line or as with nothing in that place, and both have to occur.
+      if (!isChromium && /dashed|dotted/.test(markup)) {
+        wanted = [];
+        for (const change of [css => css, css => css.replace(/"$/, ';border-color:transparent"')]) wanted.push(pngLink(await shownInPage(beside, markup.replace(/style="[^"]*"/, css => change(css.replace(/dashed|dotted/g, 'solid'))))));
+        for (const one of wanted) assert.ok(await different(page, one, first.png) > 300, `${name}: there are dashes with gaps`);
+      }
       for (const [where, seen] of [['svg', first.svg], ['png', first.png], ['svg opened again', again.svg], ['png opened again', again.png]]) {
         const count = await different(page, wanted, seen);
         if (count > 60) faults.push(`${name}: ${count} pixels are different in the ${where}. ${first.said} ${first.text}`);

@@ -8,7 +8,9 @@ export const checks = [
     tool: 'vector-suite', name: 'other programs show the round corners in an exported SVG as a web page shows those of the file', timeout: 60000,
     async run({ open }) {
       const session = await open(), page = await session.openTool('vector-suite'), beside = await page.context().newPage(), faults = [];
-      for (const name of ['a rectangle over everything', 'a line over the corners', 'corners of their own', 'border and padding', 'turned, with a border', 'transparent', 'dashes beside a solid side']) {
+      // The lengths of dashes are those of Chromium in every browser.
+      const isChromium = await page.evaluate(() => /Chrome/.test(navigator.userAgent));
+      for (const name of ['a rectangle over everything', 'a line over the corners', 'corners of their own', 'border and padding', 'turned, with a border', 'transparent', ...isChromium ? ['dashes beside a solid side'] : []]) {
         const [markup] = round[name], { text } = await inStudio(page, markup), seen = execFileSync('rsvg-convert', [], { input: text, maxBuffer: 1e7 }).toString('base64');
         const count = await different(page, pngLink(await shownInPage(beside, markup)), pngLink(seen));
         if (count > 60) faults.push(`${name}: ${count} pixels are different. ${text}`);
