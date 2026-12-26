@@ -11,8 +11,11 @@ if [ -n "${1:-}" ]; then
   (yes || true) | sdkmanager --install "$1" emulator platform-tools > /tmp/out/sdk.log 2>&1 || { tail -20 /tmp/out/sdk.log; exit 1; }
   echo no | avdmanager create avd -n phone -k "$1" -d pixel_7 > /tmp/out/avd.log 2>&1
 else
-  pkill -9 -f qemu-system || true
+  # The helpers of the emulator go on without it and hold the locks of the phone's files.
+  adb kill-server || true
+  pkill -9 -f "$ANDROID_HOME/emulator/" || true
   sleep 3
+  find "$ANDROID_AVD_HOME" -name '*.lock' -exec rm -rf {} +
 fi
 # The video decoder of the emulator runs outside of the phone and has ended it. Without it the phone decodes itself.
 nohup emulator -avd phone -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -HardwareDecoder -memory 6144 -cores 4 >> /tmp/out/emulator.log 2>&1 &
