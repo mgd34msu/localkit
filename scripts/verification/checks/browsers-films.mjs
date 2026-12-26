@@ -71,6 +71,21 @@ const add = async (page, ...names) => {
   await says(page, /^(Added|Could not)/);
   assert.match(await status(page), /^Added/);
 };
+// Three seconds in red, green and blue, with sound.
+const signal = (name, ...how) => file(name, '-f', 'lavfi', '-i', "color=red:s=320x180:r=10:d=3,drawbox=c=lime:t=fill:enable='between(t,0.95,1.95)',drawbox=c=blue:t=fill:enable='gte(t,1.95)'", '-f', 'lavfi', '-i', 'sine=d=3', '-c:a', 'aac', '-pix_fmt', 'yuv420p', ...how);
+// Plays a clip to its end and returns what the Studio says then. From 0.9 seconds on the page is `busy` for so many milliseconds.
+const playToEnd = async (page, busy = 0) => {
+  await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = ''; });
+  await press(page, '[data-play]');
+  await page.evaluate(async (busy) => {
+    const video = document.querySelector('[data-preview]'), next = () => new Promise((done) => setTimeout(done, 20));
+    while (busy && video.currentTime < 0.9) await next();
+    for (const from = performance.now(); performance.now() - from < busy;);
+    while (document.querySelector('[data-play]').textContent !== 'Play') await next();
+  }, busy);
+  await page.waitForTimeout(1000);
+  return status(page);
+};
 let results = 0;
 const keep = async (link) => {
   const { name, data } = await link.evaluate(async (node) => { const bytes = new Uint8Array(await (await fetch(node.href)).arrayBuffer()); return { name: node.download, data: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')) }; });
@@ -183,6 +198,30 @@ const list = [
       if ((await one(page, '.clip-card small').textContent()).startsWith('0:01 ')) return;
       await press(page, '[data-play]');
       await says(page, /^The picture of "titled\.mp4" ends at 0:01\.0\.$/);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'a clip without a preview plays to its end without a message, and its pictures are saved',
+    async run({ open }) {
+      const page = await (await open()).openTool('video-suite');
+      // Few browsers can show this kind of picture. Its sound plays.
+      await add(page, signal('old.mp4', '-c:v', 'mpeg4', '-q:v', '2'));
+      assert.equal(await playToEnd(page), '');
+      await press(page, '[data-stop]');
+      for (const button of ['step-fwd', 'step-fwd', 'frame-back']) { await press(page, `[data-${button}]`); await page.waitForTimeout(500); }
+      const [color] = await seen(page, await result(page, '[data-export-frame]'));
+      assert.ok(color[1] > 200 && color[0] < 60 && color[2] < 60, `the picture before 2 seconds is ${color}`);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'a film is not called damaged when the page is busy at the end of its clip',
+    async run({ open }) {
+      const page = await (await open()).openTool('video-suite');
+      await add(page, signal('new.mp4', ...H264));
+      await put(page, 'trim-end', 2);
+      assert.equal(await playToEnd(page, 1300), '');
     },
   },
   {

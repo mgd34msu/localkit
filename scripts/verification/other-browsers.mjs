@@ -92,6 +92,7 @@ export const cannotWork = [
   ['mac', 'widgets-use', 'a picture that the browser cannot save', noCamera],
   ['mac', 'widgets-use', 'photos have different names', noCamera],
   ['mac', 'business-documents', 'LK-384 LK-791 Undo takes back one step', 'All keys that Playwright sends are one undo step of macOS. With those of a keyboard, Safari goes back step by step.'],
+  ['silent', 'browsers-films', 'a clip without a preview', noOutput],
   ['silent', 'audio-studio', 'LK-058 ', noOutput],
   ['silent', 'audio-studio', 'LK-354 pressing Play twice', noOutput],
   ['silent', 'audio-studio', 'LK-777 ', noOutput],

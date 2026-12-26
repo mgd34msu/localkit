@@ -473,6 +473,12 @@ export function mountVideoStudio(host) {
     if (!firstPictures.has(file)) firstPictures.set(file, probeVideo(file).then(({ start, sure }) => { if (!sure) firstPictures.delete(file); return start; }, () => undefined));
     return firstPictures.get(file);
   };
+  // What the lists in a file say, or null, with `shift`: how much later than in the file the browser shows the pictures. One that
+  // cannot show them tells no time for the first.
+  const placedList = async file => {
+    const list = await listOf(file), first = list && await firstPicture(file);
+    return list && { ...list, shift: first === undefined ? shiftOf(list) : first - list.times[0] };
+  };
   const av1Files = new WeakSet(); // They play here, but the engine cannot export their picture.
   const readClip = async (file, signal) => {
     await playedAs(file);
@@ -759,18 +765,19 @@ export function mountVideoStudio(host) {
   const follow = () => {
     if (!playing) return;
     if (video.error) { stopped(); return; }
-    if (!isOver()) { setSound(); showTime(); reached = video.currentTime; return; }
-    // At the end of what is there, browsers jump to the length that the file states.
-    // Safari goes on to that length with the last picture on the screen, so there the lists in the file tell the place.
-    const c = clip(), at = reached, slack = 0.5 + 0.3 * c.speed;
-    if (at > startOf(c)) Promise.all([listOf(c.file), firstPicture(c.file)]).then(([list, first]) => {
-      const last = list ? (list.last ?? list.end) + first - list.times[0] : Infinity, place = Math.min(at, last);
-      if (place >= endOf(c) - slack || (!list && !video.ended)) return;
+    if (!isOver()) { setSound(); showTime(); reached = video.currentTime; reachedAt = performance.now(); return; }
+    // At the end of what is there, browsers jump to the length that the file states. Where the page was only busy for a while, as
+    // much time has passed. Safari goes on to that length with the last picture on the screen, so there the lists in the file tell
+    // the place.
+    const c = clip(), slack = 0.5 + 0.3 * c.speed, isJump = video.ended && video.currentTime - reached > (performance.now() - reachedAt) / 1000 * c.speed + slack, at = isJump ? reached : endOf(c);
+    if (reached > startOf(c) && (isJump || isSafari)) placedList(c.file).then(list => {
+      const last = list ? (list.last ?? list.end) + list.shift : Infinity, place = Math.min(at, last);
+      if (place >= endOf(c) - slack) return;
       say(!list || list.isCut || last > at + slack ? `"${c.name}" ends at ${clock(place, true)}, although it states ${clock(c.duration)}. ${MAYBE_DAMAGED}` : `The ${contentOf(c)} at ${clock(place, true)}.`);
     });
     goOn();
   };
-  let reached = 0; // how far the clip has played
+  let reached = 0, reachedAt = 0; // how far the clip has played, and when that was
   const goOn = () => {
     reached = 0;
     if (selected === clips.length - 1) { setPlaying(false); showTime(); return; }
@@ -782,7 +789,7 @@ export function mountVideoStudio(host) {
     const c = clip(), at = video.currentTime;
     if (!c || !video.error || at <= startOf(c) + 0.05) return;
     // Firefox gives up a file that was cut off long before its last picture.
-    Promise.all([listOf(c.file), firstPicture(c.file)]).then(([list, first]) => say(`${list?.isCut ? `"${c.name}" ends at ${clock((list.last ?? list.end) + first - list.times[0], true)}, although it states ${clock(c.duration)}. ` : ''}The preview of "${c.name}" stops at ${clock(at, true)}, because the rest cannot be read. ${MAYBE_DAMAGED}`));
+    placedList(c.file).then(list => say(`${list?.isCut ? `"${c.name}" ends at ${clock((list.last ?? list.end) + list.shift, true)}, although it states ${clock(c.duration)}. ` : ''}The preview of "${c.name}" stops at ${clock(at, true)}, because the rest cannot be read. ${MAYBE_DAMAGED}`));
     // Only a new link makes the player usable again.
     showFile(null);
     if (playing && selected < clips.length - 1) { goOn(); return; }
@@ -868,9 +875,9 @@ export function mountVideoStudio(host) {
   // { times, shift, at }: when the pictures of a clip begin in its file, how much later in the browser, and the place of the
   // one on the screen in that list. null when the file does not say.
   const pictureNow = async c => {
-    const list = await listOf(c.file);
+    const list = await placedList(c.file);
     if (!list) return null;
-    const { times } = list, shift = await firstPicture(c.file) - times[0], apart = video.currentTime - shownAt;
+    const { times, shift } = list, apart = video.currentTime - shownAt;
     const isTold = !isSafari && !jumped && !video.seeking && shownAt !== null && apart > -0.1 && apart < 0.5;
     // Before the first picture begins, browsers show it already.
     return { times, shift, at: Math.max(0, pictureAt(times, (isTold ? shownAt : video.currentTime) - shift)) };
