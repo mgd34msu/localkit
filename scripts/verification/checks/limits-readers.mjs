@@ -1,7 +1,10 @@
 // What a screen reader is given to say: the outcome of a run, the title of a new page, the menus of the Studios, and one name
 // for each button. NVDA and VoiceOver have read these pages themselves for version 1.2.1.
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
 import { engine } from '../other-browsers.mjs';
+import { settled, wavFile } from './autosave.mjs';
 import { create, open as openStudio, PASSWORD } from './limits-vault.mjs';
 
 // Notes from the start of the page on what the lines for spoken words say: `heard` the results, `messages` the short messages.
@@ -47,6 +50,19 @@ async function openStill(session, hash) {
   await page.clock.pauseAt(new Date('2026-03-01T10:30:00Z'));
   return page;
 }
+const pdf = async (count) => {
+  const document = await PDFDocument.create();
+  for (let i = 0; i < count; i++) document.addPage([300, 200]);
+  return { name: 'pages.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await document.save()) };
+};
+// What has the focus: the first data attribute or the name of the element, and whether it says that it cannot be used.
+const focused = (page) => page.evaluate(() => {
+  const node = document.activeElement;
+  return [Object.keys(node.dataset)[0] ?? node.localName, node.getAttribute('aria-disabled') === 'true'];
+});
+const says = (page, words) => page.waitForFunction((words) => document.querySelector('#tool-widget [role=status]').textContent.startsWith(words), words, { timeout: 60000 });
+// Presses a button with the keyboard.
+const enter = async (page, selector) => { await page.locator(selector).first().focus(); await page.keyboard.press('Enter'); };
 const STUDIOS = ['image-editor', 'pdf-suite', 'data-suite', 'document-suite', 'video-suite', 'audio-suite', 'vector-suite', 'vault-suite', 'text-suite', 'social-suite', 'gif-editor'];
 
 export const checks = [
@@ -444,6 +460,170 @@ export const checks = [
       await press('wrong horse', '[data-unlock]');
       await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent === 'Wrong passphrase.');
       assert.deepEqual(await line(), [true, 0, 'Wrong passphrase.']);
+    },
+  },
+  {
+    tool: 'pdf-presentation',
+    name: 'on the last page, the button that has led there keeps the focus until the keyboard goes on',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('pdf-presentation');
+      await page.locator('#tool-form [type="file"]').setInputFiles(await pdf(3));
+      await page.locator('#run').click();
+      const at = (number) => page.waitForFunction((words) => document.querySelector('.presentation-controls span')?.textContent === words, `Page ${number} of 3`, { timeout: 60000 });
+      await at(1);
+      for (const number of [2, 3]) { await enter(page, '.presentation-controls [data-next]'); await at(number); }
+      assert.deepEqual(await focused(page), ['next', true]);
+      await page.keyboard.press('Enter');
+      assert.deepEqual([await focused(page), await page.locator('.presentation-controls [data-next]').evaluate((node) => node.disabled)], [['next', true], false]);
+      await enter(page, '.presentation-controls [data-prev]');
+      await at(2);
+      assert.deepEqual([await focused(page), await page.locator('.presentation-controls [data-next]').evaluate((node) => [node.disabled, node.hasAttribute('aria-disabled')])], [['prev', false], [false, false]]);
+      await page.keyboard.press('Enter');
+      await at(1);
+      assert.deepEqual(await focused(page), ['prev', true]);
+      await page.locator('.presentation-controls [data-next]').focus();
+      assert.equal(await page.locator('.presentation-controls [data-prev]').evaluate((node) => node.disabled), true, 'without the focus it is simply switched off');
+    },
+  },
+  {
+    tool: 'case-converter',
+    name: 'the button that has deleted the last preset keeps the focus',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('case-converter');
+      await page.evaluate(() => { window.prompt = () => 'Mine'; window.confirm = () => true; });
+      await enter(page, '[data-action="save-preset"]');
+      await page.waitForFunction(() => document.querySelector('#preset-select').options.length === 2);
+      await page.locator('#preset-select').selectOption('Mine');
+      await enter(page, '[data-action="delete-preset"]');
+      await page.waitForFunction(() => document.querySelector('#preset-select').options.length === 1);
+      assert.deepEqual([await focused(page), await page.evaluate(() => document.activeElement.dataset.action)], [['action', true], 'delete-preset']);
+    },
+  },
+  {
+    tool: 'pdf-suite',
+    name: 'Clear crop and Clear page annotations keep the focus after there is nothing left to clear',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('pdf-suite');
+      await page.locator('[data-open]').setInputFiles(await pdf(1));
+      await says(page, 'Loaded');
+      await page.locator('[data-pdf-tool="crop"]').click();
+      await page.locator('[data-crop-top]').fill('20');
+      await enter(page, '[data-apply-cropbox]');
+      await page.waitForFunction(() => /cropped T20%/.test(document.querySelector('[data-page-info]').textContent));
+      await enter(page, '[data-clear-cropbox]');
+      await page.waitForFunction(() => !/cropped/.test(document.querySelector('[data-page-info]').textContent));
+      assert.deepEqual(await focused(page), ['clearCropbox', true]);
+      await page.locator('[data-pdf-tool="rect"]').click();
+      const box = await page.locator('[data-rotor]').boundingBox();
+      await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 4 });
+      await page.mouse.up();
+      await page.waitForFunction(() => !document.querySelector('[data-clear-anno]').disabled);
+      await page.locator('[data-pdf-tool="select"]').click();
+      await enter(page, '[data-clear-anno]');
+      await says(page, 'Page annotations cleared.');
+      assert.deepEqual(await focused(page), ['clearAnno', true]);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'after Stop export, the focus is on Export, because the button to stop is gone',
+    timeout: 240000,
+    async run({ open, fixtures }) {
+      const session = await open(), page = await session.openTool('video-suite');
+      await page.locator('[data-add-clips]').setInputFiles(join(await fixtures(), 'video.mp4'));
+      await says(page, 'Added 1 clip');
+      await enter(page, '[data-export]');
+      const stop = page.locator('[data-export-stop]');
+      await stop.waitFor();
+      await stop.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('[data-export-status]').textContent === 'Export stopped.', null, { timeout: 60000 });
+      assert.deepEqual([await focused(page), await stop.isVisible()], [['export', false], false]);
+    },
+  },
+  {
+    tool: 'vector-suite',
+    name: 'after the last element is deleted on the list, the list has the focus and says that it is empty',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('vector-suite');
+      const rows = (count) => page.waitForFunction((count) => document.querySelectorAll('[data-el-row]').length === count, count);
+      for (const [i, tool] of ['rect', 'ellipse'].entries()) { await page.locator(`[data-vector-tool=${tool}]`).click(); await enter(page, '[data-add]'); await rows(i + 1); }
+      await enter(page, '[data-el-del]');
+      await rows(1);
+      assert.deepEqual(await focused(page), ['elDel', false]);
+      await page.keyboard.press('Enter');
+      await rows(0);
+      assert.deepEqual([await focused(page), await page.evaluate(() => document.activeElement.innerText.trim())], [['elementList', false], 'No elements yet.']);
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'an earlier project is opened and deleted with the keyboard, which keeps its place',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('text-suite');
+      const list = () => page.locator('.earlier-projects:not([hidden]) [data-open-earlier]').allTextContents();
+      const until = (count) => page.waitForFunction((count) => document.querySelectorAll('.earlier-projects:not([hidden]) [data-open-earlier]').length === count, count, { timeout: 60000 });
+      const make = async (name, words) => {
+        await page.locator('[data-create-open]').evaluate((node) => node.click());
+        await page.locator('[data-create-name]').fill(name);
+        await page.locator('[data-create-go]').click();
+        await page.locator('[data-editor]').fill(words);
+        await settled(page, 'text');
+      };
+      for (const [name, words] of [['One', 'first words'], ['Two', 'second words'], ['Three', 'third words']]) await make(name, words);
+      await until(2);
+      await enter(page, '[data-open-earlier]');
+      await page.waitForFunction(() => document.querySelector('[data-editor]').value !== 'third words');
+      await page.waitForFunction(() => document.activeElement.dataset.openEarlier === '');
+      assert.equal((await list()).length, 2);
+      await enter(page, '[data-delete-earlier]');
+      await until(1);
+      assert.deepEqual(await focused(page), ['deleteEarlier', false]);
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.earlier-projects', { state: 'hidden' });
+      assert.equal(await page.evaluate(() => document.activeElement.localName), 'button');
+    },
+  },
+  {
+    tool: 'home',
+    name: 'no two buttons that are shown together have the same name, or the row that they are in has one of its own',
+    timeout: 240000,
+    async run({ open }) {
+      const session = await open({ dialogs: 'accept' }), { page } = session;
+      // The names of all visible buttons, each with the names of the groups around it
+      const twice = async (shown = page) => {
+        const names = await shown.locator('main button:visible').evaluateAll((nodes) => nodes.map((node) => {
+          const groups = [];
+          for (let at = node.parentElement; at; at = at.parentElement) if (/^(?:group|region|dialog|listbox)$/.test(at.getAttribute('role') ?? '')) groups.push(at.getAttribute('aria-label') ?? '');
+          const isMenu = node.closest('[role=menu]') || node.hasAttribute('aria-haspopup');
+          return isMenu ? '' : [node.getAttribute('aria-label') ?? node.textContent.replace(/\s+/g, ' ').trim(), ...groups].join(' < ');
+        }));
+        return [...new Set(names.filter((name, i) => name && names.indexOf(name) !== i))];
+      };
+      await session.openTool('audio-suite');
+      await page.locator('[data-add-tracks]').setInputFiles([wavFile('one.wav', 1), wavFile('two.wav', 1)]);
+      await page.waitForFunction(() => document.querySelectorAll('[data-track-list] [role=group]').length === 2, null, { timeout: 60000 });
+      assert.deepEqual(await twice(), [], 'tracks');
+      assert.deepEqual(await page.locator('[data-track-list] > [role=group]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label'))), ['one', 'two']);
+      await session.openTool('document-suite');
+      await page.locator('[data-add-item]').first().evaluate((node) => { node.click(); node.click(); });
+      assert.deepEqual(await twice(), [], 'items of a document');
+      await session.openTool('social-suite');
+      await page.locator('[data-add-text]').evaluate((node) => { node.click(); node.click(); });
+      assert.deepEqual(await twice(), [], 'headlines');
+      const vault = await create(session);
+      for (let i = 0; i < 2; i++) {
+        await vault.click('[data-gen-key]');
+        await vault.waitForFunction((count) => document.querySelectorAll('[data-key-del]').length === count, i + 1);
+        await vault.waitForTimeout(1100); // Keys with the same name are told apart by their time.
+      }
+      for (const [i, name] of ['a.txt', 'b.txt'].entries()) {
+        await vault.locator('[data-add-file]').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(name) });
+        await vault.waitForFunction((count) => document.querySelectorAll('[data-file-row]').length === count, i + 1);
+      }
+      assert.deepEqual(await twice(vault), ['Lock now', 'Download encrypted backup'], 'files and keys; these two buttons do the same at both places');
     },
   },
   {
