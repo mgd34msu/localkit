@@ -1,0 +1,52 @@
+15:08:27 begins 70722 archives-mail.mjs / LK-552 long Russian and Chinese paths stay different and complete
+15:08:27 begins 70724 archives-mail.mjs / LK-551 hard links in links.tar.bz2 are named
+15:08:27 begins 70723 archives-mail.mjs / LK-545 long subjects are decoded completely
+15:08:31 begins 70723 archives-mail.mjs / LK-549 all 13 messages are shown
+15:08:31 begins 70724 archives-mail.mjs / LK-178 the usual damage is repaired and other characters stay
+15:08:32 begins 70722 audio-studio.mjs / LK-356 a 5.1 file keeps its centre after a reload
+15:08:35 begins 70723 audio-studio.mjs / LK-961 the length that is shown is the length of the export, with Start at the far end
+15:08:38 begins 70722 autosave.mjs / LK-024 the last edit in pdf-suite is there after a reload, and so is a project that was only just begun
+15:08:39 begins 70723 autosave.mjs / LK-287 the last edit in audio-suite is there after going to another page and back, and so is a project that was only just begun
+15:08:41 begins 70724 autosave.mjs / LK-287 the last edit in text-suite is there after going to another page and back, and after a reload
+15:08:49 begins 70724 autosave.mjs / LK-025 150 ms after a track was deleted, a reload keeps every name with its own sound
+15:08:53 begins 70724 autosave.mjs / LK-025 leaving deletes the files that only Undo held, and keeps those of a removal that was undone
+15:08:55 begins 70723 autosave.mjs / LK-493 a file opened from Your Files stays in gif-editor while the last project comes back slowly, and that project can be opened again
+15:08:55 begins 70722 autosave.mjs / LK-023 LK-024 a project that was only just begun in a tab that closes appears in the other open tab
+15:09:03 begins 70722 autosave.mjs / LK-286 a picture opened just before a profile switch stays in its own profile, with its file
+15:09:07 begins 70722 autosave.mjs / a restored project in gif-editor can still be exported after changes that were saved
+15:09:11 begins 70724 av-studios.mjs / The settings of a tool come into view on a phone, and the next Tab goes to them
+15:09:14 begins 70723 av-studios.mjs / rest-40 021 One press is one picture where pictures stand for seconds
+15:09:22 begins 70724 av-studios.mjs / rest-34 033 The tab of a new project goes together with the template that is chosen beside it
+15:09:25 begins 70724 av-studios.mjs / Set start at playhead begins the clip with the picture on the screen, also right behind its beginning and right before its end
+15:09:25 begins 70723 browsers-engines.mjs / a film that the browser refuses at the first tries is opened in video-suite
+15:09:28 begins 70723 browsers-engines.mjs / a message is on the screen for its time when the page is busy as it comes
+15:09:30 begins 70722 browsers-files.mjs / A file that has changed on disk since it was chosen is refused, and the message names it
+15:09:32 begins 70722 browsers-files.mjs / The check of a file of 3 GB reads only small parts of it
+15:09:34 begins 70722 browsers-films.mjs / a film is not called damaged when the page is busy at the end of its clip
+15:09:37 begins 70724 browsers-markdown.mjs / a book holds a large picture byte for byte
+15:09:40 begins 70723 browsers-pictures-review.mjs / style rules that name what a gradient lies in count for it
+15:09:42 begins 70722 browsers-pictures.mjs / an SVG file with this on its svg element is drawn at every size: padding
+15:09:43 begins 70724 browsers-pictures.mjs / round corners of the svg element cut off its background, its border and the drawing, as in a web page: dashes with rules that stay; a box with its border inside of its size; a border and another view; a gradient as the background
+15:09:57 begins 70723 browsers-review-b.mjs / an empty file is called empty, and no other tool is offered to convert it
+15:10:02 begins 70724 browsers-safari.mjs / a recording that is stopped at once in Safari is not lost in webcam-recorder
+15:10:08 begins 70723 browsers-saving.mjs / a project in image-editor that was begun this moment, and a change of this moment, are there after the tab is closed over plain HTTP
+15:10:08 begins 70722 browsers-saving.mjs / a project in gif-editor that was begun this moment, and a change of this moment, are there after the tab is closed with a question before over plain HTTP
+15:10:17 begins 70724 browsers-saving.mjs / a project in video-suite that was begun this moment, and a change of this moment, are there after another address is opened over plain HTTP
+15:10:20 begins 70722 browsers-saving.mjs / the last word in text-suite is there after the tab was closed, also in a long text
+15:10:21 begins 70723 browsers-saving.mjs / a large picture is stored also while the browser clears its memory
+15:10:30 begins 70724 browsers-slow-texts.mjs / the box shows a million characters of a long result, and an edit keeps the rest in the file
+15:10:35 begins 70722 browsers-svg-webkit.mjs / rules about the place of a reused shape count as in this browser
+15:10:38 begins 70724 business-documents.mjs / LK-141 LK-142 debits and credits come from their own columns, and rows that cannot be read are named
+15:10:45 begins 70724 business-documents.mjs / LK-382 pictures, the recurring pack, an empty number and an empty date come back
+15:10:53 begins 70723 business-documents.mjs / the alignment of table columns is kept in PDFs from Markdown and HTML
+15:10:56 begins 70724 business.mjs / text of a Word file that is only moved keeps its size, styles underline, and a hidden header is not named
+15:10:57 begins 70723 calendars-calculators.mjs / LK-256 a repeating event keeps its local time in the time zone of the browser, also over plain HTTP
+15:10:58 begins 70722 calendars-calculators.mjs / LK-682 eight labels in a row stay on the page
+15:11:01 begins 70723 canvas-svg.mjs / LK-013 leaves nothing of the text that was pixelated on a transparent background
+15:11:03 begins 70722 canvas-svg.mjs / LK-114 names removed links, keeps links inside the file and the colors that depend on an address
+15:11:03 begins 70724 canvas-svg.mjs / LK-115 the Image Editor applies its adjustments in a browser without canvas filters
+15:11:06 begins 70723 canvas-svg.mjs / LK-465 goes on when one image is damaged and names it
+15:11:13 begins 70722 catalog.mjs / LK-841 LK-856 everyday searches that lost or never had an answer find their tool
+15:11:16 begins 70724 catalog.mjs / LK-856 names keep their promise: rotate, flip and resize; batch crop to a ratio
+15:11:22 begins 70722 certificates.mjs / LK-479 an RSA certificate with an organization in UTF-8 shows its name
+15:11:23 begins 70723 catalog.mjs / the coin flip and the root that two names promise

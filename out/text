@@ -1,8 +1,6 @@
-Sat Dec 26 15:07:47 UTC 2026
-15:07  up  1:58, 1 user, load averages: 1.31 2.75 2.76
-1
-9421259 For the test machines [skip ci]
-{"ok":true,"version":"8f592d7f02f70475","appVersion":"1.2.1","profile":"full","host":"0.0.
-
-frames in 3 s: 176
-Sat Dec 26 15:08:23 UTC 2026
+Sat Dec 26 15:11:29 UTC 2026
+== part 7: 52 begun
+15:11:22 begins 70722 certificates.mjs / LK-479 an RSA certificate with an organization in UTF-8 shows its name
+15:11:23 begins 70723 catalog.mjs / the coin flip and the root that two names promise
+15:09:24 frames in 3 s: 167 13.73 6.49 4.19
+15:10:28 frames in 3 s: 122 35.55 14.12 7.22
