@@ -112,3 +112,12 @@
 15:39:23 begins 27459 widgets.mjs / a file that breaks off early is named, unless the selection lies in front of that
 15:39:27 begins 27461 words.mjs / LK-019 redactor accepts names with a hyphen
 15:39:35 begins 27461 words.mjs / LK-238 sentence case keeps the letters of a list in capitals
+15:39:41 begins 27461 words.mjs / LK-244 summarizer keeps decimals and abbreviations
+15:39:46 begins 27459 words.mjs / LK-485 counts whole values
+15:39:46 begins 27461 words.mjs / LK-656 links with brackets
+15:39:52 begins 27461 words.mjs / LK-658 phone numbers next to list numbers and decimals, 011 numbers
+15:39:52 begins 27459 words.mjs / LK-661 syllables of hundred and naked, table
+15:39:57 begins 27459 words.mjs / LK-932 struck-through emoji
+15:39:58 begins 27461 your-files.mjs / "Open" uses the tool of the home page when no Studio opens the file, and downloads nothing
+15:40:08 119 of 456 checks passed, 337 cannot work in webkit and were left out
+15:40:08 exit 0
