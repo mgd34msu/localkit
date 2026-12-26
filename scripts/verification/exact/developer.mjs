@@ -380,9 +380,9 @@ export const exact = {
         const runs = weekdayRuns(now, 0, 9, 5);
         const [day, month, year, hour, minute, second] = stats['Next run'].match(/\d+/g).map(Number);
         assert.deepEqual(new Date(year, month - 1, day, hour, minute, second), runs[0]);
-        // toDateString() gives "Mon Dec 28 2026". British English writes September with four letters.
+        // toDateString() gives "Mon Dec 28 2026". British English writes September with four letters, and "at" before the time on Apple's devices.
         const wanted = runs.map((time) => time.toDateString().replace(/(\w+) (\w+) (\d+) (\d+)/, '- $1, $3 $2 $4, 09:00'));
-        assert.deepEqual(text.replaceAll('Sept', 'Sep').split('\n').slice(3), wanted);
+        assert.deepEqual(text.replaceAll('Sept', 'Sep').replaceAll(' at ', ', ').split('\n').slice(3), wanted);
       }),
   },
   'device-information': {
@@ -401,7 +401,7 @@ export const exact = {
       madeInRun(arrival - 90 * 60000, { since }, 60000);
       const [weekday, name] = [{ weekday: 'short' }, { month: 'short' }].map((part) => arrival.toLocaleDateString('en-GB', part));
       const [date, ...clock] = [day, hour, minute].map((part) => String(part).padStart(2, '0'));
-      assert.equal(text, `Travel time: 1h 30m\nArrival: ${weekday} ${date} ${name}, ${clock.join(':')}`);
+      assert.equal(text.replace(' at ', ', '), `Travel time: 1h 30m\nArrival: ${weekday} ${date} ${name}, ${clock.join(':')}`);
     },
   },
   'iban-validator': {

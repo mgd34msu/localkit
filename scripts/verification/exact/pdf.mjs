@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { PDFDocument } from 'pdf-lib';
 import { areas, near } from '../compare.mjs';
 import { imageDimensions, pixelData, pixelOf, readEntries, samePixels } from '../images.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const plain = 'document.pdf';
 const other = 'second.pdf';
@@ -57,7 +58,8 @@ async function sheetOf([width, height], places, { run, save, samplePath }) {
   return run('magick', ['-size', `${Math.round(width * dots)}x${Math.round(height * dots)}`, 'xc:white', ...parts, 'png:-']);
 }
 // Two pages agree when no square of eight dots differs much. A mean over the whole page would hide a missing line.
-function sameSquares(run, shown, wanted, label, allowed = 45) {
+// macOS draws every letter bolder than its font says, with about a sixth more ink.
+function sameSquares(run, shown, wanted, label, allowed = onMac ? 70 : 45) {
   const [size, other] = [shown, wanted].map((picture) => imageDimensions(picture)[0]);
   assert.deepEqual(size, other, `Size of ${label}`);
   const [columns, rows] = size.map((length) => Math.ceil(length / 8));

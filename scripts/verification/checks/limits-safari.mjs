@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'localkit-safari-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -154,7 +155,8 @@ export const checks = [
     async run({ open }) {
       const gray = join(folder, 'gray.png');
       toolCommand('magick', ['-size', '512x512', 'gradient:black-white', '-colorspace', 'Gray', gray]);
-      const session = await open({ init: () => {
+      // On a Mac the browser itself mixes them.
+      const session = await open(onMac ? {} : { init: () => {
         const { getImageData } = CanvasRenderingContext2D.prototype;
         CanvasRenderingContext2D.prototype.getImageData = function (...place) {
           const picture = getImageData.apply(this, place);

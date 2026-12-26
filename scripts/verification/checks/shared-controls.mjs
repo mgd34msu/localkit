@@ -1072,7 +1072,10 @@ export const checks = [
       else assert.match(said, /This kind of TIFF file cannot be opened here\./);
       const bigTiff = execFileSync('magick', [join(folder, 'chart.png'), 'tiff64:-'], { maxBuffer: 1e8 });
       assert.equal(bigTiff[2], 43);
-      assert.match(await openPicture('big.tif', bigTiff), /This kind of TIFF file cannot be opened here\. Save the picture as PNG/);
+      // macOS opens this kind itself, too.
+      const answer = await openPicture('big.tif', bigTiff);
+      if (onMac && /^Loaded 384×256/.test(answer)) await rightColors('BigTIFF', bigTiff);
+      else assert.match(answer, /This kind of TIFF file cannot be opened here\. Save the picture as PNG/);
       // Camera files hold a small preview first. Opening that as the photo would be wrong.
       assert.match(await openPicture('photo.nef', make(['-resize', '160x'])), /^NEF files cannot be opened here\. Use PNG/);
     },

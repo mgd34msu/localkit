@@ -27,6 +27,14 @@ async function moved(page, area, from, to) {
   await page.mouse.up();
   return far.map((value) => Math.round(value * 10) / 10);
 }
+// A moment after the window has another size, a Studio draws its page again.
+async function settled(node) {
+  for (let last = '', since = Date.now(); Date.now() - since < 400;) {
+    const now = await node.evaluate((node) => { const { left, top, width } = node.getBoundingClientRect(); return [left, top, width].join(); });
+    if (now !== last) [last, since] = [now, Date.now()];
+    await node.page().waitForTimeout(50);
+  }
+}
 const stays = (tool, name, prepare, ways) => ({
   tool,
   name: `on a phone ${name}`,
@@ -37,7 +45,7 @@ const stays = (tool, name, prepare, ways) => ({
     await prepare(studio, context);
     for (const width of phones) {
       await page.setViewportSize({ width, height: 780 });
-      await page.waitForTimeout(250);
+      await settled(page.locator('#tool-widget').locator(Object.values(ways)[0].area).first());
       for (const [way, { before, area, from = [0.3, 0.3], to = [0.7, 0.7] }] of Object.entries(ways)) {
         await before?.(studio);
         const far = await moved(page, area, from, to);

@@ -60,7 +60,7 @@ for (const plainHttp of [false, true]) check('012', `Tab indents the selected li
   await page.keyboard.press('Control+z');
   assert.equal(await valueOf(page), '    alpha\n    beta\n    gamma');
   await page.keyboard.press('Control+y');
-  await page.keyboard.press('End');
+  await page.keyboard.press('Control+End');
   await page.keyboard.press('Tab');
   assert.equal(await valueOf(page), 'alpha\nbeta\ngamma    ');
   await until(() => page.evaluate(() => localStorage.getItem('localkit:autosave-text') || ''), (text) => text.includes('gamma    '), 'Tab is not saved');

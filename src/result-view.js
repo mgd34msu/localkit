@@ -200,7 +200,7 @@ function followEdits(pane, box, original) {
   // Without pasted colours and fonts, where the browser offers that.
   try { box.contentEditable = 'plaintext-only'; } catch { /* Stays an ordinary editable box. */ }
   const text = String(original.text), files = original.files || [], sameText = new Set();
-  let changed = false, compared = false, timer;
+  let changed = false, compared = false, end = text.endsWith('\n') ? '\n' : '', timer;
   async function compare() {
     compared = true;
     const length = new Blob([text]).size;
@@ -212,8 +212,8 @@ function followEdits(pane, box, original) {
     if (!changed || !box.isConnected) return;
     changed = false;
     let edited = box.innerText;
-    // Browsers keep a last line break only to give the caret a place.
-    if (box.lastChild?.nodeName === 'BR' && edited.endsWith('\n')) edited = edited.slice(0, -1);
+    // The box does not show the last line break of a text. Browsers add one to give the caret a place, or take it away.
+    if (edited !== text) edited = edited.replace(/\n$/, '') + end;
     if (!box.matches('.columns')) showDirection(box, edited);
     const links = pane.result.querySelectorAll('.download-list a.download-link');
     pane.output = { ...original, text: edited, ...(files.length ? { files: files.map((file, i) => {
@@ -233,6 +233,7 @@ function followEdits(pane, box, original) {
   box.addEventListener('focus', () => { if (!compared) void compare(); });
   box.addEventListener('input', () => {
     changed = true;
+    if ([...box.childNodes].every(node => /^\n?$/.test(node.textContent))) end = ''; // Everything was deleted.
     if (!compared) void compare();
     clearTimeout(timer);
     timer = setTimeout(take, 400);

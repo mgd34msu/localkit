@@ -489,7 +489,8 @@ export async function pictureOf(file, { side } = {}) {
     const shown = await throughElement(file, { cutOff: true }).catch(() => null);
     if (shown && !isClear(shown)) { image.close(); image = shown; }
     else nothing();
-  } else if (incomplete && content === 'PNG' && isPlain(smallPixels(image))) nothing();
+  // Of a cut-off AVIF or HEIC file, Safari makes a black picture.
+  } else if ((incomplete && content === 'PNG' || short && ['AVIF', 'HEIC'].includes(content)) && isPlain(smallPixels(image))) nothing();
   const missing = Boolean(incomplete || (short || opaque) && endsEmpty(image, opaque));
   return Object.assign(image, { animated: Boolean(animated), incomplete: missing, short: Boolean(short && !missing) });
 }

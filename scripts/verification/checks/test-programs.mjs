@@ -53,15 +53,16 @@ export const checks = [
           assert.match((await failed).failure().errorText, /^(?:net::ERR_ABORTED|cancelled)$/); // WebKit on a Mac says it in its own words.
         }
         assert.deepEqual(log, []);
-        // Chromium calls the file of a worker that does not arrive by the same name.
+        // Every browser gives the reason in its own words. Chromium's is the same here as for a page that was left.
+        const missing = () => log.splice(0).filter((line) => line.startsWith('requestfailed: ')).map((line) => line.split(' ')[1]);
         await page.goto(address);
         for (const type of ['module', 'classic']) await page.evaluate((type) => new Promise((done) => { new Worker('/broken-' + type, { type }).onerror = done; }), type);
-        assert.deepEqual(log.splice(0), ['module', 'classic'].map((type) => `requestfailed: ${address}/broken-${type} net::ERR_ABORTED`));
+        assert.deepEqual(missing(), [address + '/broken-module', address + '/broken-classic']);
         await page.evaluate(() => fetch('/broken').catch(() => {}));
         server.closeAllConnections();
         await new Promise((done) => server.close(done));
         await page.evaluate(() => fetch('/gone').catch(() => {}));
-        assert.deepEqual(log.filter((line) => line.startsWith('requestfailed')), [`requestfailed: ${address}/broken net::ERR_EMPTY_RESPONSE`, `requestfailed: ${address}/gone net::ERR_CONNECTION_REFUSED`]);
+        assert.deepEqual(missing(), [address + '/broken', address + '/gone']);
       } finally {
         server.closeAllConnections();
         server.close();

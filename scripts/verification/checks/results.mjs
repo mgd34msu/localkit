@@ -270,6 +270,36 @@ export const checks = [
   },
   {
     tool: 'uppercase',
+    name: 'an edited result has the line breaks that are seen, and its last one stays',
+    async run({ open }) {
+      const session = await open(clipboard), { page } = session, box = page.locator('#result .text-output');
+      const paste = async () => {
+        await page.locator('#tool-form textarea').first().click();
+        for (const key of ['Control+a', 'Control+c']) await page.keyboard.press(key);
+        await box.click();
+        for (const key of ['Control+End', 'Control+v']) await page.keyboard.press(key);
+      };
+      for (const [input, steps, wanted] of [
+        ['abc', ['Enter'], 'ABC\n'],
+        ['abc', ['Enter', 'Enter', 'Backspace'], 'ABC\n'],
+        ['abc', ['Enter', paste], 'ABC\nabc'],
+        ['abc\ndef', ['Backspace', 'Backspace', 'Backspace'], 'ABC\n'],
+        // Chromium and Safari take the last line break away as soon as something stands behind it.
+        ['abc\n', ['Enter', 'x'], 'ABC\nx\n'],
+        ['abc\n', ['Enter'], 'ABC\n\n'],
+        ['abc\n', ['Control+a', 'x'], 'x\n'],
+        ['abc\n', ['Control+a', 'Delete', 'x'], 'x'],
+      ]) {
+        await session.runTool('uppercase', { input });
+        await box.click();
+        await page.keyboard.press('Control+End');
+        for (const step of steps) await (typeof step === 'string' ? page.keyboard.press(step) : step());
+        assert.equal(await copied(page, () => press(page, 'copy')), wanted, JSON.stringify([input, ...steps]));
+      }
+    },
+  },
+  {
+    tool: 'uppercase',
     name: 'LK-328 the next tool in a chain follows the edits, and a restored run shows the original',
     async run({ open }) {
       const session = await open(), { page } = session;

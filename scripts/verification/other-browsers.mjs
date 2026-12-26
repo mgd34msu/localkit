@@ -13,12 +13,12 @@ export const onDevice = devices.includes(engine);
 export const inWebKit = engine === 'webkit';
 export const onMac = inWebKit && process.platform === 'darwin';
 export const ownAddress = onDevice || onMac;
-/** The canvas on an iPhone keeps pictures in the colors of its screen, so a value can come back one step higher or lower. */
-export const roundedColors = engine === 'iphone' ? 1 : 0;
-/** Safari plays no MKV files. WebKit on Linux does. */
+/** The canvas on an iPhone or a Mac turns the colors of a picture into others and back, so a value can be one step higher or lower. */
+export const roundedColors = engine === 'iphone' || onMac ? 1 : 0;
 // Safari compiles no script on a page that comes over plain HTTP from another computer. Everything takes nine times as long
 // there, and a call takes twice the room on the stack.
 export const compilesNothing = async (page) => (onMac || engine === 'safari') && !(await page.evaluate(() => isSecureContext));
+/** Safari plays no MKV files. WebKit on Linux does. */
 export const noMkv = onMac || engine === 'safari' || engine === 'iphone';
 
 const noCustomTools = 'Under Playwright\'s bypassCSP, WebKit does not run tools that the user added. With LOCALKIT_ALLOW_CUSTOM_TOOLS=1 they run.';

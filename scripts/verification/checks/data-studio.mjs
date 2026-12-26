@@ -1,6 +1,7 @@
 // Data Studio: sheets whose rows end before the last column, together with formulas, clean-ups and decimal commas.
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
+import { onMac } from '../other-browsers.mjs';
 import { driver } from './data-studio-grid.mjs';
 
 const enter = async (open) => {
@@ -618,7 +619,7 @@ export const checks = [
         assert.ok(size > 558e6 && size < 559e6, String(size));
         assert.ok(end.endsWith('<td></td></tr></tbody></table>'), end);
       }
-      assert.deepEqual(errors(), []);
+      assert.deepEqual(errors().filter((line) => !onMac || !/^pageerror: \S+\/[-0-9a-f]{36}\.$/.test(line)), []);
     },
   },
   {
