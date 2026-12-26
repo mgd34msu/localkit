@@ -2169,7 +2169,7 @@ function mountTrimWidget(host, kind) {
         await new Promise((resolve, reject) => {
           const ready = () => resolve();
           preview.addEventListener('loadedmetadata', ready, { once: true });
-          preview.addEventListener('error', () => reject(new Error('The browser could not read this video preview.')), { once: true });
+          preview.addEventListener('error', () => reject(new Error(`This browser cannot play ${chosen.name}. Video Converter can turn many other formats into MP4.`)), { once: true });
         });
         length = await playableDuration(preview);
         if (file !== chosen) return;

@@ -101,7 +101,7 @@ export const checks = [
       let page = await session.openTool('video-trim-widget');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles(live);
       const line = page.locator('#tool-widget [role=status]').first();
-      await page.waitForFunction(() => /^Loaded|could not/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /^Loaded|cannot|could not/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 60000 });
       assert.match(await line.textContent(), /^Loaded live\.webm \((?:2\.9|3(?:\.0)?)s\)/);
       page = await session.openTool('video-suite');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles(live);
@@ -109,6 +109,24 @@ export const checks = [
       assert.match(await page.locator('[data-clip]').first().innerText(), /0:0(?:2\.9|3)/);
     },
   })),
+  {
+    tool: 'video-trim-widget',
+    name: 'a film that the browser cannot play is named, together with the tool that converts it',
+    async run({ open }) {
+      const film = join(folder, 'old film.mkv');
+      toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=25:d=2', '-c:v', 'mpeg2video', film]);
+      const session = await open(), page = await session.openTool('video-trim-widget');
+      await page.locator('#tool-widget input[type=file]').first().setInputFiles(film);
+      await page.getByText('This browser cannot play old film.mkv. Video Converter can turn many other formats into MP4.').waitFor();
+      assert.equal(await page.locator('#tool-widget [data-export]').isDisabled(), true);
+      const result = await session.runTool('video-converter', { files: film, format: 'MP4' });
+      const converted = join(folder, 'converted.mp4');
+      writeFileSync(converted, result.files[0].bytes);
+      await session.openTool('video-trim-widget');
+      await page.locator('#tool-widget input[type=file]').first().setInputFiles(converted);
+      await page.getByText(/^Loaded converted\.mp4 \(2\.0s\)/).waitFor();
+    },
+  },
   {
     tool: 'image-editor',
     name: 'a TIFF file without any picture data is named as damaged where the browser would open an empty picture',
