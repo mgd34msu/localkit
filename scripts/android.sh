@@ -19,12 +19,26 @@ else
   for _ in $(seq 30); do pgrep -f "$ANDROID_HOME/emulator/" > /dev/null || break; sleep 1; done
   find "$ANDROID_AVD_HOME" -name '*.lock' -exec rm -rf {} +
 fi
+# The emulator would start one, too, in the same moment as this script, and then neither of them reaches the phone.
+adb start-server
 # The video decoder of the emulator runs outside of the phone and has ended it. Without it the phone decodes itself. With
 # "-gpu swiftshader_indirect" the whole phone stopped answering when a page played its first to fourth film. With
 # "-gpu swangle_indirect" a canvas lost what was drawn on it before a picture.
 nohup emulator -avd phone -no-window -no-boot-anim -no-snapshot -gpu lavapipe -feature -HardwareDecoder -memory 6144 -cores 4 >> /tmp/out/emulator.log 2>&1 &
-timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
-adb root > /dev/null; sleep 3; adb wait-for-device
+# Asks again and again until the phone gives an answer, because a single question can hang while the phone starts.
+answers() { # answers <what it must say> <seconds> <question to the phone ...>
+  local end=$((SECONDS + $2))
+  while [ $SECONDS -lt $end ]; do
+    [ "$(timeout 10 adb shell "${@:3}" 2> /dev/null | tr -d '\r')" = "$1" ] && return
+    sleep 2
+  done
+  echo "The phone does not answer: ${*:3}"
+  tail -20 /tmp/out/emulator.log
+  exit 1
+}
+answers 1 400 getprop sys.boot_completed
+timeout 30 adb root > /dev/null || true
+answers root 60 whoami
 adb shell settings put global window_animation_scale 0
 # A check types without the keyboard on the screen, which covers half of the page and shifts the rest under Playwright's mouse.
 # Android turns the last keyboard on again by itself, so the app that brings it is switched off. The one

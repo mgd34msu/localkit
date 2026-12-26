@@ -154,10 +154,10 @@ test('a catch around a function that arrives with a deferred import is found, wh
   assert.equal(careless("async function run(file) { const { read } = await import('../part.js'); return read(file).catch((error) => { if (loadProblem(error)) throw error; return 'damaged'; }); }"), 0);
 });
 
-test('each check that cannot work in Firefox or WebKit is there, and has a reason', async () => {
+test('each check that cannot work in another browser or on a phone is there, and has a reason', async () => {
   const folder = new URL('../verification/checks/', import.meta.url);
   for (const [browser, file, begin, reason] of cannotWork) {
-    assert.match(browser, /^(?:firefox|webkit|mac|silent)$/);
+    assert.match(browser, /^(?:firefox|webkit|mac|silent|android|iphone)$/);
     assert.ok(reason.length > 20, begin);
     const { checks } = await import(new URL(`${file}.mjs`, folder)), named = checks.filter(({ name }) => name.startsWith(begin));
     assert.ok(named.length, `${file} has no check that begins with "${begin}"`);
