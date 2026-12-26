@@ -30,7 +30,7 @@ export async function splitChapters(markdown) {
 // The language a text is most likely in, by its script. Latin letters say nothing, so they count as English.
 export function languageOf(source) {
   // Without long words and data: addresses, which are no words of any language and hundreds of MB to count.
-  const text = shortenLong(source).text.replace(/data:[^\s"'()<>]*/gi, '');
+  const text = shortenLong(source).text.replace(/"data:[^"]*"|'data:[^']*'|data:[^\s"'()<>]*/gi, '');
   const share = script => (text.match(new RegExp(`\\p{Script=${script}}`, 'gu')) || []).length;
   const counts = { en: share('Latin'), ru: share('Cyrillic'), el: share('Greek'), ko: share('Hangul'), zh: share('Han'), ar: share('Arabic'), he: share('Hebrew'), th: share('Thai'), hi: share('Devanagari') };
   const kana = share('Hiragana') + share('Katakana');

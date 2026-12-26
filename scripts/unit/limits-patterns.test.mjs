@@ -66,7 +66,7 @@ test('the recipe scaler leaves out lines that nobody writes', async () => {
   assert.ok(processorTime() - start < 1000);
   const long = await scale(`2 eggs\n1 cup ${'a'.repeat(2000)}\n3 eggs`);
   assert.match(long.text, /^4 eggs\n1 cup a+\n6 eggs$/);
-  assert.match(JSON.stringify(long), /a line can have at most 2,000 characters and 30 spaces in a row/);
+  assert.match(JSON.stringify(long), /a line can have at most 2,000 characters:/);
 });
 
 test('a holiday that is too long for a date is named', () => {

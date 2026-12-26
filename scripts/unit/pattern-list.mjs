@@ -86,7 +86,7 @@ const left = [
   ['shared/text-statistics.js', '\\p{L}|\\p{N}(?=', 6, 'up to 6 signs that repeat'],
   ['shared/words.js', '(?<=[.!?…。！？][', 40, 'the last 40 characters'],
   ['tools/text.js', '^(\\s*(?:[-*•‣▪', 2000, 'longer lines are not scaled'],
-  ['tools/text.js', '^(?:\\s*[/⁄]\\s*', 29, 'longer lines are not scaled, and neither are lines with 30 spaces in a row'],
+  ['tools/text.js', '^(?:\\s*[/⁄]\\s*', 29, 'longer lines are not scaled, and longer runs of spaces are read as 29 of them'],
 ];
 
 /** Growth above this counts: 12,000 characters then take more than 430,000 steps, and 48,000 characters 16 times as many. */

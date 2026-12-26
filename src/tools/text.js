@@ -849,8 +849,10 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
   let scaled = 0;
   const skipped = [], fixed = [], partly = [], tooLong = [];
   const out = lines(recipe).map(typed => {
-    const line = typed.trimEnd();
-    if (line.length > 2000 || /\s{30}/.test(line)) { tooLong.push(line.trim()); return typed; }
+    // Names in a column can stand far behind their amounts. Such spaces are read as 29 of them and written as they were.
+    const wide = [], line = typed.trimEnd().replace(/(?<!\s)\s{29,}/g, spaces => { wide.push(spaces); return spaces.slice(0, 29); });
+    const asTyped = part => part.replace(/\s{29}/g, () => wide.shift());
+    if (line.length > 2000) { tooLong.push(line.trim()); return typed; }
     if (timeOrSizeLine().test(line) || panSides(line)) { fixed.push(line.trim()); return typed; }
     let match = line.match(unitRangeLine()) ?? line.match(openRangeLine);
     if (!match) {
@@ -863,19 +865,20 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
     const backwards = second && /^\s*[-‒–—―]\s*$/.test(joint) && parseAmount(second) < 1 && parseAmount(first) >= 1;
     if (!match || one === null || second && two === null || backwards || cutShort().test(rest)) {
       // Numbered steps of the method are not named.
-      if (new RegExp(`\\d|${sign}`, 'u').test(line) && !/^\s*\d+[.)]\s/.test(line)) skipped.push(line.trim());
+      if (new RegExp(`\\d|${sign}`, 'u').test(line) && !/^\s*\d+[.)]\s/.test(typed)) skipped.push(line.trim());
       return typed;
     }
     scaled++;
     if (laterAmount().test(rest) || laterRange.test(rest)) partly.push(line.trim());
-    return start + one + (second ? joint + two : '') + rest + typed.slice(line.length);
+    const [begin, , between, , end] = [start, first, joint ?? '', second ?? '', rest].map(asTyped);
+    return begin + one + (second ? between + two : '') + end + typed.slice(typed.trimEnd().length);
   });
   const list = found => found.slice(0, 3).map(line => `“${line.length > 40 ? beginning(line, 40) + '…' : line}”`).join(', ') + (found.length > 3 ? ` and ${found.length - 3} more` : '');
   const unscaled = skipped.length + fixed.length + tooLong.length;
   const note = [
     fixed.length && `Not scaled, because a time, a temperature or a size stays the same: ${list(fixed)}.`,
     skipped.length && `Not scaled, because no amount at the start of the line was recognised: ${list(skipped)}.`,
-    tooLong.length && `Not scaled, because a line can have at most 2,000 characters and 30 spaces in a row: ${list(tooLong)}.`,
+    tooLong.length && `Not scaled, because a line can have at most 2,000 characters: ${list(tooLong)}.`,
     partly.length && `Only the first amount was scaled in ${list(partly)}. Check the others.`,
   ].filter(Boolean).join(' ');
   return { stats: { Scaled: scaled, ...(unscaled ? { 'Not scaled': unscaled } : {}) }, text: out.join('\n'), note: note || undefined };

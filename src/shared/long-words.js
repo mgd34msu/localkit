@@ -5,18 +5,19 @@
 //
 //   const short = shortenLong(text);
 //   short.restore(read(short.text))     strings, arrays, plain objects and Maps, which are changed in place
+//   shortenLong(text, longWords)        for YAML: only words of letters, digits, / + and %, which mean the same in quotes
 //   lexMarkdown(Lexer, text, links)     the same for the lexer of marked, which also gets long paragraphs read
 //
 // No pattern here repeats over the long text, because that is what runs out of room.
 
-const LONG = 1000; // characters
+const LONG = 1000, EDGE = 40; // characters
 // A base64 or percent-coded word. Nothing in it means anything to Markdown or YAML.
 const inWord = code => code >= 97 && code <= 122 || code >= 65 && code <= 90 || code >= 47 && code <= 57 || code === 43 || code === 37;
-// What a taken out part must not hold, because it could change what surrounds it: an empty line, a code fence, the bar of
-// a table, or a line that starts something of its own.
-const BREAKS = /[`|]|~~~|\n[ \t\r]{0,1000}\n|\n[ \t]{0,3}(?:#{1,6}\s|>|[*+-]\s|\d{1,9}[.)]\s|[-=*_]{3}|<[a-z/!?])/i;
+// What a taken out part must not hold, because it could change what surrounds it: a code span or the bar of a table.
+const BREAKS = /[`|]/;
 
-// The quoted values of attributes in HTML, such as the address of a picture or the path of a drawing. Returns [from, to].
+// The quoted values of attributes in HTML, such as the address of a picture or the path of a drawing. Returns [from, to] of
+// each long line in them. The line breaks stay, and so do both ends of a line, because they decide where a paragraph ends.
 function longValues(text) {
   const found = [], quoted = /=[ \t\r\n]{0,100}["']/g;
   let last = 0; // behind the value found before, which is in a tag
@@ -25,9 +26,13 @@ function longValues(text) {
     if (to - from <= LONG) continue;
     const since = Math.max(last, match.index - LONG), before = text.slice(since, match.index).replace(/"[^"<]*"|'[^'<]*'/g, '""'), open = before.lastIndexOf('<');
     // Behind a long value of the same tag, the "<" of the tag is further back.
-    const inTag = open >= 0 ? /^<[a-z][^>]*\s[^\s"'<>/=]+\s*$/i.test(before.slice(open)) : last > 0 && since === last && /^[^>]*\s[^\s"'<>/=]+\s*$/.test(before);
+    const inTag = open >= 0 ? before[open - 1] !== '\\' && /^<[a-z][^>]*\s[^\s"'<>/=]+\s*$/i.test(before.slice(open)) : last > 0 && since === last && /^[^>]*\s[^\s"'<>/=]+\s*$/.test(before);
     if (!inTag || BREAKS.test(text.slice(from, to))) continue;
-    found.push([from, to]);
+    for (let at = from; at < to;) {
+      const next = text.indexOf('\n', at), end = next < 0 || next > to ? to : next, start = at === from ? at : at + EDGE, stop = end === to ? to : end - EDGE;
+      if (stop - start > LONG) found.push([start, stop]);
+      at = end + 1;
+    }
     quoted.lastIndex = last = to + 1;
   }
   return found;
@@ -67,8 +72,8 @@ function longAddresses(text) {
   return found;
 }
 // Long words, wherever they stand. Their first and last characters stay, which is what the readers look at.
-function longWords(text) {
-  const found = [], EDGE = 40;
+export function longWords(text) {
+  const found = [];
   // Every word longer than LONG has a character at one of these places.
   for (let at = LONG; at < text.length; at += LONG) {
     if (!inWord(text.charCodeAt(at))) continue;
@@ -81,12 +86,12 @@ function longWords(text) {
   return found;
 }
 
-export function shortenLong(source) {
+export function shortenLong(source, ...finders) {
   let text = String(source), mark = 'lklong';
   if (text.length <= LONG) return { text, restore: value => value };
   while (text.toLowerCase().includes(mark)) mark += 'q';
   const parts = [];
-  for (const find of [longValues, longAddresses, longWords]) {
+  for (const find of finders.length ? finders : [longValues, longAddresses, longWords]) {
     let short = '', done = 0;
     for (const [from, to] of find(text)) {
       const part = text.slice(from, to);

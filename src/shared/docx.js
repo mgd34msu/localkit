@@ -30,7 +30,7 @@ function* htmlParts(html) {
   for (const match of withoutOpenTags(html).matchAll(MARKUP)) {
     if (match.index > from) yield { text: html.slice(from, match.index) };
     from = match.index + match[0].length;
-    if (match[3]) yield { tag: match[3].toLowerCase(), close: match[2] === '/', rest: match[4] };
+    if (match[3]) yield { tag: match[3].toLowerCase(), close: match[2] === '/', rest: html.slice(from - 1 - match[4].length, from - 1) };
   }
   if (from < html.length) yield { text: html.slice(from) };
 }

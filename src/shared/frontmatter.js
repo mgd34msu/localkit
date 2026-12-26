@@ -10,7 +10,7 @@
 // every blank line, and more lines with a key than lines of plain text. "Note: we meet on Friday" and a sentence below it
 // are text, and stay.
 import { loadProblem } from './loading.js';
-import { shortenLong } from './long-words.js';
+import { longWords, shortenLong } from './long-words.js';
 
 const key = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*|"[^"\n]*"|'[^'\n]*')[\t ]*:(?:\s|$)/u;
 // The line of the document in which a mistake is. For a quotation mark or bracket that nothing closes, the reader names a line
@@ -34,8 +34,9 @@ async function read(source) {
   if (!block.trim()) return { data: {}, body };
   const { parseYAML } = await import('./numbers.js');
   let data = null, mistake;
-  // A picture as a data: address among the settings would take the reader seconds.
-  const short = shortenLong(block);
+  // A picture as a data: address among the settings would take the reader seconds. Longer texts can hold signs that mean
+  // something else in quotes, such as \" and '', and a word without other letters than a to f can be a number.
+  const short = shortenLong(block, text => longWords(text).filter(([from, to]) => /[g-z/+%]/i.test(text.slice(from, to))));
   try { data = short.restore(await parseYAML(short.text)); } catch (error) { if (loadProblem(error)) throw error; mistake = error; } // For example a value like *this*, which YAML reads as a reference.
   if (mistake) {
     const rows = block.replace(/^[\t ]*#.*(?:\n|$)/gm, '').replace(/^(?:[\t ]*\r?\n)+/, '').trimEnd();
