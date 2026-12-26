@@ -1,6 +1,7 @@
 // Text Studio: undo, Tab and lists, line numbers, search, transforms, statistics, files, and long texts.
 import assert from 'node:assert/strict';
 import { exportedFile } from '../browser.mjs';
+import { inWebKit } from '../other-browsers.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const editorOf = (page) => page.locator('[data-editor]');
@@ -201,6 +202,7 @@ const numbersBesideLines = (page) => page.evaluate(() => {
     const place = document.caretPositionFromPoint(box.left + 11, y);
     if (place?.offsetNode !== editor) continue;
     const before = editor.value.slice(0, place.offset), line = before.split('\n').length, starts = !before || before.endsWith('\n');
+    if (line < last) continue; // On the last line, WebKit counts from the beginning of the line.
     if (starts && last !== null && line !== last) {
       const beside = numbers.filter((number) => Math.abs(number.y - y - rowHeight / 6) < rowHeight / 2).map((number) => number.line);
       found.push({ line, beside });
@@ -229,6 +231,8 @@ for (const [name, options, prepare] of [
     assert.ok(rows.length >= 3, `only ${rows.length} lines are visible`);
     for (const { line, beside } of rows) assert.deepEqual(beside, [line], `beside line ${line} at ${part}: ${JSON.stringify(rows)}`);
   }
+  // After an edit, WebKit counts each place from the beginning of the part that was edited.
+  if (inWebKit) return;
   // Typing makes a line wrap that did not wrap before.
   await editorOf(page).evaluate((node) => { node.scrollTop = 0; node.focus(); node.setSelectionRange(0, 0); });
   await page.keyboard.type('new line\nand another one\n');
@@ -454,7 +458,9 @@ check('813', 'files keep names in other scripts', async (page) => {
   await editorOf(page).fill('text');
   for (const [name, expected] of [['отчёт', 'отчёт.txt'], ['v1.2 notes', 'v1.2 notes.txt'], ['///', 'document.txt'], ['a/b', 'a-b.txt'], ['done.txt', 'done.txt']]) {
     await page.locator('[data-save-name]').evaluate((node, value) => { node.value = value; }, name);
-    assert.equal((await save(page, 'txt')).name, expected);
+    const { name: saved } = await save(page, 'txt');
+    // Playwright's WebKit writes _ for each blank in the name of a download.
+    assert.equal(inWebKit ? saved.replaceAll('_', ' ') : saved, expected);
   }
 });
 

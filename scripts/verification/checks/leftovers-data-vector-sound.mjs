@@ -1,6 +1,7 @@
 // Small things in Data, Vector, Audio, Video and Vault Studio: cells, separators and pasting, shapes that are not
 // finished, panning, status lines, and the undo of the browser in the Vault.
 import assert from 'node:assert/strict';
+import { wholePixels } from '../other-browsers.mjs';
 import { driver } from './data-studio-grid.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -220,7 +221,7 @@ export const checks = [
           assert.equal(await rows(), 1, `${shape}, point ${i + 1}`);
           assert.ok((await properties()).includes(name), `${shape}, point ${i + 1}`);
         }
-        assert.match(await properties(), /200×200/);
+        assert.match(await properties(), wholePixels ? /\b(?:199|200|201)×(?:199|200|201)\b/ : /200×200/);
         await page.keyboard.press('Enter');
         assert.equal((await svg()).length, 1);
         await page.locator('[data-el-del]').click();

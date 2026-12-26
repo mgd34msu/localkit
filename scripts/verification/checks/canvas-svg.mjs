@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { processorTime } from '../browser.mjs';
 import { readEntries } from '../images.mjs';
+import { inWebKit, onMac } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'canvas-svg-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -122,9 +123,12 @@ export const checks = [
         const result = await session.runTool(id, { files });
         for (const [i, mime] of ['image/jpeg', 'image/png'].entries()) {
           const { bytes } = result.files[i];
-          assert.deepEqual(await shown(session, readFileSync(files[i]), mime), [100, 200]);
-          assert.deepEqual(await shown(session, bytes, mime), [100, 200], `${id} ${mime}`);
+          // WebKit on Linux does not turn a PNG by what it says.
+          const turned = inWebKit && !onMac && mime === 'image/png' ? [200, 100] : [100, 200];
+          assert.deepEqual(await shown(session, readFileSync(files[i]), mime), turned);
+          assert.deepEqual(await shown(session, bytes, mime), turned, `${id} ${mime}`);
           assert.ok(!bytes.includes('Camera of Ada'));
+          assert.equal(magick(['identify', '-format', '%[EXIF:Orientation]', '-'], bytes).toString().trim(), '6', `${id} ${mime}`);
         }
         assert.equal(magick(['identify', '-format', '%[EXIF:*]', '-'], result.files[0].bytes).toString().trim(), 'exif:Orientation=6');
       }

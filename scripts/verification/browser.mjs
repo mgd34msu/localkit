@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { alteredServer } from './altered-server.mjs';
 import { openPort, scriptText } from './devices.mjs';
-import { engine, forOther, launchOther, onDevice, ownAddress, prepareOther } from './other-browsers.mjs';
+import { engine, forOther, inWebKit, launchOther, onDevice, ownAddress, prepareOther } from './other-browsers.mjs';
 import { browserPath, notStarted, signIn, startProblem } from './target.mjs';
 
 // Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
@@ -271,7 +271,9 @@ export async function openSession(browser, origin, options = {}) {
   const { plainHttp = alwaysPlain, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
   let browserContext;
   // Where all sessions have one storage, an address of its own gives each of them an empty one.
-  const standIn = ownAddress ? await alteredServer(origin, engine === 'safari' ? { script: () => scriptText(browserContext.scripts) } : {}) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
+  // Tools that the user added run only when the server allows it. Where Playwright's bypassCSP does not help with that, the server says so.
+  const customTools = inWebKit && context.bypassCSP;
+  const standIn = customTools ? await alteredServer(origin, { customTools }) : ownAddress ? await alteredServer(origin, engine === 'safari' ? { script: () => scriptText(browserContext.scripts) } : {}) : plainHttp && origin.startsWith('https:') ? await alteredServer(origin) : null;
   if (onDevice) openPort(engine, new URL(standIn.origin).port);
   const address = new URL(standIn?.origin ?? origin);
   // Safari takes the name from the hosts file. A phone would ask the network for it.

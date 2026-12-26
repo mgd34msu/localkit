@@ -19,8 +19,8 @@ function selfSigned() {
 }
 
 // The tested server may ask for a password or have a certificate of its own. This one stands in for it without them.
-// `script` runs in the page before LocalKit does. A function that returns it is asked for every page. `onRequest` gets the path of every request before it is answered. `host`, `secure` and `password` change how the server is reached.
-export async function alteredServer(origin, { script = '', host = '127.0.0.1', secure = false, password, onRequest } = {}) {
+// `script` runs in the page before LocalKit does. A function that returns it is asked for every page. `onRequest` gets the path of every request before it is answered, `onAnswer` the path and the status of the answer. `host`, `secure` and `password` change how the server is reached. `customTools` answers as with LOCALKIT_ALLOW_CUSTOM_TOOLS=1.
+export async function alteredServer(origin, { script = '', host = '127.0.0.1', secure = false, password, onRequest, onAnswer, customTools = false } = {}) {
   const upstream = new URL(origin);
   const wanted = password && 'Basic ' + Buffer.from('localkit:' + password).toString('base64');
   // One such server can stand in front of another.
@@ -32,6 +32,9 @@ export async function alteredServer(origin, { script = '', host = '127.0.0.1', s
     if (request.url === own()) return response.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }).end(typeof script === 'function' ? script() : script);
     const headers = { ...request.headers, host: upstream.host, 'accept-encoding': 'identity' };
     const call = serverRequest(origin, request.url, { method: request.method, headers }, (answer) => {
+      onAnswer?.(request.url, answer.statusCode);
+      const policy = answer.headers['content-security-policy'];
+      if (customTools && policy) answer.headers['content-security-policy'] = policy.replace("'wasm-unsafe-eval'", "$& 'unsafe-eval'");
       if (!script || !/text\/html/.test(answer.headers['content-type'] || '')) {
         response.writeHead(answer.statusCode, answer.headers);
         return answer.pipe(response);

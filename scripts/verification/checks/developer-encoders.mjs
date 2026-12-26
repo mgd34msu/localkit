@@ -130,10 +130,10 @@ export const checks = [
   }),
   check('523', 'xml-validator', 'shows the message of the parser and nothing around it', async (run) => {
     for (const [input, message] of [
-      // The second way is that of Safari on a Mac, whose parser has other words.
-      ['<a/><b/>', /^(?:Unexpected token: <|Extra content at the end of the document) \(line 1, column 5\)$/],
-      ['<a>&nbsp;</a>', /^(?:Unexpected entity: nbsp|Entity 'nbsp' not defined) \(line 1, column \d+\)$/],
-      ['<p:a/>', /^(?:Element p:a prefix is unbound|Namespace prefix p on a is not defined) \(line 1, column \d+\)$/],
+      // The second way is that of Safari on a Mac and the third that of Firefox, whose parsers have other words.
+      ['<a/><b/>', /^(?:Unexpected token: <|Extra content at the end of the document|junk after document element) \(line 1, column 5\)$/],
+      ['<a>&nbsp;</a>', /^(?:Unexpected entity: nbsp|Entity 'nbsp' not defined|undefined entity) \(line 1, column \d+\)$/],
+      ['<p:a/>', /^(?:Element p:a prefix is unbound|Namespace prefix p on a is not defined|prefix not bound to a namespace) \(line 1, column \d+\)$/],
     ]) for (const tool of ['xml-validator', 'xml-formatter']) assert.match((await run({ input }, tool)).error, message, `${tool} ${input}`);
   }),
   check('524', 'xml-formatter', 'keeps the declaration, namespaces and preserved text', async (run) => {

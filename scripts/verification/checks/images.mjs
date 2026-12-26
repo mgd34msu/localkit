@@ -8,7 +8,7 @@ import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import { toolCommand } from '../fixtures.mjs';
 import { heicSample } from '../heif-samples.mjs';
 import { editor } from '../image-editor-page.mjs';
-import { onMac } from '../other-browsers.mjs';
+import { engine, onMac } from '../other-browsers.mjs';
 
 let folder;
 const path = (name) => {
@@ -93,23 +93,25 @@ export const checks = [
   {
     tool: 'image-convert', name: 'a picture file that ends too early says so',
     async run({ open }) {
-      const session = await open({ plainHttp: true }), whole = photo();
+      const session = await open({ plainHttp: true }), whole = photo(), filled = onMac || engine === 'firefox';
       const made = ['png', 'webp', 'gif', 'bmp', 'avif'].map((kind) => magick(`whole.${kind}`, whole));
       for (const from of [whole, ...made, magick('stages.jpg', whole, '-interlace', 'Plane')]) assert.equal(good(await session.runTool('image-convert', { files: from })).note, undefined, from);
       const cut = [whole, ...made].map((from) => start(from.split(/[/\\]/).at(-1).replace(/^\w+/, 'cut'), from, .5));
       for (const from of cut) {
         const result = await session.runTool('image-convert', { files: from });
-        // Browsers draw nothing at all of a WebP or AVIF file without its end.
-        if (/webp|avif/.test(from)) assert.match(result.error, /^cut\.\w+ could not be opened\. This \w+ file (?:is cut off or damaged, and there is nothing to see|could not be read)/);
-        // macOS fills the missing part of a photo, and that could belong to it.
-        else assert.match(good(result).note || '', onMac && from.endsWith('.jpg') ? /cut off, so a part of the picture can be missing or blurred/ : new RegExp(`cut off or damaged, so ${part}`), from);
+        // Most browsers draw nothing at all of a WebP or AVIF file without its end.
+        if (result.error && /webp|avif/.test(from)) assert.match(result.error, /^cut\.\w+ could not be opened\. This \w+ file (?:is cut off or damaged, and there is nothing to see|could not be read)/);
+        // macOS shows what is there of them.
+        else if (/webp|avif/.test(from)) assert.match(good(result).note || '', /^The file is cut off/, from);
+        // macOS and Firefox fill the missing part of a photo, and that could belong to it.
+        else assert.match(good(result).note || '', filled && from.endsWith('.jpg') ? /cut off, so a part of the picture can be missing or blurred/ : new RegExp(`cut off or damaged, so ${part}`), from);
       }
       // A photo in stages is there as a whole from the first stage on, only blurred.
       assert.match(good(await session.runTool('image-convert', { files: start('early.jpg', path('stages.jpg'), .5) })).note || '', /can be missing or blurred/);
       const { note, table } = good(await session.runTool('batch-convert', { files: [whole, ...cut] }));
       assert.equal(note.match(new RegExp(part, 'g'))?.length, 1);
-      assert.match(note, onMac ? /cut\.png, cut\.gif, cut\.bmp:/ : /cut\.jpg, cut\.png, cut\.gif, cut\.bmp:/);
-      assert.deepEqual(table.map(([name]) => name), ['cut.webp', 'cut.avif']);
+      assert.match(note, filled ? /cut\.png, (?:cut\.webp, )?cut\.gif, cut\.bmp:/ : /cut\.jpg, cut\.png, cut\.gif, cut\.bmp:/);
+      for (const name of ['cut.webp', 'cut.avif']) assert.ok(note.includes(name) !== table.some(([other]) => other === name), name);
     },
   },
   {

@@ -83,7 +83,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const page = await session.openTool('bubble-level');
-      const tilt = async (beta, gamma) => { await page.evaluate(([beta, gamma]) => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma })), [beta, gamma]); return status(page); };
+      const tilt = async (beta, gamma) => { await page.evaluate(([beta, gamma]) => window.dispatchEvent(Object.assign(new Event('deviceorientation'), { alpha: 0, beta, gamma })), [beta, gamma]); return status(page); };
       assert.match(await tilt(0, 0), /^Tilt 0° sideways, 0° forward\. Level\.$/);
       assert.match(await tilt(85, -90), /^Tilt 5° sideways, 0° forward\. $/);
       assert.match(await tilt(90, 0), /^Tilt 0° sideways, 0° forward\. Level\.$/);

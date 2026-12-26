@@ -2,6 +2,7 @@
 // Requests that change server settings are answered by the check itself, so the tested server keeps its own.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { alteredServer } from '../altered-server.mjs';
 
 const listen = (handler) =>
   new Promise((done) => {
@@ -230,22 +231,20 @@ export const checks = [
   },
   {
     name: 'LK-282 a file is not downloaded again on the next visit over plain HTTP',
-    async run({ open }) {
-      const { page, origin } = await open({ plainHttp: true });
-      const sizes = [];
-      for (let visit = 0; visit < 2; visit++) {
-        await page.goto('about:blank');
-        await page.goto(origin + '/#/');
-        sizes.push(
-          await page.evaluate(async () => {
-            const bytes = (await (await fetch('/ocr/eng.traineddata.gz')).arrayBuffer()).byteLength;
-            const { transferSize } = performance.getEntriesByType('resource').findLast((entry) => entry.name.endsWith('/ocr/eng.traineddata.gz'));
-            return { bytes, transferSize };
-          }),
-        );
-      }
-      assert.ok(sizes[0].transferSize > sizes[0].bytes, JSON.stringify(sizes));
-      assert.ok(sizes[1].transferSize < 2000 && sizes[1].bytes === sizes[0].bytes, JSON.stringify(sizes));
+    async run({ open, origin: tested }) {
+      const file = '/ocr/eng.traineddata.gz', answers = [], server = await alteredServer(tested, { onAnswer: (path, status) => { if (path === file) answers.push(status); } });
+      try {
+        const { page, origin } = await open({ plainHttp: true }), sizes = [];
+        for (let visit = 0; visit < 2; visit++) {
+          await page.goto('about:blank');
+          await page.goto(`http://${new URL(origin).hostname}:${new URL(server.origin).port}/#/`);
+          sizes.push(await page.evaluate(async (file) => (await (await fetch(file)).arrayBuffer()).byteLength, file));
+        }
+        // The browser takes its copy, or asks whether that is still the present one.
+        assert.ok(sizes[0] > 100000 && sizes[1] === sizes[0], sizes.join());
+        assert.equal(answers[0], 200);
+        assert.ok(answers.length < 3 && [undefined, 304].includes(answers[1]), answers.join());
+      } finally { server.close(); }
     },
   },
   {

@@ -6,7 +6,7 @@ import { jpegOf, partsWith, samples, unzip, zip } from '../verification/metadata
 import { readPdf } from '../verification/pdf-read.mjs';
 import { phoneShapes } from '../verification/scanner-corpus.mjs';
 import { logLines, marked, noSecrets, notPersonal, pemBlock, personalData, phoneRows, secrets } from '../verification/scanner-samples.mjs';
-import { processorTime } from './processor-time.mjs';
+import { assertEven, processorTime } from './processor-time.mjs';
 
 const run = (id, values) => tools[id].run({ files: [], ...values }, { progress() {} });
 const textOf = async (id, values) => (await run(id, values)).text;
@@ -226,7 +226,7 @@ test('LK-231 LK-232 phone numbers of many countries are hidden next to house num
   assert.equal((await scan('(312) 404-4123 4111 1111 1111 1111')).text, '[PHONE] [CARD]');
 });
 test('LK-231 LK-232 PII Scanner leaves other numbers and ordinary logs alone', async () => {
-  for (const input of notPersonal) assert.deepEqual([(await scan(input)).stats.Matches, (await scan(input)).text], [0, input]);
+  for (const input of notPersonal) { const { stats, text } = await scan(input); assert.deepEqual([stats.Matches, text], [0, input]); }
   const input = logLines(20000).join('\n'), result = await scan(input);
   assert.deepEqual(result.table?.rows, undefined);
   assert.equal(result.text, input);
@@ -426,20 +426,24 @@ test('LK-231 LK-658 a phone number that has the check digit of a card together w
   // Without phone numbers, only the card is hidden.
   assert.equal(await redactor('9123 4552 07700 905129 10115 Berlin', { phones: false }), '9123 [card] 10115 Berlin');
 });
-test('LK-232 10,000 rows with phone numbers beside other numbers are read quickly', async () => {
+// A time that grows with the square of the length is found as well as with a longer text: for a quarter of the text, the limit is
+// a sixteenth.
+test('LK-232 rows with phone numbers beside other numbers are read quickly', async () => {
   const { findPhones, redact } = await import('../../src/shared/extract.js'), { findPersonalData } = await import('../../src/shared/personal-data.js');
-  const rows = Array.from({ length: 10000 }, (_, i) => `${besideNumbers[i % besideNumbers.length][0]} ${i}`).join('\n');
-  for (const work of [findPhones, redact, findPersonalData]) { const [, time] = cpu(() => work(rows)); assert.ok(time < 12000, `${work.name}: ${Math.round(time)} ms`); }
+  const rows = Array.from({ length: 5000 }, (_, i) => `${besideNumbers[i % besideNumbers.length][0]} ${i}`).join('\n');
+  for (const work of [findPhones, redact, findPersonalData]) { const [, time] = cpu(() => work(rows)); assert.ok(time < 3000, `${work.name}: ${Math.round(time)} ms`); }
   for (const unit of ['37543-07743 256974 ', '0171 1234567-', '0171-1234567 ', '01385 002012 2024 ', '61 412 345 678 2024 ', '93718 06436 2024 ', '460 020 7268 5939 ', '350 612 34 56 78 ', '10:30:00,612 34567,']) {
-    for (const work of [findPhones, redact, findPersonalData]) { const [, time] = cpu(() => work(unit.repeat(2000))); assert.ok(time < 1500, `${work.name} ${unit}: ${time} ms`); }
+    for (const work of [findPhones, redact, findPersonalData]) { const [, time] = cpu(() => work(unit.repeat(1000))); assert.ok(time < 375, `${work.name} ${unit}: ${time} ms`); }
   }
 });
 test('PII Scanner stays fast with many matches and with long rows of digits', async () => {
   const { findPersonalData } = await import('../../src/shared/personal-data.js');
-  const [found, time] = cpu(() => findPersonalData('from 192.168.1.20 to ada@example.org\n'.repeat(20000)));
-  assert.equal(found.length, 40000);
-  assert.ok(time < 4000, `${time} ms`);
-  for (const unit of ['12 ', '1', '1.', 'ab ', 'GB82 ', '4111 ', '312-555-0147 ', '312-555-0147 874-670-6059\n', '612 345 678 ', '612 345 678\n', '98765 43210\n', '1024 2048 4096 8192\n', '4111 1111 1111 1112\n', '4111 1111 1111 1111 ', '0171-4111 1111 1111 1111 ', '0033 6 12 34 56 78 ', '$450,', '06 84 71 96 20,', '(', '+1 (', '4111 1111 1111 1111 12-', '0 ', '5 5-', '4111111111111111,', '1.2.3.4.', 'DE89 3704 0044 0532 0130 00 ', '+49 155 7537 3987 5.0.22 ', '5.0.22 ']) assert.ok(cpu(() => findPersonalData(unit.repeat(10000)))[1] < 14000, unit);
+  const [found, time] = cpu(() => findPersonalData('from 192.168.1.20 to ada@example.org\n'.repeat(10000)));
+  assert.equal(found.length, 20000);
+  assert.ok(time < 1000, `${time} ms`);
+  for (const unit of ['12 ', '1', '1.', 'ab ', 'GB82 ', '4111 ', '312-555-0147 874-670-6059\n', '612 345 678 ', '612 345 678\n', '98765 43210\n', '1024 2048 4096 8192\n', '4111 1111 1111 1112\n', '$450,', '06 84 71 96 20,', '(', '+1 (', '4111 1111 1111 1111 12-', '0 ', '5 5-', '4111111111111111,', '1.2.3.4.', 'DE89 3704 0044 0532 0130 00 ', '+49 155 7537 3987 5.0.22 ', '5.0.22 ']) assert.ok(cpu(() => findPersonalData(unit.repeat(2500)))[1] < 875, unit);
+  // These take longer for each number.
+  for (const unit of ['312-555-0147 ', '4111 1111 1111 1111 ', '0171-4111 1111 1111 1111 ', '0033 6 12 34 56 78 ']) await assertEven((count) => unit.repeat(count), findPersonalData, 100, unit);
 });
 
 const zipOf = async (entries, options = {}) => {
@@ -460,7 +464,7 @@ test('LK-017 LK-646 Secret Scanner finds every listed secret and hides all of it
   }
 });
 test('LK-646 Secret Scanner leaves ordinary text and logs alone', async () => {
-  for (const input of noSecrets) assert.deepEqual([(await secretScan(input)).stats.Findings, (await secretScan(input)).text], [0, input]);
+  for (const input of noSecrets) { const { stats, text } = await secretScan(input); assert.deepEqual([stats.Findings, text], [0, input]); }
   const input = logLines(20000).join('\n'), result = await secretScan(input);
   assert.equal(result.stats.Findings, 0);
   assert.equal(result.text, input);
@@ -500,7 +504,7 @@ test('LK-229 LK-646 Secret Scanner names every file of a ZIP that it could not r
 });
 test('Secret Scanner stays fast with awkward text', async () => {
   const { findSecrets } = await import('../../src/shared/secrets.js');
-  for (const unit of ['password: ', 'sk-', '"password":"', 'a://b:c', 'name: password value ', '-----BEGIN PRIVATE KEY-----', 'eyJ', 'a-', ' ', 'requirepass ', 'requirepass a b\n', '\t', 'password="Add add add token"\n', 'password: "Enter ', ' --password  Password for', '--password,', 'sk-a1-', 'password = "', "password:\n  'a' +\n", 'password = (', 'password: # ', 'postgres://a:\'', 'redis://a:1",', '"redis://a:1",', 'http://a:80#', 'password: ")', 'password="+a+', '\\"']) assert.ok(cpu(() => findSecrets(unit.repeat(10000)))[1] < 8000, unit);
+  for (const unit of ['password: ', 'sk-', '"password":"', 'a://b:c', 'name: password value ', '-----BEGIN PRIVATE KEY-----', 'eyJ', 'a-', ' ', 'requirepass ', 'requirepass a b\n', '\t', 'password="Add add add token"\n', 'password: "Enter ', ' --password  Password for', '--password,', 'sk-a1-', 'password = "', "password:\n  'a' +\n", 'password = (', 'password: # ', 'postgres://a:\'', 'redis://a:1",', '"redis://a:1",', 'http://a:80#', 'password: ")', 'password="+a+', '\\"']) assert.ok(cpu(() => findSecrets(unit.repeat(5000)))[1] < 2000, unit);
 });
 
 const scrub = async (files) => {

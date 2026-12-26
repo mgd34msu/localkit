@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchBrowser } from '../browser.mjs';
 import { imageDimensions, readEntries } from '../images.mjs';
-import { inWebKit } from '../other-browsers.mjs';
+import { engine, inWebKit } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'image-formats-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -330,7 +330,18 @@ export const checks = [
         // A new page for each style, because Safari keeps the scrollbar of a page that is there already.
         let page;
         const show = async css => { page = await browser.newPage({ viewport: { width: 300, height: 200 } }); await page.setContent(`<!doctype html><style>${css}</style><body style="margin:0"><div style="height:400px">`); return page.evaluate(() => innerWidth - document.documentElement.clientWidth); };
-        assert.equal(await show(made.slim), 10);
+        const slim = await show(made.slim);
+        // Firefox knows only a thin scrollbar and its two colors, and lays it over the page. Playwright hides them all.
+        if (engine === 'firefox') {
+          const [width, color] = await page.evaluate(() => {
+            const rules = [...document.styleSheets[0].cssRules].filter(rule => rule instanceof CSSSupportsRule && CSS.supports(rule.conditionText)).flatMap(rule => [...rule.cssRules]);
+            return [rules.map(({ style }) => style.scrollbarWidth).join(''), getComputedStyle(document.querySelector('div')).scrollbarColor];
+          });
+          assert.equal(width, 'thin');
+          assert.match(color, /^rgb\(98, 104, 212\) /);
+          return;
+        }
+        assert.equal(slim, 10);
         assert.equal(await show(made.wide), 30);
         if (inWebKit) return; // Playwright's pictures of WebKit leave out the scrollbars.
         const square = await page.screenshot();
@@ -354,6 +365,13 @@ export const checks = [
       const session = await open();
       for (const color of ['#808080', '#ff0000', '#7c5cff', '#00ff00', '#000005']) {
         const { table } = await session.runTool('oklch-converter', { color });
+        // Firefox keeps every canvas in sRGB, so there the row is drawn, and has to look like the color.
+        const known = await session.page.evaluate(([color, row]) => {
+          if (document.createElement('canvas').getContext('2d', { colorSpace: 'display-p3' }).getContextAttributes?.().colorSpace === 'display-p3') return null;
+          const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d'), seen = style => { ctx.fillStyle = style; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+          return [seen(`color(display-p3 ${row.map(value => value / 255).join(' ')})`), seen(color)];
+        }, [color, table.at(-1)[1].split(', ').map(Number)]);
+        if (known) { near(...known, 4); continue; } // The row has whole numbers.
         const expected = await session.page.evaluate(color => {
           const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { colorSpace: 'display-p3' });
           ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1);

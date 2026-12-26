@@ -1,5 +1,6 @@
 // Easing curves that overshoot, and Ctrl+Z after the mouse wheel and the small buttons of a number field.
 import assert from 'node:assert/strict';
+import { engine } from '../other-browsers.mjs';
 
 const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
 const widget = '#tool-widget';
@@ -148,14 +149,17 @@ export const checks = [
       const start = Number(await rounds.inputValue());
       await rounds.focus();
       const box = await rounds.boundingBox();
-      await page.mouse.move(box.x + 10, box.y + box.height / 2);
-      await page.mouse.wheel(0, -100);
-      await page.waitForFunction((value) => Number(document.querySelector('[data-rounds]').value) === value, start + 1);
-      await page.keyboard.press('Control+z');
-      assert.equal(Number(await rounds.inputValue()), start);
-      await page.keyboard.press('Control+y');
-      assert.equal(Number(await rounds.inputValue()), start + 1);
-      await page.keyboard.press('Control+z');
+      // In Firefox and WebKit the wheel does not change a number field.
+      if (!engine || engine === 'android') {
+        await page.mouse.move(box.x + 10, box.y + box.height / 2);
+        await page.mouse.wheel(0, -100);
+        await page.waitForFunction((value) => Number(document.querySelector('[data-rounds]').value) === value, start + 1);
+        await page.keyboard.press('Control+z');
+        assert.equal(Number(await rounds.inputValue()), start);
+        await page.keyboard.press('Control+y');
+        assert.equal(Number(await rounds.inputValue()), start + 1);
+        await page.keyboard.press('Control+z');
+      }
       // The upper one of the small buttons at the end of the field, which shows while the pointer is over it.
       let pressed = false;
       for (let left = 6; left < 40 && !pressed; left += 3) {

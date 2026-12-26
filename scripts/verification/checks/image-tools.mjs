@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { avifSample, heicSample } from '../heif-samples.mjs';
 import { imageDimensions } from '../images.mjs';
-import { inWebKit } from '../other-browsers.mjs';
+import { engine, inWebKit } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'image-tools-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -390,9 +390,9 @@ export const checks = [
         const shown = await previewOf(session);
         assert.deepEqual([shown.width, shown.height], sizeOf(bytes));
         const saved = rgba(bytes);
-        // WebKit writes the color of a pixel that is partly clear one step higher or lower into a PNG.
-        const seen = (data) => data.map((value, i) => i % 4 === 3 || !inWebKit ? value : Math.round(value * data[i - i % 4 + 3] / 255));
-        if (values.format === 'PNG') assert.ok(largest(seen(saved), seen(shown.data)) <= (inWebKit ? 2 : 0));
+        // Firefox and WebKit write the color of a pixel that is partly clear one step higher or lower into a PNG.
+        const rounded = inWebKit || engine === 'firefox', seen = (data) => data.map((value, i) => i % 4 === 3 || !rounded ? value : Math.round(value * data[i - i % 4 + 3] / 255));
+        if (values.format === 'PNG') assert.ok(largest(seen(saved), seen(shown.data)) <= (rounded ? 2 : 0));
         else { near([...saved.subarray(0, 4)], [255, 255, 255, 255]); near([...shown.data.subarray(0, 4)], [255, 255, 255, 255]); }
       }
     },
@@ -495,7 +495,8 @@ export const checks = [
       assert.deepEqual([shown.width, shown.height], [480, 240]);
       near([...shown.data.subarray((120 * 480 + 240) * 4, (120 * 480 + 240) * 4 + 4)], [255, 0, 0, 255]);
       assert.ok(shown.data[(120 * 480 + 40) * 4] < 160);
-      // Areas smaller than 8 pixels can be drawn, and never reach out of the picture.
+      // Areas smaller than 8 pixels can be drawn, and never reach out of the picture. The mouse stays in the window: outside of it,
+      // Playwright's Firefox gives wrong places and says that no button is held.
       const drag = async (values, from, to) => {
         await session.runTool('image-crop', { files: join(folder, 'tiny.png'), ...values });
         await previewOf(session);
@@ -510,8 +511,8 @@ export const checks = [
       };
       const area = (x, y, width, height) => ({ x: String(x), y: String(y), width: String(width), height: String(height) });
       assert.deepEqual(await drag({ x: 12, y: 0, width: 2, height: 2 }, [4, 2], [8, 6]), area(4, 2, 4, 4));
-      assert.deepEqual(await drag({ x: 0, y: 0, width: 2, height: 2 }, [10, 5], [30, 20]), area(10, 5, 6, 3));
-      assert.deepEqual(await drag({ x: 4, y: 2, width: 4, height: 4 }, [6, 4], [30, 0]), area(12, 0, 4, 4));
+      assert.deepEqual(await drag({ x: 0, y: 0, width: 2, height: 2 }, [10, 5], [17, 14]), area(10, 5, 6, 3));
+      assert.deepEqual(await drag({ x: 4, y: 2, width: 4, height: 4 }, [6, 4], [17, 0]), area(12, 0, 4, 4));
     },
   },
   {

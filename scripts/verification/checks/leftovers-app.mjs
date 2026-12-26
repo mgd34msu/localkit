@@ -240,7 +240,8 @@ export const checks = [
     const fields = await stored(page, 'preferences');
     assert.equal(fields.recipes[0].steps[0].values.count, -3);
     const { log } = await runRecipe(page, 'TOP', { text: 'apple pear apple plum' });
-    assert.match(log, /Failed: Step 1 \(Keyword Extractor\): [^:]+: Value must be greater than or equal to \d+/);
+    // The browser says it in its own words. The second ones are those of Firefox.
+    assert.match(log, /Failed: Step 1 \(Keyword Extractor\): [^:]+: (?:Value must be greater than or equal to|Please select a value that is no less than) \d+/);
   }),
   check('home', 'a pipeline says that a step needs a file when it got only text', async (session) => {
     const page = await withStored(session, { preferences: { recipes: [recipe('COUNT THEN PDF', { id: 'word-counter' }, { id: 'pdf-to-text' })] } }, '');

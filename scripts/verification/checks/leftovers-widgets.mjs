@@ -647,7 +647,10 @@ export const checks = [
         if (!navigator.mediaDevices) return;
         const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
         navigator.mediaDevices.getUserMedia = async (wanted) => window.stream = await real(wanted);
-        window.unplug = () => { for (const track of window.stream.getTracks()) { track.stop(); track.dispatchEvent(new Event('ended')); } };
+        // Firefox gives the listeners of a track only events of its own, none made by a script. So they are called here.
+        const { addEventListener } = EventTarget.prototype, waiting = [];
+        MediaStreamTrack.prototype.addEventListener = function (type, act, ...rest) { if (type === 'ended') waiting.push([this, act]); return addEventListener.call(this, type, act, ...rest); };
+        window.unplug = () => { for (const track of window.stream.getTracks()) { track.stop(); for (const [one, act] of waiting) if (one === track) act.call(track, new Event('ended')); } };
       } });
       let page = await session.openTool('webcam-photo');
       await page.click('[data-start]');

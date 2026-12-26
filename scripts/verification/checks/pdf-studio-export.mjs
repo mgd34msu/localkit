@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BlobReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
 import { toolCommand } from '../fixtures.mjs';
+import { wholePixels } from '../other-browsers.mjs';
 import { readPdf, readPicture, render, words } from '../pdf-read.mjs';
 import { pdfFile, viewKinds, viewsPdf } from '../pdf-samples.mjs';
 import { file, letter, manyPages, picture, statusOf, studio } from './pdf-studio.mjs';
@@ -98,6 +99,8 @@ export async function withStamp(open, input) {
   return app;
 }
 
+// Firefox and WebKit draw turned letters at whole pixels of the screen. On a screen with four times as many pixels the marks are at
+// most a quarter of a point from their place in the file.
 const check = (name, run, timeout = 60000) => ({ tool: 'pdf-suite', name, timeout, run });
 export const checks = [
   check('LK-082 LK-800 every kind of mark is in the file where the page shows it, on pages of every rotation and with a crop box', async ({ open }) => {
@@ -122,7 +125,7 @@ export const checks = [
       shown.push(await screen(app));
     }
     const bytes = await app.exported();
-    for (let i = 0; i < 4; i++) apart(shown[i], render(bytes, i + 1), [0.02, 0.02, 0.97, 0.97], `page ${i + 1} turned by ${i * 90}`);
+    for (let i = 0; i < 4; i++) apart(shown[i], render(bytes, i + 1), [0.02, 0.02, 0.97, 0.97], `page ${i + 1} turned by ${i * 90}`, wholePixels ? 2.5 : 1.5);
   }, 90000),
   check('LK-083 a watermark stands in the middle of the page and fits on it, and the page shows it before the export', async ({ open }) => {
     const app = await studio(open, file('sizes.pdf', blank([612, 792], [560, 400], [300, 300]))), { page } = app;

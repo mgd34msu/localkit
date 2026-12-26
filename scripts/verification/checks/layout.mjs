@@ -1,6 +1,7 @@
 // Layout, phones, interface size, themes, printing and the visible state of controls, measured on the page.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { toolCommand } from '../fixtures.mjs';
 
 const phone = { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } };
 const small = { viewport: { width: 375, height: 812 }, context: { hasTouch: true, isMobile: true } };
@@ -687,7 +688,8 @@ for (const [scale, view] of [['100', size(1280, 800)], ['125', size(1280, 800)],
     let hidden = 0;
     for (let i = 0; i < 60; i++) {
       await page.keyboard.press('Shift+Tab');
-      hidden += await page.evaluate(() => { const node = document.activeElement; if (!node.closest('#main')) return 0; const r = node.getBoundingClientRect(); return Number(r.top < document.querySelector('.topbar').getBoundingClientRect().bottom - 1); });
+      // WebKit scrolls in two steps.
+      hidden += await page.waitForFunction(() => { const node = document.activeElement; return !node.closest('#main') || node.getBoundingClientRect().top >= document.querySelector('.topbar').getBoundingClientRect().bottom - 1; }, null, { timeout: 5000 }).then(() => 0, () => 1);
     }
     assert.equal(hidden, 0);
   });
@@ -793,19 +795,8 @@ for (const view of [size(1440, 900), phone]) {
 // Video Studio
 const clip = async (page, session) => {
   await session.openTool('video-suite');
-  const bytes = await page.evaluate(async () => {
-    const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 });
-    const context = canvas.getContext('2d');
-    const recorder = new MediaRecorder(canvas.captureStream(15), { mimeType: 'video/webm' });
-    const parts = [];
-    recorder.ondataavailable = (event) => parts.push(event.data);
-    recorder.start(100);
-    for (let i = 0; i < 12; i++) { context.fillStyle = `hsl(${i * 30}, 50%, 40%)`; context.fillRect(0, 0, 320, 180); await new Promise((done) => setTimeout(done, 70)); }
-    recorder.stop();
-    await new Promise((done) => { recorder.onstop = done; });
-    return [...new Uint8Array(await new Blob(parts).arrayBuffer())];
-  });
-  await page.locator('input[type=file][accept*="video"]').first().setInputFiles({ name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from(bytes) });
+  const film = toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=15:d=1', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']);
+  await page.locator('input[type=file][accept*="video"]').first().setInputFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: film });
   await page.waitForSelector('.clip-card');
   await page.locator('[data-video-tool="text"]').click();
   await page.locator('[data-overlay-text]').fill('HELLO');

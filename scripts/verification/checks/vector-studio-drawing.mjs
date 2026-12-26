@@ -1,7 +1,7 @@
 // Vector Studio: drawing, nodes, alignment and undo, with real mouse, touch and keyboard input.
 import assert from 'node:assert/strict';
 import { near } from '../compare.mjs';
-import { onMac } from '../other-browsers.mjs';
+import { onMac, wholePixels } from '../other-browsers.mjs';
 
 const phone = { context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, plainHttp: true };
 const wave = 'M100 300 C100 200 200 200 300 300 C400 400 500 400 500 300';
@@ -42,7 +42,8 @@ async function studio(open, options) {
     async at(...places) {
       await stage.scrollIntoViewIfNeeded();
       const box = await stage.boundingBox(), [w, h] = await page.evaluate(() => ['w', 'h'].map(key => Number(document.querySelector(`[data-board-${key}]`).value)));
-      return places.map(([x, y]) => [box.x + x / w * box.width, box.y + y / h * box.height]);
+      const whole = wholePixels ? Math.round : (value) => value;
+      return places.map(([x, y]) => [whole(box.x + x / w * box.width), whole(box.y + y / h * box.height)]);
     },
     async click(...places) { for (const at of await s.at(...places)) await page.mouse.click(...at); },
     async drag(...places) {
@@ -78,6 +79,8 @@ const vector = (name, run, options) => ({
 
 export const checks = [
   vector('LK-097 the Pen makes corners with clicks and curves with drags, and closes on its first point', async s => {
+    // At whole pixels a place on the artboard is up to a pixel away from the wanted one.
+    const exact = wholePixels ? 2.2 : 1.2;
     await s.pick('pen');
     await s.click([150, 400]);
     await s.drag([300, 200], [400, 200]);
@@ -86,7 +89,7 @@ export const checks = [
     let [line] = await s.svg();
     assert.equal(letters(line), 'MCC');
     // The handles beside a point lie opposite each other. The next curve leaves in the direction of the drag.
-    close(line, [150, 400, 150, 400, 200, 200, 300, 200, 400, 200, 500, 300, 500, 400], 1.2, 'open path');
+    close(line, [150, 400, 150, 400, 200, 200, 300, 200, 400, 200, 500, 300, 500, 400], exact, 'open path');
     assert.equal(await s.page.locator('[data-vector-tool=select]').getAttribute('aria-pressed'), 'true');
     await s.menu('del');
     await s.pick('pen');
@@ -96,7 +99,7 @@ export const checks = [
     await s.click([100, 100]);
     [line] = await s.svg();
     assert.equal(letters(line), 'MCLCZ');
-    close(line, [100, 100, 200, 100, 400, 300, 400, 300, 100, 300, 100, 300, 0, 100, 100, 100], 1.2, 'closed path');
+    close(line, [100, 100, 200, 100, 400, 300, 400, 300, 100, 300, 100, 300, 0, 100, 100, 100], exact, 'closed path');
     await s.menu('del');
     // The press that closes a path can be a drag too. The curve that is there already keeps its direction.
     await s.pick('pen');
@@ -104,7 +107,7 @@ export const checks = [
     await s.click([400, 300], [100, 300]);
     await s.drag([100, 100], [100, 50]);
     [line] = await s.svg();
-    close(line, [100, 100, 200, 100, 400, 300, 400, 300, 100, 300, 100, 300, 100, 150, 100, 100], 1.2, 'path closed with a drag');
+    close(line, [100, 100, 200, 100, 400, 300, 400, 300, 100, 300, 100, 300, 100, 150, 100, 100], exact, 'path closed with a drag');
     assert.equal(await s.rows(), 1);
     await s.menu('undo');
     assert.equal(letters((await s.svg())[0]), 'MCL', 'closing is one step');
@@ -142,7 +145,9 @@ export const checks = [
       await s.set('[data-fill]', '#ff0000');
       await s.set('[data-stroke-w]', '0');
       await s.pick('rect');
-      await s.drag([w * .02, h * .1], [w * .97, h * .9]);
+      const area = [[w * .02, h * .1], [w * .97, h * .9]], stage = await s.page.locator('[data-stage]').evaluate(node => { node.scrollIntoView({ block: 'nearest' }); const { x, y } = node.getBoundingClientRect(); return [x, y]; });
+      const [[left, top], [right, bottom]] = (await s.at(...area)).map(place => place.map((value, i) => value - stage[i]));
+      await s.drag(...area);
       await s.key('v');
       const { box, seen } = await s.page.locator('[data-stage]').evaluate(async stage => {
         const picture = stage.getContext('2d').getImageData(0, 0, stage.width, stage.height), isRed = (x, y) => picture.data[(y * stage.width + x) * 4] > 128 && picture.data[(y * stage.width + x) * 4 + 1] < 60;
@@ -151,7 +156,7 @@ export const checks = [
         return { box: [stage.width, stage.height, width, height, parseFloat(style.borderLeftWidth)], seen: [xs[0], xs.at(-1) + 1, ys[0], ys.at(-1) + 1] };
       });
       const [cw, ch, width, height, border] = box, onScreen = [seen[0] * (width - border * 2) / cw + border, seen[1] * (width - border * 2) / cw + border, seen[2] * (height - border * 2) / ch + border, seen[3] * (height - border * 2) / ch + border];
-      [w * .02 / w * width, w * .97 / w * width, h * .1 / h * height, h * .9 / h * height].forEach((value, i) => near(onScreen[i], value, .8, `side ${i} at ${w}×${h}`));
+      [left, right, top, bottom].forEach((value, i) => near(onScreen[i], value, .8, `side ${i} at ${w}×${h}`));
       const [line] = await s.svg();
       near(Number(line.match(/ width="([^"]*)"/)[1]), w * .95, w / width, 'width');
     }

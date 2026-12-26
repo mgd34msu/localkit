@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gifFile } from '../gif-samples.mjs';
-import { noMkv } from '../other-browsers.mjs';
+import { hasRecorder, noMkv } from '../other-browsers.mjs';
 
 const widget = '#tool-widget';
 const says = (page, pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source)
@@ -214,7 +214,8 @@ export const checks = [
     tool: 'world-clock',
     name: 'zones have their present names, also those of the device and those that version 1.1.0 stored',
     async run({ open }) {
-      const session = await open({ context: { timezoneId: 'Asia/Calcutta' } }), page = await session.openTool('world-clock');
+      // Chromium still calls this zone Asia/Calcutta. Playwright's Firefox does not take that name.
+      const session = await open({ context: { timezoneId: 'Asia/Kolkata' } }), page = await session.openTool('world-clock');
       const select = page.locator(widget + ' select');
       const zones = await select.locator('option').evaluateAll((options) => options.map((option) => option.value));
       for (const name of ['Asia/Kolkata', 'Europe/Kyiv', 'America/Nuuk', 'Africa/Asmara']) assert.ok(zones.includes(name), name + ' is missing');
@@ -540,12 +541,7 @@ export const checks = [
     name: 'the focus goes from Start to Stop and back, in every tool with such a pair',
     timeout: 120000,
     async run({ open }) {
-      const init = () => {
-        const port = { async open() { port.readable = new ReadableStream(); port.writable = new WritableStream(); }, async close() {} };
-        // The answer takes a moment, as from a person who is asked.
-        Object.defineProperty(navigator, 'serial', { value: { requestPort: () => new Promise((done) => setTimeout(done, 150, port)) }, configurable: true });
-      };
-      for (const [tool, start, stop] of [['voice-recorder', '[data-start]', '[data-stop]'], ['webcam-photo', '[data-start]', '[data-stop]'], ['barcode-scanner', '[data-start]', '[data-stop]']]) {
+      for (const [tool, start, stop] of [['webcam-photo', '[data-start]', '[data-stop]'], ['barcode-scanner', '[data-start]', '[data-stop]'], ...hasRecorder ? [['voice-recorder', '[data-start]', '[data-stop]']] : []]) {
         const session = await open(), page = await session.openTool(tool);
         await page.locator(start).focus();
         // Enter held down starts, and does not stop at once.
@@ -563,6 +559,17 @@ export const checks = [
         assert.equal(await page.locator(stop).isEnabled(), false, tool);
         assert.deepEqual(errors(session), []);
       }
+    },
+  },
+  {
+    tool: 'serial-console',
+    name: 'the focus stays on the button that connects and disconnects',
+    async run({ open }) {
+      const init = () => {
+        const port = { async open() { port.readable = new ReadableStream(); port.writable = new WritableStream(); }, async close() {} };
+        // The answer takes a moment, as from a person who is asked.
+        Object.defineProperty(navigator, 'serial', { value: { requestPort: () => new Promise((done) => setTimeout(done, 150, port)) }, configurable: true });
+      };
       const session = await open({ init }), page = await session.openTool('serial-console');
       for (const text of ['Disconnect', 'Connect']) {
         await pressOn(page, '[data-connect]');

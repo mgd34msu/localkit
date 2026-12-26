@@ -1,5 +1,6 @@
 // Developer and network tools and playgrounds through the page: what is stored, what the frame runs, time limits, notes.
 import assert from 'node:assert/strict';
+import { inWebKit } from '../other-browsers.mjs';
 
 const check = (tool, name, run, { mistakes = false, ...options } = {}) => ({ tool, name, async run({ open }) {
   const session = await open(options);
@@ -132,7 +133,8 @@ export const checks = [
     await page.route(/regex-worker/, async (route) => { await new Promise((done) => setTimeout(done, 2500)); await route.continue(); });
     assert.equal((await run({ input: 'abc', pattern: 'b', flags: 'g' })).stats.Matches, '1');
     await page.unroute(/regex-worker/);
-    assert.match((await run({ input: 'a'.repeat(40) + 'b', pattern: '^(a+)+$', flags: '' })).error, /took too long/);
+    // WebKit gives up such an expression by itself, long before the time limit.
+    if (!inWebKit) assert.match((await run({ input: 'a'.repeat(40) + 'b', pattern: '^(a+)+$', flags: '' })).error, /took too long/);
     assert.match((await run({ input: 'a', pattern: '(' }, 'regex-splitter')).error, /regular expression|unterminated parenthetical/i); // the browser's own words, the last ones in Firefox
     assert.match((await run({ input: 'a1b2', pattern: '\\d', flags: 'g' }, 'regex-match-extractor')).text, /"match": "1"/);
   }),

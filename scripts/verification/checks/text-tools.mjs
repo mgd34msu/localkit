@@ -307,8 +307,14 @@ export const checks = [
     name: 'LK-677 JSON strings are valid and lose their quotes again',
     async run({ open }) {
       const session = await open();
-      const written = await session.runTool('string-escape', { input: 'a\u0001b\b', format: 'JSON string', mode: 'Escape' });
-      assert.equal(JSON.parse(written.text), 'a\u0001b\b');
+      const page = await session.openTool('string-escape'), odd = 'a\u0001b\b';
+      // Typed by Playwright, the text would lose its control characters in Firefox.
+      await page.evaluate((text) => { Object.assign(document.querySelector('#tool-form [name="input"]'), { value: text }).dispatchEvent(new Event('input', { bubbles: true })); }, odd);
+      await page.selectOption('#tool-form [name="format"]', 'JSON string');
+      await page.selectOption('#tool-form [name="mode"]', 'Escape');
+      await page.click('#run');
+      const written = await page.waitForFunction(() => document.querySelector('#result .text-output')?.textContent).then((shown) => shown.jsonValue());
+      assert.equal(JSON.parse(written), odd);
       assert.equal((await session.runTool('string-escape', { input: '"hello \\"w\\""', format: 'JSON string', mode: 'Unescape' })).text, 'hello "w"');
     },
   },

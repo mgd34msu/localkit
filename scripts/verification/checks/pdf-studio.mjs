@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { processorTime } from '../browser.mjs';
 import { DISPLAY_P3, SRGB, colourProfile, withProfile, withPngChunk } from '../colour-profiles.mjs';
+import { inWebKit } from '../other-browsers.mjs';
 import { pdfFile } from '../pdf-samples.mjs';
 import { difference, hasInk, qpdfCheck, readPdf, readPicture, render, words } from '../pdf-read.mjs';
 
@@ -255,6 +256,8 @@ export const checks = [
       ['p3.jpg', withProfile(jpeg, p3), seen], ['p3.png', withProfile(png, p3), seen], ['p3-cicp.png', withPngChunk(png, 'cICP', Buffer.from([12, 13, 0, 1])), seen],
       ['srgb.jpg', withProfile(jpeg, colourProfile(SRGB)), numbers], ['plain.png', png, numbers], ['cmyk.jpg', four('-colorspace', 'CMYK', '-quality', '95', 'jpg:-')],
     ];
+    // WebKit does not read the short way in which a PNG names its colors.
+    if (inWebKit) samples.splice(2, 1);
     const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
     for (const [i, [name, data]] of samples.entries()) {
       await page.locator('[data-stamp-file]').setInputFiles(file(name, data, `image/${name.slice(-3) === 'png' ? 'png' : 'jpeg'}`));
