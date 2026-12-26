@@ -155,7 +155,8 @@ export const checks = [
         for (const [tool, values] of [['svg-to-png', {}], ['image-resize', { width: 100, height: 100 }], ['image-resize', { width: 900, height: 900 }]]) {
           const { error, files: [out] = [] } = await session.runTool(tool, { files: file(markup), ...values });
           const count = error ?? await different(session.page, wanted, pngLink(Buffer.from(out.bytes).toString('base64')));
-          if (!(count <= (values.width === 100 ? 250 : 60))) faults.push(`${tool} ${values.width ?? ''}, ${name}: ${count} pixels are different`);
+          // Safari's photo of the window has softer edges than its canvas.
+          if (!(count <= (values.width === 100 ? 250 : engine === 'safari' ? 120 : 60))) faults.push(`${tool} ${values.width ?? ''}, ${name}: ${count} pixels are different`);
         }
       }
       assert.deepEqual(faults, []);

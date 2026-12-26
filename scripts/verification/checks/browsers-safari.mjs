@@ -86,6 +86,29 @@ export const checks = [
     },
   },
   {
+    tool: 'video-to-gif',
+    name: 'grey areas of a film are as bright on the screen in a WebM and a GIF file as in an MP4 file',
+    async run({ open }) {
+      const greys = join(folder, 'greys.mp4'), session = await open(), { page } = session, seen = {};
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=0x404040:s=480x160:r=10:d=1,drawbox=x=160:w=160:h=160:c=0x808080:t=fill,drawbox=x=320:w=160:h=160:c=0xc0c0c0:t=fill', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', greys]);
+      for (const [tool, values, selector] of [['video-converter', { format: 'MP4' }, 'video'], ['video-converter', { format: 'WebM' }, 'video:not([data-drawn]), #result .film-picture'], ['video-to-gif', { duration: 1, width: 480 }, 'img']]) {
+        await session.runTool(tool, { files: greys, ...values });
+        const shown = page.locator(`#result ${selector}`).first();
+        await shown.waitFor();
+        await shown.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+        const name = values.format ?? 'GIF';
+        // The first picture of a film can take a moment. The buttons of the player darken the lower part.
+        await until(async () => {
+          const box = await shown.boundingBox(), photo = await page.screenshot({ clip: { x: Math.round(box.x), y: Math.round(box.y + box.height * 0.1), width: Math.round(box.width), height: 8 } });
+          const pixels = toolCommand('magick', ['png:-', '-resize', '6x1!', '-depth', '8', 'gray:-'], photo);
+          seen[name] = [0, 2, 4].map((i) => Math.round((pixels[i] + pixels[i + 1]) / 2));
+          return seen[name][2] - seen[name][0] > 100;
+        });
+      }
+      for (const name of ['WebM', 'GIF']) assert.ok(seen[name].every((grey, i) => Math.abs(grey - seen.MP4[i]) <= 5), JSON.stringify(seen));
+    },
+  },
+  {
     tool: 'image-editor',
     name: 'before Safari quits, a page answers at once: it keeps a small picture and asks for a large one',
     async run({ open }) {

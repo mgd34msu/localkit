@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toolCommand } from '../fixtures.mjs';
+import { engine } from '../other-browsers.mjs';
 
 let folder;
 const made = new Set();
@@ -33,7 +34,8 @@ const picture = () => file('patches.png', ...patches(LARGE), '-frames:v', '1');
 const seen = async (page, name, half) => {
   await page.evaluate(() => { document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: 'made-file' })); });
   await page.locator('#made-file').setInputFiles(name);
-  return page.evaluate(async (half) => {
+  // Safari shows an MP4 film lighter than the numbers that it puts on a canvas. browsers-safari.mjs looks at the screen.
+  return page.evaluate(async ([half, isSafari]) => {
     const [file] = document.querySelector('#made-file').files, isFilm = /\.(?:mp4|webm|mov)$/.test(file.name), node = document.createElement(isFilm ? 'video' : 'img');
     node.style.cssText = 'position: fixed; left: 0; top: 0; width: 320px; height: 180px; z-index: 99999';
     if (isFilm) Object.assign(node, { muted: true, playsInline: true, preload: 'auto' });
@@ -45,8 +47,8 @@ const seen = async (page, name, half) => {
     const colors = Array.from({ length: 8 }, (_, i) => [...context.getImageData(half === 0 ? w / 2 : (i % 4 + 0.5) * w / 4, half === 0 ? h / 2 : ((i >> 2) + 0.5) * h / 2 / half, 1, 1).data.subarray(0, 3)]);
     node.remove();
     document.querySelector('#made-file').remove();
-    return colors;
-  }, half === 'middle' ? 0 : half ? 2 : 1);
+    return isSafari && /\.(?:mp4|mov)$/.test(file.name) ? colors.map((color) => color.map((value) => { const light = (value / 255) ** 1.961; return Math.round(255 * (light <= 0.0031308 ? 12.92 * light : 1.055 * light ** (1 / 2.4) - 0.055)); })) : colors;
+  }, [half === 'middle' ? 0 : half ? 2 : 1, engine === 'safari']);
 };
 const alike = (actual, expected, most, label) => {
   const worst = Math.max(...actual.flatMap((color, i) => color.map((value, k) => Math.abs(value - expected[i][k]))));

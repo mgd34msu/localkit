@@ -13,7 +13,7 @@
 // gets a window of its own. Run these with --jobs 1.
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -825,7 +825,8 @@ class SafariPage {
   evaluate(act, given) { return this.run_(typeof act === 'string' ? `async () => (${act})` : `async (given) => (${act})(given)`, [given]); }
   async waitForFunction(act, given, { timeout = this.time } = {}) {
     for (const end = Date.now() + timeout; ; await wait(60)) {
-      if (await this.run_(`async (given) => Boolean(await (${act})(given))`, [given])) return { jsonValue: () => this.evaluate(act, given) };
+      // While a page is loaded, there is a document without a body for a moment.
+      if (await this.run_(`async (given) => Boolean(document.body && await (${act})(given))`, [given])) return { jsonValue: () => this.evaluate(act, given) };
       if (Date.now() > end) throw new Error(`page.waitForFunction: Timeout ${timeout}ms exceeded.`);
     }
   }
@@ -852,7 +853,30 @@ class SafariPage {
   once(name, act) { (name === 'download' ? this.downloads : this.news).once(name, act); return this; }
   off(name, act) { (name === 'download' ? this.downloads : this.news).off(name, act); return this; }
   waitForEvent(name, { timeout = this.time } = {}) { return name === 'download' ? this.downloads.next(timeout) : new Promise((done) => this.news.once(name, done)); }
-  async screenshot({ clip, path } = {}) {
+  async screenshot({ clip, path, omitBackground } = {}) {
+    if (omitBackground) {
+      // What is clear differs between a photo on black and one on white.
+      const on = async (color) => {
+        await this.run_('async (color) => { document.documentElement.style.background = color; }', [color]);
+        return this.screenshot({ clip });
+      };
+      const [black, white] = [await on('#000'), await on('#fff')], folder = mkdtempSync(join(tmpdir(), 'localkit-photo-'));
+      await on('');
+      try {
+        writeFileSync(join(folder, 'black.png'), black);
+        writeFileSync(join(folder, 'white.png'), white);
+        const [dark, light] = ['black.png', 'white.png'].map((name) => execFileSync('magick', [join(folder, name), '-depth', '8', 'rgb:-'], { maxBuffer: 1 << 28 }));
+        const pixels = Buffer.alloc(dark.length / 3 * 4);
+        for (let i = 0, k = 0; i < dark.length; i += 3, k += 4) {
+          const solid = 255 - Math.max(0, ...[0, 1, 2].map((c) => light[i + c] - dark[i + c]));
+          for (let c = 0; c < 3; c++) pixels[k + c] = solid ? Math.min(255, Math.round(dark[i + c] * 255 / solid)) : 0;
+          pixels[k + 3] = solid;
+        }
+        const size = `${black.readUInt32BE(16)}x${black.readUInt32BE(20)}`, picture = execFileSync('magick', ['-size', size, '-depth', '8', 'rgba:-', 'png:-'], { input: pixels, maxBuffer: 1 << 28 });
+        if (path) writeFileSync(path, picture);
+        return picture;
+      } finally { rmSync(folder, { recursive: true, force: true }); }
+    }
     // Safari draws the shadow of its bar on the first line of the page and cuts the corners of the window.
     const edge = clip && Math.min(clip.x, clip.y) < 20 ? 20 : 0, move = (padding) => this.run_('async (padding) => { document.documentElement.style.padding = padding; }', [padding]);
     if (edge) await move(edge + 'px');
