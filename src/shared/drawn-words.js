@@ -15,7 +15,9 @@ const FONTS = {
   'Chinese (simplified)': ['zh-Hans', 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei'],
   'Chinese (traditional)': ['zh-Hant', 'Noto Sans CJK TC', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei'],
 };
-const NOTHING = '\u0378'; // No character has this number.
+// No character has these numbers. GNU Unifont, which many Linux systems have, shows such a number in a box: one size of it below
+// U+FFFF and another one above.
+const NOTHING = ['\u0378', '\u{1000c}'];
 const PIXELS = 100; // per font size, so 13 points are printed with 550 dots per inch
 const ABOVE = 1.1, BELOW = .4, SIDE = .05;
 
@@ -53,8 +55,8 @@ function outline(canvas) {
 }
 
 export async function drawnWords(words, language) {
-  const missing = outline(draw(NOTHING, language));
-  for (const letter of new Set(words.join(''))) if (['', missing].includes(outline(draw(letter, language)))) return null;
+  const missing = ['', ...NOTHING.map(letter => outline(draw(letter, language)))];
+  for (const letter of new Set(words.join(''))) if (missing.includes(outline(draw(letter, language)))) return null;
   return Promise.all(words.map(async word => {
     const canvas = draw(word, language);
     return { png: new Uint8Array(await (await imageBlob(canvas)).arrayBuffer()), width: canvas.width / PIXELS, height: canvas.height / PIXELS, above: ABOVE };
@@ -104,8 +106,8 @@ function measured(text, font, right) {
 export function drawnLetters(text, { bold = false, right = false, family } = {}) {
   const font = pixels => `${bold ? 700 : 400} ${pixels}px ${family || DEVICE_FONTS}`, ctx = measuring(font(PIXELS), right);
   if (!ctx) return null;
-  const missing = shown(NOTHING, font(PIXELS));
-  if (!family) for (const letter of new Set(text)) if (!/[\p{M}\p{C}\s]/u.test(letter.replace(/\p{Cn}|\p{Co}/u, 'x')) && ['', missing].includes(shown(letter, font(PIXELS)))) return null;
+  const missing = ['', ...NOTHING.map(letter => shown(letter, font(PIXELS)))];
+  if (!family) for (const letter of new Set(text)) if (!/[\p{M}\p{C}\s]/u.test(letter.replace(/\p{Cn}|\p{Co}/u, 'x')) && missing.includes(shown(letter, font(PIXELS)))) return null;
   // Measured in large letters, because some browsers round the width.
   const box = measured(text, font, right), wide = Math.max(box.width, box.actualBoundingBoxRight + box.actualBoundingBoxLeft) / 1000 + .4;
   return {
