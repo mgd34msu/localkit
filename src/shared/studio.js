@@ -279,13 +279,21 @@ export function bindMenus(bar, choose) {
   const listOf = head => head.parentElement.querySelector('.menu-list');
   let current = null;
   let leave = null;
+  // VoiceOver says at once that the button which had the focus has changed, and breaks off the entry which has it now. A moment
+  // later it has left the button and says nothing about it.
+  const later = new Map();
+  const tell = (head, isOpen, wait) => {
+    const write = () => head.setAttribute('aria-expanded', String(isOpen));
+    clearTimeout(later.get(head));
+    if (wait) later.set(head, setTimeout(write, 300)); else write();
+  };
   const outside = event => { if (!listOf(current).contains(event.target) && !current.contains(event.target)) close(); };
-  function close() {
+  function close(isOnNext) {
     if (!current) return;
     document.removeEventListener('pointerdown', outside, true);
     const head = current, done = leave;
     current = leave = null;
-    head.setAttribute('aria-expanded', 'false');
+    tell(head, false, isOnNext === true);
     done();
   }
   // `at` is the place of the entry that gets the focus. It has it before another menu closes. The button of that one would
@@ -294,10 +302,11 @@ export function bindMenus(bar, choose) {
     const list = listOf(head);
     list.hidden = false;
     if (at !== undefined) focusableIn(list).at(at)?.focus();
-    close();
+    const isInside = list.contains(document.activeElement);
+    close(isInside);
     rested = null;
     current = head;
-    head.setAttribute('aria-expanded', 'true');
+    tell(head, true, isInside);
     leave = addLayer({ element: list, close, opener: head, extra: [head] });
     document.addEventListener('pointerdown', outside, true);
   }
