@@ -2,7 +2,7 @@ name: Devices
 
 on:
   push:
-    branches: [machines-5]
+    branches: [machines-6]
 
 permissions:
   contents: write
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [mach]
+        name: [maci]
     env:
       LANG: en_US.UTF-8
     steps:
