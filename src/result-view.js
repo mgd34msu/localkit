@@ -13,6 +13,7 @@ import { loadProblem } from './shared/loading.js';
 import { prepareFilm } from './shared/film-player.js';
 import { filmAddress } from './shared/touch-safari.js';
 import { showDirection } from './shared/direction.js';
+import { cutLongTexts, cutPlace, easeLongWords } from './shared/shown-part.js';
 import { fitDrawing, revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { say } from './shared/spoken.js';
 import { passedOn, toolsForText, toolsForFiles } from './your-files.js';
@@ -65,6 +66,8 @@ function enhanceTable(table, data) {
       const parts = [found.length > limit && `${limit} ${query ? 'matching ' : ''}rows`, width > columns && `${columns} of ${width.toLocaleString('en')} columns`].filter(Boolean);
       note.hidden = !parts.length;
       note.textContent = note.hidden ? '' : `Preview shows the first ${parts.join(' and the first ')}.`;
+      cutLongTexts(body);
+      easeLongWords(body);
       box.scrollTop = 0;
     } else {
       const shown = new Set(found);
@@ -144,7 +147,31 @@ function showText(box, text) {
   const inColumns = standsInColumns(text);
   box.className = inColumns ? 'text-output columns' : 'text-output';
   showDirection(box, inColumns ? '' : text);
-  box.textContent = text;
+  const place = cutPlace(text);
+  box.textContent = text.slice(0, place);
+  if (place < text.length) hiddenPart.set(box, text.slice(place)); else hiddenPart.delete(box);
+  if (box.parentNode) showHidden(box);
+}
+// The end of a very long text, which the box does not show. A line above the box says so.
+const hiddenPart = new WeakMap();
+function showHidden(box) {
+  const rest = hiddenPart.get(box) ?? '';
+  let note = box.previousElementSibling?.matches('[data-hidden-part]') ? box.previousElementSibling : null;
+  if (!rest) { note?.remove(); return; }
+  if (!note) {
+    note = document.createElement('p');
+    note.className = 'result-note';
+    note.dataset.hiddenPart = '';
+    note.innerHTML = '<span></span> <button type="button" class="text-button">Show more</button>';
+    note.querySelector('button').addEventListener('click', () => {
+      const rest = hiddenPart.get(box), place = cutPlace(rest);
+      box.append(rest.slice(0, place));
+      hiddenPart.set(box, rest.slice(place));
+      showHidden(box);
+    });
+    box.before(note);
+  }
+  note.firstChild.textContent = `This text is too long to show at once. Its last ${rest.length.toLocaleString('en-US')} characters are not in the box, but copying, files and the next tool use all of it.`;
 }
 // A message as markup. The lines that show the place of a mistake with a ^ below it need letters of equal width.
 export function messageMarkup(message) {
@@ -163,10 +190,12 @@ export function showProblem(pane, message, urgent, look = 'error', printed = '')
   revokeURLs(pane.urls);
   pane.output = null;
   pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${messageMarkup(message)}</p>`;
+  cutLongTexts(pane.result);
+  easeLongWords(pane.result);
   if (printed) {
     const text = document.createElement('pre');
-    showText(text, printed);
     pane.result.prepend(text);
+    showText(text, printed);
   }
   showOutdated(pane);
   updateResultButtons(pane);
@@ -217,6 +246,7 @@ function followEdits(pane, box, original) {
     // The box does not show the last line break of a text. Browsers add one to give the caret a place, or take it away.
     if (edited !== text) edited = edited.replace(/\n$/, '') + end;
     if (!box.matches('.columns')) showDirection(box, edited);
+    edited += hiddenPart.get(box) ?? '';
     const links = pane.result.querySelectorAll('.download-list a.download-link');
     pane.output = { ...original, text: edited, ...(files.length ? { files: files.map((file, i) => {
       if (!sameText.has(file)) return file;
@@ -306,6 +336,8 @@ export function showResult(pane, value) {
     showText(shown, text);
     updateResultButtons(pane);
   });
+  cutLongTexts(node);
+  easeLongWords(node);
   showOutdated(pane);
   updateResultButtons(pane);
   const copyable = resultText(result);

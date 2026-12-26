@@ -152,6 +152,8 @@
 /* The numbers take the height of the text box and never set it, so that the text box scrolls inside itself. */
 .editor-with-gutter .gutter { position: relative; height: 0; min-height: 100%; margin: 0; padding: 10px 6px; text-align: right; color: var(--muted); overflow: hidden; font: 13px/1.5 ui-monospace, monospace; min-width: 44px; user-select: none; }
 .editor-with-gutter textarea { grid-area: 1 / 2; width: 100%; min-width: 0; height: max(371px, min(64 * var(--vh), 720px)); border: 0; background: transparent; color: inherit; padding: 10px; font: 13px/1.5 ui-monospace, monospace; resize: vertical; }
+/* The code font of a computer can have ligatures as well, see code-font.css. */
+.editor-with-gutter :is(textarea, .wrap-mirror, .gutter) { font-variant-ligatures: no-contextual; }
 .editor-with-gutter [data-gutter-rows] { position: absolute; right: 6px; }
 .editor-with-gutter [data-gutter-height] { display: block; width: 0; }
 /* Lays out lines as the text box does, to find out where they wrap. */

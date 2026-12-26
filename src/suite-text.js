@@ -8,12 +8,13 @@ import { splitName } from './shared/file-names.js';
 import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
 import { findHexColors } from './shared/hex-colors.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
+import { cutLongTexts, easeLongWords } from './shared/shown-part.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, markLines, markText, outdentLines, textEdit } from './shared/text-editing.js';
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
-import { showDirection } from './shared/direction.js';
+import { joinedWord, nextLongWord, showDirection } from './shared/direction.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -47,6 +48,7 @@ const TEXT_FILES = 'text/*,application/json,application/xml,application/yaml,app
   + '.mod,.sum,.work,.lock,.mts,.cts,.svelte,.sass,.dart,.scala,.gradle,.groovy,.proto,.graphql,.json5,.jsonc,.cmake,.mk,.bib,.desktop,.timer,.nix,.hcl,.tfvars,.xsd,.xsl,.opml,.po';
 const ENDINGS = { LF: '\n', CRLF: '\r\n', CR: '\r' };
 const LARGE = 50000; // characters. Texts above this are counted and searched after typing, not with every key.
+const LONG_LINE = 200000; // characters. A browser takes long to lay out such a line, so that is avoided where it can be.
 const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
 // The line endings of a file. The text box itself knows only line feeds.
 function lineEndings(text) {
@@ -62,6 +64,7 @@ export function mountTextStudio(host) {
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
       <span data-save-result></span>
+      <button type="button" class="button secondary-button" data-stop-work hidden>Stop</button>
       <button type="button" class="button secondary-button" data-mode-edit aria-pressed="true">Write</button>
       <button type="button" class="button secondary-button" data-mode-split aria-pressed="false">Split</button>
       <button type="button" class="button secondary-button" data-mode-preview aria-pressed="false">Markdown preview</button>
@@ -237,11 +240,24 @@ export function mountTextStudio(host) {
   let fontSize = 13;
   let tabSize = 4;
   let typewriter = false;
-  let previewTimer = null, previewRun = 0, previewDelay = 250;
+  let previewTimer = null, previewStop = null, previewDelay = 250;
   let syncingScroll = false;
   const editing = () => currentMode === 'edit' || currentMode === 'split';
   const findBox = $('[data-opt-text=find]'), narrow = matchMedia('(max-width: 1100px)'); // as in text-studio.css
   const findAbove = () => narrow.matches && !findBox.hidden;
+
+  // What can take long gets a signal, and a button beside the modes ends it.
+  const works = new Set(), stopWork = $('[data-stop-work]');
+  const work = async run => {
+    const stop = new AbortController(), timer = setTimeout(() => { stopWork.hidden = false; }, 1000);
+    works.add(stop);
+    try { return await run(stop); } finally {
+      clearTimeout(timer);
+      works.delete(stop);
+      if (!works.size) stopWork.hidden = true;
+    }
+  };
+  stopWork.addEventListener('click', () => { for (const stop of works) stop.abort(); say('Stopped.'); });
 
   // ---- The text and its history
   const history = createTextHistory();
@@ -341,7 +357,7 @@ export function mountTextStudio(host) {
 
   const autosave = makeAutosaver('autosave-text', {
     host, say,
-    capture: () => { const { name, encoding, lineEnding } = fileFormat(); return { text: editor.value, name, wrap: $('[data-wrap-toggle]').checked, encoding, lineEnding }; },
+    capture: () => { const { name, encoding, lineEnding } = fileFormat(); return { text: editor.value, name, wrap: $('[data-wrap-toggle]').checked || unwrapped, encoding, lineEnding }; },
     title: ({ text, name }) => !/\S/.test(text) ? '' : name && name !== 'document' ? name : text.match(/\S.*/)[0],
     restore({ text, name, wrap, encoding, lineEnding }) {
       editor.value = typeof text === 'string' ? text : '';
@@ -464,10 +480,29 @@ export function mountTextStudio(host) {
     $('[data-selection-info]').textContent = numbers ? `${count(numbers.characters, 'char')} selected (${summary(numbers)})` : text ? 'Counting the selected text…' : 'Nothing selected. Transforms apply to the whole document.';
   };
   const selectionCounter = counter(numbers => { selected.numbers = numbers; showPosition(); });
+  // A browser needs far longer for a word that goes on for hundreds of thousands of letters, such as the data of a picture, when lines
+  // wrap: Safari about seven times. So they do not wrap while the text has such a word, unless the user wants them to.
+  let unwrapped = false, insists = false;
+  const wrapToggle = $('[data-wrap-toggle]');
+  const longWord = () => {
+    const word = nextLongWord(known, LONG_LINE);
+    return word ? lines.lineAt(word[0]) + 1 : 0;
+  };
+  const setWrap = on => { wrapToggle.checked = on; editor.wrap = on ? 'soft' : 'off'; };
+  function watchWords() {
+    const line = longWord(), held = line || joinedWord(known);
+    if (!held) { insists = false; if (unwrapped) { unwrapped = false; setWrap(true); } return; }
+    if (!wrapToggle.checked || insists) return;
+    unwrapped = true;
+    setWrap(false);
+    say(line ? `Wrap is off, because line ${line.toLocaleString('en-US')} has a word of more than ${LONG_LINE.toLocaleString('en-US')} letters.` : 'Wrap is off, because the text has a word of thousands of letters.');
+  }
+  wrapToggle.addEventListener('change', () => { unwrapped = false; insists = wrapToggle.checked; setWrap(wrapToggle.checked); scheduleGutter(); });
   let numbersTimer = null;
   const updateNumbers = () => {
     clearTimeout(numbersTimer);
     documentCounter.start(known);
+    watchWords();
     clearTimeout(aheadTimer);
     const rest = () => { renderOutline(); updateFindCount(); aheadTimer = setTimeout(findAhead); };
     if (known.length > LARGE) numbersTimer = setTimeout(rest, 500); else rest();
@@ -499,8 +534,31 @@ export function mountTextStudio(host) {
     layout = { key, row: tall.offsetHeight / 1000, fits: wrapped ? Math.floor((width - 1) / Math.max(...widths)) : Infinity, most: width / Math.min(...widths) * 1.2 + 1 };
     mirror.replaceChildren();
   };
-  const lineText = line => known.slice(lines.start(line), lines.end(line));
+  const lineText = line => known.slice(lines.start(line), lines.end(line)), isLong = line => lines.end(line) - lines.start(line) > LONG_LINE;
+  // The number of rows of the only line that is missing in `lines.rows`: those of the whole text without the others.
+  const restOfRows = line => {
+    const { rows, count } = lines;
+    let others = 0;
+    for (let i = 0; i < count; i++) if (i !== line) { if (!rows[i]) return 0; others += rows[i]; }
+    return Math.max(0, Math.round((editor.scrollHeight - 2 * PADDING) / layout.row) - others);
+  };
+  // Lays out a text in `mirror`. A very long one stays there for a moment, because each command needs it several times.
+  let laid = null, laidTimer;
+  const layOut = text => {
+    clearTimeout(laidTimer);
+    if (laid?.text !== text || laid.key !== layout.key || laid.node.parentNode !== mirror) {
+      laid = { text, key: layout.key, node: block(text) };
+      mirror.replaceChildren(laid.node);
+    }
+    return laid.node;
+  };
+  const putAway = () => {
+    if (laid?.text.length > LONG_LINE) laidTimer = setTimeout(() => { laid = null; mirror.replaceChildren(); }, 3000);
+    else { laid = null; mirror.replaceChildren(); }
+  };
   const measureRows = found => {
+    found = found.filter(line => !isLong(line) || !(lines.rows[line] = restOfRows(line)));
+    if (!found.length) return;
     const nodes = found.map(line => block(lineText(line)));
     mirror.replaceChildren(...nodes);
     nodes.forEach((node, i) => { lines.rows[found[i]] = Math.max(1, Math.round(node.offsetHeight / layout.row)); });
@@ -538,11 +596,13 @@ export function mountTextStudio(host) {
     let line = from;
     for (let size = 0; line < lines.count - 1 && size < 40000 && (line % 100 || performance.now() < end); line++) {
       if (rows[line] || (rows[line] = easyRows(line))) continue;
+      if (isLong(line)) continue;
       unknown.push(line);
       size += lines.end(line) - lines.start(line);
     }
     if (unknown.length) measureRows(unknown);
     if (line < lines.count - 1) aheadTimer = setTimeout(findAhead, 0, line);
+    else lines.rows.subarray(0, lines.count).forEach((found, i) => { if (!found && isLong(i)) lines.rows[i] = restOfRows(i); });
   };
   const drawGutter = () => {
     if (!editing() || !editor.clientHeight) return;
@@ -583,15 +643,14 @@ export function mountTextStudio(host) {
     const line = lines.lineAt(offset), start = lines.start(line), text = lineText(line), top = topOf(line);
     let row = 0, left = 0;
     if (offset > start && (text.length > layout.fits || /[^ -~]/.test(text) || editor.wrap === 'off')) {
-      const node = block(text), range = document.createRange();
-      mirror.replaceChildren(node);
+      const node = layOut(text), range = document.createRange();
       const at = Math.min(offset - start, text.length - 1);
       range.setStart(node.firstChild, at);
       range.setEnd(node.firstChild, at + 1);
       const box = node.getBoundingClientRect(), sign = range.getClientRects()[0] || range.getBoundingClientRect(), zoom = box.width / node.offsetWidth || 1;
       row = Math.max(0, Math.floor((sign.top + sign.height / 2 - box.top) / zoom / layout.row));
       left = (sign.left - box.left) / zoom;
-      mirror.replaceChildren();
+      putAway();
     }
     return { top: top + row * layout.row, left };
   };
@@ -605,8 +664,7 @@ export function mountTextStudio(host) {
     unmark();
     if (start === end || !editing() || !editor.clientHeight) return;
     marked = [start, end];
-    const line = lines.lineAt(start), from = lines.start(line), above = topOf(line), node = block(lineText(line)), range = document.createRange();
-    mirror.replaceChildren(node);
+    const line = lines.lineAt(start), from = lines.start(line), above = topOf(line), node = layOut(lineText(line)), range = document.createRange();
     range.setStart(node.firstChild, start - from);
     range.setEnd(node.firstChild, Math.min(end - from, node.firstChild.length));
     const box = node.getBoundingClientRect(), zoom = box.width / node.offsetWidth || 1;
@@ -615,7 +673,7 @@ export function mountTextStudio(host) {
       for (const [name, size] of Object.entries({ top: above + (top - box.top) / zoom, left: PADDING + (left - box.left) / zoom, width: width / zoom, height: height / zoom })) part.style[name] = size + 'px';
       return part;
     }));
-    mirror.replaceChildren();
+    putAway();
     moveMarks();
   };
   // Scrolls the text box, and the page around it, so that a place in the text can be seen. `toTop` moves it up also when
@@ -651,9 +709,11 @@ export function mountTextStudio(host) {
     showPosition();
     if (typewriter && editing()) editor.scrollTop = Math.max(0, placeOf(start).top - PADDING - editor.clientHeight * 0.38);
   };
-  let outlineRun = 0;
+  let outlineRun = 0, outlineStop = null;
   const renderOutline = async () => {
-    const run = ++outlineRun, text = known, [, body] = await splitFrontmatter(text).catch(() => [null, text]);
+    outlineStop?.abort();
+    outlineStop = new AbortController();
+    const run = ++outlineRun, text = known, [, body] = await splitFrontmatter(text, outlineStop).catch(() => [null, text]);
     if (run !== outlineRun || text !== known) return;
     const box = $('[data-outline]');
     const html = outline(text, { from: text.length - body.length }).map(h => `<button type="button" class="outline-item" data-outline-line="${lines.lineAt(h.index)}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${esc(h.text)}</button>`).join('')
@@ -736,7 +796,7 @@ export function mountTextStudio(host) {
     const label = $('[data-mode-label]');
     if (label) label.textContent = mode === 'split' ? 'Markdown · Split' : mode === 'preview' ? 'Markdown · Preview' : mode === 'diff' ? 'Diff' : 'Markdown';
     if (editing()) { editor.scrollTop = scrolledTo; scheduleGutter(); }
-    if (mode === 'preview' || mode === 'split') renderMarkdown();
+    if (mode === 'preview' || mode === 'split') renderMarkdown(); else previewStop?.abort();
   };
   $('[data-mode-edit]').addEventListener('click', () => setMode('edit'));
   $('[data-mode-split]').addEventListener('click', () => setMode('split'));
@@ -744,14 +804,25 @@ export function mountTextStudio(host) {
   $('[data-mode-diff]').addEventListener('click', () => setMode('diff'));
   const renderMarkdown = async () => {
     clearTimeout(previewTimer);
-    const began = performance.now();
+    previewStop?.abort();
+    const began = performance.now(), box = $('[data-preview-view]'), text = editor.value;
+    let stop;
     try {
-      const run = ++previewRun, [html, note] = await Promise.all([showMarkdown(editor.value), frontmatterNote(editor.value)]);
-      if (run !== previewRun) return;
-      $('[data-preview-view]').innerHTML = (note && `<p class="result-note">${esc(note)}</p>`) + (html || '<p class="muted">Nothing to preview.</p>');
+      const [html, note] = await work(made => { stop = previewStop = made; return Promise.all([showMarkdown(text, stop), frontmatterNote(text, stop)]); });
+      if (stop !== previewStop) return;
+      box.innerHTML = (note && `<p class="result-note">${esc(note)}</p>`) + (html || '<p class="muted">Nothing to preview.</p>');
+      cutLongTexts(box);
+      easeLongWords(box);
     } catch (error) {
-      $('[data-preview-view]').textContent = editor.value;
-      const problem = loadProblem(error);
+      if (stop !== previewStop || currentMode === 'edit' || currentMode === 'diff') return;
+      // The text as it is, below the reason
+      const reason = document.createElement('p'), plain = document.createElement('div'), problem = loadProblem(error);
+      reason.className = 'result-note';
+      reason.textContent = stop.signal.aborted ? 'The preview was stopped.' : problem || error.message;
+      plain.textContent = text;
+      box.replaceChildren(reason, plain);
+      cutLongTexts(box);
+      easeLongWords(box);
       if (problem) say(problem);
     }
     // The preview of a long text waits for a longer pause.
@@ -971,11 +1042,12 @@ export function mountTextStudio(host) {
       } else if (encoding !== 'utf-8' || lineEnding !== 'LF') note = ` Encoding: ${$('[data-file-format]').textContent}.`;
       blob = new Blob([bytes], { type });
     } else {
-      let html = `<pre>${esc(editor.value)}</pre>`;
+      let html = `<pre>${esc(editor.value)}</pre>`, stop;
       try {
-        html = await exportMarkdown(editor.value);
-        note = await frontmatterNote(editor.value).then(text => text && ' ' + text);
+        const text = editor.value;
+        [html, note] = await work(made => { stop = made; return Promise.all([exportMarkdown(text, stop), frontmatterNote(text, stop).then(note => note && ' ' + note)]); });
       } catch (error) {
+        if (stop.signal.aborted) { say(`${name} was not saved.`); return; }
         const problem = loadProblem(error);
         if (problem) { say(`${name} was not saved. ${problem}`); return; }
         // Otherwise the plain text
@@ -1071,7 +1143,6 @@ export function mountTextStudio(host) {
   $('[data-line-numbers]').addEventListener('change', e => { gutter.hidden = !e.target.checked; scheduleGutter(); });
   $('[data-spellcheck]').addEventListener('change', e => { editor.spellcheck = e.target.checked; });
   $('[data-typewriter]').addEventListener('change', e => { typewriter = e.target.checked; if (typewriter) updateCursor(); });
-  $('[data-wrap-toggle]').addEventListener('change', e => { editor.wrap = e.target.checked ? 'soft' : 'off'; scheduleGutter(); });
   const PRESETS = [['Blank page', 'blank', 'Start from an empty page'], ['Meeting notes', 'notes', 'Agenda, decisions, actions'], ['Letter', 'letter', 'Greeting and sign-off'], ['README', 'readme', 'Project skeleton'], ['Changelog', 'changelog', 'Added, changed, fixed'], ['Task list', 'todo', 'Checklist starter']];
   const dialog = $('[data-create-dialog]');
   const renderPresets = () => {
@@ -1158,6 +1229,8 @@ export function mountTextStudio(host) {
   autosave.restore();
   return () => {
     record();
+    for (const stop of works) stop.abort();
+    outlineStop?.abort();
     narrow.removeEventListener('change', placeFind);
     autosave.close(); shortcuts.dispose(); links.clear(); openText.close(); resized.disconnect();
     documentCounter.stop(); selectionCounter.stop();
