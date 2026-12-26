@@ -66,6 +66,16 @@ npm run verify:checks  # browser checks of the pages, the Studios and the cases 
 LOCALKIT_TEST_ORIGIN=http://127.0.0.1:8318 LOCALKIT_TEST_CHROMIUM=/usr/bin/chromium npm run verify [tool-id ...]
 ```
 
+To run them in Firefox or WebKit, the engine of Safari, get the browser once and set `ENGINE`. The name `lan.test` must lead to this computer, for the checks over plain HTTP:
+
+```sh
+npx playwright install firefox webkit
+echo '127.0.0.1 lan.test' | sudo tee -a /etc/hosts
+ENGINE=firefox npm run verify:checks    # or ENGINE=webkit, also for npm run verify
+```
+
+Playwright's WebKit needs Debian or Ubuntu, or a Mac. `LOCALKIT_TEST_SLOWER=3` gives every check three times as long, for a slow computer. `scripts/verification/other-browsers.mjs` lists the checks that a browser cannot do, with the reason.
+
 Tool ids, or words from the name of a check, limit the run. Exit code 0 means that everything passed. `node scripts/verify-docker.mjs full` (or `slim`) builds the Docker image and checks a container of it.
 
 GitHub runs all of this for every push and pull request (`.github/workflows/ci.yml`).
@@ -77,6 +87,7 @@ GitHub runs all of this for every push and pull request (`.github/workflows/ci.y
 - `src/styles/*.css` — the styles, by area
 - `src/catalog.js` + `src/subcategories.json` — tool registry and taxonomy
 - `src/tools/*.js` — the tools with a form: fields and run function, by area; `src/shared/*.js` — code they share
+- `src/tool-worker.js`, `src/shared/long-work.js` — run tools for YAML, SQL, Markdown, CSS, HTML, and other code in a worker when the text is longer than 2,000 characters
 - `src/widgets.js` — tools that stay open, such as timers, recorders, trackers, and the GIF Editor (lazy-loaded)
 - `src/image-editor.js`, `src/suite-*.js` — the other ten Studios
 - `server.mjs` — static server, PWA headers, `/healthz`, `/api/bind`, `/api/server` (live rebind + TLS)
@@ -88,6 +99,8 @@ GitHub runs all of this for every push and pull request (`.github/workflows/ci.y
 - `dist/` is large (about 900 MB, most of it for TeX) and gitignored. Vite keeps old hashed chunks (`emptyOutDir: false`) so already-open tabs survive redeploys; `scripts/offline.mjs` removes files of earlier builds a day after the build that replaced them.
 - Browsers keep the old bundle until reload after a redeploy — that is by design.
 - Plain HTTP on the network covers nearly everything. Only localhost or HTTPS (a secure context) allow Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, and the microphone of Audio Studio; also screen capture, folder watching, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing as an app.
+- Safari on a Mac compiles no scripts and no WebAssembly on pages over plain HTTP from another computer, so calculations take about nine times longer there. HTTPS or localhost removes that.
+- A unit test measures every regular expression in `src/` with long texts (`scripts/unit/pattern-list.mjs`). One that needs much longer for twice the text fails it.
 - Custom (user-added) tools stay inert unless `LOCALKIT_ALLOW_CUSTOM_TOOLS=1` — intended.
 - Names such as LK-123 in tests and comments are numbers of findings from the review of version 1.1.0, which version 1.2.0 fixed.
 

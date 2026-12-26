@@ -125,6 +125,8 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 
 Plain HTTP on your network is enough for nearly everything. Browsers allow a few things only on localhost or over HTTPS: Voice Recorder, Webcam Recorder, Screen Recorder, Webcam Photo, Camera Filters, EyeDropper Picker, Clipboard Manager, Serial Console, and OpenPGP Tool; the camera of Barcode Scanner, the tilt sensor of Bubble Level, and the microphone of Audio Studio. The same goes for screenshots of the screen, watching a folder, saving straight to a file or folder, notifications, keeping the screen on, offline use, and installing LocalKit as an app.
 
+Safari on a Mac runs scripts much slower on a page over plain HTTP from another computer, because it does not compile them there. Tools that calculate a lot, such as RSA keys or large pictures, take several times longer. HTTPS removes that.
+
 ## Screenshots
 
 The workspace, with live server status and drop-a-file routing:
@@ -153,7 +155,7 @@ npm run verify:checks     # browser checks of the pages and Studios
 npm run test:unit         # unit tests, no server needed
 ```
 
-The first two need Chromium and the programs they compare with, such as ImageMagick, FFmpeg, QPDF, Poppler and OpenSSL. The `apt-get` line in [`.github/actions/prepare/action.yml`](.github/actions/prepare/action.yml) installs all of them on Debian. Set `LOCALKIT_TEST_CHROMIUM` or `LOCALKIT_TEST_ORIGIN` as needed. GitHub runs all of it for every push.
+The first two need Chromium and the programs they compare with, such as ImageMagick, FFmpeg, QPDF, Poppler and OpenSSL. The `apt-get` line in [`.github/actions/prepare/action.yml`](.github/actions/prepare/action.yml) installs all of them on Debian. Set `LOCALKIT_TEST_CHROMIUM` or `LOCALKIT_TEST_ORIGIN` as needed. With `ENGINE=firefox` or `ENGINE=webkit` the checks run in Firefox or in the engine of Safari, see [AGENTS.md](AGENTS.md). GitHub runs all of it for every push.
 
 ## Changelog
 
