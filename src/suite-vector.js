@@ -453,8 +453,9 @@ export function mountVectorStudio(host) {
     return name;
   };
   // The element around such a part. The file does not have it, so it is none that its rules name, as they do with g: a
-  // switch, which shows its first part, or a link without an address for stored drawings that have several.
-  const holderOf = (el, kept) => !kept ? 'g' : /<\/svg>\s*<svg\b/.test(el.rawInner) ? 'a' : 'switch';
+  // switch, which shows its first part, or a link without an address for stored drawings that have several. Browsers draw no
+  // link that is in another one.
+  const holderOf = (el, kept) => !kept ? 'g' : !/<\/svg>\s*<svg\b/.test(el.rawInner) ? 'switch' : /<a\b/.test(el.rawInner) ? 'g' : 'a';
   // The ids of the definitions that kept parts need and do not hold themselves. Rules can need the id of a group whose parts
   // became several elements. It stands around each of them then, with only that part, and what reuses the group needs the
   // whole one. The definition can have groups around it for the rules. A group stands before what is in it: the first of

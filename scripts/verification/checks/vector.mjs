@@ -60,8 +60,8 @@ const pointsOf = path => path.d.match(/[MLC][^MLCZ]*/g).map(part => part.match(/
 // Opens an SVG file of 200 by 200 units and counts the pixels, of 200 by 200, in which the exported SVG, the PNG and the artboard
 // are clearly different from the browser's own drawing of the file. `shown` counts those that are not transparent there.
 // Firefox and Safari put the edges of pictures inside of pictures up to one pixel beside those of shapes, so there a neighbour may match.
-async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200" height="200"', opened = '') {
-  const { page } = s, markup = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}>${inner}</svg>`;
+async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200" height="200"', opened = '', alike = attributes) {
+  const { page } = s, [markup, wanted] = [attributes, alike].map(own => `<svg xmlns="http://www.w3.org/2000/svg" ${own}>${inner}</svg>`);
   await page.evaluate(() => { document.querySelector('.vector-studio [role=status]').textContent = ''; });
   await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: opened ? Buffer.from(opened.split(',')[1], 'base64') : Buffer.from(markup) });
   await page.waitForFunction(() => /^Imported/.test(document.querySelector('.vector-studio [role=status]').textContent));
@@ -88,13 +88,15 @@ async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200
     const count = (seen, some = () => true) => places.filter(i => some(i) && near.every(by => !(i + by >= 0 && i + by < seen.length) || isOther(seen, i, i + by))).length;
     // The artboard lies on a background, so only what is opaque can be compared.
     return { shown: places.filter(i => wanted[i + 3] > 40).length, svg: count(await drawn(svg)), png: count(await drawn(png)), stage: count(await drawn(document.querySelector('[data-stage]')), i => wanted[i + 3] === 255) };
-  }, ['data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup), ...links]) };
+  }, ['data:image/svg+xml;charset=utf-8,' + encodeURIComponent(wanted), ...links]) };
 }
-async function allAlike(s, files, again = false) { // With `again`, the exported SVG is opened as well and has to look the same.
+// With `again`, the exported SVG is opened as well and has to look the same. A file can come with other attributes for the svg
+// element that make the same drawing at another size.
+async function allAlike(s, files, again = false) {
   const said = {};
   for (const [name, file] of Object.entries(files)) {
-    const [inner, attributes] = [file].flat(), first = await compared(s, inner, attributes);
-    for (const [round, { shown, ...seen }] of [first, ...again ? [await compared(s, inner, attributes, first.out)] : []].entries()) {
+    const [inner, attributes, alike] = [file].flat(), first = await compared(s, inner, attributes, '', alike);
+    for (const [round, { shown, ...seen }] of [first, ...again ? [await compared(s, inner, attributes, first.out, alike)] : []].entries()) {
       assert.ok(shown > 100, `${name}: the file shows something`);
       // A turned edge can be one pixel off on the artboard, which has a selection frame as well. The PNG has twice the size of
       // the drawing, and there Firefox smooths the edge of a clip path in another way.
@@ -546,8 +548,8 @@ export const checks = [
     // The drawing keeps its proportions, and a PNG can be made.
     await allAlike(s, {
       large: ['<rect width="50%" height="50%" fill="#c00"/><rect x="50%" width="50%" height="20%" filter="opacity(.5)"/>', 'width="20000" height="20000"'],
-      // Firefox draws nothing of so large a file with padding, so there is nothing to compare with.
-      ...process.env.ENGINE !== 'firefox' && { padding: ['<rect width="5000" height="5000" fill="#c00"/>', 'width="20000" height="20000" style="padding:1000px"'] },
+      // Firefox itself draws nothing of so large a file with padding, so this is compared with a small one.
+      padding: ['<rect width="5000" height="5000" fill="#c00"/>', 'width="20000" height="20000" style="padding:1000px"', 'viewBox="0 0 20000 20000" width="200" height="200" style="padding:10px"'],
     });
   }),
   vector('the tabs of the New dialog say which one is chosen', async s => {
@@ -679,10 +681,11 @@ export const checks = [
     const said = await allAlike(s, files);
     assert.match(said.double, /: 3 elements (?!.*stay)/);
     assert.match((await compared(s, shape, `${size} style="border:9px dashed red;border-left:5px solid;border-radius:30px"`)).said, /Left out of a\.svg: .*round corners of a dashed or dotted border\./);
-    const corners = async (inner, css) => /round corners that cut off the whole drawing/.test((await compared(s, inner, `${size} style="${css}"`)).said);
-    for (const [inner, css] of [['<rect width="200" height="200"/>', 'border-radius:50%'], ['<rect width="200" height="2"/>', 'border-radius:40px'], ['<rect x="185" y="185" width="15" height="15"/>', 'border-radius:40px'], ['<rect width="200" height="200"/>', 'border-radius:14px;border:6px solid;padding:6px']]) assert.equal(await corners(inner, css), true, css + inner);
-    // The message is only for a drawing that loses something at its corners.
-    for (const [inner, css] of [[shape, 'border-radius:60px'], ['<rect x="45" width="110" height="2"/>', 'border-radius:40px'], ['<rect x="185" y="185" width="15" height="15"/>', 'border-radius:40px 40px 0'], ['<rect width="200" height="200"/>', 'border-radius:12px;border:6px solid;padding:6px']]) assert.equal(await corners(inner, css), false, css + inner);
+    // Round corners cut off what lies behind them. The checks in browsers-pictures.mjs compare that with a web page.
+    const corners = async (inner, css) => { const { said, out } = await compared(s, inner, `${size} style="${css}"`); assert.doesNotMatch(said, /round corners/); return /<clipPath|<rect[^>]* rx=|<path[^>]* C/.test(Buffer.from(out.split(',')[1], 'base64').toString()); };
+    for (const [inner, css] of [['<rect width="200" height="200"/>', 'border-radius:50%'], ['<rect width="200" height="2"/>', 'border-radius:40px'], ['<rect x="185" y="185" width="15" height="15"/>', 'border-radius:40px'], ['<rect width="200" height="200"/>', 'border-radius:14px;padding:12px']]) assert.equal(await corners(inner, css), true, css + inner);
+    // A drawing that loses nothing at its corners stays as it is.
+    for (const [inner, css] of [[shape, 'border-radius:60px'], ['<rect x="45" width="110" height="2"/>', 'border-radius:40px'], ['<rect x="185" y="185" width="15" height="15"/>', 'border-radius:40px 40px 0'], ['<rect width="200" height="200"/>', 'border-radius:12px;padding:12px']]) assert.equal(await corners(inner, css), false, css + inner);
   }),
   {
     tool: 'svg-optimizer',

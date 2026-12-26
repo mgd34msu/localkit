@@ -138,6 +138,8 @@ const framedDrawings = {
   'turned': drawing(shapes, 'style="transform:rotate(20deg);padding:20px;background:#eee"'),
   'percent': drawing('<rect width="50%" height="50%" fill="#c00"/>', 'style="padding:10%"'),
 };
+// What a web page shows for it. As a picture, Chromium and Firefox paint the background outside of round corners too.
+const inPage = { 'round corners': drawing(`<rect width="220" height="220" rx="40" fill="#ff0"/><rect x="5" y="5" width="210" height="210" rx="35" fill="none" stroke="#00f" stroke-width="10"/><g transform="translate(10 10)">${shapes}</g>`) };
 const reusedDrawings = {
   'defs around': drawing('<style>.x{fill:red}#d .x{fill:blue}</style><defs id="d"><g id="a"><rect class="x" width="40" height="40"/></g></defs><use href="#a" x="20" y="20"/><g class="x"><use href="#a" x="100" y="20" style="fill:green"/></g>'),
   'shown in place too': drawing('<style>.x{fill:red}.box > g .x{fill:blue}g g:first-child .x{stroke:lime;stroke-width:4}</style><g class="box"><g id="a"><rect class="x" x="5" y="5" width="40" height="40"/><use xlink:href="#b" x="60"/></g><g id="b"><rect class="x" y="60" width="30" height="30"/></g></g><use href="#a" x="90" y="100"/>'),
@@ -170,7 +172,7 @@ const inVector = (drawings) => async ({ open }) => {
     await press(page, 'exp:svg');
     await page.waitForSelector('[data-export-link] a', { state: 'attached' });
     const made = await page.evaluate(async () => (await fetch(document.querySelector('[data-export-link] a').href)).text());
-    const count = await differing(page, text, made);
+    const count = await differing(page, inPage[name] ?? text, made);
     if (count > 160) wrong.push(`${name}: ${count} pixels`);
   }
   assert.deepEqual(wrong, []);

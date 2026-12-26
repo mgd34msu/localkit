@@ -1,0 +1,78 @@
+// Asks the browser how it lays out the svg element of a file.
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+// An empty drawing in a page of its own, where its styles meet no others and no script can run. Returns { frame, page, close }.
+export async function drawingFrame(width = 800, height = 600) {
+  const frame = document.createElement('iframe'), link = URL.createObjectURL(new Blob([`<svg xmlns="${SVG}"/>`], { type: 'image/svg+xml' }));
+  const close = () => { frame.remove(); URL.revokeObjectURL(link); };
+  frame.sandbox = 'allow-same-origin';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;visibility:hidden;pointer-events:none`;
+  try { await new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; frame.src = link; document.body.append(frame); }); }
+  catch (error) { close(); throw error; }
+  return { frame, page: frame.contentDocument, close };
+}
+
+// The properties of the svg element that count in pixels of the page and not in units of the drawing: those along its width,
+// those along its height, those with one value for each, and those that can go in any direction.
+const listed = text => text.trim().split(/\s+/);
+const ACROSS = listed('left right padding-left padding-right margin-left margin-right border-left-width border-right-width');
+const DOWN = listed('top bottom padding-top padding-bottom margin-top margin-bottom border-top-width border-bottom-width');
+const BOTH = listed(`border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius transform-origin translate
+  background-position background-size mask-position mask-size -webkit-mask-position -webkit-mask-size`);
+const ANY = listed('outline-width outline-offset box-shadow filter clip-path background-image mask-image -webkit-mask-image');
+const isStyled = /\b(?:padding|margin|border|outline|box-shadow|filter|clip-path|inset|left|top|right|bottom|transform|translate|scale|rotate|background|mask)/;
+const isRadius = name => name.endsWith('radius');
+// Changes every length in a value of CSS. What is in quotes or in url() is none.
+const lengths = (text, write) => text.replace(/url\((?:"[^"]*"|[^)]*)\)|"[^"]*"|(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)px/g, (all, value) => value === undefined ? all : Number(value) ? write(Number(value)) : '0px');
+const share = (value, whole) => String(Number((value / whole * 100).toPrecision(9)));
+async function sizeOf(markup) {
+  const link = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' })), image = new Image();
+  try { image.src = link; await image.decode(); return { width: image.naturalWidth, height: image.naturalHeight }; }
+  catch { return { width: 0, height: 0 }; }
+  finally { URL.revokeObjectURL(link); }
+}
+
+// Firefox lays the svg element of a picture out at the size at which the picture is drawn, and only what is in it grows and
+// shrinks along. A padding of 1000 pixels stays that on a picture of 100, where nothing of the drawing is left. So this writes
+// lengths of the svg element as shares of the picture, which are the same everywhere. Chromium and Firefox also paint the
+// background of a picture outside of round corners, and no browser does that where the svg element stands in a page.
+// `size` is what the browser reports for the picture, as { width, height }, when that is known.
+export async function steadyDrawing(markup, size) {
+  if (!/\b(?:style|transform)\b/.test(markup)) return markup;
+  const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement, styles = [...root.getElementsByTagNameNS(SVG, 'style')];
+  // Most files have nothing of this, and asking the browser takes a while.
+  if (root.localName !== 'svg' || !root.hasAttribute('transform') && ![root.getAttribute('style') ?? '', ...styles.map(style => style.textContent)].some(text => isStyled.test(text))) return markup;
+  const { width, height } = size ?? await sizeOf(markup);
+  if (!(width > 0 && height > 0)) return markup;
+  const alone = root.cloneNode(false);
+  for (const { name } of [...alone.attributes]) if (/^on/i.test(name)) alone.removeAttribute(name);
+  for (const style of styles) alone.append(style.cloneNode(true));
+  const { page, close } = await drawingFrame(Math.min(32000, width), Math.min(32000, height)); // Browsers have no larger pages.
+  try {
+    page.replaceChild(page.importNode(alone, true), page.documentElement);
+    const look = page.defaultView.getComputedStyle(page.documentElement), changed = new Map(), isMoved = ['transform', 'rotate', 'scale'].some(name => !/^(?:none)?$/.test(look[name]));
+    const wide = value => share(value, width) + 'vw', high = value => share(value, height) + 'vh';
+    const put = (name, next) => { if (/\dv[wh]\b/.test(next)) changed.set(name, next); };
+    for (const name of ACROSS) put(name, lengths(look.getPropertyValue(name), wide));
+    for (const name of DOWN) put(name, lengths(look.getPropertyValue(name), high));
+    for (const name of ANY) if (look.outlineStyle !== 'none' || !name.startsWith('outline')) put(name, lengths(look.getPropertyValue(name), wide));
+    // One radius stands for both directions, and lists have pairs.
+    for (const name of BOTH) if (isMoved || name !== 'transform-origin') put(name, look.getPropertyValue(name).split(',').map(pair => {
+      const [x, y = isRadius(name) ? x : ''] = pair.trim().split(/\s+/);
+      return `${lengths(x, wide)} ${lengths(y, high)}`.trim();
+    }).join(', '));
+    const matrix = look.transform.match(/^matrix\((.+)\)$/)?.[1].split(',').map(Number);
+    if (matrix && (matrix[4] || matrix[5])) changed.set('transform', `translate(${wide(matrix[4])}, ${high(matrix[5])}) matrix(${[...matrix.slice(0, 4), 0, 0].join(', ')})`);
+    const isRound = BOTH.some(name => isRadius(name) && /[1-9]/.test(look.getPropertyValue(name)));
+    if (isRound && look.backgroundImage === 'none' && look.boxShadow === 'none' && !/^(?:transparent|rgba\(.*, 0\))$/.test(look.backgroundColor)) {
+      changed.set('background-color', 'transparent');
+      changed.set('box-shadow', `inset 0 0 0 100vmax ${look.backgroundColor}`);
+    }
+    if (!changed.size) return markup;
+    for (const [name, value] of changed) root.style.setProperty(name, value, 'important');
+    return new XMLSerializer().serializeToString(root);
+  } finally { close(); }
+}

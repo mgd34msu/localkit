@@ -435,6 +435,58 @@ export function rectPoints(x, y, w, h, rx = 0, ry = 0) {
   ].filter((point, i, all) => point.c1 || point.x !== all[(i + 7) % 8].x || point.y !== all[(i + 7) % 8].y);
 }
 
+// A box { x, y, w, h } whose corners have the radii [rx, ry] each, from the left upper one around to the left lower one.
+export function roundedPoints({ x, y, w, h }, radii) {
+  const corners = [[x, y, 1, 1], [x + w, y, -1, 1], [x + w, y + h, -1, -1], [x, y + h, 1, -1]];
+  return corners.flatMap(([atX, atY, right, down], i) => {
+    const [rx, ry] = radii[i], upright = part => ({ x: atX, y: atY + down * ry * part }), level = part => ({ x: atX + right * rx * part, y: atY });
+    if (!(rx && ry)) return [{ x: atX, y: atY }];
+    const [from, to] = i % 2 ? [level, upright] : [upright, level];
+    return [from(1), { ...to(1), c1: from(1 - ROUND), c2: to(1 - ROUND) }];
+  }).filter((point, i, all) => !i || point.c1 || point.x !== all[i - 1].x || point.y !== all[i - 1].y);
+}
+// Whether a path gets into what the round corners of such a box cut off. `fill` is the rule for its area, or '' without one. `reach`
+// is how far its line goes to both sides, and `tips` how far the line can go at the points, where its corners are.
+export function entersCorners(points, closed, { box, radii }, { fill = 'nonzero', reach = 0, tips = reach } = {}) {
+  const lines = [], ends = []; // `ends` are the lines that only the area has, because it is always closed
+  for (const { from, to, closed: isClosed } of partsOf(points, closed)) {
+    for (let i = from + 1; i <= to; i++) {
+      const [a, b] = [points[i - 1], points[i < to ? i : from]], steps = b.c1 && (i < to || isClosed) ? 24 : 1;
+      if (steps === 1) { (i < to || isClosed ? lines : ends).push([a, b]); continue; }
+      const places = Array.from({ length: steps + 1 }, (_, step) => pointOn(a, b, step / steps));
+      for (let step = 0; step < steps; step++) lines.push([places[step], places[step + 1]]);
+    }
+  }
+  return radii.some(([rx, ry], i) => {
+    if (!(rx && ry)) return false;
+    const isRight = i === 1 || i === 2, isLow = i > 1;
+    // How far a place is on the way to the corner: 0 where the arc begins and 1 at the edge, on both axes.
+    const u = ({ x }) => (isRight ? x - box.x - box.w + rx : box.x + rx - x) / rx, v = ({ y }) => (isLow ? y - box.y - box.h + ry : box.y + ry - y) / ry;
+    const isIn = ([a, b], by) => {
+      const [far, low] = [by / rx, by / ry], [x, y, x2, y2] = [u(a) + far, v(a) + low, u(b) + far, v(b) + low];
+      let start = 0, end = 1;
+      // The part of the line that lies before the corner. What is furthest from the middle of the arc there is one of its ends.
+      for (const [at, way, most] of [[x, x2 - x, 1 + far * 2], [y, y2 - y, 1 + low * 2]]) {
+        if (!way) { if (at < 0 || at > most) return false; continue; }
+        const both = [-at / way, (most - at) / way];
+        start = Math.max(start, Math.min(...both)); end = Math.min(end, Math.max(...both));
+      }
+      return start <= end && [start, end].some(t => (x + (x2 - x) * t) ** 2 + (y + (y2 - y) * t) ** 2 > 1.0012);
+    };
+    if (lines.some(line => isIn(line, reach)) || tips > reach && points.some(point => isIn([point, point], tips))) return true;
+    if (!fill) return false;
+    if (ends.some(line => isIn(line, 0))) return true;
+    // No line comes near, so the whole corner is in the area or outside of it, as one place in it is.
+    const at = { x: isRight ? box.x + box.w - rx * .1 : box.x + rx * .1, y: isLow ? box.y + box.h - ry * .1 : box.y + ry * .1 };
+    let turns = 0, crossed = 0;
+    for (const [a, b] of [...lines, ...ends]) {
+      if (a.y > at.y === b.y > at.y || a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x) <= at.x) continue;
+      turns += b.y > a.y ? 1 : -1; crossed++;
+    }
+    return fill === 'evenodd' ? crossed % 2 > 0 : turns !== 0;
+  });
+}
+
 // ---- The border of an svg element, as Chromium draws it
 // The dark and the light shade of the colors [r, g, b] from 0 to 255 for borders that look carved or raised.
 function borderShades(color) {

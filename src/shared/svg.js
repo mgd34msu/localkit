@@ -110,7 +110,7 @@ export function styleRules(css) {
 // The weight of one CSS selector as a single number: ids count 10000, classes 100, elements 1.
 export function specificity(selector) {
   let total = 0;
-  let rest = selector.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[(?<!\[[^\]]*?\[)[^\]]*\]/g, () => { total += 100; return ' '; });
+  let rest = selector.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[(?<!\[[^\]]*?\[)[^\]]*\]/g, '.x');
   const inner = /:(not|is|has|matches|-webkit-any|where|nth-child|nth-last-child)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/i;
   for (let match; (match = rest.match(inner)); rest = rest.replace(inner, ' ')) {
     const name = match[1].toLowerCase(), parts = name.startsWith('nth') ? match[2].split(/\bof\b/i).slice(1).join('of') : match[2];
@@ -528,6 +528,64 @@ function neighborParents(document, selector) {
   } catch { return [root]; }
 }
 
+const pointed = ':(?:hover|focus(?:-within|-visible)?|active|target|visited|link|any-link)\\b', isPointed = new RegExp(pointed + '$', 'i'), holding = /^@(?:media|supports|layer|container|starting-style|scope|(?:-moz-)?document)\b/i;
+// The rules of a style sheet without any in each other, as [selector, declarations], [start of an at-rule, list of such rules]
+// or [other at-rule, its text].
+function flatRules(css, around = '') {
+  const flat = [], own = [];
+  let from = 0;
+  const finish = () => { if (own.length) flat.push([around, own.splice(0).join(';')]); };
+  for (let at = 0; at < css.length;) {
+    const end = pieceEnd(css, at), start = css.slice(from, at).trim();
+    if (css[at] === '{') {
+      const inner = css.slice(at + 1, css[end - 1] === '}' ? end - 1 : end);
+      if (start.startsWith('--')) own.push(`${start}{${inner}}`);
+      else {
+        finish();
+        if (start[0] === '@') flat.push([start, holding.test(start) ? flatRules(inner, around) : `{${inner}}`]);
+        else flat.push(...flatRules(inner, !around ? start : splitCSS(start, ',').map(part => part.includes('&') ? part.replaceAll('&', `:is(${around})`) : `:is(${around}) ${part}`).join()));
+      }
+    } else if (css[at] === ';') { if (start[0] === '@') flat.push([start, ';']); else if (start) own.push(start); }
+    if (css[at] === '{' || css[at] === ';') from = end;
+    at = end;
+  }
+  if (around && css.slice(from).trim()) own.push(css.slice(from).trim());
+  finish();
+  return flat;
+}
+// Rules about the neighbors of an element do not find what they mean where the element stands alone, as a definition does in
+// the picture of one part. This finds it in the whole document. Returns { css, marks }: `marks` has a list of numbers for each
+// element that such rules match, or is null when there are none. With these in the attribute `mark` an element looks anywhere as it does in the document, and
+// the rules weigh the same. All others in such a place need the attribute as well, without a number. What a <use> shows has
+// nothing around it in browsers, so there the rules count as they are.
+export function markedRules(css, document, mark) {
+  const marks = new Map();
+  let number = 0;
+  const written = (rules, scopes) => rules.map(([start, body]) => {
+    if (Array.isArray(body)) {
+      let inside = scopes;
+      if (/^@scope/i.test(start)) try { inside = [...document.querySelectorAll(start.match(/^@scope\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/i)?.[1] ?? ':root')]; } catch { inside = []; }
+      return `${start}{${written(body, inside)}}`;
+    }
+    if (start[0] === '@') return start + body;
+    const selectors = splitCSS(start, ',').flatMap(selector => {
+      if (!asksAround(selector)) return selector;
+      let own = selector, state = '';
+      for (let last; (last = own.slice(-20).match(isPointed)?.[0]); own = own.slice(0, -last.length)) state = last + state;
+      const still = own.replace(new RegExp(pointed, 'g'), ':not(_)');
+      let nodes;
+      try { nodes = new Set((/:scope\b/.test(still) && scopes || [document]).flatMap(scope => [...scope.querySelectorAll(still)])); } catch { return selector; }
+      number++;
+      for (const node of nodes) marks.set(node, [...marks.get(node) ?? [], number]);
+      const weight = specificity(own), pad = ':not(#_)'.repeat(weight / 10000) + ':not(._)'.repeat(weight % 10000 / 100) + ':not(_)'.repeat(weight % 100);
+      return [`${own}:where(:not(:root [${mark}]))${state}`, ...nodes.size ? [`:where(:root) :where([${mark}~="${number}"])${pad}${state}`] : []];
+    });
+    return `${selectors.join()}{${body}}`;
+  }).join('\n');
+  const text = written(flatRules(css));
+  return { css: text, marks: number ? marks : null };
+}
+
 // The rules in a piece of CSS that count only for some screens, for the pointer or in some browsers, with the elements that
 // they can change, and as `parents` those whose parts have to stay together for them. `document` has a window here. Without
 // a selector that it can read, `nodes` holds the root.
@@ -548,7 +606,7 @@ function heldRules(document, css, read) {
       const values = new Map(read(rule.style.cssText).map(([name, , important]) => [name, important]));
       if (values.size) for (const selector of splitCSS(own, ',')) {
         let nodes;
-        try { nodes = [...document.querySelectorAll(selector.replace(/:(?:hover|focus(?:-within|-visible)?|active|target|visited|link|any-link)\b/g, ':not(_)'))]; }
+        try { nodes = [...document.querySelectorAll(selector.replace(new RegExp(pointed, 'g'), ':not(_)'))]; }
         catch { nodes = [document.documentElement]; }
         // Rules in a layer count less than all others, and more when they are important.
         found.push({ nodes, parents: neighborParents(document, selector), values, weight: specificity(selector), isLow });

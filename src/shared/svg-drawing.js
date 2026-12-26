@@ -14,10 +14,11 @@
 // defs      the definitions that raw elements need, as markup by id. sheet: style rules for them.
 // about     the title and the description of the file, as markup. names: class, role, labels and the like of its svg element.
 // removed   what the file may not hold, as in readSVG(). fixed: why elements are raw, as plain words with counts.
-import { openSVG, readSVG, withoutForbidden } from './svg.js';
+import { markedRules, openSVG, readSVG, withoutForbidden } from './svg.js';
 import { loadProblem } from './loading.js';
+import { drawingFrame } from './svg-frame.js';
 import { inTurns } from './turns.js';
-import { borderShapes, ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, pathBox, readPath, rectPoints, rounded, strokeBox } from './svg-path.js';
+import { borderShapes, ellipsePoints, entersCorners, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, pathBox, pathText, readPath, rectPoints, rounded, roundedPoints, strokeBox } from './svg-path.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', HTML = 'http://www.w3.org/1999/xhtml';
 const setOf = text => new Set(text.split(' '));
@@ -164,8 +165,7 @@ function dashes(kind, width, length, isClosed = false) {
   const best = narrow <= 0 || Math.abs(wide - gap) < Math.abs(narrow - gap) ? wide : narrow;
   return kind === 'dotted' ? { 'stroke-dasharray': `0 ${width + best}`, 'stroke-linecap': 'round' } : { 'stroke-dasharray': `${dash} ${best}` };
 }
-const SQUARED = 'round corners of a dashed or dotted border', ROUNDED = 'round corners that cut off the whole drawing';
-const CROWDED = 'style rules about the neighbors of reused parts, in the PNG only, because there are too many neighbors';
+const SQUARED = 'round corners of a dashed or dotted border';
 const CORNERS = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'];
 // How round the corners of an element of w by h pixels are. Radii that do not fit beside each other all become smaller.
 function radiiOf(look, w, h) {
@@ -176,46 +176,75 @@ function radiiOf(look, w, h) {
   const fit = Math.min(1, w / (radii[0][0] + radii[1][0]), h / (radii[1][1] + radii[2][1]), w / (radii[2][0] + radii[3][0]), h / (radii[3][1] + radii[0][1]));
   return radii.map(both => both.map(value => value * fit));
 }
-// Whether round corners of the svg element cut off something that is drawn there, as the browser finds it at points between
-// each corner and its arc. The arc runs inside of the border and the padding.
-function cutsCorners(root, look, edges, { w, h }) {
-  const page = root.ownerDocument, window = page.defaultView, [top, right, bottom, left] = edges;
-  if (!CORNERS.some(corner => parseFloat(look[`border${corner}Radius`]))) return false;
-  const sheet = new window.CSSStyleSheet(), sheets = [...page.adoptedStyleSheets];
-  sheet.replaceSync('*{pointer-events:visiblePainted!important}:root{border-radius:0!important;transform:none!important;margin:0!important}');
-  const rounds = CORNERS.map(corner => [`border${corner}Radius`, look[`border${corner}Radius`]]);
-  page.adoptedStyleSheets = [...sheets, sheet];
-  try {
-    const { width, height } = root.getBoundingClientRect(), radii = radiiOf(Object.fromEntries(rounds), width, height);
-    const steps = Array.from({ length: 10 }, (_, i) => ((i + .5) / 10) ** 2); // closer to each other at the edges, where lines are
-    return radii.some(([across, down], corner) => {
-      const isRight = corner === 1 || corner === 2, isLow = corner > 1, rx = across - (isRight ? right : left), ry = down - (isLow ? bottom : top);
-      return rx > 0 && ry > 0 && steps.some(u => steps.some(v => {
-        if ((1 - u) ** 2 + (1 - v) ** 2 <= 1) return false;
-        const x = isRight ? width - right - u * rx : left + u * rx, y = isLow ? height - bottom - v * ry : top + v * ry;
-        if (x >= w || y >= h) return false; // outside of the picture
-        return page.elementFromPoint(Math.min(x, w - 1), Math.min(y, h - 1)) !== root; // The very edge counts as outside.
-      }));
-    });
-  } finally { page.adoptedStyleSheets = sheets; }
+// The round corners of the svg element where it stands in a web page: its background and its border end at them, and the drawing
+// ends inside of the border and the padding. (As a picture, Chromium and Firefox paint the background up to the edges.) Returns
+// null without any, or { turn, ground, inner, isSheer }: two boxes with radii as in svg-path.js on the artboard, before the matrix
+// `turn` of a transform. `inner` is null where nothing of the drawing is cut off. `isSheer` says that the drawing and its
+// background are transparent together.
+function cornersOf(root, { board }) {
+  const look = root.ownerDocument.defaultView.getComputedStyle(root), px = board.px ?? 1;
+  const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => (parseFloat(look[`border${side}Width`]) || 0) / px);
+  const [top, right, bottom, left] = sides.map((side, i) => border[i] + (parseFloat(look['padding' + side]) || 0) / px);
+  const box = { x: 0, y: 0, w: left + board.w + right, h: top + board.h + bottom }, radii = radiiOf(look, box.w * px, box.h * px).map(both => both.map(value => value / px));
+  if (!radii.some(([rx]) => rx)) return null;
+  const within = radii.map(([rx, ry], i) => { const both = [rx - (i === 0 || i === 3 ? left : right), ry - (i < 2 ? top : bottom)]; return both.every(value => value > 0) ? both : [0, 0]; });
+  // Below a line that hides it the background ends in the middle of that line, so that nothing of it shows at the soft outer edge.
+  const isHidden = sides.every(side => look[`border${side}Style`] === 'solid' && sampled(look[`border${side}Color`])[3] === 1), half = border.map(width => isHidden ? width / 2 : 0);
+  const ground = { box: { x: half[3], y: half[0], w: box.w - half[1] - half[3], h: box.h - half[0] - half[2] }, radii: radii.map(([rx, ry], i) => { const both = [rx - half[i === 0 || i === 3 ? 3 : 1], ry - half[i < 2 ? 0 : 2]]; return both.every(value => value > 0) ? both : [0, 0]; }) };
+  const own = look.transform?.match(/^matrix\((.+)\)$/)?.[1].split(',').map(Number), by = board.w / parseFloat(look.width) || 1 / px;
+  const [x, y] = look.transformOrigin.split(' ').map(value => parseFloat(value) * by);
+  return {
+    turn: own && own[0] * own[3] - own[1] * own[2] ? [[1, 0, 0, 1, x, y], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -x, -y]].reduce(multiply) : IDENTITY,
+    ground, isSheer: look.opacity < 1 && sampled(look.backgroundColor)[3] > 0,
+    inner: within.some(([rx]) => rx) && !/visible/.test(root.style.overflow || root.getAttribute('overflow')) ? { box: { x: left, y: top, w: board.w, h: board.h }, radii: within } : null,
+  };
+}
+// Such a box as an element of the Studio.
+function roundShape({ box, radii }, m) {
+  const [[rx, ry]] = radii;
+  if (m.join() === IDENTITY.join() && radii.every(both => both[0] === rx && both[1] === ry)) return { type: 'rect', ...tidyBox(box), rx: tidy(rx), ry: tidy(ry) };
+  return { type: 'path', points: mappedPoints(m, roundedPoints(box, radii), DIGITS), closed: true };
+}
+// Whether round corners cut off something of an element, whose other lengths are those of the artboard.
+function isCut({ turn, inner }, element) {
+  const { type, x, y, w, h, stroke, strokeW, fill, miter = 4, join = 'miter' } = element, isLined = stroke !== 'none' && strokeW > 0, isFilled = type !== 'line' && fill !== 'none';
+  if (!isLined && !isFilled) return false;
+  const back = inverse(turn), points = type === 'rect' ? rectPoints(x, y, w, h, element.rx, element.ry) : type === 'ellipse' ? ellipsePoints(x + w / 2, y + h / 2, w / 2, h / 2) : type === 'line' ? [{ x, y }, { x: element.x2, y: element.y2 }] : element.points;
+  const half = isLined ? strokeW / 2 * Math.max(Math.hypot(back[0], back[1]), Math.hypot(back[2], back[3])) : 0, isSharp = join === 'miter' && (type === 'path' || type === 'polygon');
+  return entersCorners(mappedPoints(back, points), type === 'path' ? element.closed : type === 'polygon' ? !element.open : type !== 'line', inner, { fill: isFilled ? element.rule ?? 'nonzero' : '', reach: half * Math.SQRT2, tips: half * (isSharp ? Math.max(miter, Math.SQRT2) : Math.SQRT2) });
 }
 // Browsers draw the padding and the border of the svg element at the left and at the top, and move the drawing by that, without
 // making the picture larger. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the
-// border as shapes below it. Returns that { root, size }, or null when there is no padding and no border. With `isCounted`,
-// something stands in the place of what moves out of it, for rules that count elements.
-function framed(size, root, isCounted, removed) {
+// border as shapes below it. Returns that { root, size, holder }, or null when there is no padding and no border. With `isCounted`,
+// something stands in the place of what moves out of it, for rules that count elements. `corners` is what cornersOf() returned.
+// They cut off what is in `holder`. A new root is needed for them as well when the svg element has a clip path of its own, or when
+// its background is one of the shapes. With `isRuled` there are rules that stay, which must not change the new parts.
+function framed(size, root, { isCounted, isRuled, removed, corners }) {
   const page = root.ownerDocument, look = page.defaultView.getComputedStyle(root), { board } = size, px = board.px ?? 1;
   const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
   const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
-  // To cut off every part at the corners would leave none that can be edited.
-  if (cutsCorners(root, look, sides.map((_, i) => (border[i] + padding[i]) * px), { w: board.w * px, h: board.h * px })) removed.push(ROUNDED);
-  if (![...border, ...padding].some(Boolean)) return null;
+  if (![...border, ...padding].some(Boolean) && !corners?.isSheer && !(corners?.inner && look.clipPath !== 'none')) return null;
   const make = (name, attributes) => { const node = page.createElementNS(SVG, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); return node; };
-  const w = x + board.w + padding[1] + border[1], h = y + board.h + padding[2] + border[2], outer = make('svg', {}), group = make('a', {}); // Rules can name a g.
+  const isLook = name => /^(?:fill|stroke|opacity|transform)/.test(name), plain = { opacity: 1, transform: 'none' };
+  const draw = (name, attributes) => {
+    const node = make(name, attributes);
+    if (isRuled) for (const [key, value] of Object.entries({ ...plain, ...attributes })) if (isLook(key)) node.style.setProperty(key, value, 'important');
+    return node;
+  };
+  const w = x + board.w + padding[1] + border[1], h = y + board.h + padding[2] + border[2], outer = make('svg', {});
+  // Rules can name a g, but browsers draw no link that is in another one.
+  const group = make(isRuled && !root.querySelector('a') ? 'a' : 'g', {});
+  if (isRuled) for (const key in plain) group.style.setProperty(key, plain[key], 'important');
+  if (corners?.isSheer) {
+    group.setAttribute('opacity', look.opacity);
+    if (isRuled) group.style.setProperty('opacity', look.opacity, 'important');
+    group.append(draw('path', { d: pathText(roundedPoints(corners.ground.box, corners.ground.radii), true, DIGITS), fill: look.backgroundColor, stroke: 'none' }));
+  }
   const own = look.transform?.match(/^matrix\((.+)\)$/)?.[1].split(',').map(Number);
   if (own && own[0] * own[3] - own[1] * own[2]) {
-    const [left, top] = look.transformOrigin.split(' ').map(value => parseFloat(value) / px);
-    group.setAttribute('transform', `matrix(${[[1, 0, 0, 1, left, top], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -left, -top]].reduce(multiply).join(' ')})`);
+    const [left, top] = look.transformOrigin.split(' ').map(value => parseFloat(value) / px), matrix = [[1, 0, 0, 1, left, top], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -left, -top]].reduce(multiply);
+    group.setAttribute('transform', `matrix(${matrix.join(' ')})`);
+    if (isRuled) group.style.setProperty('transform', `matrix(${matrix.join()})`, 'important');
   }
   if (border.some(Boolean)) {
     const colors = sides.map(side => look[`border${side}Color`]), kinds = sides.map(side => look[`border${side}Style`]), isBroken = kind => kind === 'dashed' || kind === 'dotted', [t, r, b, l] = border;
@@ -242,18 +271,23 @@ function framed(size, root, isCounted, removed) {
         if ([i, (i + 1) % 4].some(corner => radii[corner][0]) && !removed.includes(SQUARED)) removed.push(SQUARED);
       }
     }
-    for (const [name, attributes] of parts) group.append(make(name, { ...attributes, opacity: look.opacity }));
+    for (const [name, attributes] of parts) group.append(draw(name, { ...attributes, opacity: corners?.isSheer ? 1 : look.opacity }));
   }
+  if (corners?.isSheer) { root.style.setProperty('opacity', 1, 'important'); root.style.setProperty('background-color', 'transparent', 'important'); }
   root.replaceWith(outer);
   for (const part of [...root.children]) if (/^(?:title|desc|style)$/.test(part.localName)) {
     if (isCounted) part.before(make('metadata', {}));
     outer.append(part);
   }
   outer.append(group);
-  group.append(root);
+  const holder = corners?.inner ? group.appendChild(make('switch', {})) : group;
+  if (isRuled && holder !== group) for (const key in plain) holder.style.setProperty(key, plain[key], 'important');
+  // Firefox cuts off an svg element in a drawing at its own round corners.
+  if (corners) root.style.setProperty('border-radius', 0, 'important');
+  holder.append(root);
   for (const [name, value] of Object.entries({ x, y, width: board.w, height: board.h, overflow: 'hidden' })) root.setAttribute(name, value);
   root.style.removeProperty('overflow');
-  return { root: outer, size: { board, m: IDENTITY, space: { w: board.w, h: board.h } } };
+  return { root: outer, size: { board, m: IDENTITY, space: { w: board.w, h: board.h } }, holder };
 }
 
 // Puts what a <use> shows in its place, so that it can be edited, and returns that group. Returns null when the <use>
@@ -487,7 +521,7 @@ function simpleClip(look, page) {
   if (!shape || others.length || [clip, shape].some(part => ['transform', 'clip-path', 'style', 'display', 'visibility'].some(name => part.hasAttribute(name))) || clip.getAttribute('clipPathUnits') === 'objectBoundingBox') return null;
   return clipBox(shape);
 }
-function painter({ page, window, rest, space, matrixOf, innerMatrix, edgeBox, unit, isMoving }) {
+function painter({ page, window, rest, together, space, matrixOf, innerMatrix, edgeBox, unit, isMoving }) {
   const known = new Map(), markers = new Map(), placed = placedIn(rest);
   let pen;
   const widthOf = look => parseFloat(look.strokeWidth) * (look.strokeWidth.includes('%') ? Math.hypot(space.w, space.h) / Math.SQRT2 / 100 : 1) || 0;
@@ -544,6 +578,8 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, edgeBox, un
   // How far what a <use> shows can reach beyond its shapes. Lines can be those of the <use> or their own.
   const useReach = (target, own, node, scale, seen) => {
     if (seen.has(target) || seen.size > 20) return 0;
+    // Without its neighbors it can match rules for lines that it does not match in its place.
+    if (together.has(target.parentNode)) return Infinity;
     seen.add(target);
     let most = 0;
     const scales = new Map([[target.parentNode, scale]]);
@@ -639,8 +675,9 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, edgeBox, un
   return painted;
 }
 
-// `paper` is the svg element of the file, which is not the root when framed() has made another.
-function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, board, m: base, space, length }) {
+// `paper` is the svg element of the file, which is not the root when framed() has made another. `corners` is what cornersOf()
+// returned, with the `node` that the clip path `id` stands at, and with that clip path as `markup`.
+function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, corners, board, m: base, space, length }) {
   const page = root.ownerDocument, window = page.defaultView, isOuter = node => node === root || node === paper;
   const back = root.getScreenCTM().inverse();
   const trial = (name, attributes = {}, style = '') => {
@@ -709,7 +746,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
   const copies = { room: { left: rest ? 0 : MOST_COPIES, length: Math.max(MOST_COPIED, length), uses, planned: new Map() }, sources: new Map(), originals: new WeakMap() }, idle = new Set();
   // Lines of a fixed width have it in pixels, and not in the units of the file.
   const painted = painter({
-    page, window, rest, space, matrixOf, innerMatrix, edgeBox, unit: 1 / Math.min(1, (board.px ?? 1) * Math.hypot(base[0], base[1])),
+    page, window, rest, together, space, matrixOf, innerMatrix, edgeBox, unit: 1 / Math.min(1, (board.px ?? 1) * Math.hypot(base[0], base[1])),
     isMoving: (node, look) => changing.has(node) || animated.has(node) || (look.animationName ?? 'none') !== 'none',
   });
 
@@ -791,7 +828,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     if (together.has(node)) return 'style rules that look at neighbors';
     if (changing.has(node)) return 'style rules for some screens or for the pointer';
     if (animated.has(node) || (look.animationName ?? 'none') !== 'none') return 'animations';
-    if (look.clipPath !== 'none' && !cutsNothing(node, look, m)) return 'clipping';
+    if (look.clipPath !== 'none' && node !== corners?.node && !cutsNothing(node, look, m)) return 'clipping';
     if (!/^none/.test(look.mask || 'none') || node.hasAttribute('mask') && node.getAttribute('mask') !== 'none') return 'masks';
     if (look.filter !== 'none') return 'filters';
     if (look.mixBlendMode !== 'normal' && !isOuter(node)) return 'blending';
@@ -810,6 +847,18 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     if (parts.length * below.length > 20000) return true;
     painted(node, m);
     return parts.some(part => below.some(item => touches(painted(part).box, painted(item.node, item.m).box)));
+  };
+  // An element where the round corners of the svg element leave it whole. One that covers all that is inside of them becomes a shape
+  // with these corners. Returns null for any other, which has to stay with the clip path.
+  const cornered = (made, node, m) => {
+    if (!corners?.node?.contains(node)) return made;
+    if (made.type === 'text') {
+      const { box } = painted(node, m), { x, y, w, h } = box ? mappedBox(base, box) : { x: 0, y: 0, w: 0, h: 0 };
+      return box !== OPEN && !isCut(corners, { type: 'rect', x, y, w, h, fill: '#000000', stroke: 'none' }) ? made : null;
+    }
+    if (!isCut(corners, made)) return made;
+    const { type, x, y, w, h, ...style } = made, shown = mappedBox(corners.turn, corners.inner.box);
+    return type === 'rect' && !style.rx && (style.stroke === 'none' || !style.strokeW) && contains({ x, y, w, h }, shown, Math.max(shown.w, shown.h) * 1e-4) ? { ...style, ...roundShape(corners.inner, corners.turn) } : null;
   };
   const open = [{ node: root, m: IDENTITY, opacity: 1 }];
   while (open.length) {
@@ -832,7 +881,10 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     const stay = () => items.push({ node, m, reason, blend: isOuter(node) ? 'normal' : look.mixBlendMode, isThrough: node !== root && !isolates(look) && mixesBelow(blendedIn(node), node, m) });
     if (!holds) {
       const made = reason || (name === 'text' ? textFrom : shapeFrom)(node, look, multiply(base, m), { root, window, opacity, embedded });
-      if (made && typeof made === 'object' && isWhole(made)) items.push({ node, m, element: made });
+      if (made && typeof made === 'object' && isWhole(made)) {
+        const element = cornered(made, node, m);
+        if (element) items.push({ node, m, element }); else { reason = 'clipping'; stay(); }
+      }
       else if (made) { reason = typeof made === 'object' ? 'numbers that are too large' : made; stay(); }
       continue;
     }
@@ -866,34 +918,21 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
   items = bunches(items);
 
   // Definitions, with the values that they take from the elements around them.
-  const defs = {}, sheet = [fonts, rest].filter(Boolean).join('\n'), sheetIds = idsIn(rest);
+  const defs = {}, sheetIds = idsIn(rest);
+  let sheet = [fonts, rest].filter(Boolean).join('\n');
   const inPercent = /="[^"]*\d%[\s",;)]/, frameOf = inner => `<svg width="${tidy(space.w)}" height="${tidy(space.h)}" overflow="visible">${inner}</svg>`;
-  let linked; // the ids that something in the drawing refers to
-  const selected = new Map(); // whether a selector asks for an attribute, as in [name] or :lang()
-  const isSelected = name => selected.get(name) ?? selected.set(name, new RegExp(`[[|:]${CSS.escape(name)}\\b`).test(rest)).get(name);
-  const standIn = part => {
-    const copy = page.createElementNS(part.namespaceURI, part.localName);
-    linked ??= new Set(idsIn(root.outerHTML));
-    for (const { name, value, namespaceURI } of part.attributes) {
-      if (name === 'id' ? !isAsked(name, value) || linked.has(value) : name !== 'class' && !isSelected(name)) continue;
-      const asked = name !== 'class' || isSelected(name) ? value : value.split(/\s+/).filter(own => own && rest.includes('.' + CSS.escape(own))).join(' ');
-      if (asked || !value) copy.setAttributeNS(namespaceURI, name, asked);
+  // Rules about neighbors, as :only-child is one, do not find them around a definition that stands alone. So its elements say
+  // which of these rules they match in the drawing.
+  let ruled = null, mark = 'data-near-rule';
+  const markNeighbors = (node, copy) => {
+    if (!ruled) {
+      while (rest.includes(mark)) mark += '-2';
+      ruled = markedRules(rest, page, mark);
+      if (ruled.marks) sheet = [fonts, ruled.css].filter(Boolean).join('\n');
     }
-    return toMarkup(copy);
-  };
-  // The neighbors of a part as empty elements, so that rules about them still count. Many long ones would make every
-  // picture of a part slow.
-  const neighbors = new Map(); let room = 2e6;
-  const amongOthers = (part, markup) => {
-    const all = [...part.parentNode.children];
-    if (!neighbors.has(part.parentNode)) neighbors.set(part.parentNode, all.map(standIn));
-    const empty = neighbors.get(part.parentNode), length = empty.reduce((sum, text) => sum + text.length, 0);
-    if (length > Math.min(room, 1e5)) {
-      if (!removed.includes(CROWDED)) removed.push(CROWDED);
-      return markup;
-    }
-    room -= length;
-    return empty.with(all.indexOf(part), markup).join('');
+    if (!ruled.marks) return;
+    const copies = [copy, ...copy.querySelectorAll('*')];
+    [node, ...node.querySelectorAll('*')].forEach((part, i) => copies[i].setAttribute(mark, ruled.marks.get(part)?.join(' ') ?? ''));
   };
   const definition = node => {
     const copy = node.cloneNode(true), looks = inherited[node.localName];
@@ -903,11 +942,10 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
       for (const { name, value, namespaceURI } of around.attributes) if (isMissing(name)) copy.setAttributeNS(namespaceURI, name, value);
     }
     if (looks === inheritedColors && !/currentcolor/i.test(copy.outerHTML)) copy.removeAttribute('color');
+    if (rest) markNeighbors(node, copy);
     let markup = toMarkup(copy);
     // Rules can ask for the elements around a definition. An id that a <use> looks for has to stay the only one.
-    if (rest) for (let inside = node, around = node.parentNode; around && around !== root; inside = around, around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
-      // They can also look at its neighbors, as :only-child does.
-      if (together.has(around)) markup = amongOthers(inside, markup);
+    if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
       const id = around.id && !uses.has('#' + around.id) && isAsked('id', around.id) ? { id: around.id } : {};
       const names = Object.entries({ ...id, ...namesOf(around) }).map(([name, value]) => ` ${name}="${quoted(value)}"`).join(''), name = around.localName;
       if (names || name !== 'defs') markup = `<${name}${names}>${markup}</${name}>`;
@@ -939,6 +977,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
   // Whether what uses a definition needs the size of the picture for it.
   const measured = new Map();
   const needsFrame = id => {
+    if (id === corners?.id) return false;
     if (!measured.has(id)) { const node = page.getElementById(id), name = node.localName; measured.set(id, isMeasured(node) || (groups.has(name) || shapes.has(name) || name === 'symbol') && isRelative(node)); }
     return measured.get(id);
   };
@@ -947,6 +986,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     for (let id; (id = look.pop()) !== undefined;) {
       if (needs.has(id)) continue;
       const node = page.getElementById(id);
+      if (id === corners?.id) { needs.add(id); defs[id] = corners.markup; }
       if (!node) continue;
       needs.add(id);
       if (!Object.hasOwn(defs, id)) defs[id] = definition(node);
@@ -967,6 +1007,8 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     }
     // What is left of a group that blends or keeps things apart does neither.
     for (const key of isOuter(node) ? ['isolation', 'mix-blend-mode'] : ['isolation']) if (copy.style.getPropertyValue(key)) copy.style.removeProperty(key);
+    // What blends in there has to do it with the parts below, which Vector Studio takes from this.
+    if (node === corners?.node && mixes) copy.style.setProperty('isolation', 'isolate');
     // Nothing in a drawing blends with its background or with what is outside.
     if (isFrame && isAlone) copy.style.setProperty('isolation', 'isolate');
     if (!copy.getAttribute('style')) copy.removeAttribute('style');
@@ -1030,7 +1072,7 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     return { ...raw, ...blend && blend !== 'normal' ? { blend } : {}, bbox: tidyBox(box), view: tidyBox(view) };
   }
   const elements = [];
-  if (hasBackground) elements.push({ type: 'rect', name: 'Background', x: 0, y: 0, w: board.w, h: board.h, fill: background[0], stroke: 'none', strokeW: 0, opacity: background[1] });
+  if (hasBackground) elements.push({ name: 'Background', ...corners ? roundShape(corners.ground, corners.turn) : { type: 'rect', x: 0, y: 0, w: board.w, h: board.h }, fill: background[0], stroke: 'none', strokeW: 0, opacity: background[1] });
   for (const item of items) {
     yield;
     const [node] = item.nodes, element = item.element ?? (yield* rawFrom(item));
@@ -1075,16 +1117,9 @@ function bunches(items) {
 }
 
 export async function readDrawing(text) {
-  const frame = document.createElement('iframe');
-  // The browser lays the drawing out in a page of its own, where its styles meet no others and no script can run.
-  frame.sandbox = 'allow-same-origin';
-  frame.tabIndex = -1;
-  frame.setAttribute('aria-hidden', 'true');
-  frame.style.cssText = 'position:fixed;left:0;top:0;width:800px;height:600px;border:0;visibility:hidden;pointer-events:none';
-  const link = URL.createObjectURL(new Blob([`<svg xmlns="${SVG}"/>`], { type: 'image/svg+xml' }));
+  const { frame, page, close } = await drawingFrame();
   try {
-    await new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; frame.src = link; document.body.append(frame); });
-    const page = frame.contentDocument, file = await openSVG(text, page), { root: paper, removed, fonts, rest, together } = file;
+    const file = await openSVG(text, page), { root: paper, removed, fonts, rest, together } = file;
     let root = paper;
     const rules = [fonts, rest].filter(Boolean).join('\n');
     // A style block in the drawing would count for rules that ask for the position of an element.
@@ -1103,7 +1138,7 @@ export async function readDrawing(text) {
     const px = size.board.px ?? 1;
     frame.style.width = Math.min(4000, Math.max(1, size.board.w * px)) + 'px';
     frame.style.height = Math.min(4000, Math.max(1, size.board.h * px)) + 'px';
-    const moved = framed(size, root, together.size > 0, removed);
+    const corners = cornersOf(root, size), moved = framed(size, root, { isCounted: together.size > 0, isRuled: rest, removed, corners });
     if (moved) ({ root, size } = moved);
     else size = turned(size, root);
     // With the size of its own units the drawing has no scale of its own, and lengths in percent stay the same.
@@ -1118,17 +1153,22 @@ export async function readDrawing(text) {
     if (!paper.getAttribute('style')) paper.removeAttribute('style');
     root.setAttribute('width', size.space.w);
     root.setAttribute('height', size.space.h);
+    if (corners?.inner) {
+      let id = 'corners';
+      for (let i = 2; page.getElementById(id); i++) id = `corners-${i}`;
+      const node = moved?.holder ?? root, m = moved ? IDENTITY : multiply(inverse(size.m), corners.turn), d = pathText(mappedPoints(m, roundedPoints(corners.inner.box, corners.inner.radii)), true, DIGITS);
+      // Rules that stay can name every element.
+      Object.assign(corners, { node, id, markup: `<clipPath id="${id}"${rest ? ' style="transform:none!important;clip-path:none!important"' : ''}><path d="${d}"${rest ? ' style="display:inline!important;visibility:visible!important;transform:none!important;clip-path:none!important"' : ''}/></clipPath>` });
+      if (rest) node.style.setProperty('clip-path', `url("#${id}")`, 'important'); else node.setAttribute('clip-path', `url(#${id})`);
+    }
     root.pauseAnimations?.();
     root.setCurrentTime?.(0);
     if (fonts) {
       root.getBBox();
       await Promise.race([page.fonts.ready, new Promise(resolve => setTimeout(resolve, 3000))]);
     }
-    return await inTurns(drawingSteps({ ...file, ...size, root, paper, length: text.length }));
-  } finally {
-    frame.remove();
-    URL.revokeObjectURL(link);
-  }
+    return await inTurns(drawingSteps({ ...file, ...size, root, paper, corners, length: text.length }));
+  } finally { close(); }
 }
 
 // Reads shapes that version 1.1.0 of Vector Studio kept as markup, because it could not draw them. Returns a map from the
