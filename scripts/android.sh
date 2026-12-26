@@ -13,15 +13,23 @@ if [ -n "${1:-}" ]; then
 else
   # The helpers of the emulator go on without it and hold the locks of the phone's files.
   adb kill-server || true
+  # A computer without pkill would keep the old emulator, and the new one refuses to start next to it.
+  command -v pkill > /dev/null || { echo "pkill is missing. Install procps."; exit 1; }
   pkill -9 -f "$ANDROID_HOME/emulator/" || true
-  sleep 3
+  for _ in $(seq 30); do pgrep -f "$ANDROID_HOME/emulator/" > /dev/null || break; sleep 1; done
   find "$ANDROID_AVD_HOME" -name '*.lock' -exec rm -rf {} +
 fi
-# The video decoder of the emulator runs outside of the phone and has ended it. Without it the phone decodes itself.
-nohup emulator -avd phone -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -HardwareDecoder -memory 6144 -cores 4 >> /tmp/out/emulator.log 2>&1 &
+# The video decoder of the emulator runs outside of the phone and has ended it. Without it the phone decodes itself. With
+# "-gpu swiftshader_indirect" the whole phone stopped answering when a page played its first to fourth film. With
+# "-gpu swangle_indirect" a canvas lost what was drawn on it before a picture.
+nohup emulator -avd phone -no-window -no-boot-anim -no-snapshot -gpu lavapipe -feature -HardwareDecoder -memory 6144 -cores 4 >> /tmp/out/emulator.log 2>&1 &
 timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
 adb root > /dev/null; sleep 3; adb wait-for-device
 adb shell settings put global window_animation_scale 0
+# A check types without the keyboard on the screen, which covers half of the page and shifts the rest under Playwright's mouse.
+# Android turns the last keyboard on again by itself, so the app that brings it is switched off. The one
+# for speaking also brings the voices for reading aloud, and stays.
+adb shell 'for keyboard in $(ime list -a -s); do case "$keyboard" in *.tts/*) ;; *) pm disable-user --user 0 "${keyboard%%/*}" ;; esac; done' > /dev/null
 # Chrome reads its options from this file when it is the app that is being tested.
 adb shell 'echo "chrome --disable-fre --no-default-browser-check --no-first-run --use-fake-device-for-media-stream --use-fake-ui-for-media-stream" > /data/local/tmp/chrome-command-line; chmod 644 /data/local/tmp/chrome-command-line'
 adb shell am set-debug-app --persistent com.android.chrome
