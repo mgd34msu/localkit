@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { Worker } from 'node:worker_threads';
 import { createConsole, createLines } from '../../src/shared/console-text.js';
 import { arrowColumns, cellText, duckProblem, loadFiles, stayLocal } from '../../src/shared/duck-tables.js';
 import { curlCommands, openApiEndpoints, postmanUrl } from '../../src/shared/openapi.js';
@@ -181,6 +182,24 @@ test('LK-639 the page gets the lines and the time of the script while it runs', 
   assert.ok(parts.filter((part) => part.lines).length < 2500);
   assert.ok(parts[first - 1].left > 4000 && /still running after 5 seconds/.test(parts[first - 1].late));
   assert.equal(parts.at(-1).left, null);
+});
+
+test('a script can catch its own endless calls where the browser gives a worker little stack, as Safari does', async (t) => {
+  const code = `globalThis.self = { postMessage: answer => { if (!answer.part) require('node:worker_threads').parentPort.postMessage(answer); } };
+    import(${JSON.stringify(new URL('../../src/tools/script-worker.js', import.meta.url).href)}).then(() => require('node:worker_threads').parentPort.on('message', data => self.onmessage({ data })));`;
+  const inWorker = (stackSizeMb, script) => new Promise((done, fail) => {
+    const worker = new Worker(code, { eval: true, resourceLimits: { stackSizeMb } });
+    t.after(() => worker.terminate());
+    worker.on('message', done).on('error', fail);
+    worker.postMessage({ code: script });
+  });
+  const endless = 'let n = 0;\nfunction r() { n++; r(); }\ntry { r(); } catch (e) { console.log(e.name, e.message); }\nn';
+  const little = await inWorker(.5, endless), enough = await inWorker(2, endless);
+  assert.deepEqual([little.logs, enough.logs], [['InternalError stack overflow'], ['InternalError stack overflow']]);
+  assert.ok(Number(little.value) > 100 && Number(little.value) < 1000 && Number(enough.value) > 1000, `${little.value} and ${enough.value} calls`);
+  // The message names what is possible here.
+  const [few, many] = (await Promise.all([.5, 2].map(size => inWorker(size, 'const r = async () => { await r(); }; r()')))).map(({ error }) => Number(/plain functions about ([\d,]+)\.$/.exec(error)[1].replace(',', '')));
+  assert.ok(few < 1000 && few <= Number(little.value) && many === 1000, `${few} and ${many}`);
 });
 
 test('LK-924 left-out lines and characters are counted', async (t) => {

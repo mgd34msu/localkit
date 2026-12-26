@@ -1,15 +1,17 @@
 import { getQuickJS } from 'quickjs-emscripten';
 import { createConsole, createLines, createTimers } from '../shared/console-text.js';
 import { editScript, typedCode } from '../shared/script-guard.js';
+import { hasRoom, prepareEngine } from '../shared/engine-depth.js';
 
 // The script may calculate for 5 seconds and wait for timers for 15.
 const BUSY = 5000, WAITING = 15000;
-const deep = 'The script calls functions inside each other too deeply and was stopped. Look for a function that calls itself without an end. Async functions can go about 300 calls deep here, plain functions about 1,000.';
+const about = calls => (calls < 100 ? Math.floor(calls / 10) * 10 : Math.floor(calls / 100) * 100).toLocaleString('en');
+const tooDeep = ({ plain, later }) => `The script calls functions inside each other too deeply and was stopped. Look for a function that calls itself without an end. Async functions can go about ${about(later)} calls deep here, plain functions about ${about(plain)}.`;
 const late = `The script was still running after ${BUSY / 1000} seconds and was stopped. Look for a loop that never ends.`;
 
 self.onmessage = async ({ data: { code } }) => {
   const lines = createLines();
-  let vm, used = 0, startedAt = 0, stopped = false;
+  let vm, used = 0, startedAt = 0, stopped = false, deep = tooDeep({ plain: 1000, later: 300 });
   // Answers with everything that was printed, also when the script failed. The page then ends this worker,
   // so nothing in the engine has to be released.
   const answer = parts => self.postMessage({ logs: lines.list(), ...parts });
@@ -21,12 +23,13 @@ self.onmessage = async ({ data: { code } }) => {
   const print = text => { lines.add(text); group.push(text); if (++printed <= 1000 || Date.now() - sentAt > 50) send(); };
   try {
     if (code.length > 100000) throw new Error('The script must be below 100,000 characters.');
-    const runtime = (await getQuickJS()).newRuntime();
+    const engine = await getQuickJS(), depth = await prepareEngine(engine), runtime = engine.newRuntime();
+    deep = tooDeep(depth);
     runtime.setMemoryLimit(128 * 1024 * 1024);
     // Up to here the engine reports a full stack itself, and the script can catch that. Some calls, such as those of
-    // async functions, fill the browser's own stack first. A smaller limit would stop plain functions below 1,000 calls,
-    // so enter() asks the browser.
-    runtime.setMaxStackSize(200 * 1024);
+    // async functions, fill the browser's own stack first. A smaller limit would stop plain functions much earlier, so
+    // enter() asks the browser.
+    runtime.setMaxStackSize(depth.limit);
     runtime.setInterruptHandler(() => { send(); return stopped ||= startedAt > 0 && used + Date.now() - startedAt > BUSY; });
     vm = runtime.newContext();
     // Runs one piece of work on the script's time.
@@ -40,10 +43,7 @@ self.onmessage = async ({ data: { code } }) => {
     const own = source => vm.unwrapResult(vm.evalCode(source, 'playground.js'));
 
     vm.setProp(vm.global, '__print', vm.newFunction('print', text => { print(vm.getString(text)); }));
-    // Whether the browser's stack has room for these arguments, 8 bytes each. How much a call of the script takes depends on
-    // how far the browser has compiled the engine. One level of async functions takes up to 8 KB, and reports need some too.
-    const filling = new Array(12500).fill(0), take = () => true;
-    vm.setProp(vm.global, '__room', vm.newFunction('room', () => { try { return take(...filling) ? vm.true : vm.false; } catch { return vm.false; } }));
+    vm.setProp(vm.global, '__room', vm.newFunction('room', () => hasRoom() ? vm.true : vm.false));
     const parts = own(`(() => {
       const { console, inspect } = (${createConsole})(__print);
       const timers = (${createTimers})();

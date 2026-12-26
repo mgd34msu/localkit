@@ -134,8 +134,16 @@ export const checks = [
       }).observe(document.body, { childList: true, subtree: true });
     });` })),
   check('javascript-playground', 'says in plain words when functions call each other too deeply', async (run) => {
-    assert.match((await run({ input: 'async function r() { return await r() }\nr()' })).error, /too deeply and was stopped\. Look for a function that calls itself/);
-    assert.match((await run({ input: 'function r(n) { return n ? r(n - 1) : "ok" }\nr(1000)' })).text, /ok/);
+    const { error } = await run({ input: 'async function r() { return await r() }\nr()' });
+    const depth = /too deeply and was stopped\. Look for a function that calls itself without an end\. Async functions can go about ([\d,]+) calls deep here, plain functions about ([\d,]+)\.$/.exec(error);
+    assert.ok(depth, error);
+    // How deep that is depends on the browser. What the message says is true, and a script can catch what goes deeper.
+    const [later, plain] = depth.slice(1).map((calls) => Number(calls.replace(',', '')));
+    assert.ok(later >= 200 && plain >= 600, error);
+    const work = 'const list = Array.from({ length: 3000 }, (_, id) => ({ id }));\nfor (let i = 0; i < 20; i++) JSON.parse(JSON.stringify(list.map(d => ({ ...d, i })).sort((a, b) => b.id - a.id)));\nawait new Promise(done => setTimeout(done, 300));\n';
+    for (const before of ['', work]) assert.equal((await run({ input: `${before}function r(n) { return n ? r(n - 1) : "ok" }\nr(${plain})` })).text, '→ ok', before);
+    assert.equal((await run({ input: `async function f(n) { return n && 1 + await f(n - 1); }\nf(${later}).then(n => console.log(n)); 0` })).text, `${later}\n→ 0`);
+    assert.equal((await run({ input: `let n = 0;\nfunction r() { n++; r(); }\ntry { r(); } catch (e) { console.log(e.name, e.message, n >= ${plain}); }` })).text, 'InternalError stack overflow true');
   }, { plainHttp: true }),
   check('latex-editor', 'LuaLaTeX names a damaged picture in a plain sentence', async (run) => {
     const source = (name) => `\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\includegraphics[width=2cm]{${name}}\n\\end{document}\n`;
