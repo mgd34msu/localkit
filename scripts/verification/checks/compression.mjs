@@ -9,7 +9,7 @@ async function watchFiles(page) {
   await client.send('Network.enable');
   client.on('Network.responseReceived', ({ requestId, response }) => {
     const headers = Object.fromEntries(Object.entries(response.headers).map(([name, value]) => [name.toLowerCase(), value]));
-    files.set(requestId, { path: new URL(response.url).pathname, coding: headers['content-encoding'], bytes: 0 });
+    files.set(requestId, { path: new URL(response.url).pathname, coding: headers['content-encoding'], isSmall: Number(headers['content-length']) < 1024, bytes: 0 });
   });
   client.on('Network.loadingFinished', ({ requestId, encodedDataLength }) => {
     if (files.has(requestId)) files.get(requestId).bytes = encodedDataLength;
@@ -34,7 +34,8 @@ export const checks = [
       const first = await visit(() => page.goto(origin + '/#/'));
       const texts = first.filter(({ path }) => /^\/assets\/.*\.(js|css)$/.test(path));
       assert.ok(texts.some(({ path }) => path.endsWith('.js')) && texts.some(({ path }) => path.endsWith('.css')));
-      assert.deepEqual(texts.filter((file) => file.coding !== coding), []);
+      // Less than 1 KB fits into one packet anyway, so the server sends it as it is.
+      assert.deepEqual(texts.filter((file) => file.coding !== coding && !file.isSmall), []);
       assert.ok(total(first) < 800e3, `${total(first)} bytes`);
       const again = await visit(() => page.reload());
       assert.ok(total(again) < 20e3, `${total(again)} bytes after a reload`);

@@ -256,7 +256,7 @@ export const checks = [
       assert.deepEqual([rows.length, stats.Rows, stats.Columns], [25, '25', '100']);
       const first = '\x1b[38;2;255;0;0m\x1b[48;2;255;0;0m▀';
       assert.ok(rows[0].startsWith(first.repeat(49)) && rows[24].startsWith('\x1b[38;2;0;0;255m'));
-      const shown = await session.page.locator('#result pre[style]').evaluate(pre => { const range = document.createRange(); range.selectNodeContents(pre); const { width, height } = range.getBoundingClientRect(); return { width, height, lines: pre.textContent.split('\n').length }; });
+      const shown = await session.page.locator('#result pre[style]:not(.text-output)').evaluate(pre => { const range = document.createRange(); range.selectNodeContents(pre); const { width, height } = range.getBoundingClientRect(); return { width, height, lines: pre.textContent.split('\n').length }; });
       assert.equal(shown.lines, 25);
       assert.ok(shown.width / shown.height > 1.5 && shown.width / shown.height < 3, JSON.stringify(shown));
       // A single row of pixels still fills both halves of its line.
