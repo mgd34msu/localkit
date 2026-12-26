@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inWebKit } from '../other-browsers.mjs';
-import { EDITS, LEAVE, descriptions, editor, filesOf, looks, picker, picture, says, setField, settled, statusOf, wait } from './autosave.mjs';
+import { EDITS, LEAVE, descriptions, editor, filesOf, looks, picker, picture, pixel, says, setField, settled, statusOf, wait } from './autosave.mjs';
 
 // Closes the tab and returns a new one with the same Studio.
 const CLOSE = {
@@ -42,6 +42,43 @@ const TEXTS = [
   ['document-suite', 'document', (page, word) => setField(page, '[data-doc-title]', word), (page) => page.locator('[data-doc-title]').first().inputValue()],
   ['data-suite', 'data', (page, word) => setField(page, '[data-cell-r="0"][data-cell-c="0"]', word), (page) => page.locator('[data-cell-r="0"][data-cell-c="0"]').first().inputValue()],
 ];
+// Every file that the page reads waits until window.goOn() is called, as large ones do on a slow computer.
+const holdsFiles = () => {
+  const held = new Promise((resolve) => { window.goOn = resolve; }), { arrayBuffer } = Blob.prototype, { createImageBitmap: read } = window;
+  window.waits = 0;
+  const later = async () => { window.waits++; await held; };
+  Blob.prototype.arrayBuffer = async function () { await later(); return arrayBuffer.call(this); };
+  window.createImageBitmap = async (...values) => { await later(); return read.apply(window, values); };
+};
+const fieldsOf = (page, ...selectors) => page.evaluate((list) => list.map((selector) => document.querySelector('#tool-widget ' + selector).value).join(' | '), selectors);
+// What the user can change while the files of the stored project are still being read, and what is there at the next visit
+const EARLY = {
+  'social-suite': {
+    begin: EDITS['social-suite'].begin, edit: (page) => setField(page, '#tool-widget [data-caption]', 'LAST WORDS'),
+    shown: async (page) => `${await fieldsOf(page, '[data-caption]')}, ${await pixel(page, 20, 60).then((color) => { const [red, , blue] = color.split(',').map(Number); return red < 10 && blue > 180 ? 'picture' : 'background'; })}`, after: 'LAST WORDS, picture',
+  },
+  'document-suite': {
+    async begin(page) { await setField(page, '[data-doc-title]', 'Offer'); await picker(page, '[data-logo-image]').setInputFiles(await picture(page, 'logo.png', '#c00000', 200, 100)); await page.waitForFunction(() => document.querySelector('[data-logo-image]').files.length === 1); },
+    edit: (page) => setField(page, '[data-doc-title]', 'LAST WORDS'),
+    shown: (page) => page.evaluate(() => `${document.querySelector('[data-doc-title]').value}, ${document.querySelector('[data-logo-image]').files[0]?.name}`), after: 'LAST WORDS, logo.png',
+  },
+  'video-suite': {
+    begin: EDITS['video-suite'].begin, edit: (page) => setField(page, '#tool-widget [data-export-name]', 'last-words'),
+    shown: async (page) => `${await fieldsOf(page, '[data-export-name]')}, ${await page.locator('[data-clip] strong').allTextContents()}`, after: 'last-words, 1. video.mp4',
+  },
+  'audio-suite': {
+    begin: EDITS['audio-suite'].begin, async edit(page) { await setField(page, '#tool-widget [data-export-name]', 'last-words'); await setField(page, '#tool-widget [data-master-volume]', '60'); },
+    shown: async (page) => `${await fieldsOf(page, '[data-export-name]', '[data-master-volume]')}, ${await page.locator('#tool-widget [data-track-name]').evaluateAll((nodes) => nodes.map((node) => node.value))}`, after: 'last-words | 60, one,two',
+  },
+  'gif-editor': {
+    begin: EDITS['gif-editor'].begin, edit: (page) => setField(page, '#tool-widget [data-width]', '123'),
+    shown: async (page) => `${await fieldsOf(page, '[data-width]')}, ${await page.locator('.frame-card').count()}`, after: '123, 4',
+  },
+  'pdf-suite': {
+    begin: EDITS['pdf-suite'].begin, edit: (page) => setField(page, '#tool-widget [data-stamp-watermark]', 'LAST WORDS'),
+    shown: async (page) => `${await fieldsOf(page, '[data-stamp-watermark]')}, ${await page.locator('[data-page-info]').textContent()}`, after: /^LAST WORDS, Page 1/,
+  },
+};
 // A tab that stands still for a moment, as a browser does it with one in the background: it gives no answer to the others.
 const standsStill = () => {
   const { postMessage } = BroadcastChannel.prototype;
@@ -87,6 +124,33 @@ export const checks = [
       assert.ok(!Object.keys(await filesOf(page, studio)).some((name) => name.endsWith('-leaving')));
     },
   }))),
+  ...Object.entries(EARLY).map(([tool, { begin, edit, shown, after }]) => ({
+    tool,
+    name: `a change in ${tool} while the files of the project are still being read stays, also when the tab closes before they are there`,
+    timeout: 120000,
+    async run({ open, fixtures }) {
+      const folder = await fixtures(), session = await open({ plainHttp: true }), { studio } = EDITS[tool] || { studio: 'document' };
+      let page = await session.openTool(tool);
+      await begin(page, folder);
+      await settled(page, studio);
+      for (const how of ['the tab closes', 'the Studio is left', 'the files come later']) {
+        const early = await session.context.newPage();
+        await early.addInitScript(holdsFiles);
+        await page.close();
+        await early.goto(`${session.origin}/#/tool/${tool}`);
+        await early.waitForFunction(() => window.waits > 0 && document.querySelector('#tool-widget [role=status]'));
+        await edit(early);
+        page = early;
+        if (how === 'the tab closes') page = await LEAVE['closing the tab'](session, page, tool);
+        else if (how === 'the Studio is left') { await page.evaluate(() => { location.hash = '#/browse'; }); await wait(1500); page = await LEAVE['closing the tab'](session, page, tool); }
+        else await page.evaluate(() => window.goOn());
+        await says(page, /^Restored/);
+        await looks(shown, page, after instanceof RegExp ? after : new RegExp(`^${after.replace(/[|.]/g, '\\$&')}$`), how);
+        await settled(page, studio);
+      }
+      assert.deepEqual(await leftHere(page), []);
+    },
+  })),
   ...TEXTS.map(([tool, studio, edit, shown]) => ({
     tool,
     name: `the last word in ${tool} is there after the tab was closed, also in a long text`,

@@ -3823,6 +3823,10 @@ function mountGifEditor(host) {
       frames = [];
       renderFilmstrip();
       status.textContent = 'Opening your autosaved GIF…';
+      // At once, so that nothing is taken back that the user changes until the frames are there.
+      gifName = state.name || '';
+      for (const [name, sel] of Object.entries(FIELDS)) if (state[name] != null) host.querySelector(sel).value = state[name];
+      if (typeof state.loop === 'boolean') host.querySelector('[data-loop]').checked = state.loop;
       for (let i = 0; i < list.length; i++) {
         const name = state.files?.[i] || `gif-frame-${i}`;
         if (found.has(name)) continue;
@@ -3837,9 +3841,6 @@ function mountGifEditor(host) {
         found.set(name, canvas);
       }
       frames = list.map((delay, i) => ({ canvas: found.get(state.files?.[i] || `gif-frame-${i}`), delay: shownDelay(delay ?? 100) })).filter(frame => frame.canvas);
-      gifName = state.name || '';
-      for (const [name, sel] of Object.entries(FIELDS)) if (state[name] != null) host.querySelector(sel).value = state[name];
-      if (typeof state.loop === 'boolean') host.querySelector('[data-loop]').checked = state.loop;
       renderFilmstrip();
       if (frames.length) drawFrame(0); else pctx.clearRect(0, 0, preview.width, preview.height);
       const gone = list.length - frames.length;

@@ -70,6 +70,7 @@ globalThis.addEventListener = (type, run) => { const page = here(); if (page) (p
 const node = () => ({ isConnected: true, dataset: {}, setAttribute() {}, append() {}, after() {}, replaceChildren(...children) { this.children = children; }, addEventListener() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [] });
 globalThis.document = { visibilityState: 'visible', addEventListener() {}, createElement: node };
 
+const { withChanges } = await import('../../src/shared/studio-files.js');
 const wait = (time = 20) => new Promise((resolve) => setTimeout(resolve, time));
 const until = async (done) => { for (let tries = 0; tries < 200 && !done(); tries++) await wait(10); assert.ok(done()); };
 const left = () => Object.keys(stored).filter((key) => key.startsWith('localkit-leaving:'));
@@ -77,21 +78,30 @@ const clear = () => { room = Infinity; files.clear(); channels.clear(); for (con
 const clips = () => [...files.keys()].filter((name) => /-item-[a-z0-9]+$/.test(name));
 const { add } = actions;
 let count = 0;
-// Opens the Studio in a page of its own. An item is { name, source }. `bytes` are what the page can read at once.
-async function openPage(session = textStorage({})) {
-  const page = { listeners: {}, session, items: [], said: [], number: ++count };
+// Opens the Studio in a page of its own. An item is { name, source }. `bytes` are what the page can read at once. With `held`, the
+// Studio reads its files only when that has ended, and its caption can be changed meanwhile.
+async function openPage(session = textStorage({}), held = null) {
+  const page = { listeners: {}, session, items: [], said: [], number: ++count, caption: '' }, inputs = [];
   const how = (source) => ({ size: source.bytes ? source.bytes.length : 0, onDisk: source.bytes ? 0 : source.size, blob: async () => { if (page.slow) await wait(3000); return source.bytes ? new Blob([source.bytes], { type: 'x/y' }) : source; }, now: () => ({ type: 'x/y', data: source.bytes || source }) });
   page.run = (act) => pages.run(page, act);
   await page.run(async () => {
     page.app = await import('../../src/autosave.js?page=' + count);
     await page.app.prepareAutosave('autosave-video');
     page.saver = page.app.makeAutosaver('autosave-video', {
-      host: node(), say: (text) => page.said.push(text), title: (state) => state.clips?.map((item) => item.name).join() || '',
-      capture: (file) => (page.items.length ? { clips: page.items.map(({ name, source }) => ({ name, fileId: file('item', source, how(source)) })) } : null),
-      async restore(state, own) { for (const { name, fileId: file } of state.clips) { const source = await own.file(file); if (source) own.link(source, file); page.items.push({ name, source }); } },
+      host: Object.assign(node(), { addEventListener: (type, run) => { if (type === 'input') inputs.push(run); } }), say: (text) => page.said.push(text), title: (state) => state.clips?.map((item) => item.name).join() || '',
+      capture: (file, isRestoring) => (page.items.length || isRestoring ? { clips: page.items.map(({ name, source }) => ({ name, fileId: file('item', source, how(source)) })), ...(page.caption && { caption: page.caption }) } : null),
+      async restore(state, own) {
+        page.caption = state.caption || '';
+        await held;
+        const found = [];
+        for (const { name, fileId: file } of state.clips) { const source = await own.file(file); if (source) own.link(source, file); found.push({ name, source }); }
+        page.items.unshift(...found);
+      },
     });
-    await page.saver.restore();
+    page.restored = page.saver.restore();
+    if (!held) await page.restored;
   });
+  page.edit = (act) => page.run(() => { act(); inputs.forEach((run) => run()); });
   page.close = async () => { page.closing = true; page.run(() => page.listeners.pagehide.forEach((run) => run({}))); page.gone = true; await wait(); };
   // Ended by force, or without power: no event reaches it.
   page.kill = () => { page.closing = page.gone = true; };
@@ -132,6 +142,61 @@ test('Safari: the newest of what a page has left counts, and a second close does
   page = await openPage();
   assert.deepEqual([names(page), page.items[0].source.size, left()], [['two'], everyByte.length, []]);
   page.kill();
+});
+
+test('what is changed while the files of a project are still being read is stored with the rest when the page closes', async () => {
+  clear();
+  const never = new Promise(() => {}), text = () => stored['localkit:autosave-video'];
+  let page = await openPage();
+  page.items.push({ name: 'one', source: { bytes: everyByte } });
+  page.caption = 'first';
+  await page.run(() => page.saver.flush());
+  await page.close();
+  const before = text();
+  // A page without a change leaves the project as it is.
+  page = await openPage(textStorage({}), never);
+  page.edit(() => {});
+  await page.close();
+  assert.deepEqual([text(), left()], [before, []]);
+  page = await openPage(textStorage({}), never);
+  page.edit(() => { page.caption = 'second'; });
+  page.edit(() => { page.items.push({ name: 'two', source: { bytes: everyByte.slice(0, 100) } }); });
+  await page.close();
+  page = await openPage();
+  assert.deepEqual([names(page), page.caption, page.items.map((item) => item.source.size), left()], [['one', 'two'], 'second', [70000, 100], []]);
+  page.kill();
+});
+
+test('a tab that is hidden while it reads the files of a project deletes none of them, and goes on with the change', async () => {
+  clear();
+  let page = await openPage(), goOn;
+  page.items.push({ name: 'one', source: { bytes: everyByte } });
+  await page.run(() => page.saver.flush());
+  await page.close();
+  page = await openPage(textStorage({}), new Promise((resolve) => { goOn = resolve; }));
+  page.edit(() => { page.caption = 'new'; });
+  page.run(() => { page.app.discardAutosaves('no such key'); page.listeners.beforeunload.forEach((run) => run({ preventDefault() {} })); });
+  await page.run(() => page.saver.flush());
+  assert.equal(JSON.parse(stored['localkit:autosave-video']).caption, 'new');
+  assert.equal(clips().length, 1);
+  goOn();
+  await page.restored;
+  await page.run(() => page.saver.flush());
+  assert.deepEqual([names(page), page.items[0].source.size, clips().length], [['one'], 70000, 1]);
+  await page.close();
+  page = await openPage();
+  assert.deepEqual([names(page), page.caption], [['one'], 'new']);
+  page.kill();
+});
+
+test('a project that is still being read keeps what is stored, except for what the user has changed', () => {
+  const stored = { state: { caption: 'old', color: 'red', texts: [{ str: 'a' }] }, clips: [{ id: 1 }, { id: 2 }], selected: 1, logo: { id: 'x' }, extra: null };
+  const begun = { state: { caption: 'old', color: 'red', texts: [{ str: 'a' }] }, clips: [], selected: -1 };
+  assert.equal(withChanges(stored, begun, structuredClone(begun)), stored);
+  assert.deepEqual(withChanges(stored, begun, { ...begun, state: { ...begun.state, caption: 'new' } }), { ...stored, state: { ...stored.state, caption: 'new' } });
+  assert.deepEqual(withChanges(stored, begun, { ...begun, clips: [{ id: 3 }], selected: 0 }), { ...stored, clips: [{ id: 1 }, { id: 2 }, { id: 3 }], selected: 0 });
+  assert.deepEqual(withChanges(stored, begun, { ...begun, state: { ...begun.state, texts: [] }, logo: { id: 'y', name: 'n' } }), { ...stored, state: { ...stored.state, texts: [] }, logo: { id: 'y', name: 'n' } });
+  assert.deepEqual(withChanges({ clips: undefined, list: 'broken' }, { list: [] }, { list: [1], clips: [2] }), { clips: [2], list: [1] });
 });
 
 test('a full localStorage keeps what it holds, and the browser asks before the page closes', async () => {

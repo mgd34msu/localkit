@@ -39,7 +39,7 @@ import { pngOf } from './shared/png.js';
 import { NEVER_ASKS, sayKeepOpen } from './shared/leaving.js';
 import { usablePart } from './shared/stored.js';
 import { showRows } from './shared/studio.js';
-import { changeBetween, describeAs, restOf, studioFiles, wholeText } from './shared/studio-files.js';
+import { changeBetween, describeAs, restOf, studioFiles, wholeText, withChanges } from './shared/studio-files.js';
 import { characters } from './shared/words.js';
 import { cachedFile, currentProfile, DELETED_NOTE, deleteFiles, deleteUnheld, fileInfo, fileName, fingerprint, fullKey, heldKey, heldNotes, isStorageFull, LEAVING, leftKeys, listProfiles, openFiles, profileKeys, saveText, splitKey, storedFiles, takesBlobs, waitsForTab } from './storage.js';
 
@@ -678,16 +678,19 @@ export async function prepareAutosave(key, say = () => {}) {
 
 // The saver of a Studio. `host` is its element, `say` shows a message.
 //
-// capture(file)   returns the project as plain data, or null when there is none. It must not wait for anything.
+// capture(file, isRestoring)   returns the project as plain data, or null when there is none. It must not wait for anything.
 //                 file(kind, source, how) returns the id for a file of the project. `source` is the object that holds the
 //                 content, such as a File or what contentOf() returns; it has to be another object when the content is new.
 //                 `how` says how to store it: blob() returns a promise for a Blob, or for null when the content has
 //                 changed meanwhile. now() returns { data, type } or { width, height, data } at once, for a page that closes.
 //                 `size` is the number of bytes that now() takes from memory, `onDisk` those in a File or Blob, which is `file`.
 //                 For a picture, png() returns it as a data URL at once.
+//                 `isRestoring` is true while the files of a stored project are still being read. Then it returns what the Studio
+//                 has of the project already, and what the user changes in that is stored with the rest of it when the page closes.
 // restore(state, session)   shows a project in place of the current one and may be async. `await session.file(id)` returns
 //                 a stored file or null, and session.link(source, id) says that it is the content of `source`.
-//                 After each await: when session.stopped is true, the user has opened something else.
+//                 After each await: when session.stopped is true, the user has opened something else. A Studio that goes on after
+//                 the whole project is there sets session.isWhole.
 // title(state)    names the project for the list of earlier projects, or returns '' when it is not worth keeping.
 // keep()          sources whose files must stay although the project does not name them, such as those that Undo needs
 export function makeAutosaver(key, { host, capture, restore, title = () => 'Project', say = () => {}, keep = () => [] }) {
@@ -715,6 +718,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   let isStopped = false; // by stopAutosave()
   let session = null; // while a project is being restored
   let restoring = false, unfinished = null; // the state whose restore has not ended
+  let begun = null; // what the Studio had of it at the start, while its files are still being read
   let touched = false; // whether the user did something meanwhile
   let blank = null; // the state of an empty Studio
   let timer = null, earlyTimer = null, restTimer = null, lastEarly = 0, waitsForPointer = false, firstDirtyAt = 0;
@@ -748,17 +752,32 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     Object.assign(of, { known: text, body, base: null, savedAt, names: null, used: null });
     return false;
   };
-  // The state as it is now, or null when it is stored already.
-  const take = () => {
-    if (!isOpen || isStopped || restoring) return null;
+  // The state as it is now, or null when it is stored already. As long as the project is being restored, there is one only when
+  // it is left: the stored state with what the user has changed since.
+  const take = (isLeft = false) => {
+    if (!isOpen || isStopped) return null;
+    if (restoring && !(isLeft && session && touched && (begun || session.isWhole) && !isTaken(project))) return null;
     const files = new Set();
-    const state = capture((kind, source, how) => {
+    let state = capture((kind, source, how) => {
       let entry = project.entries.get(source);
       if (!entry || entry.deleted || entry.home !== project.home) project.entries.set(source, entry = { id: `${project.slot}-${kind}-${newId()}`, home: project.home, stored: false });
       entry.how = how;
       files.add(entry);
       return entry.id;
-    });
+    }, restoring);
+    if (restoring && !session.isWhole) {
+      const { savedAt, projectTitle, ...whole } = unfinished, changed = state && withChanges(whole, begun, state);
+      if (!changed || changed === whole) return null;
+      state = changed;
+      // Those that the Studio has not read yet belong to it as well.
+      const named = new Set([...files].map(entry => entry.id));
+      for (const id of studioFiles(project.slot, state).files) if (!named.has(id)) {
+        const entry = project.written.get(id) || { id, home: project.home, stored: true };
+        entry.how ||= { blob: () => autosaveBlobGet(id) };
+        project.written.set(id, entry);
+        files.add(entry);
+      }
+    }
     const body = state ? JSON.stringify(state) : EMPTY, name = state && body !== blank ? shortTitle(title(state)) : '';
     // What was handed over and undone since then has to be stored without it, or the next visit would bring it back.
     if (!hasNewer(project) && (body === project.body || (!name && project.known === null && !project.isNew))) return null;
@@ -891,7 +910,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       current = null;
     }
     // What leave() has stored needs no files of before.
-    else if (project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
+    else if (!restoring && project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
     if (timer === null) isAtRisk = false; // otherwise there is something newer
     // Once the Studio is left, nobody can undo any more, so the files kept for Undo go too.
     if (!isOpen && project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
@@ -928,7 +947,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
 
   // What is not stored yet. The state of the open project is captured again.
-  const unsaved = () => [...[current, ...jobs].filter(job => job && (job.project !== project || !isOpen || isStopped)), take()].filter(job => job && job.savedAt > job.project.savedAt);
+  const unsaved = () => [...[current, ...jobs].filter(job => job && (job.project !== project || !isOpen || isStopped)), take(true)].filter(job => job && job.savedAt > job.project.savedAt);
   const missingBytes = (job, of = 'size') => job.files.reduce((sum, entry) => sum + (entry.stored ? 0 : entry.how[of] || 0), 0);
   const canHandOver = (job, most, mostOnDisk) => database && missingBytes(job) <= most && missingBytes(job, 'onDisk') <= (takesFiles ? mostOnDisk : 0);
   // Leaves it in localStorage. Returns false when that has no room, or when a file cannot be read at once.
@@ -1047,7 +1066,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     const of = project;
     of.base = bases.get(state) || null;
     const own = session = {
-      stopped: false,
+      stopped: false, isWhole: false,
       file: name => autosaveBlobGet(name).catch(() => null).then(file => file || null),
       link(source, name) {
         const entry = of.written.get(name) || { id: name, home: of.home, stored: true };
@@ -1057,18 +1076,20 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     };
     restoring = true;
     unfinished = state;
+    begun = null;
     touched = false;
     const end = failed => {
       if (own.stopped) return;
       if (failed) {
         // The project stays as it is, and the next edit does not replace it.
+        touched = false;
         change(freeSlot(studio));
         project.isNew = true;
         say('This project cannot be shown. It stays stored, and a new one was started.');
         showEarlier();
         return;
       }
-      session = unfinished = null;
+      session = unfinished = begun = null;
       restoring = false;
       // Without an edit the stored project stays as it is.
       const now = touched ? null : take();
@@ -1078,7 +1099,9 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     };
     let result = null;
     try { result = restore(state, own); } catch { return end(true); }
-    return result?.then ? result.then(() => end(), () => end(true)) : end();
+    if (!result?.then) return end();
+    try { begun = parse(JSON.stringify(capture(() => '', true))); } catch { /* then such changes wait until the files are there */ }
+    return result.then(() => end(), () => end(true));
   };
   const interrupt = () => {
     if (!session) return;
@@ -1087,13 +1110,13 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
   // Leaves the current project stored as it is and goes on in another slot.
   const change = slot => {
+    const job = take(true), old = project;
     interrupt();
-    const job = take(), old = project;
     if (job) jobs.push(job); else { clearMark(old.slot, id); tidyLater(old); }
     use(slot);
     if (!job) running = running.then(releaseOthers);
     restoring = false;
-    unfinished = null;
+    unfinished = begun = null;
     if (job) flush().then(showEarlier);
   };
   const startNew = () => {
@@ -1190,14 +1213,14 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       if (job) project.body = job.body;
     },
     stop() {
-      const job = take();
+      const job = take(true);
       isStopped = true;
       if (job) jobs.push(job);
       return flush();
     },
     close() {
       if (!isOpen) return;
-      const job = take();
+      const job = take(true);
       interrupt();
       isOpen = false;
       if (job) jobs.push(job);

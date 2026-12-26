@@ -298,9 +298,11 @@ export function mountPdfStudio(host) {
   // As the fields are when PDF Studio opens
   const initial = OWN_FIELDS.map(sel => [sel, valueOf(sel)]);
   let documentName = '';
+  const fieldsNow = () => Object.fromEntries(FIELDS.map(sel => [sel, valueOf(sel)]));
   const autosave = makeAutosaver('autosave-pdf', {
     host, say,
-    capture: file => workDoc ? {
+    // Until the stored document is there, the user can already type into the fields.
+    capture: (file, isRestoring) => workDoc ? {
       asSeen: true, name: documentName,
       source: file('src', contents.get(workDoc), storedDocument(contents.get(workDoc))),
       order: order.map(o => ({ src: o.src, rot: o.rot || 0, crop: o.crop ? { ...o.crop } : null })),
@@ -309,12 +311,13 @@ export function mountPdfStudio(host) {
         images: a.images.map(({ stamp, ...place }) => ({ ...place, blob: file('stamp', stamp, storedAs(stamp.blob)) })),
         scribble: a.scribble ? file('scribble', a.scribble, storedAs(a.scribble.blob)) : false,
       })),
-      fields: Object.fromEntries(FIELDS.map(sel => [sel, valueOf(sel)])),
-    } : null,
+      fields: fieldsNow(),
+    } : isRestoring ? { fields: fieldsNow() } : null,
     title: ({ order: pages, name }) => pages?.length ? `${name || 'Document'}, ${count(pages.length, 'page')}` : '',
     async restore(state, session) {
       const own = ++opened;
       const over = () => session.stopped || own !== opened;
+      const before = fieldsNow();
       clearDownload();
       if (workDoc) {
         workDoc = null;
@@ -385,9 +388,11 @@ export function mountPdfStudio(host) {
       selected = 0;
       selectedSet = new Set(order.length ? [0] : []);
       resetHistory();
+      const typed = Object.entries(fieldsNow()).filter(([sel, value]) => value !== before[sel]);
       syncMetaInputs();
-      for (const [sel, value] of Object.entries(state.fields || {})) setField(sel, value);
+      for (const [sel, value] of [...Object.entries(state.fields || {}), ...typed]) setField(sel, value);
       showOpacity();
+      session.isWhole = true;
       await refreshAll();
       if (!over()) say(sentence('Restored your autosaved PDF.', gone && `${count(gone, 'picture')} ${gone === 1 ? 'is' : 'are'} no longer stored.`, missing));
     },

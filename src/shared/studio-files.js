@@ -20,6 +20,18 @@ export function studioFiles(slot, state) {
   const studio = slot.replace(/(?<!\d)\d+$/, ''), files = named[studio]?.(state || {}) || [];
   return { files: [...new Set(files.filter(id => typeof id === 'string' && id))], partly: Boolean(partly[studio]?.(state || {})) };
 }
+// ---- A project whose files are still being read
+// A Studio shows a stored project before its files are there: a design without its picture, or a timeline without its clips.
+// `begun` is what it had then, and `now` is what it has at this moment. Returns the stored state with what the user has changed
+// since, or the stored state itself when that is nothing. What was added to a list that is still empty comes behind the stored
+// entries, as in the Studios.
+const isPlain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+export function withChanges(stored, begun, now) {
+  if (JSON.stringify(begun) === JSON.stringify(now)) return stored;
+  if ([stored, begun, now].every(Array.isArray) && !begun.length) return [...stored, ...now];
+  if (![stored, begun, now].every(isPlain)) return now;
+  return Object.fromEntries(Object.keys({ ...stored, ...now }).map(key => [key, withChanges(stored[key], begun[key], now[key])]));
+}
 // The names of files are never used again for another content. Those of version 1.1.0 were.
 export const isOwnName = id => /-[a-z0-9]{8,}$/.test(id);
 
