@@ -227,9 +227,7 @@ for (const [name, options, prepare] of [
   for (const part of [0, 0.4, 1]) {
     await editorOf(page).evaluate((node, share) => { node.scrollTop = share * node.scrollHeight; }, part);
     await wait(300);
-    const rows = await numbersBesideLines(page);
-    assert.ok(rows.length >= 3, `only ${rows.length} lines are visible`);
-    for (const { line, beside } of rows) assert.deepEqual(beside, [line], `beside line ${line} at ${part}: ${JSON.stringify(rows)}`);
+    await until(() => numbersBesideLines(page), (rows) => rows.length >= 3 && rows.every(({ line, beside }) => beside.length === 1 && beside[0] === line), `the numbers at ${part}`);
   }
   // After an edit, WebKit counts each place from the beginning of the part that was edited.
   if (inWebKit) return;

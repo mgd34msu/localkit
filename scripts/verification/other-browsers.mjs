@@ -32,6 +32,7 @@ const noTimes = 'The browser does not tell when a picture begins, and the check 
 const noWorkers = 'Playwright shows the service worker of a page only in Chromium.';
 
 const noOutput = 'Firefox starts no sound on a computer without a sound output.';
+const noScreen = 'The check starts a screen that nobody sees with Xvfb, and macOS has none.';
 const closedList = 'On a Mac an arrow key opens a closed list and chooses nothing, and the check changes it that way.';
 
 const noDisk = 'No page can read a file that safaridriver has chosen, so the checks make the files in the page, and those cannot change on the disk.';
@@ -88,6 +89,8 @@ export const cannotWork = [
   ['silent', 'recorders-trackers', 'LK-486 ', noOutput],
   ['mac', 'recipes', 'LK-053 a changed setting', closedList],
   ['mac', 'running-tools', 'LK-006 choosing tools under Send output', closedList],
+  ['mac', 'screens', 'the text on a real screen', noScreen],
+  ['mac', 'screens', 'a recording shows the real screen', noScreen],
   ['mac', 'social-studio', 'LK-401 every change of a control', closedList],
   ['mac', 'test-programs', 'when the tab of the tools with a form ends', crashes],
   ['mac', 'verifier', 'LK-273 a game that counts double fails, and the calendars', 'The time zone of the browser is always the one of the system there, whatever the variable TZ says.'],

@@ -944,7 +944,10 @@ export const checks = [
       // last one behind it.
       for (const [at, wanted] of [[0.3334, '0.334'], [0.35, '0.35'], [0.3666, '0.366']]) {
         await setField(page, 'trim-start', 0);
+        // The preview goes to the beginning of the clip then.
+        await page.waitForFunction(() => { const video = document.querySelector('[data-preview]'); return !video.seeking && video.currentTime < 0.01; });
         await seek(at);
+        for (let tries = 0; tries < 20 && await page.evaluate(numberShown) !== 10; tries++) await page.waitForTimeout(250); // a slow computer draws it later
         assert.equal(await page.evaluate(numberShown), 10, String(at));
         await setStart();
         assert.deepEqual([await valueOf(page, 'trim-start'), await page.evaluate(numberShown)], [wanted, 10], String(at));
