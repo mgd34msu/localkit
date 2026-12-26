@@ -1,6 +1,6 @@
 {
   "name": "localkit",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Offline browser tools for your local network",
   "scripts": {
     "dev": "vite --host 0.0.0.0",

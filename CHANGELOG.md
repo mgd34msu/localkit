@@ -1,5 +1,120 @@
 # Changelog
 
+## 1.2.1 — 2026-12-26
+
+Patch release. It repairs what 1.2.0 left open, and the faults that showed in Safari and Firefox, in simulators of iPhone, iPad, and Android, and with the screen readers VoiceOver and NVDA. Everything that 1.2.0 and 1.1.0 stored still opens.
+
+### Results of 1.2.0 to make again
+
+- Text from Text Redactor: the first digits of an Indian phone number can still be in it when a postcode follows the number. "99198 03404 10115" became "99198 [phone]".
+- Copies without values from Env Studio and Env Example Generator: comments can still hold lines of a wrapped key, tokens of GitHub, Stripe, or AWS, and passwords in a curl command.
+- Files that image tools made from camera files or TIFF files in Safari on a Mac: they can show the small preview in the file instead of the photo.
+- Files that image tools made from photos in Firefox on a screen with a color profile: their colors are slightly wrong.
+
+### Studios and saved work
+
+- In Safari and Firefox, the Studios keep the last change and a project just begun when the tab closes or the browser quits. When something is too large for that, the browser asks first. Text typed into a tool, Scratchpad, or Vault Studio right before is kept too.
+- Studios no longer stay at "Loading…" in Safari after a page was left while it was storing something.
+- A change made while a stored project is still opening is no longer lost when the page closes at that moment. PDF Studio and GIF Editor no longer take back what you typed meanwhile.
+- Firefox stores pictures of more than 2 million pixels reliably. Before, the autosave of such a picture could stop without a message.
+- When a tab closes after another tab has opened its project, its last changes become one earlier project. When there is no room for them, the Studio says so and keeps them until there is. They are no longer replaced by the older project when the page is left while they are brought back.
+- When the storage is full, LocalKit deletes files that it only kept for a crashed tab. Erasing data says when files that another open tab uses will go.
+- A tab that still runs 1.1.0 no longer replaces newer work without a word. Studios keep both projects. Lists and notes name what that tab dropped or brought back, and ask. Vault Studio asks before it deletes entries, and keeps the vault from before under "Earlier vaults" when that tab changed the master password.
+- Pictures stay when the browser has to start its graphics process again, for example after the computer slept. A tool that works at that moment no longer gives an empty picture.
+- Image Editor: strokes in Safari no longer store the whole picture with every movement, and the picture stays in place after a tap with the Text tool.
+- Tables: the whole cell that you reach with Tab or the arrow keys is in view in Safari and Firefox, and long numbers fit into narrow cells.
+- Easing Curve Editor: the handles can leave 0 to 1 vertically, as CSS allows, so curves can overshoot. Three presets do that, and the keyboard moves both handles.
+
+### Images and vector drawings
+
+- Vector Studio and the image tools treat the svg element of a file as a web page does. Background, padding, border, round corners, margin, position, transform, clip path, filter, and shadows are in the preview and in the files. Vector Studio names an outline as left out.
+- Vector Studio applies style rules about neighboring elements, gradients, and patterns to drawings of every size.
+- Drawings look like the original in Safari and Firefox too: blend modes, reused shapes, shadows, photos, drawings inside of drawings, and the clip paths and masks of very large files.
+- SVG Optimizer keeps the style rules that Safari reads differently for reused shapes.
+- PNG files with a wrong checksum show all of their rows in every browser, and in PDFs, when the pixels are all there.
+- Safari on a Mac no longer opens camera files and TIFF files as the small preview that they contain.
+- Cut-off GIF, AVIF, and HEIC files open in Safari as far as they go, or get a message. Before, they were black or refused without a reason.
+- In Firefox on a screen with a color profile, such as the screen of every Mac, files made from photos, scans, AVIF, and BMP files have the right colors.
+- Brackets in lines that mix Hebrew or Arabic with English stand at the right place in pictures made in Safari.
+
+### Films and sound
+
+- Films from the video tools and Video Studio state their colors, so browsers and players show them like the original. Films recorded in Chrome no longer change their brightness and colors when they are converted.
+- Pictures, GIFs, WebP files, contact sheets, and stickers made from a film have the colors of the film, and so do joined films. This also counts for films with wide or PAL colors.
+- Colored subtitles that are burned into a film have the colors of their file.
+- The previews of Video Studio and Trim Video show the same colors as the result in Firefox and Safari too.
+- Video Studio shows films whose times do not begin at 0 at the right moment in Safari and Firefox, and says there too where a cut-off film ends.
+- A film that the browser cannot open no longer holds up the other files added to Video Studio. On a Mac without AV1, AV1 films are always added, with a note.
+- The preview reaches the end of recordings that do not state their length.
+- WebM and MKV films no longer freeze the tab in Safari 27. LocalKit shows them with its own controls there.
+- In Safari, recordings of the camera, the screen, and the microphone are kept when you press Stop within the first second, and longer ones no longer miss their last second.
+- Films recorded in Safari no longer state a length of 1988 hours now and then. Older recordings with this fault open with the right length in Video Studio and Trim Video.
+- Video Studio saves pictures of clips that the browser cannot show, such as HEVC films, and no longer calls a film damaged when the page was busy at the end of a clip.
+- Progress no longer says 100% before the work has begun.
+- Audio Trimmer, BPM and Key Finder, and Audio Studio say when a sound file is empty. Audio Studio says when the browser finds no sound output. Before, they waited without end.
+- The short fades at the edges of trimmed sounds are the same in Firefox as in other browsers.
+
+### PDF and documents
+
+- PDFs show Hebrew, Arabic, Persian, Urdu, and Yiddish with joined letters, vowel marks, and the right order of words, numbers, and brackets. Lines begin at the right side of the page, and the text can be searched and copied. This also counts for form values and text from PDF Studio.
+- Letters for which LocalKit has no font, such as Thai, Georgian, Chinese, Japanese, Korean, and emoji, are in PDFs as pictures that can be searched and copied. Only letters that your device lacks as well become ? and are named.
+- Hebrew and Arabic paragraphs and tables from Word, OpenDocument, RTF, and PowerPoint files keep the direction that the file states.
+- Fixed-width PDF text with Arabic, Hebrew, or Thai lines up, Burmese vowel signs stay with their letters, and PDF to Text reads Adlam in the right order.
+- Markdown with pictures of any size in the text, or with paragraphs of millions of characters, is read in the Markdown tools, Text Studio, and all exports. Before, it was refused.
+- EPUB Builder no longer guesses the language of a book from pictures written into its text.
+- Mermaid Studio names the line of an error as you typed it. A line that holds only spaces no longer breaks treemaps, tree views, and Sankey diagrams.
+
+### Text, data, and personal data
+
+- PII Scanner and Redactor and Text Redactor can also hide every uncertain number that could be a phone number, card, postcode, or ID. The result says how many of them stay readable, and one button hides them.
+- PII Scanner and Redactor finds local phone numbers in two groups, such as 171 2431424, when the words around them show what they are. Counts, order numbers, and lists of figures stay readable.
+- When the bytes of a text file do not decide its encoding, tools, recipes, and Studios say how they read it and show how it would look otherwise. One press reads it again. Email Viewer and MBOX Viewer do the same for messages that do not name their encoding.
+- UTF-16 and UTF-32 text without a mark at its start opens in more cases, also with control characters and in Indian scripts.
+- A chosen file that has changed on disk since is refused with its name in every browser, also when a result that holds it is saved. Some tools said "network error" or that the file may be damaged.
+- Env Studio and Env Example Generator say when a short line behind a long value can be read in two ways, and a new field sets the reading.
+- Working Days Calculator reads ranges in ten more languages. It refuses ranges with words that it does not know in many others, where it counted them as two single days.
+- Tables and date tools read dates such as "torsdag den 1. august 2024", and timestamp tools accept a weekday in brackets behind a date in nine more languages.
+- Charts no longer cut long names that begin alike to the same words, and never cut a number so that it shows another one. The full names are listed under the chart and in its picture, and appear at the pointer, on a tap, and with the arrow keys.
+- Ctrl+Z works in number, date, and time fields after changes by arrow keys, the mouse wheel, or the small buttons.
+- A result that you edit keeps its last line break. TOML tools name a day that does not exist in Firefox and Safari too.
+
+### Speed and long texts
+
+- Long YAML, SQL, Markdown, CSS, HTML, GraphQL, and TOML texts no longer block the page while they are read, and Stop ends the work. A text that is nested too deeply gets a message that names the place, where it could end the tab.
+- LocalKit's own text searches no longer hang on long runs of the same character, or on quotes, brackets, comments, or tags that are never closed.
+- Results of more than a million characters are shown in parts with a Show more button. Copying, files, and the next tool use all of the text.
+- Very long lines and words no longer freeze the page. Text Studio turns Wrap off for a word of hundreds of thousands of letters.
+- Tables with thousands of equal column names, long captions, long links in PDFs, and long Hebrew and Arabic paragraphs are done in seconds.
+- QR Label Sheet shows its progress and can be stopped.
+
+### Safari, Firefox, iPhone, iPad, and Android
+
+- Safari on a Mac compiles no code on pages over plain HTTP from another computer. What needs much calculation there is several times faster now: Encrypt Text takes 6 seconds instead of 24, and Self-Signed Certificate 2 instead of 73. HTTPS removes the limit.
+- LocalKit starts again in browsers without Intl.Segmenter, such as Firefox before version 125.
+- The picture of a camera or a shared screen no longer stays black in Safari when it begins late. When none comes, OCR Studio says so and ends the sharing.
+- iPhones and iPads: the page no longer zooms in when a field gets the focus, films show a picture before they play, PDF Presentation Mode fills the window, and menus and buttons have a text color that is easy to read.
+- iPhones and iPads never ask before a page closes, so the page says when it has to stay open because something is not saved yet.
+- Phones: a finger scrolls the page beside a shape in Vector Studio and Social Studio, the drawing stays under the finger, and a double tap no longer presses what has moved under it.
+- Android: Back closes an open dialog, menu, or navigation before it leaves the tool, and dialogs open without the keyboard over them.
+- Bubble Level on an iPad no longer takes sideways for forward. Recorders that do not start say why in plain words.
+- Safari keeps your place on the page when a part above it fills in later.
+- JavaScript Playground runs 1,000 calls inside each other in Safari too.
+
+### Screen readers and keyboard
+
+- After a run, a screen reader hears in a few words what it gave. Before, it read the whole result while that changed, or only "Working…".
+- Short messages are read every time, also when the same words come again, when a dialog is open, and right after one has closed.
+- A new page gives the focus to its title. The menus of the Studios are real menus, and their entries are read to the end.
+- The keyboard keeps its place where buttons switch off or rows go away, for example after deleting a key or opening an earlier project.
+- Buttons with the same name in several rows, such as Delete, are read with the name of their row.
+- Messages at the bottom of the page stay for their full time when the page is busy.
+
+### For people who run or change LocalKit
+
+- `npm audit` reports no known problem in the packages that LocalKit ships.
+- `ENGINE=firefox` and `ENGINE=webkit` run the tool checks and browser checks in those browsers. GitHub Actions runs the browser checks in Chromium, Firefox, and WebKit with every push.
+- The report of a failed check says what the page showed.
+
 ## 1.2.0 — 2026-12-25
 
 Correctness release. Every tool, Studio, and server function of 1.1.0 was reviewed. The 972 findings of that review are fixed, and so are the faults that turned up while the fixes were tested. Drafts, presets, recipes, vaults, and Studio projects made with 1.1.0 still open.
