@@ -178,13 +178,16 @@ export const checks = [
       const session = await open({ viewport: { width: 412, height: 783 }, context: { hasTouch: true, isMobile: true } });
       const twice = async (page, button) => {
         await button.scrollIntoViewIfNeeded();
+        await page.evaluate(() => { window.taps = []; addEventListener('pointerup', (event) => window.taps.push(Math.round(event.timeStamp)), true); });
         const { x, y, width, height } = await button.boundingBox(), place = [x + width / 2, y + height / 2];
         const under = () => page.evaluate(([left, top]) => document.elementFromPoint(left, top)?.closest('button')?.outerHTML, place), first = await under();
         await page.touchscreen.tap(...place);
-        await page.waitForTimeout(120);
+        for (let i = 0; i < 10 && await under() === first; i++) await page.waitForTimeout(10);
         const second = await under();
         await page.touchscreen.tap(...place);
         await page.waitForTimeout(400);
+        const [one, other] = await page.evaluate(() => window.taps);
+        assert.ok(other - one < 290, `the second tap came ${other - one} ms after the first, which is no double tap`);
         return [first, second];
       };
       const pressed = (page) => page.locator('[data-pdf-tool][aria-pressed=true]').getAttribute('data-pdf-tool');
