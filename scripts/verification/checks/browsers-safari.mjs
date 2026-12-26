@@ -155,7 +155,8 @@ export const checks = [
       // A device that never gives anything is let go, and the page says so.
       await page.evaluate(() => { window.isSilent = true; });
       await press(start);
-      await until(async () => /^Recording/.test(await status()));
+      // In Firefox the page says that it records when the first piece is there, which never comes here.
+      await until(async () => (engine === 'firefox' ? /^Starting the recording/ : /^Recording/).test(await status()));
       await press(stop);
       await until(async () => (await status()) === 'Nothing was recorded.');
       assert.ok(await page.evaluate(() => window.tracks.every((track) => track.readyState === 'ended')));
