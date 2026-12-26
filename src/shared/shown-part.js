@@ -1,4 +1,4 @@
-import { cannotWrap, changesFont, nextLongWord } from './direction.js';
+import { cannotWrap, nextLongWord, steadyFont } from './direction.js';
 
 // A browser needs about 10 seconds to lay out a text of 30 million characters, and nothing else works meanwhile. So the page shows the
 // first million of such a text, or a tenth of that where the font changes with every word, which takes far longer. Copying, files and
@@ -7,7 +7,7 @@ export const SHOWN = 1000000;
 // Where to cut `text`: in front of a line break if there is one near, and never within a character.
 export function cutPlace(text) {
   if (text.length <= SHOWN * 0.11) return text.length;
-  const most = changesFont(text) ? SHOWN / 10 : SHOWN;
+  const most = steadyFont(text) ? SHOWN / 10 : SHOWN;
   if (text.length <= most * 1.1) return text.length;
   const line = text.lastIndexOf('\n', most);
   return line > most * 0.9 ? line : most - /[\ud800-\udbff]/.test(text[most - 1]);
@@ -34,6 +34,7 @@ export function easeLongWords(root) {
     if (data.length < 2000 || parentElement.closest('.text-output, .diff-output')) continue;
     if (nextLongWord(data, 2000)) parentElement.style.fontKerning = 'none';
     if (cannotWrap(data)) Object.assign(parentElement.style, { whiteSpace: 'pre', overflowX: 'auto' });
-    if (changesFont(data)) parentElement.style.fontFamily = 'sans-serif';
+    const font = steadyFont(data, 'sans-serif');
+    if (font) parentElement.style.fontFamily = font;
   }
 }

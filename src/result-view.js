@@ -12,7 +12,7 @@ import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './s
 import { loadProblem } from './shared/loading.js';
 import { prepareFilm } from './shared/film-player.js';
 import { filmAddress } from './shared/touch-safari.js';
-import { changesFont, showDirection } from './shared/direction.js';
+import { showDirection, steadyFont } from './shared/direction.js';
 import { cutLongTexts, cutPlace, easeLongWords } from './shared/shown-part.js';
 import { fitDrawing, revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { say } from './shared/spoken.js';
@@ -147,7 +147,7 @@ function showText(box, text) {
   const inColumns = standsInColumns(text);
   box.className = inColumns ? 'text-output columns' : 'text-output';
   showDirection(box, inColumns ? '' : text);
-  if (inColumns && changesFont(text)) box.style.fontFamily = 'monospace';
+  if (inColumns) box.style.fontFamily = steadyFont(text);
   const place = cutPlace(text);
   box.textContent = text.slice(0, place);
   if (place < text.length) hiddenPart.set(box, text.slice(place)); else hiddenPart.delete(box);

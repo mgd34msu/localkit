@@ -14,7 +14,7 @@ import { applyEdit, continueList, createLineIndex, createTextHistory, findMatche
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
-import { cannotWrap, nextLongWord, showDirection } from './shared/direction.js';
+import { cannotWrap, nextLongWord, showDirection, steadyFont } from './shared/direction.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -489,7 +489,11 @@ export function mountTextStudio(host) {
     return word ? lines.lineAt(word[0]) + 1 : 0;
   };
   const setWrap = on => { wrapToggle.checked = on; editor.wrap = on ? 'soft' : 'off'; };
+  // The font that the user has chosen, unless the lines would change it thousands of times
+  let family = '';
+  const setFamily = () => { const wanted = steadyFont(known) || family; if (editor.style.fontFamily !== wanted) editor.style.fontFamily = wanted; };
   function watchWords() {
+    setFamily();
     const line = longWord(), held = line || cannotWrap(known);
     if (!held) { insists = false; if (unwrapped) { unwrapped = false; setWrap(true); } return; }
     if (!wrapToggle.checked || insists) return;
@@ -1136,7 +1140,8 @@ export function mountTextStudio(host) {
       sans: 'system-ui, -apple-system, sans-serif',
       serif: 'Georgia, "Times New Roman", serif',
     };
-    editor.style.fontFamily = families[e.target.value] || families.mono;
+    family = families[e.target.value] || families.mono;
+    setFamily();
     scheduleGutter();
   });
   $('[data-tab-size]').addEventListener('change', e => { tabSize = Number(e.target.value); });
