@@ -118,7 +118,8 @@ export function leanDiagram(text) {
       if (!line.trim() && (thin || !kept.length)) return;
       // Runs of spaces inside of a line and at its end. Spaces at its start can say where the line belongs.
       line = line.replace(/(?<=\S)[ \t]{200,}(?=\S)/g, ' ');
-      if (line.length - line.trimEnd().length >= MANY || thin) line = line.trimEnd();
+      // A line of spaces alone is a mistake in some diagrams, where an empty line is not.
+      if (!line.trim() || thin || line.length - line.trimEnd().length >= MANY) line = line.trimEnd();
     }
     kept.push(line);
     numbers.push(start + i + 1);

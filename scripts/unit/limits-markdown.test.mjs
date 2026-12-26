@@ -77,6 +77,7 @@ test('a diagram with many empty lines loses them, but not inside of its texts', 
   assert.equal(leanDiagram(`flowchart LR\n  A["\`one${many}two\`"]\naccDescr {\n${many}}`).source, 'flowchart LR\n  A["`one\ntwo`"]\naccDescr {\n}');
   assert.equal(leanDiagram(`sequenceDiagram\nA->>B: 5" pipe${many}B->>A: hi`).source, 'sequenceDiagram\nA->>B: 5" pipe\nB->>A: hi');
   assert.equal(leanDiagram(`${' '.repeat(2e7)}flowchart LR${many}A`).source.trim(), 'flowchart LR\nA');
+  assert.equal(leanDiagram('treemap-beta\n"a"\n    \n    "b": 1').source, 'treemap-beta\n"a"\n\n    "b": 1');
   assert.equal(leanDiagram(`flowchart LR\n  A${' '.repeat(40000)}--> B${' '.repeat(40000)}`).source, 'flowchart LR\n  A --> B');
   const long = 'flowchart LR\n' + many.repeat(100) + 'A', start = processorTime();
   assert.equal(leanDiagram(long).source, 'flowchart LR\nA');
@@ -85,7 +86,8 @@ test('a diagram with many empty lines loses them, but not inside of its texts', 
 
 test('an ordinary diagram stays as it is', () => {
   const text = '---\ntitle: T\n---\nflowchart LR\n\n  A --> B\n\n\n  B --> C\n    \nsubgraph one\n  D\nend';
-  assert.equal(leanDiagram(text).source, text);
+  // Only a line of spaces alone becomes an empty one.
+  assert.equal(leanDiagram(text).source, text.replace('\n    \n', '\n\n'));
 });
 
 test('the line numbers in messages of Mermaid are those of the text', () => {
