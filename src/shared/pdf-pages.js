@@ -1437,6 +1437,15 @@ function fieldKind(source, node, flags) {
   return type === 'Tx' ? 'text' : type === 'Ch' ? (flag(18) ? 'menu' : 'list') : null;
 }
 
+// One of the fonts that every reader has. pdf-lib measures pairs of letters such as AV closer together than it draws them, so
+// a text that it fits into a box could be cut off at the end. This font measures every letter by itself, as it is drawn.
+export async function readerFont(document, name) {
+  const font = await document.embedFont(name), measure = font.widthOfTextAtSize.bind(font), widths = new Map();
+  const widthOf = char => { if (!widths.has(char)) widths.set(char, measure(char, 1)); return widths.get(char); };
+  font.widthOfTextAtSize = (text, size) => { let width = 0; for (const char of text) width += widthOf(char); return width * size; };
+  return font;
+}
+
 // Stores drawings of the current values for the visible form boxes on the given pages, so that the values can become part
 // of the page. A form can ask readers to draw its values themselves (/NeedAppearances). What is stored in the file can then
 // be empty or show older values; LibreOffice, for example, writes fields without their text. A drawing that shows the
@@ -1456,7 +1465,7 @@ export async function drawFormValues(document, indices, { load: loadFont } = {})
   const anew = source.get(source.form, 'NeedAppearances') === source.PDFBool.True;
   const fonts = new Map();
   const useFont = async name => {
-    if (!fonts.has(name)) fonts.set(name, await source.document.embedFont(name));
+    if (!fonts.has(name)) fonts.set(name, await readerFont(source.document, name));
     return fonts.get(name);
   };
   let type;

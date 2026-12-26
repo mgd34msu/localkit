@@ -380,6 +380,19 @@ test('LK-128 a drawing that shows the current value stays, and others get the fo
   }
 });
 
+test('a value whose letter size is left open is drawn as wide as it was measured, with letters such as A and V too', async () => {
+  const value = 'AVAVAVAV WAWAWA To To Ty Ty AVAVAVAV WAWAWA To To Ty Ty AVAVAVAV W.', across = 420;
+  const document = await load(pdfFile({
+    1: '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) >> >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] >>', 3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Annots [4 0 R] >>',
+    4: `<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (${value}) /F 4 /Rect [40 40 ${40 + across} 64] /P 3 0 R >>`,
+  }));
+  await drawFormValues(document, [0]);
+  const box = document.getPage(0).node.Annots().lookup(0), size = Number(Buffer.from(box.lookup(PDFName.of('AP')).lookup(PDFName.of('N')).getUnencodedContents()).toString('latin1').match(/ ([\d.]+) Tf/)[1]);
+  const plain = await document.embedFont('Helvetica'), drawn = [...value].reduce((sum, char) => sum + plain.widthOfTextAtSize(char, size), 0);
+  assert.ok(size >= 9 && drawn < across, `${size} points: ${drawn} of ${across}`);
+  assert.ok(drawn * (size + 1) / size > across - 6, 'smaller than it has to be');
+});
+
 test('LK-128 a drawing that cannot be unpacked is replaced and does not stop the other fields', async () => {
   const field = (n, look) => `<< /Type /Annot /Subtype /Widget /FT /Tx /T (F${n}) /V (ANSWER${n}) /F 4 /Rect [10 ${n * 30} 190 ${n * 30 + 20}] /P 3 0 R /AP << /N ${look} 0 R >> >>`;
   const document = await load(pdfFile({

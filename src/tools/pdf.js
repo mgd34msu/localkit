@@ -29,8 +29,8 @@ let contentFormat, pictureFormat;
 const needPictures = async () => { ({ contentFormat, pictureFormat } = await import('../shared/pictures.js')); };
 let embedPicture, pictureForPDF, pictureKind;
 const needPdfImage = async () => { ({ embedPicture, pictureForPDF, pictureKind } = await import('../shared/pdf-image.js')); };
-let assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData;
-const needPdfPages = async () => { ({ assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } = await import('../shared/pdf-pages.js')); };
+let assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, readerFont, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData;
+const needPdfPages = async () => { ({ assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, readerFont, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } = await import('../shared/pdf-pages.js')); };
 let checkEnd, damagedError, foreignError, isCutOff, needsPassword, loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword;
 const needPdfOpen = async () => { ({ checkEnd, damagedError, foreignError, isCutOff, needsPassword, openFile: loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword } = await import('../shared/pdf-open.js')); };
 let eraseText;
@@ -455,7 +455,7 @@ async function annotate(document, indices, values, id, signal) {
   } else if (values.action === 'Image') throw new Error('Choose an image for the overlay.');
   let signature;
   if (id === 'pdf-sign' && !illustration) {
-    signature = await document.embedFont(StandardFonts.TimesRomanItalic);
+    signature = await readerFont(document, StandardFonts.TimesRomanItalic);
     // pdf-lib draws a tab as spaces.
     try { signature.encodeText(splitLines(values.label).join('').replaceAll('\t', ' ')); } catch { signature = null; }
   }
