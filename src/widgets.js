@@ -15,7 +15,7 @@ import { loadProblem, showLoading, showLoadProblem, workerProblem } from './shar
 import { mergeText } from './shared/merge-text.js';
 import { afterOlderTab, afterOwnChange, boardParts, dayParts, emptyNote, lineParts, listParts, withoutBack, withoutMissing } from './shared/older-tab.js';
 import { askBeforeLeaving } from './shared/leaving.js';
-import { downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
+import { downloadFile, recordingEnd, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, openSound, waveform } from './shared/sound.js';
@@ -582,14 +582,22 @@ function mountRecorder(host, widget, app) {
   const preview = host.querySelector('video');
   const output = host.querySelector('[data-output]');
   const links = fileLinks();
-  let stream, recorder, made = 0, disposed = false, finishing = 0; // `finishing` counts recordings that are not shown yet
+  let stream, recorder, endRecording, made = 0, disposed = false, finishing = 0; // `finishing` counts recordings that are not shown yet
   const recording = () => recorder?.state === 'recording' || recorder?.state === 'paused';
   // While the next recording runs, the line keeps saying so.
   const sayDone = text => { if (!recording()) status.textContent = oneStop(text); };
   const keeper = recordingKeeper(app, () => recording() || finishing > 0);
   function stop() {
-    if (recording()) recorder.stop();
-    stream?.getTracks().forEach(track => track.stop());
+    const off = (own => () => own?.getTracks().forEach(track => track.stop()))(stream);
+    if (recording()) {
+      const own = recorder;
+      recorder = null;
+      finishing++;
+      sayDone('Finishing the recording…');
+      own.addEventListener('stop', () => { finishing--; off(); });
+      void endRecording();
+      if (own.state === 'inactive') off(); // where nothing gets lost by that
+    } else off();
     stream = null;
     preview.srcObject = null;
     preview.hidden = true;
@@ -631,6 +639,7 @@ function mountRecorder(host, widget, app) {
       });
       if (!snapshot) {
         const chunks = [], own = recorder = new MediaRecorder(stream);
+        endRecording = recordingEnd(own);
         let startedAt = 0;
         own.onstart = () => { startedAt = performance.now(); };
         own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };

@@ -29,6 +29,30 @@ export async function rescue(app, blob, name) {
   downloadInstead(app, blob, name);
 }
 
+// Safari gives a film in parts of about a second. When a recording is stopped before the first part, all of it is lost, and with a
+// camera and a microphone Safari does not even say that it has ended. Of longer ones the last part can be missing, when Safari is
+// just making it or when the camera goes off at the same moment. So there this waits for the first part, and then stops only after a
+// short break. Call it before the recorder gets its listeners. Returns a function that ends the recording. Camera and microphone
+// may go off at the event `stop`, not before.
+const isSafari = 'GestureEvent' in globalThis, FIRST_PART = 3000, BREAK = 300, LAST_PART = 2000; // milliseconds
+const pause = time => new Promise(resolve => { setTimeout(resolve, time); });
+export function recordingEnd(recorder) {
+  let isEnding = false, hasEnded = false, tell;
+  const first = new Promise(resolve => { tell = resolve; });
+  recorder.addEventListener('dataavailable', event => { if (event.data.size) tell(); });
+  recorder.addEventListener('stop', event => { if (hasEnded) event.stopImmediatePropagation(); hasEnded = true; });
+  return async () => {
+    if (isEnding || recorder.state === 'inactive') return;
+    isEnding = true;
+    if (!isSafari) { recorder.stop(); return; }
+    await Promise.race([first, pause(FIRST_PART)]);
+    if (recorder.state === 'recording') { recorder.pause(); await pause(BREAK); }
+    if (recorder.state !== 'inactive') recorder.stop();
+    await pause(LAST_PART);
+    if (!hasEnded) recorder.dispatchEvent(new Event('stop'));
+  };
+}
+
 // Keeps what a page has recorded and offers as download links. add() stores a file in Your Files and resolves to whether
 // that worked. What was neither kept nor downloaded is open(): the browser asks before a reload, and leave() downloads it.
 export function recordingKeeper(app, busy = () => false) {

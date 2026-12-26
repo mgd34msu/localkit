@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving } from './shared/leaving.js';
-import { downloadFile, recordingName, rescue } from './shared/recordings.js';
+import { downloadFile, recordingEnd, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, openSound, peakOf, stereoOf, waveform, wavBlob, wavBytes, wavParts } from './shared/sound.js';
 import { keptContext } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, createHistory, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showPresets, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
@@ -667,7 +667,7 @@ export function mountAudioStudio(host, app) {
     ].filter(Boolean).join(' '));
   });
   const recordButton = $('[data-record]');
-  let recording = null; // { stream, recorder } while the microphone is on
+  let recording = null; // { recorder, end } while the microphone is on
   let unsaved = 0; // recordings that have ended and are no tracks yet
   let asking = false;
   // Also counts those that Undo brings back or that are still being opened. A file can have the name already.
@@ -678,7 +678,7 @@ export function mountAudioStudio(host, app) {
     return number;
   };
   const microphoneOff = stream => stream.getTracks().forEach(t => t.stop());
-  const endRecording = () => { if (recording.recorder.state !== 'inactive') recording.recorder.stop(); };
+  const endRecording = () => recording.end();
   recordButton.addEventListener('click', async () => {
     if (recording) { endRecording(); return; }
     if (asking) return;
@@ -687,7 +687,7 @@ export function mountAudioStudio(host, app) {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (left) { microphoneOff(stream); return; }
-      const recorder = new MediaRecorder(stream), parts = [], { signal } = reading;
+      const recorder = new MediaRecorder(stream), end = recordingEnd(recorder), parts = [], { signal } = reading;
       recorder.ondataavailable = event => parts.push(event.data);
       recorder.onstop = async () => {
         microphoneOff(stream);
@@ -716,8 +716,8 @@ export function mountAudioStudio(host, app) {
           sayDone(`Added ${name} (${fmtT(buffer.duration)}).`);
         } finally { unsaved--; }
       };
-      recorder.start();
-      recording = { stream, recorder };
+      recorder.start(200);
+      recording = { recorder, end };
       recordButton.textContent = 'Stop recording';
       recordButton.setAttribute('aria-pressed', 'true');
       say(RECORDING);
@@ -1258,10 +1258,7 @@ export function mountAudioStudio(host, app) {
     shortcuts.dispose();
     controller?.abort();
     stopPlayback();
-    if (recording) {
-      endRecording();
-      microphoneOff(recording.stream);
-    }
+    if (recording) endRecording(); // This turns the microphone off as well.
     actx?.close();
     links.clear();
   }, { restored: autosave.restore() });

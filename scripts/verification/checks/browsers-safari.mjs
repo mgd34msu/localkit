@@ -23,6 +23,38 @@ const asSafari = () => {
   const look = () => { for (const video of document.querySelectorAll('video')) if (/^blob:/.test(video.src) && video.checkVisibility()) window.placed++; requestAnimationFrame(look); };
   look();
 };
+// A recorder as in Safari: the first part comes after a second, and when it is stopped before that, there is nothing, not even an
+// end. The last part is missing when it is stopped without a break before, or when the camera goes off at once.
+const slowRecorder = () => {
+  window.GestureEvent ??= class {};
+  window.tracks = [];
+  if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.getContext('2d').fillRect(0, 0, 9, 9);
+    const stream = canvas.captureStream(5);
+    window.tracks.push(...stream.getTracks());
+    return stream;
+  };
+  const sound = () => {
+    const bytes = new Uint8Array(44 + 16000), view = new DataView(bytes.buffer);
+    bytes.set(new TextEncoder().encode('RIFF    WAVEfmt                     data'));
+    for (const [place, value] of [[4, 16036], [16, 16], [24, 8000], [28, 16000], [40, 16000]]) view.setUint32(place, value, true);
+    for (const [place, value] of [[20, 1], [22, 1], [32, 2], [34, 16]]) view.setUint16(place, value, true);
+    return new Blob([bytes], { type: 'audio/wav' });
+  };
+  window.MediaRecorder = class extends EventTarget {
+    state = 'inactive';
+    mimeType = 'audio/wav';
+    constructor() { super(); for (const name of ['start', 'stop', 'dataavailable']) this.addEventListener(name, (event) => this['on' + name]?.(event)); }
+    start() { this.state = 'recording'; setTimeout(() => { if (this.state === 'recording' && !window.isSilent) { this.hasPart = true; this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: sound() })); } }, 1000); }
+    pause() { this.state = 'paused'; this.pausedAt = performance.now(); }
+    stop() {
+      const isWhole = this.state === 'paused' && performance.now() - this.pausedAt > 200;
+      this.state = 'inactive';
+      if (this.hasPart) setTimeout(() => { window.isWhole = isWhole && window.tracks.some((track) => track.readyState === 'live'); this.dispatchEvent(new Event('stop')); }, 20);
+    }
+  };
+};
 const neverPlaced = async (page) => assert.equal(await page.evaluate(() => window.placed), 0, 'A WebM film had a place on the page');
 // What the canvas shows, as the number of its colors and a sum over its pixels
 const picture = (canvas) => canvas.evaluate((node) => {
@@ -108,6 +140,28 @@ export const checks = [
       for (const name of ['WebM', 'GIF']) assert.ok(seen[name].every((grey, i) => Math.abs(grey - seen.MP4[i]) <= 5), JSON.stringify(seen));
     },
   },
+  ...['webcam-recorder', 'voice-recorder', 'audio-suite'].map((tool) => ({
+    tool,
+    name: `a recording that is stopped at once in Safari is not lost in ${tool}`,
+    async run({ open }) {
+      const session = await open({ init: slowRecorder }), page = await session.openTool(tool), at = (selector) => page.locator('#tool-widget ' + selector).first(), status = () => at('[role=status]').textContent();
+      const press = async (selector) => { await until(() => at(selector).isEnabled()); await at(selector).evaluate((node) => node.click()); }, [start, stop] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
+      await press(start);
+      await until(async () => /^Recording/.test(await status()));
+      await press(stop);
+      await until(async () => /^(Ready to download|Added Recording 1)/.test(await status()));
+      assert.equal(await page.evaluate(() => window.isWhole), true, 'the last part');
+      await until(() => page.evaluate(() => window.tracks.every((track) => track.readyState === 'ended')));
+      // A device that never gives anything is let go, and the page says so.
+      await page.evaluate(() => { window.isSilent = true; });
+      await press(start);
+      await until(async () => /^Recording/.test(await status()));
+      await press(stop);
+      await until(async () => (await status()) === 'Nothing was recorded.');
+      assert.ok(await page.evaluate(() => window.tracks.every((track) => track.readyState === 'ended')));
+      assert.deepEqual(session.log.filter((line) => /pageerror/.test(line)), []);
+    },
+  })),
   {
     tool: 'image-editor',
     name: 'before Safari quits, a page answers at once: it keeps a small picture and asks for a large one',
