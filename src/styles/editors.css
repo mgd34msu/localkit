@@ -47,6 +47,9 @@
 .editor-menubar .editor-export > strong { display: none; }
 .editor-menubar .editor-export label { display: inline-flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
 .editor-contextbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; }
+/* What is selected. Its room does not depend on the text, which changes while the finger is down: a further line would push the drawing area away under it. */
+.editor-contextbar :is([data-selection-readout], [data-design-summary]) { flex: 1 1 260px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) { .editor-contextbar [data-design-summary] { flex-basis: 100%; height: 2lh; overflow-wrap: anywhere; white-space: normal; } }
 .editor-contextbar [data-context-slot] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .editor-contextbar [data-context-slot] label { margin: 0; }
 /* The fields and the buttons beside them stand in one row, and the hint in its own row below. */

@@ -345,7 +345,9 @@ export function mountSocialStudio(host) {
       ctx.strokeStyle = '#ffb020'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
       ctx.strokeRect(at.left * drawn - 6, at.top * drawn - 2, at.width * drawn + 12, at.height * drawn + 4);
     }
-    $('[data-design-summary]').textContent = `${preset[0]} · ${pw}×${ph}${subject?.name ? ` · ${subject.name}` : ''}${texts[selectedText] ? ` · headline: ${texts[selectedText].str.slice(0, 24)}` : ''}${at && at.size < texts[selectedText].size * ph - 0.5 ? ' (smaller, to fit)' : ''}`;
+    const { str, size } = texts[selectedText] || {};
+    // The name of the picture can be long, so it comes last.
+    $('[data-design-summary]').textContent = [preset[0], `${pw}×${ph}`, at && `headline: ${str.slice(0, 24)}${at.size < size * ph - 0.5 ? ' (smaller, to fit)' : ''}`, subject?.name].filter(Boolean).join(' · ');
     $('[data-export-name]').textContent = `Current file: ${exportName()}`;
     $('[data-zoom-pct]').textContent = zoom === null ? 'Fit' : `${Math.round(scale * 100)}%`;
     $('[data-zoom-slider]').value = String(Math.round(scale * 100));
