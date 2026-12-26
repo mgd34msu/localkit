@@ -64,7 +64,7 @@ test('rules for an id count for the copies of its element too, and nothing else 
   const before = globalThis.CSS;
   globalThis.CSS = { escape: text => text.replace(/^\d/, digit => `\\${digit.charCodeAt(0).toString(16)} `).replace(/[.:]/g, '\\$&') };
   try {
-    const copies = new Map([['a', ['a-2', 'a-3']], ['x.y', ['x.y-2']], ['1b', ['1b-2']], ['fff', ['fff-2']]]), asked = new Set(), changed = css => withCopiedIds(css, copies, asked);
+    const copies = new Map([['a', ['a-2', 'a-3']], ['x.y', ['x.y-2']], ['1b', ['1b-2']], ['fff', ['fff-2']]]), changed = css => withCopiedIds(css, copies);
     for (const [css, wanted] of Object.entries({
       '#a path{fill:red}': ':is(#a,#a-2,#a-3) path{fill:red}',
       '@media (min-width:1px){#ab{fill:red}g:not(#a),.b{fill:blue}}': '@media (min-width:1px){#ab{fill:red}g:not(:is(#a,#a-2,#a-3)),.b{fill:blue}}',
@@ -76,7 +76,6 @@ test('rules for an id count for the copies of its element too, and nothing else 
     })) assert.equal(changed(css), wanted);
     // Elements that are in an exported file more than once get other ids too.
     assert.equal(limitedCSS('@media (min-width:1px){g :not(#a),#b{x:y}}', 'k', [{ a: 'a-2' }, { a: 'a-3', b: 'b-2' }]), '@media (min-width:1px){.k g :not(:is(#a,#a-2,#a-3)),.k :is(#b,#b-2){x:y}}');
-    assert.deepEqual([...asked].sort(), ['1b-2', 'a-2', 'a-3', 'fff-2', 'x.y-2']);
   } finally { globalThis.CSS = before; }
 });
 

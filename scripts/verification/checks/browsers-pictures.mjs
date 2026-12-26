@@ -43,6 +43,12 @@ export async function inStudio(page, markup) {
 // With two of `wanted` a pixel may be as in one of them or, at a soft edge, a mix of both. The preview lies on a background of its own, so with `isPreview` only what is opaque in `wanted` counts.
 export const different = (page, wanted, seen, { isPreview = false, isExact = false } = {}) => page.evaluate(async ([sources, isPreview, isExact]) => {
   let solid, wide = 200, high = 200;
+  // Firefox shows a picture in a picture in a picture only when it has loaded the innermost ones before.
+  const load = async source => {
+    const markup = source.startsWith('data:image/svg') ? await (await fetch(source)).text() : '';
+    for (const [, link] of markup.matchAll(/"(data:image\/[^"]*)"/g)) { const inner = link.replaceAll('&amp;', '&'); await load(inner); await new Promise(done => { const image = new Image(); image.onload = image.onerror = done; image.src = inner; }); }
+  };
+  for (const source of sources) await load(source);
   const images = await Promise.all(sources.map(async source => { const image = new Image(); await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('No picture: ' + source.slice(0, 200))); image.src = source; }); return image; }));
   if (isExact) [wide, high] = [images[0].naturalWidth, images[0].naturalHeight];
   const shown = images.map((image, i) => {

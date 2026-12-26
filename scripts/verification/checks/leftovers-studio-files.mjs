@@ -149,20 +149,25 @@ const reusedDrawings = {
   'a weaker rule for screens': drawing('<style>#a{stroke:red}.z{fill:blue}@media (min-width:1px){.y{stroke:lime}}</style><rect id="a" class="y z" x="20" y="20" width="60" height="60" stroke-width="20"/><rect class="y z" x="110" y="20" width="60" height="60" stroke-width="20"/>'),
   'a group in parts': drawing('<style>@media (min-width:1px){.y{stroke:#fff}}</style><g id="a"><rect x="5" y="5" width="30" height="30"/><rect class="y" x="50" y="5" width="30" height="30" stroke-width="6"/></g><g class="y"><use href="#a" x="80" y="90"/></g>'),
 };
+// Firefox lays the svg element out at the size at which a picture is drawn, so a padding of 20 pixels is another one there at
+// another size. Both are drawn at the size of the file in Firefox, and at 400 by 400 pixels in the others.
 const differing = (page, first, second) => page.evaluate(async (texts) => {
-  const [a, b] = await Promise.all(texts.map(async (text) => {
+  const images = await Promise.all(texts.map(async (text) => {
     const image = new Image();
-    image.src = 'data:image/svg+xml,' + encodeURIComponent(text);
-    await image.decode();
-    const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 400 }), context = canvas.getContext('2d', { willReadFrequently: true });
-    context.fillStyle = '#7f9fbf';
-    context.fillRect(0, 0, 400, 400);
-    context.drawImage(image, 0, 0, 400, 400);
-    return context.getImageData(0, 0, 400, 400).data;
+    await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('No picture: ' + text)); image.src = 'data:image/svg+xml,' + encodeURIComponent(text); });
+    return image;
   }));
+  const [width, height] = /Firefox/.test(navigator.userAgent) ? [images[0].naturalWidth, images[0].naturalHeight] : [400, 400];
+  const [a, b] = images.map((image) => {
+    const canvas = Object.assign(document.createElement('canvas'), { width, height }), context = canvas.getContext('2d', { willReadFrequently: true });
+    context.fillStyle = '#7f9fbf';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(image, 0, 0, width, height);
+    return context.getImageData(0, 0, width, height).data;
+  });
   let count = 0;
   for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some((part) => Math.abs(a[i + part] - b[i + part]) > 60)) count++;
-  return count;
+  return Math.round(count * 160000 / width / height);
 }, [first, second]);
 const inVector = (drawings) => async ({ open }) => {
   const session = await open(), page = await session.openTool('vector-suite'), wrong = [];

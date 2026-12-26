@@ -115,9 +115,6 @@ const circles = {
   'groups in a group that is reused': '<style>rect~g{fill:red}</style><rect width="5" height="5"/><g id="a"><g id="b"><circle cx="30" cy="30" r="18"/><use href="#b" y="60"/></g></g><use href="#b" x="100" y="100"/><use href="#a" x="100"/>',
   'without a rule for it': '<g id="a"><g id="b"><circle cx="30" cy="30" r="18"/><g><use href="#b" y="60"/></g></g></g><use href="#a" x="100"/>',
 };
-// Safari colors what a <use> shows as if it still lay where the original does, and it ends circles through two elements
-// elsewhere. LocalKit follows the other browsers there, so in Safari these drawings have nothing to be compared with.
-const circlesIn = async page => await page.evaluate(() => 'GestureEvent' in globalThis) ? { 'a group in itself': circles['a group in itself'], 'without a rule for it': circles['without a rule for it'] } : circles;
 export const checks = [
   ...[{}, phone].map(options => vector(`Enter in the artboard draws in the middle, and the arrow keys move it${options === phone ? ', also on a phone' : ''}`, async s => {
     for (const [i, [tool, name]] of Object.entries([['rect', 'rect'], ['ellipse', 'ellipse'], ['line', 'line'], ['polygon', 'polygon'], ['pen', 'path'], ['text', 'text']])) {
@@ -641,14 +638,12 @@ export const checks = [
     });
   }),
   vector('elements that reuse what they stand in show no more than in the browser', async s => {
-    const said = await allAlike(s, await circlesIn(s.page));
+    const said = await allAlike(s, circles);
     assert.match(said['a group in itself'], /: 2 elements/);
   }),
   vector('rules for some screens that name an element or a part of it count where it is reused too', async s => {
     const logo = '<g id="logo"><path id="p" d="M0 0h50v50h-50z"/><rect id="q" x="55" width="20" height="50"/></g><use href="#logo" x="90" y="90"/>', media = css => `<style>svg #logo{fill:blue}@media screen{${css}}</style>`;
-    // Safari styles what a <use> shows by the place of the original, so a drawing looks different there with a copy.
-    const isSafari = await s.page.evaluate(() => 'GestureEvent' in globalThis);
-    await allAlike(s, isSafari ? { 'the element': media('#logo path{fill:orange}') + logo.replace(/<rect[^>]*>/, '') } : {
+    await allAlike(s, {
       'the element': media('#logo path{fill:orange}') + logo,
       'the element itself': '<style>g #a{fill:blue}@media (min-width:1px){#a{stroke:red;stroke-width:6}}</style><g><path id="a" d="M10 10h50v50z"/></g><use href="#a" x="90" y="90"/>',
       'a part': media('#p{fill:orange}#logo #q{stroke:red;stroke-width:4}') + logo,
@@ -713,7 +708,7 @@ export const checks = [
         'the same origin twice': `<g ${turned}><path d="M40 40h60v30z" ${turned}/></g>`,
         'origin in a deep file': deep(`<g transform="translate(60)"><g ${turned}>${flag}</g></g>`),
         'no origin': '<g transform="translate(60)"><path d="M40 40h60v30z" fill="red" transform="rotate(20)"/></g>',
-        ...await circlesIn(page),
+        ...circles,
       };
       for (const [name, inner] of Object.entries(files)) {
         const input = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200" width="200" height="200">${inner}</svg>`;

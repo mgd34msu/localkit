@@ -6,6 +6,7 @@ import { reportEveryNumber } from './shared/number-fields.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, undoKeys } from './shared/studio.js';
 import { showEncodings } from './shared/encoding-choice.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
+import { innerPictures } from './shared/ready-image.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
 import { ellipsePoints, freePlace, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, polygonPoints, rectPoints, resizedPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
@@ -435,8 +436,13 @@ export function mountVectorStudio(host) {
       image.onerror = () => end('failed');
     });
     const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), reused = kept && kept + '-reused', holder = holderOf(el, kept);
-    const needed = neededBy([el], defs, sheet).ids.map(id => defs[id]).join(''), plain = `${kept ? inDefs(needed, kept) : `<defs>${needed}</defs>`}<${holder}${kept ? ` class="${kept}"` : ''}>${el.rawInner}</${holder}>`, drawn = kept ? reusedInClass(plain, reused) : plain;
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn === plain ? '' : reused) : sheet)}${drawn}</svg>`);
+    // Where a group is reused in itself, browsers stop. A second one with the same id would be shown.
+    const isInItself = (id, from = id, seen = new Set()) => [...(defs[from] ?? '').matchAll(/href="#([^"]+)"/g)].some(([, next]) => next === id || !seen.has(next) && isInItself(id, next, seen.add(next)));
+    const { ids, inside } = neededBy([el], defs, sheet), needed = ids.filter(id => !(inside.has(id) && idsOf(defs[id]).some(part => inside.has(part) && isInItself(part)))).map(id => defs[id]).join(''), plain = `${kept ? inDefs(needed, kept, askedNames(from)) : `<defs>${needed}</defs>`}<${holder}${kept ? ` class="${kept}"` : ''}>${el.rawInner}</${holder}>`, drawn = kept ? reusedInClass(plain, reused) : plain;
+    // Safari would blend what is in there with what the canvas shows already.
+    const isolated = `${from.sheet} ${el.rawInner} ${needed}`.includes('mix-blend-mode') ? ' style="isolation:isolate"' : '';
+    const markup = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"${isolated} width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn === plain ? '' : reused) : sheet)}${drawn}</svg>`, show = () => { image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup); }, inner = innerPictures(markup);
+    if (inner) inner.then(held => { picture.ready.then(() => { held.length = 0; }); show(); }); else show();
     known.set(key, picture);
     return picture;
   };
@@ -472,8 +478,12 @@ export function mountVectorStudio(host) {
     const sizes = sheet && new Map(ids.map(id => [id, idsOf(defs[id]).length]));
     return { inside, ids: sizes ? ids.sort((a, b) => sizes.get(b) - sizes.get(a)) : ids };
   };
-  // The definitions of such parts, in a picture as the parts themselves are, so that rules for the drawing reach them.
-  const inDefs = (markup, kept) => markup && `<defs class="${kept}"><svg>${markup}</svg></defs>`;
+  // The names of the opened drawing that its rules can ask for.
+  const askedNames = ({ names = {}, sheet = '' }) => Object.fromEntries(Object.entries(names).filter(([name, value]) => name === 'id' ? sheet.includes('#' + CSS.escape(value)) || /\[\s*id\b/.test(sheet)
+    : name === 'class' ? value.split(/\s+/).some(part => part && sheet.includes('.' + CSS.escape(part))) || /\[\s*class\b/.test(sheet) : sheet.includes(name)));
+  // The definitions of such parts, in a picture as the parts themselves are, so that rules for the drawing reach them, also
+  // those that ask for its names. `unique` is that of serializeEl().
+  const inDefs = (markup, kept, names = {}, unique = text => text) => markup && `<defs class="${kept}">${unique(`<svg${attributes(names)}>`)}${markup}</svg></defs>`;
   const styleBlock = sheet => sheet ? `<style>${sheet.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</style>` : '';
   // Draws on a layer of its own and lays that over the rest, for an opacity that counts for a fill and its outline together.
   const asGroup = (ctx, box, opacity, paint) => {
@@ -1402,9 +1412,10 @@ export function mountVectorStudio(host) {
       const m = el.m.map((value, i) => i < 4 ? Number(value.toPrecision(8)) : num(value)), isMoved = m.slice(0, 4).join() === '1,0,0,1';
       const transform = m.join() === IDENTITY.join() ? undefined : isMoved ? `translate(${m[4]} ${m[5]})` : `matrix(${m.join(' ')})`;
       const opacity = other(el.opacity, 1), inner = unique(el.rawInner);
-      // A group with an opacity keeps what is in it apart, so it has to blend itself. So do groups of isolated parts, which
-      // some stored artwork has.
-      const isApart = opacity !== undefined || /isolation:\s*isolate/.test(el.rawInner);
+      // A group with an opacity keeps what is in it apart, and in Firefox one with a transform does, so it has to blend itself. So
+      // do groups around the part that blends, and groups of isolated parts, which some stored artwork has.
+      const first = el.rawInner.match(/^<[^>]*>/)?.[0] ?? '', isInside = /^<(?:g|a|svg|switch)\b/.test(first) && !first.includes('mix-blend-mode');
+      const isApart = opacity !== undefined || transform || isInside || /isolation:\s*isolate/.test(el.rawInner);
       const around = attributes({ class: kept, transform, opacity, style: isApart && el.blend ? `mix-blend-mode:${el.blend}` : undefined });
       const holder = holderOf(el, kept);
       return around ? `<${holder}${around}>${inner}</${holder}>` : inner;
@@ -1413,10 +1424,9 @@ export function mountVectorStudio(host) {
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'vector-artwork').replace(/\.(svg|png)$/i, '').trim() || 'vector-artwork');
   const unfinishedNote = () => wholeOnes() === elements ? '' : ' The shape that is still being drawn is not in it.';
-  const doExportSvg = async () => {
-    if (reading) await reading;
-    const px = board.px ?? 1, bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
-    const list = wholeOnes(), raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '', names = {} } = extras;
+  // The SVG file with the elements of `list`. `from` has what else belongs to them, as `extras` does.
+  const writtenSvg = (list, { board, from, below = '', style }) => {
+    const px = board.px ?? 1, raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '', names = {} } = from;
     const { inside, ids } = neededBy(raws, defs, sheet);
     // Every id is in the file once. The first element keeps it, and copies get new ones.
     const usedIds = new Set(), all = new Set([...inside, ...Object.keys(defs), ...idsOf(about), ...list.map(el => el.svgId)]), renamed = [];
@@ -1435,13 +1445,17 @@ export function mountVectorStudio(host) {
     const kept = classFor(sheet, raws), reused = kept && kept + '-reused';
     const id = inside.has(names.id) || usedIds.has(names.id) ? undefined : names.id;
     if (id) usedIds.add(id);
-    const shapes = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n'), reusable = kept ? inDefs(needed, kept) : needed && `<defs>${needed}</defs>`;
+    const shapes = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n'), reusable = kept ? inDefs(needed, kept, askedNames(from), unique) : needed && `<defs>${needed}</defs>`;
     // Both at once, because a part can reuse something in the definitions, and the other way round.
     const plain = `${reusable}\0${shapes}`, drawn = kept ? reusedInClass(plain, reused) : plain, [definitions, body] = drawn.split('\0');
     const rules = raws.length ? styleBlock(kept ? limitedCSS(sheet, kept, renamed, drawn === plain ? '' : reused) : sheet) : '';
     const head = [describes, rules, definitions].filter(Boolean).map(part => part + '\n').join('');
     const xlink = /\sxlink:/.test(head + body) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}"${attributes({ ...names, id })}>\n${head}${bg}${body}\n</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}"${attributes({ ...names, id, style })}>\n${head}${below}${body}\n</svg>`;
+  };
+  const doExportSvg = async () => {
+    if (reading) await reading;
+    const list = wholeOnes(), svg = writtenSvg(list, { board, from: extras, below: boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '' });
     offer.show(new Blob([svg], { type: 'image/svg+xml' }), exportBaseName() + '.svg');
     say(`SVG exported with ${count(list.length, 'element')}.${unfinishedNote()}`);
   };
@@ -1490,7 +1504,7 @@ export function mountVectorStudio(host) {
   $('[data-zoom-slider]').addEventListener('input', e => { zoomFit = false; zoomScale = Number(e.target.value) / 100; render(); });
   $('[data-zoom-fit]').addEventListener('click', () => { zoomFit = true; render(); });
   const readFile = fileOpener(async file => {
-    const drawing = await readDrawing(await svgText(file)).catch(error => { throw new Error(`${file.name} cannot be opened: ${reasonOf(error)}`); });
+    const drawing = await readDrawing(await svgText(file), (drawing, style) => writtenSvg(drawing.elements, { board: drawing.board, from: drawing, style })).catch(error => { throw new Error(`${file.name} cannot be opened: ${reasonOf(error)}`); });
     const { defs, sheet, about, names } = drawing, from = Object.keys(defs).length || sheet || about || Object.keys(names).length ? { defs, sheet, about, names } : {};
     const pictureList = drawing.elements.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el, from));
     await Promise.all(pictureList.map(({ ready }) => ready));
@@ -1520,7 +1534,7 @@ export function mountVectorStudio(host) {
       `Imported ${file.name}: ${count(elements.length, 'element')} on a ${rounded(board.w)}×${rounded(board.h)} artboard.${board.px ? ` The file asks for ${rounded(board.w * board.px)}×${rounded(board.h * board.px)} pixels, and exports keep that until you resize the artboard.` : ''}`,
       drawing.hasRoom && 'The artboard has room for the border and the padding of the drawing, as a web page has.',
       kept && `${count(kept, 'part')} ${kept === 1 ? 'stays' : 'stay'} as in the file and can be moved, but not edited: ${reasons.slice(0, 4).join(', ')}${reasons.length > 4 ? ' and more' : ''}.`,
-      raws < kept && `There are so many of them that they are put together into ${count(raws, 'element')}.`,
+      raws < kept && `They are put together into ${count(raws, 'element')}.`,
       removedNote(drawing.removed, file.name),
       drawing.failed && `This browser could not draw ${count(drawing.failed, 'part')}. The exported SVG still has ${drawing.failed === 1 ? 'it' : 'them'}.`,
     ].filter(Boolean).join(' '));
