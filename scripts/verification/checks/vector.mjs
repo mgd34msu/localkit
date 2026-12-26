@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { near } from '../compare.mjs';
 import { silentNumbers } from '../other-browsers.mjs';
+import { different, inStudio, pngLink, shownInPage } from './browsers-pictures.mjs';
 
 const phone = { context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, plainHttp: true };
 async function studio(open, options) {
@@ -661,8 +662,9 @@ export const checks = [
     }, true);
   }),
   vector('a border of the svg element looks as in the browser, with every kind of line, round corners and uneven sides', async s => {
-    const shape = '<path d="M60 60h80v60z" fill="#c00"/>', size = 'viewBox="0 0 200 200" width="200" height="200"', files = {}, isChromium = await s.page.evaluate(() => /Chrome/.test(navigator.userAgent));
-    const add = (name, css) => { files[name] = [shape, `${size} style="${css}"`]; };
+    const shape = '<path d="M60 60h80v60z" fill="#c00"/>', size = 'viewBox="0 0 200 200" width="200" height="200"', files = {}, rounds = {}, isChromium = await s.page.evaluate(() => /Chrome/.test(navigator.userAgent));
+    // With round corners, a drawing looks as in a web page, which has room for its border on every side.
+    const add = (name, css) => { (css.includes('border-radius') ? rounds : files)[name] = [shape, `${size} style="${css}"`]; };
     // Every browser has its own shades of a color for the others.
     for (const kind of ['double', ...isChromium ? ['groove', 'ridge', 'inset', 'outset'] : []]) {
       add(kind, `border:12px ${kind} #88f`);
@@ -680,6 +682,12 @@ export const checks = [
     add('uneven, round', 'border-style:solid;border-width:30px 8px 10px 12px;border-color:#a80 red green blue;border-radius:50px 20px 60px 10px;transform:scale(.5)');
     const said = await allAlike(s, files);
     assert.match(said.double, /: 3 elements (?!.*stay)/);
+    const beside = await s.page.context().newPage();
+    for (const [name, [inner, attributes]] of Object.entries(rounds)) {
+      const markup = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}>${inner}</svg>`, wanted = pngLink(await shownInPage(beside, markup)), made = await inStudio(s.page, markup);
+      for (const where of ['svg', 'png']) { const count = await different(s.page, wanted, made[where], { isExact: true }); assert.ok(count <= 60, `${name}: ${count} pixels are different in the ${where}. ${made.said}`); }
+    }
+    await beside.close();
     // Round corners cut off what lies behind them. The checks in browsers-pictures.mjs compare that with a web page.
     const corners = async (inner, css) => { const { said, out } = await compared(s, inner, `${size} style="${css}"`); assert.doesNotMatch(said, /round corners/); return /<clipPath|<rect[^>]* rx=|<path[^>]* C/.test(Buffer.from(out.split(',')[1], 'base64').toString()); };
     for (const [inner, css] of [['<rect width="200" height="200"/>', 'border-radius:50%'], ['<rect width="200" height="2"/>', 'border-radius:40px'], ['<rect x="185" y="185" width="15" height="15"/>', 'border-radius:40px'], ['<rect width="200" height="200"/>', 'border-radius:14px;padding:12px']]) assert.equal(await corners(inner, css), true, css + inner);

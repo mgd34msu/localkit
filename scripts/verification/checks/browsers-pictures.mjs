@@ -9,10 +9,18 @@ import { difference, render } from '../pdf-read.mjs';
 const timeout = 60000;
 const svgFile = (markup, name = 'a.svg') => ({ name, mimeType: 'image/svg+xml', buffer: Buffer.from(markup) });
 const drawing = (inner, css = '', more = 'viewBox="0 0 200 200" width="200" height="200"') => `<svg xmlns="http://www.w3.org/2000/svg" ${more} style="${css}">${inner}</svg>`;
-// The left upper 200 by 200 pixels of what a web page shows with this markup in it, as a PNG file
+// What a web page shows with this markup in it, as a PNG file. It has the room that the page gives to the svg element with its
+// border and its padding, wherever a transform moves it.
 export async function shownInPage(page, markup) {
-  await page.setContent(`<!doctype html><style>body{margin:0;background:#fff}div{width:200px;height:200px;overflow:hidden}svg{display:block}</style><div>${markup}</div>`);
-  return (await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 200 } })).toString('base64');
+  await page.setContent(`<!doctype html><style>body{margin:0;background:#fff}div{overflow:hidden}div>svg{display:block}</style><div>${markup}</div>`);
+  const [width, height] = await page.evaluate(() => {
+    const box = document.querySelector('div'), svg = box.firstElementChild, look = getComputedStyle(svg), sum = (...names) => names.reduce((all, name) => all + (parseFloat(look[name]) || 0), 0);
+    const isInside = look.boxSizing === 'border-box', wide = isInside ? parseFloat(look.width) : sum('width', 'paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth');
+    const high = isInside ? parseFloat(look.height) : sum('height', 'paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth');
+    box.style.cssText = `width:${wide}px;height:${high}px`;
+    return [wide, high];
+  });
+  return (await page.screenshot({ clip: { x: 0, y: 0, width: Math.round(width), height: Math.round(height) } })).toString('base64');
 }
 // Opens a file in Vector Studio and returns what it says, its elements and what it exports, as { said, kinds, svg, png, stage }.
 export async function inStudio(page, markup) {
@@ -30,31 +38,31 @@ export async function inStudio(page, markup) {
   }
   return { said, ...out, text: Buffer.from(out.svg.split(',')[1], 'base64').toString(), stage: await page.locator('[data-stage]').evaluate(stage => stage.toDataURL()), kinds: await page.locator('[data-el-row] .el-kind').allTextContents() };
 }
-// Counts the pixels of 200 by 200 that are clearly different from those of `wanted`, on white. An edge may lie one pixel beside
+// Counts the pixels of 200 by 200, or of the PNG file `wanted` with `isExact`, that are clearly different from those of `wanted`, on white. An edge may lie one pixel beside
 // its place, so a pixel counts only when none around it is alike.
 // With two of `wanted` a pixel may be as in one of them or, at a soft edge, a mix of both. The preview lies on a background of its own, so with `isPreview` only what is opaque in `wanted` counts.
-export const different = (page, wanted, seen, isPreview = false) => page.evaluate(async ([sources, isPreview]) => {
-  let solid;
-  const shown = await Promise.all(sources.map(async (source, i) => {
-    const image = Object.assign(new Image(), { src: source });
-    await image.decode();
-    const to = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }).getContext('2d', { willReadFrequently: true });
-    if (!i) { to.drawImage(image, 0, 0, 200, 200); solid = to.getImageData(0, 0, 200, 200).data; }
+export const different = (page, wanted, seen, { isPreview = false, isExact = false } = {}) => page.evaluate(async ([sources, isPreview, isExact]) => {
+  let solid, wide = 200, high = 200;
+  const images = await Promise.all(sources.map(async source => { const image = new Image(); await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('No picture: ' + source.slice(0, 200))); image.src = source; }); return image; }));
+  if (isExact) [wide, high] = [images[0].naturalWidth, images[0].naturalHeight];
+  const shown = images.map((image, i) => {
+    const to = Object.assign(document.createElement('canvas'), { width: wide, height: high }).getContext('2d', { willReadFrequently: true });
+    if (!i) { to.drawImage(image, 0, 0, wide, high); solid = to.getImageData(0, 0, wide, high).data; }
     to.fillStyle = '#fff';
-    to.fillRect(0, 0, 200, 200);
-    to.drawImage(image, 0, 0, 200, 200);
-    return to.getImageData(0, 0, 200, 200).data;
-  }));
+    to.fillRect(0, 0, wide, high);
+    to.drawImage(image, 0, 0, wide, high);
+    return to.getImageData(0, 0, wide, high).data;
+  });
   const b = shown.pop();
   if (shown[1]) for (const part of [.25, .5, .75]) shown.push(shown[0].map((value, i) => value * part + shown[1][i] * (1 - part)));
   const isOther = (a, i, j) => [0, 1, 2].some(k => Math.abs(a[i + k] - b[j + k]) > 90);
   let count = 0;
-  for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) {
-    const near = [-1, 0, 1].flatMap(dx => [-1, 0, 1].map(dy => [x + dx, y + dy])).filter(place => place.every(value => value >= 0 && value < 200));
-    if ((!isPreview || solid[(y * 200 + x) * 4 + 3] === 255) && shown.every(a => near.every(([nx, ny]) => isOther(a, (y * 200 + x) * 4, (ny * 200 + nx) * 4)))) count++;
+  for (let y = 0; y < high; y++) for (let x = 0; x < wide; x++) {
+    const near = [-1, 0, 1].flatMap(dx => [-1, 0, 1].map(dy => [x + dx, y + dy])).filter(([nx, ny]) => nx >= 0 && nx < wide && ny >= 0 && ny < high);
+    if ((!isPreview || solid[(y * wide + x) * 4 + 3] === 255) && shown.every(a => near.every(([nx, ny]) => isOther(a, (y * wide + x) * 4, (ny * wide + nx) * 4)))) count++;
   }
   return count;
-}, [[wanted, seen].flat(), isPreview]);
+}, [[wanted, seen].flat(), isPreview, isExact]);
 export const pngLink = base64 => 'data:image/png;base64,' + base64;
 
 const star = '<path d="M100 40l18 40 44 5-33 30 9 43-38-22-38 22 9-43-33-30 44-5z" fill="#fc0"/>', full = '<rect width="200" height="200" fill="#c00"/>', media = css => `<style>@media (min-width:1px){${css}}</style>`;
@@ -72,6 +80,13 @@ export const round = {
   'dashes of two widths': [drawing('', 'background:#ff0;border-style:dashed;border-color:#00c;border-width:16px 8px;border-radius:40px;transform:scale(.8)')],
   'dashes and a corner that is not round': [drawing('', 'background:#ff0;border:12px dashed #00c;border-bottom:6px solid #0a0;border-radius:0 50px 0 0;transform:scale(.9)')],
   'dashes with rules that stay': [drawing(`${media('path{fill:#c00;clip-path:none}svg *{transform:translate(3px,0)}')}<rect x="60" y="60" width="50" height="50"/>`, 'background:#ff0;border:12px dashed #00c;border-left:8px solid #c00;border-radius:50px')],
+  'a box with its border inside of its size': [drawing(full + star, 'box-sizing:border-box;padding:20px;border:4px solid #00c;background:#0a0;border-radius:60px'), 4],
+  'a border and another view': [drawing('<rect x="-50" y="-50" width="100" height="100" fill="#c00"/>', 'background:#0a0;border-radius:40px;border:6px double #00c', 'viewBox="-50 -50 100 100" width="188" height="188"')],
+  'a gradient as the background': [drawing(star, 'background:linear-gradient(#0a0,#00c);border-radius:60px'), 2],
+  'a gradient, a border and padding': [drawing(full + star, 'background:linear-gradient(90deg,#0a0,#ff0);border-radius:60px 20px;border:10px solid #00c;padding:15px')],
+  'a gradient, turned and transparent': [drawing(star, 'background:linear-gradient(#0a0,#00c);border-radius:60px;opacity:.6;transform:rotate(30deg) scale(.7)')],
+  'a gradient with rules that stay': [drawing(`${media('svg *{transform:rotate(5deg);opacity:.5}rect{fill:#c00}')}<rect x="80" y="80" width="40" height="40"/>`, 'background:linear-gradient(#0a0,#00c);border-radius:60px;border:4px solid #000;opacity:1;transform:none')],
+  'a shadow inside': [drawing(star, 'background:#0a0;border-radius:60px;box-shadow:inset 0 0 0 12px #00c'), 3],
   turned: [drawing(full + star, 'background:#0a0;border-radius:60px;transform:rotate(30deg) scale(.7)'), 3],
   'turned, with a border': [drawing(full + star, 'background:#0a0;border-radius:60px;border:10px solid #00c;transform:rotate(30deg) scale(.6)')],
   transparent: [drawing(full + star, 'background:#0a0;border-radius:60px;opacity:.5')],
@@ -109,11 +124,11 @@ const roundCheck = files => ({
         for (const one of wanted) assert.ok(await different(page, one, first.png) > 300, `${name}: there are dashes with gaps`);
       }
       for (const [where, seen] of [['svg', first.svg], ['png', first.png], ['svg opened again', again.svg], ['png opened again', again.png]]) {
-        const count = await different(page, wanted, seen);
+        const count = await different(page, wanted, seen, { isExact: !isAlone });
         if (count > 60) faults.push(`${name}: ${count} pixels are different in the ${where}. ${first.said} ${first.text}`);
       }
       // The export looks the same where it stands in a page itself.
-      const inPage = await different(page, wanted, pngLink(await shownInPage(beside, first.text)));
+      const inPage = await different(page, wanted, pngLink(await shownInPage(beside, first.text)), { isExact: !isAlone });
       if (inPage > 60 && !isAlone) faults.push(`${name}: ${inPage} pixels are different where the export stands in a page`);
     }
     await beside.close();
@@ -145,7 +160,7 @@ const crowdCheck = files => ({
       const markup = drawing(inner), wanted = 'data:image/svg+xml,' + encodeURIComponent(markup), first = await inStudio(page, markup), again = await inStudio(page, first.text);
       if (/neighbors of reused parts/.test(first.said)) faults.push(`${name}: ${first.said}`);
       for (const [where, seen] of [['svg', first.svg], ['png', first.png], ['preview', first.stage], ['svg opened again', again.svg], ['png opened again', again.png]]) {
-        const count = await different(page, wanted, seen, where === 'preview');
+        const count = await different(page, wanted, seen, { isPreview: where === 'preview' });
         if (count > (where === 'preview' ? 400 : 60)) faults.push(`${name}: ${count} pixels are different in the ${where}.`);
       }
     }
@@ -253,7 +268,7 @@ const styledFile = (name, side, isRule) => {
   return svgFile(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="${side}" height="${side}"${isRule ? '' : ` style="${css}"`}>${isRule ? `<style>.x{fill:red}svg{${css}}</style>` : ''}${inner}</svg>`);
 };
 // The shares of pixels that clearly differ, on white and with both at 100 by 100 pixels
-const beside = (page, bytes, name, isPreview) => different(page, 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">${styled[name][1]}</svg>`), 'data:image/png;base64,' + Buffer.from(bytes).toString('base64'), isPreview);
+const beside = (page, bytes, name, isPreview) => different(page, 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">${styled[name][1]}</svg>`), 'data:image/png;base64,' + Buffer.from(bytes).toString('base64'), { isPreview });
 const drawsSVG = name => ({
   tool: 'svg-to-png', name: `an SVG file with this on its svg element is drawn at every size: ${name}`, timeout,
   async run({ open }) {

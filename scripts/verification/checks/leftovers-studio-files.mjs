@@ -138,8 +138,9 @@ const framedDrawings = {
   'turned': drawing(shapes, 'style="transform:rotate(20deg);padding:20px;background:#eee"'),
   'percent': drawing('<rect width="50%" height="50%" fill="#c00"/>', 'style="padding:10%"'),
 };
-// What a web page shows for it. As a picture, Chromium and Firefox paint the background outside of round corners too.
-const inPage = { 'round corners': drawing(`<rect width="220" height="220" rx="40" fill="#ff0"/><rect x="5" y="5" width="210" height="210" rx="35" fill="none" stroke="#00f" stroke-width="10"/><g transform="translate(10 10)">${shapes}</g>`) };
+// What a web page shows for it. As a picture, Chromium and Firefox paint the background outside of round corners too, and no
+// browser has room for the border at the right and at the bottom.
+const inPage = { 'round corners': drawing(`<rect width="220" height="220" rx="40" fill="#ff0"/><rect x="5" y="5" width="210" height="210" rx="35" fill="none" stroke="#00f" stroke-width="10"/><g transform="translate(10 10)">${shapes}</g>`).replace('viewBox="0 0 200 200" width="200" height="200"', 'viewBox="0 0 220 220" width="220" height="220"') };
 const reusedDrawings = {
   'defs around': drawing('<style>.x{fill:red}#d .x{fill:blue}</style><defs id="d"><g id="a"><rect class="x" width="40" height="40"/></g></defs><use href="#a" x="20" y="20"/><g class="x"><use href="#a" x="100" y="20" style="fill:green"/></g>'),
   'shown in place too': drawing('<style>.x{fill:red}.box > g .x{fill:blue}g g:first-child .x{stroke:lime;stroke-width:4}</style><g class="box"><g id="a"><rect class="x" x="5" y="5" width="40" height="40"/><use xlink:href="#b" x="60"/></g><g id="b"><rect class="x" y="60" width="30" height="30"/></g></g><use href="#a" x="90" y="100"/>'),

@@ -585,7 +585,9 @@ export function markedRules(css, document, mark) {
       number++;
       for (const node of nodes) marks.set(node, [...marks.get(node) ?? [], number]);
       const weight = specificity(own), pad = ':not(#_)'.repeat(weight / 10000) + ':not(._)'.repeat(weight % 10000 / 100) + ':not(_)'.repeat(weight % 100);
-      return [`${own}:where(:not(:root [${mark}]))${state}`, ...nodes.size ? [`:where(:root) :where([${mark}~="${number}"])${pad}${state}`] : []];
+      // Selectors in a scope begin at it, and the root of the document lies outside.
+      const place = scopes ? ':where(:scope,:scope *)' : ':where(:root) ';
+      return [`${own}:where(:not(:root [${mark}]))${state}`, ...nodes.size ? [`${place}:where([${mark}~="${number}"])${pad}${state}`] : []];
     });
     return `${selectors.join()}{${body}}`;
   }).join('\n');

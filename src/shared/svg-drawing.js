@@ -175,27 +175,30 @@ function radiiOf(look, w, h) {
   const fit = Math.min(1, w / (radii[0][0] + radii[1][0]), h / (radii[1][1] + radii[2][1]), w / (radii[2][0] + radii[3][0]), h / (radii[3][1] + radii[0][1]));
   return radii.map(both => both.map(value => value * fit));
 }
+const SIDES = ['Top', 'Right', 'Bottom', 'Left'];
 // The round corners of the svg element where it stands in a web page: its background and its border end at them, and the drawing
 // ends inside of the border and the padding. (As a picture, Chromium and Firefox paint the background up to the edges.) Returns
-// null without any, or { turn, ground, inner, isSheer }: two boxes with radii as in svg-path.js on the artboard, before the matrix
-// `turn` of a transform. `inner` is null where nothing of the drawing is cut off. `isSheer` says that the drawing and its
-// background are transparent together.
+// null without any, or { turn, ground, inner, isSheer, whole, content }: two boxes with radii as in svg-path.js on the artboard,
+// before the matrix `turn` of a transform. `inner` is null where nothing of the drawing is cut off. `isSheer` says that the drawing
+// and its background are transparent together. `whole` is the size { w, h } with the border and the padding, which a page has room
+// for, and `content` the one inside of them.
 function cornersOf(root, { board }) {
   const look = root.ownerDocument.defaultView.getComputedStyle(root), px = board.px ?? 1;
-  const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => (parseFloat(look[`border${side}Width`]) || 0) / px);
-  const [top, right, bottom, left] = sides.map((side, i) => border[i] + (parseFloat(look['padding' + side]) || 0) / px);
-  const box = { x: 0, y: 0, w: left + board.w + right, h: top + board.h + bottom }, radii = radiiOf(look, box.w * px, box.h * px).map(both => both.map(value => value / px));
+  const border = SIDES.map(side => (parseFloat(look[`border${side}Width`]) || 0) / px);
+  const [top, right, bottom, left] = SIDES.map((side, i) => border[i] + (parseFloat(look['padding' + side]) || 0) / px);
+  const content = look.boxSizing === 'border-box' ? { w: Math.max(0, board.w - left - right), h: Math.max(0, board.h - top - bottom) } : { w: board.w, h: board.h };
+  const box = { x: 0, y: 0, w: left + content.w + right, h: top + content.h + bottom }, radii = radiiOf(look, box.w * px, box.h * px).map(both => both.map(value => value / px));
   if (!radii.some(([rx]) => rx)) return null;
   const within = radii.map(([rx, ry], i) => { const both = [rx - (i === 0 || i === 3 ? left : right), ry - (i < 2 ? top : bottom)]; return both.every(value => value > 0) ? both : [0, 0]; });
   // Below a line that hides it the background ends in the middle of that line, so that nothing of it shows at the soft outer edge.
-  const isHidden = sides.every(side => look[`border${side}Style`] === 'solid' && sampled(look[`border${side}Color`])[3] === 1), half = border.map(width => isHidden ? width / 2 : 0);
+  const isHidden = SIDES.every(side => look[`border${side}Style`] === 'solid' && sampled(look[`border${side}Color`])[3] === 1), half = border.map(width => isHidden ? width / 2 : 0);
   const ground = { box: { x: half[3], y: half[0], w: box.w - half[1] - half[3], h: box.h - half[0] - half[2] }, radii: radii.map(([rx, ry], i) => { const both = [rx - half[i === 0 || i === 3 ? 3 : 1], ry - half[i < 2 ? 0 : 2]]; return both.every(value => value > 0) ? both : [0, 0]; }) };
   const own = look.transform?.match(/^matrix\((.+)\)$/)?.[1].split(',').map(Number), by = board.w / parseFloat(look.width) || 1 / px;
   const [x, y] = look.transformOrigin.split(' ').map(value => parseFloat(value) * by);
   return {
     turn: own && own[0] * own[3] - own[1] * own[2] ? [[1, 0, 0, 1, x, y], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -x, -y]].reduce(multiply) : IDENTITY,
-    ground, isSheer: look.opacity < 1 && sampled(look.backgroundColor)[3] > 0,
-    inner: within.some(([rx]) => rx) && !/visible/.test(root.style.overflow || root.getAttribute('overflow')) ? { box: { x: left, y: top, w: board.w, h: board.h }, radii: within } : null,
+    ground, isSheer: look.opacity < 1 && sampled(look.backgroundColor)[3] > 0, whole: { w: box.w, h: box.h }, content,
+    inner: within.some(([rx]) => rx) && !/visible/.test(root.style.overflow || root.getAttribute('overflow')) ? { box: { x: left, y: top, ...content }, radii: within } : null,
   };
 }
 // Such a box as an element of the Studio.
@@ -212,17 +215,24 @@ function isCut({ turn, inner }, element) {
   const half = isLined ? strokeW / 2 * Math.max(Math.hypot(back[0], back[1]), Math.hypot(back[2], back[3])) : 0, isSharp = join === 'miter' && (type === 'path' || type === 'polygon');
   return entersCorners(mappedPoints(back, points), type === 'path' ? element.closed : type === 'polygon' ? !element.open : type !== 'line', inner, { fill: isFilled ? element.rule ?? 'nonzero' : '', reach: half * Math.SQRT2, tips: half * (isSharp ? Math.max(miter, Math.SQRT2) : Math.SQRT2) });
 }
+// A background that is no plain color, and shadows inside of the svg element, as the style of a box of `w` by `h` pixels, or ''.
+function groundStyle(look) {
+  const shadows = (look.boxShadow.match(/(?:\([^()]*\)|[^(),])+/g) ?? []).filter(shadow => /\binset\b/.test(shadow)).join(), hasPicture = look.backgroundImage !== 'none';
+  const names = hasPicture ? ['background-image', 'background-position', 'background-size', 'background-repeat'] : [];
+  return [...names.map(name => `${name}:${look.getPropertyValue(name)}`), ...shadows ? [`box-shadow:${shadows}`] : []].join(';');
+}
 // Browsers draw the padding and the border of the svg element at the left and at the top, and move the drawing by that, without
-// making the picture larger. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the
-// border as shapes below it. Returns that { root, size, holder }, or null when there is no padding and no border. With `isCounted`,
+// making the picture larger. A web page has room for them on all sides, and where `corners` make the drawing look as it does there,
+// the artboard gets it too. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the background
+// and the border as shapes below it. Returns that { root, size, holder }, or null when there is nothing of this. With `isCounted`,
 // something stands in the place of what moves out of it, for rules that count elements. `corners` is what cornersOf() returned.
 // They cut off what is in `holder`. A new root is needed for them as well when the svg element has a clip path of its own, or when
 // its background is one of the shapes. With `isRuled` there are rules that stay, which must not change the new parts.
 function framed(size, root, { isCounted, isRuled, corners }) {
   const page = root.ownerDocument, look = page.defaultView.getComputedStyle(root), { board } = size, px = board.px ?? 1;
-  const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
-  const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
-  if (![...border, ...padding].some(Boolean) && !corners?.isSheer && !(corners?.inner && look.clipPath !== 'none')) return null;
+  const border = SIDES.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = SIDES.map(side => parseFloat(look['padding' + side]) / px || 0);
+  const [x, y] = [border[3] + padding[3], border[0] + padding[0]], ground = groundStyle(look), content = corners?.content ?? { w: board.w, h: board.h };
+  if (![...border, ...padding].some(Boolean) && !ground && !corners?.isSheer && !(corners?.inner && look.clipPath !== 'none')) return null;
   const make = (name, attributes) => { const node = page.createElementNS(SVG, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); return node; };
   const isLook = name => /^(?:fill|stroke|opacity|transform|clip-path)/.test(name), plain = { opacity: 1, transform: 'none' };
   const draw = (name, attributes) => {
@@ -230,7 +240,8 @@ function framed(size, root, { isCounted, isRuled, corners }) {
     if (isRuled) for (const [key, value] of Object.entries({ ...plain, ...attributes })) if (isLook(key)) node.style.setProperty(key, value, 'important');
     return node;
   };
-  const w = x + board.w + padding[1] + border[1], h = y + board.h + padding[2] + border[2], outer = make('svg', {});
+  const { w, h } = corners?.whole ?? { w: x + board.w + padding[1] + border[1], h: y + board.h + padding[2] + border[2] }, outer = make('svg', {});
+  const hasRoom = Boolean(corners) && (w > board.w || h > board.h) && Math.max(w, h) <= LARGEST, shown = hasRoom ? { ...board, w: tidy(w), h: tidy(h) } : board;
   // Rules can name a g, but browsers draw no link that is in another one.
   const group = make(isRuled && !root.querySelector('a') ? 'a' : 'g', {});
   if (isRuled) for (const key in plain) group.style.setProperty(key, plain[key], 'important');
@@ -245,21 +256,32 @@ function framed(size, root, { isCounted, isRuled, corners }) {
     group.setAttribute('transform', `matrix(${matrix.join(' ')})`);
     if (isRuled) group.style.setProperty('transform', `matrix(${matrix.join()})`, 'important');
   }
+  if (ground) {
+    // A picture of an empty box, which looks the same at every size. It lies inside of the border, as browsers place it.
+    const [t, r, b, l] = border, wide = (w - l - r) * px, high = (h - t - b) * px, round = corners && radiiOf(look, w * px, h * px).map(([rx, ry], i) => [Math.max(0, rx - (i === 0 || i === 3 ? l : r) * px), Math.max(0, ry - (i < 2 ? t : b) * px)]);
+    const corner = round && [0, 1].map(axis => round.map(both => `${tidy(both.every(Boolean) ? both[axis] : 0)}px`).join(' ')).join(' / '), css = ground + (round ? `;border-radius:${corner}` : '');
+    // Without round corners it is the background of the whole picture, which no transform moves.
+    const image = (corners ? group : outer).appendChild(draw('image', { width: tidy(wide), height: tidy(high), transform: `translate(${tidy(l)} ${tidy(t)}) scale(${1 / px})`, opacity: corners?.isSheer ? 1 : look.opacity }));
+    image.setAttribute('href', 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="${SVG}" width="${tidy(wide)}" height="${tidy(high)}" style="${quoted(css)}"/>`));
+    if (isRuled) image.style.setProperty('transform', `translate(${tidy(l)}px,${tidy(t)}px) scale(${1 / px})`, 'important');
+    if (round) image.style.setProperty('clip-path', `inset(0 round ${corner})`, isRuled ? 'important' : '');
+    root.style.setProperty('background-image', 'none', 'important');
+  }
   if (border.some(Boolean)) {
-    const colors = sides.map(side => look[`border${side}Color`]), kinds = sides.map(side => look[`border${side}Style`]), isBroken = kind => kind === 'dashed' || kind === 'dotted', [t, r, b, l] = border;
+    const colors = SIDES.map(side => look[`border${side}Color`]), kinds = SIDES.map(side => look[`border${side}Style`]), isBroken = kind => kind === 'dashed' || kind === 'dotted', [t, r, b, l] = border;
     const isCarved = kind => /^(?:groove|ridge|inset|outset)$/.test(kind);
     if (kinds.some(isCarved)) {
       // Without a color of their own these are light gray in Chromium and Safari, and not in the color of the text.
       const [color, priority] = [root.style.getPropertyValue('color'), root.style.getPropertyPriority('color')], other = 'rgb(1, 2, 3)';
       root.style.setProperty('color', other, 'important');
-      const isUnset = sides.map((side, i) => isCarved(kinds[i]) && colors[i] !== other && look[`border${side}Color`] === other);
+      const isUnset = SIDES.map((side, i) => isCarved(kinds[i]) && colors[i] !== other && look[`border${side}Color`] === other);
       root.style.removeProperty('color');
       if (color) root.style.setProperty('color', color, priority);
       isUnset.forEach((is, i) => { if (is) colors[i] = 'rgb(238, 238, 238)'; });
     }
     const radii = radiiOf(look, w * px, h * px).map(both => both.map(value => value / px));
     // What lies outside of the picture is left out.
-    const drawn = [0, 1, 2, 3].filter(i => own || !(i === 1 && w - Math.max(r, radii[1][0], radii[2][0]) >= board.w || i === 2 && h - Math.max(b, radii[2][1], radii[3][1]) >= board.h));
+    const drawn = [0, 1, 2, 3].filter(i => own || !(i === 1 && w - Math.max(r, radii[1][0], radii[2][0]) >= shown.w || i === 2 && h - Math.max(b, radii[2][1], radii[3][1]) >= shown.h));
     const parts = borderShapes({ w, h, widths: border, kinds, colors, channels: colors.map(channelsOf), radii, px, drawn }), isLine = parts.length && isBroken(kinds[0]) && kinds.every(kind => kind === kinds[0]);
     const around = part => Math.floor(make(...part).getTotalLength() * px) / px; // Chromium takes whole pixels.
     if (isLine && !parts[0][2]) Object.assign(parts[0][1], dashes(kinds[0], t, around(parts[0]), true));
@@ -267,8 +289,8 @@ function framed(size, root, { isCounted, isRuled, corners }) {
       const round = parts.filter(part => part[2]);
       for (const part of round) {
         const [, attributes, { side, clip }] = part;
-        let id = `border-${sides[side].toLowerCase()}`;
-        for (let i = 2; page.getElementById(id); i++) id = `border-${sides[side].toLowerCase()}-${i}`;
+        let id = `border-${SIDES[side].toLowerCase()}`;
+        for (let i = 2; page.getElementById(id); i++) id = `border-${SIDES[side].toLowerCase()}-${i}`;
         Object.assign(attributes, dashes(kinds[side], border[side], around(part), true), { 'clip-path': `url(#${id})` });
         const cut = group.appendChild(make('clipPath', { id })), shape = cut.appendChild(make('path', { d: clip }));
         // Rules that stay can name every element.
@@ -294,9 +316,9 @@ function framed(size, root, { isCounted, isRuled, corners }) {
   // Firefox cuts off an svg element in a drawing at its own round corners.
   if (corners) root.style.setProperty('border-radius', 0, 'important');
   holder.append(root);
-  for (const [name, value] of Object.entries({ x, y, width: board.w, height: board.h, overflow: 'hidden' })) root.setAttribute(name, value);
+  for (const [name, value] of Object.entries({ x, y, width: content.w, height: content.h, overflow: 'hidden' })) root.setAttribute(name, value);
   root.style.removeProperty('overflow');
-  return { root: outer, size: { board, m: IDENTITY, space: { w: board.w, h: board.h } }, holder };
+  return { root: outer, size: { board: shown, m: IDENTITY, space: { w: shown.w, h: shown.h } }, holder, hasRoom };
 }
 
 // Puts what a <use> shows in its place, so that it can be edited, and returns that group. Returns null when the <use>
@@ -954,10 +976,10 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     if (rest) markNeighbors(node, copy);
     let markup = toMarkup(copy);
     // Rules can ask for the elements around a definition. An id that a <use> looks for has to stay the only one.
-    if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
+    if (rest) for (let around = node.parentNode; around && around !== root; around = around.parentNode) {
       const id = around.id && !uses.has('#' + around.id) && isAsked('id', around.id) ? { id: around.id } : {};
       const names = Object.entries({ ...id, ...namesOf(around) }).map(([name, value]) => ` ${name}="${quoted(value)}"`).join(''), name = around.localName;
-      if (names || name !== 'defs') markup = `<${name}${names}>${markup}</${name}>`;
+      if (names || groups.has(name) || new RegExp(`(?<![\\w-])${name}(?![\\w-])`, 'i').test(rest)) markup = `<${name}${names}>${markup}</${name}>`;
     }
     return isMeasured(node) || rest && groups.has(node.localName) && [...node.querySelectorAll(Object.keys(usualSides).join())].some(isMeasured) ? frameOf(markup) : markup;
   };
@@ -1147,6 +1169,7 @@ export async function readDrawing(text) {
     const px = size.board.px ?? 1;
     frame.style.width = Math.min(4000, Math.max(1, size.board.w * px)) + 'px';
     frame.style.height = Math.min(4000, Math.max(1, size.board.h * px)) + 'px';
+    if (page.defaultView.getComputedStyle(root).outlineStyle !== 'none') removed.push('the outline of the drawing');
     const corners = cornersOf(root, size), moved = framed(size, root, { isCounted: together.size > 0, isRuled: rest, corners });
     if (moved) ({ root, size } = moved);
     else size = turned(size, root);
@@ -1176,7 +1199,7 @@ export async function readDrawing(text) {
       root.getBBox();
       await Promise.race([page.fonts.ready, new Promise(resolve => setTimeout(resolve, 3000))]);
     }
-    return await inTurns(drawingSteps({ ...file, ...size, root, paper, corners, length: text.length }));
+    return { ...await inTurns(drawingSteps({ ...file, ...size, root, paper, corners, length: text.length })), hasRoom: Boolean(moved?.hasRoom) };
   } finally { close(); }
 }
 

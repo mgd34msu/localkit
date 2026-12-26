@@ -1519,6 +1519,7 @@ export function mountVectorStudio(host) {
     const reasons = drawing.fixed.sort((a, b) => b.count - a.count).map(({ reason }) => reason);
     say([
       `Imported ${file.name}: ${count(elements.length, 'element')} on a ${rounded(board.w)}×${rounded(board.h)} artboard.${board.px ? ` The file asks for ${rounded(board.w * board.px)}×${rounded(board.h * board.px)} pixels, and exports keep that until you resize the artboard.` : ''}`,
+      drawing.hasRoom && 'The artboard has room for the border and the padding of the drawing, as a web page has.',
       kept && `${count(kept, 'part')} ${kept === 1 ? 'stays' : 'stay'} as in the file and can be moved, but not edited: ${reasons.slice(0, 4).join(', ')}${reasons.length > 4 ? ' and more' : ''}.`,
       raws < kept && `There are so many of them that they are put together into ${count(raws, 'element')}.`,
       removedNote(drawing.removed, file.name),
