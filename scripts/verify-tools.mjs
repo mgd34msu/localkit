@@ -508,6 +508,7 @@ function readArguments(words) {
       numbers: ['jobs', 'timeout'],
       hint: '"npm run verify -- --help" lists the options.',
     }),
+    ...(engine === 'safari' && { jobs: 1 }), // safaridriver has one session
   };
   const known = new Set(catalog.flatMap(([id, , category]) => [id, category]));
   const unknown = options.names.filter((name) => !known.has(name));
