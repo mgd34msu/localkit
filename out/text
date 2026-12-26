@@ -1,7 +1,7 @@
-Sat Dec 26 15:30:43 UTC 2026
-== part 7: 391 begun
-15:30:32 begins 70722 storage.mjs / the open Vault closes when an import in another tab has replaced the stored vault
-15:30:34 begins 70724 studio-document.mjs / writes an invoice, undoes a change, exports the PDF and restores the invoice after a reload
+Sat Dec 26 15:39:38 UTC 2026
+== part 7: 450 begun
+15:35:27 439 of 456 checks passed, 15 cannot work in webkit and were left out
+15:35:27 exit 1
 15:13:50 FAIL developer-networks / hmac-signer / LK-534 writes Base64URL
 15:13:50      page.goto: Timeout 60000ms exceeded.
 15:13:50 Call log:
@@ -17,5 +17,7 @@ Sat Dec 26 15:30:43 UTC 2026
 15:19:50 
 15:19:50      At limits-drawings.mjs:126
 15:19:50      The page shows: #/tool/vector-suite; in the background; message "Open an SVG or draw something. Rect, ellipse, line, polygon, pen, and text tools are in the toolbar."; focus in <canvas data-stage="" width="694" height="521" tabindex="0" role="application" aria-label="Vector canvas" aria-described
-15:29:02 frames in 3 s: 174 37.61 38.25 30.07
-15:30:12 frames in 3 s: 122 37.67 38.05 30.63
+15:35:27 439 of 456 checks passed, 15 cannot work in webkit and were left out
+15:35:27 exit 1
+15:38:17 frames in 3 s: 179 5.57 22.23 27.26
+15:39:22 frames in 3 s: 179 3.14 18.22 25.37

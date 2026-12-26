@@ -404,3 +404,64 @@
 15:30:30 begins 70724 storage.mjs / LK-757 an import that does not fit changes nothing and says why
 15:30:32 begins 70722 storage.mjs / the open Vault closes when an import in another tab has replaced the stored vault
 15:30:34 begins 70724 studio-document.mjs / writes an invoice, undoes a change, exports the PDF and restores the invoice after a reload
+15:30:44 begins 70722 studio-video.mjs / trims, turns and undoes a clip, exports the film and restores the clip after a reload
+15:30:52 begins 70723 test-programs.mjs / a check of PDF Studio begins when the first page is drawn, also when that comes long after the document
+15:30:54 begins 70724 text-studio.mjs / LK-408 the preview follows formatting, transforms, undo, Replace all, lists and opened files
+15:31:01 begins 70722 text-studio.mjs / LK-411 an input method that accepts a word with Enter does not start a new list item
+15:31:01 begins 70724 text-studio.mjs / LK-811 equal texts are reported as identical
+15:31:04 begins 70723 text-studios.mjs / a picture that cannot be used is in no undo step, and what was typed while it was opened keeps its own
+15:31:05 begins 70722 text-studios.mjs / in a window of 1280 x 640 the result of Analyze comes into view, and stays where it is when it can be seen
+15:31:06 begins 70724 text-studios.mjs / Bold leaves a selected space outside, and two paragraphs get marks of their own
+15:31:13 begins 70722 text-studios.mjs / the text boxes of Diff and Text Snippets take the whole width of 1280 pixels and look like the others
+15:31:15 begins 70724 text-tools.mjs / LK-485 an offset stays whole in front of the slash of an interval
+15:31:17 begins 70723 text-tools.mjs / LK-664 line breaks, capitals and quotes survive
+15:31:20 begins 70722 text-tools.mjs / LK-250 no amount is scaled in part, ranges with units are scaled at both ends
+15:31:23 begins 70724 text.mjs / extract-urls says when there is nothing to find
+15:31:24 begins 70723 text.mjs / apostrophes beside a hyphen stay inside of the word
+15:31:28 begins 70722 text.mjs / numbered characters and the end of an address are no colors
+15:31:29 begins 70724 text.mjs / done and open tasks of an article stay apart
+15:31:31 begins 70723 timers-planners.mjs / LK-262 without a tilt sensor the tool does not say Level
+15:31:33 begins 70722 timers-planners.mjs / LK-949 text typed in the preview stays when the size changes
+15:31:34 begins 70724 timers-planners.mjs / LK-964 two quick presses of Next play the second track, and a file that is no sound leaves the button at Play
+15:31:35 begins 70723 timers-planners.mjs / LK-959 the voice of the browser's language is chosen, and a picked one stays
+15:31:39 begins 70722 utilities.mjs / a contact has a first and a last name and no empty lines
+15:31:40 begins 70724 utilities.mjs / a small share is not shown as 0, and a whole one has no zeros behind the point
+15:31:45 begins 70724 utilities.mjs / a hue of nearly 360 degrees is 0
+15:31:54 begins 70722 values.mjs / finds the addresses in the output of tcpdump
+15:31:54 begins 70723 values.mjs / the calendar button ends a time range at its second, and leaves the next date and prices out of a time
+15:31:54 begins 70724 values.mjs / leaves names in program code
+15:31:59 begins 70724 vault-studio.mjs / a shown password of 20 characters is seen whole at every width of the window from 390 pixels on
+15:32:02 begins 70722 vault-studio.mjs / LK-089 a new master password or an erased vault in another tab locks this tab, and unsaved text stays
+15:32:09 begins 70723 vault-studio.mjs / LK-423 a backup imported into an open vault is not overwritten by the old vault
+15:32:09 begins 70724 vault-studio.mjs / the menu bar scrolls below the page header on a phone
+15:32:13 begins 70724 vector-studio-drawing.mjs / LK-431 a click that only selects keeps Redo and is no step
+15:32:13 begins 70722 vector-studio-drawing.mjs / LK-816 Undo and Redo name only steps that change something
+15:32:18 begins 70723 vector-studio-files.mjs / LK-095 a circle stays round as a path
+15:32:20 begins 70722 vector-studio-files.mjs / LK-102 shows and exports rotated, scaled and skewed shapes
+15:32:20 begins 70724 vector-studio-files.mjs / LK-102 turned text that version 1.1.0 stored appears where the file has it, or where it was moved to
+15:32:28 begins 70722 vector.mjs / Enter in the artboard draws in the middle, and the arrow keys move it
+15:32:29 begins 70723 vector.mjs / the controls of each row in Elements name their element, also after renaming it (rest-51 006)
+15:32:36 begins 70723 vector.mjs / icons without a width and a height keep their size in parts that stay as in the file
+15:32:38 begins 70724 vector.mjs / Ctrl+Z in a field takes back what the arrow keys did there, and leaves typed text and other fields to the browser
+15:32:40 begins 70722 verifier-parts.mjs / LK-272 random values that are always the same make a tool fail
+15:32:47 begins 70724 verifier.mjs / LK-703 a tool in an endless loop is named and the run goes on
+15:32:49 begins 70723 video-studio.mjs / LK-440 the shape of the project stays after a reload, and the restored timeline can be exported
+15:33:03 begins 70723 video-studio.mjs / LK-446 a clip that is rotated and flipped is exported as the preview shows it
+15:33:26 begins 70723 video-studio.mjs / LK-828 the fades are named after the sound and cannot be set without it, also after a reload
+15:33:35 begins 70724 widgets-use.mjs / each timer, the stopwatch and the interval timer are found again as they were left, and a reload asks first
+15:33:37 begins 70723 widgets-use.mjs / each track has one number
+15:33:40 begins 70723 widgets.mjs / the handles of the curve can be moved with the keyboard, and the fields follow them
+15:33:45 begins 70723 widgets.mjs / Undo keeps the focus when nothing is left to undo
+15:33:46 begins 70724 widgets.mjs / the frames stay where they are when the page is turned
+15:33:55 begins 70723 widgets.mjs / Enter held down on Disconnect does not connect again
+15:34:04 begins 70723 words.mjs / LK-019 redactor finds names behind a line break written out in letters
+15:34:16 begins 70723 words.mjs / LK-240 grouped numbers of India and with fixed spaces
+15:34:17 begins 70722 words.mjs / LK-244 summarizer keeps words that begin with a full stop
+15:34:24 begins 70722 words.mjs / LK-655 Chinese words and sentences
+15:34:24 begins 70723 words.mjs / LK-658 card numbers in any spacing, file names stay
+15:34:26 begins 70724 words.mjs / LK-658 phone numbers
+15:34:34 begins 70724 words.mjs / LK-662 time stamps and month names
+15:34:34 begins 70723 words.mjs / LK-933 upside-down text
+15:34:34 begins 70722 your-files.mjs / a Studio gets the first file of a result that it opens, and a message names it
+15:35:27 439 of 456 checks passed, 15 cannot work in webkit and were left out
+15:35:27 exit 1
