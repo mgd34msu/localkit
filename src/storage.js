@@ -170,6 +170,7 @@ const KEPT = 3500, GRACE = 1500, SETTLED = 150, ALONE = 1000; // milliseconds
 const ownChanges = new Map(); // key -> [{ id, change, fallback }] of the last moment
 const knownSteps = new Map(); // key -> [{ id, page, from, to }] of this tab and of the others, those of one tab in their order
 const otherTexts = new Map(); // key -> [{ text }] stored by other tabs while this one has changes of its own
+const arrivals = new Map(); // key -> [{ to, own, time, step }] the texts of other tabs, the own changes before, and what made the text
 const settling = new Set(); // keys that are looked at in a moment
 const redoing = new Set(); // keys with a change that takes time
 const resets = new Map(); // key -> { text, mark, old } of a value that was erased or imported in the last moment
@@ -205,6 +206,7 @@ function addRecent(map, key, entry, old) {
 function noteReset(key, reset) {
   resets.set(key, reset);
   otherTexts.delete(key);
+  arrivals.delete(key);
   soon(() => soon(() => { if (resets.get(key) === reset) resets.delete(key); }, GRACE), KEPT);
 }
 function resetHere(key, text) {
@@ -298,13 +300,29 @@ function wayTo(steps, end) {
   });
   return { end, steps: steps.filter(step => found.has(step)), ids: new Set([...found].map(({ id }) => id)), marks };
 }
+// A tab that still runs version 1.1.0 names no steps, and neither does save(). What it has stored counts. That must also be so
+// when the text is one that was there a moment ago, such as an empty list, or what was deleted there would come back. So each
+// text that arrives needs the step of another tab, and each step stands for one text. Returns the ids of the own changes that
+// ended with a text without a step, or null while its step can still come.
+function endedChanges(key) {
+  const steps = knownSteps.get(key) || [], ended = new Set();
+  for (const arrival of arrivals.get(key) || []) {
+    arrival.step ||= steps.find(({ page, to, isTaken }) => page !== pageId && to === arrival.to && !isTaken);
+    if (arrival.step) arrival.step.isTaken = true;
+    else if (Date.now() < arrival.time + SETTLED) return null;
+    else arrival.own.forEach(({ id }) => ended.add(id));
+  }
+  return ended;
+}
 function repairChanges(key) {
   settling.delete(key);
+  const ended = endedChanges(key);
+  if (!ended) { checkChanges(key); return; }
   const own = ownChanges.get(key), steps = knownSteps.get(key), now = fingerprint(textOf(key));
   // Without a step to it the value was imported or erased, and that counts.
   if (!own || redoing.has(key) || !steps?.some(({ to }) => to === now) || giveWay(key)) return;
   const here = wayTo(steps, now), isBeside = step => !here.ids.has(step.id) && [...wayTo(steps, step.to).marks].some(mark => here.marks.has(mark));
-  const lost = own.find(({ id, isPast }) => !isPast && steps.some(step => step.id === id && isBeside(step)));
+  const lost = own.find(({ id, isPast }) => !isPast && !ended.has(id) && steps.some(step => step.id === id && isBeside(step)));
   if (lost) { redo(key, lost); return; }
   // What other tabs changed before an import looks the same as what they changed after it.
   if (resets.has(key)) return;
@@ -324,7 +342,11 @@ function repairChanges(key) {
   for (const step of missing) if (there.ids.has(step.id)) step.isTried = true;
   if (first) redo(key, first, base.text);
   // This tab stored something in the meantime without having seen that text, which holds everything.
-  else if ([...here.ids].every(id => there.ids.has(id)) && saveText(key, base.text)) { tellWatchers(key); repairChanges(key); }
+  else if ([...here.ids].every(id => there.ids.has(id)) && saveText(key, base.text)) {
+    try { channel?.postMessage({ key, profile: profileName, id: last.id, page: pageId, from: last.from, to: last.to }); } catch { /* no channel */ }
+    tellWatchers(key);
+    repairChanges(key);
+  }
 }
 function redo(key, entry, base) {
   const result = applyChange(key, entry, true, base);
@@ -351,7 +373,10 @@ globalThis.addEventListener?.('storage', ({ key: name, newValue, oldValue }) => 
   const key = splitKey(name).name;
   if (newValue === ERASED_AGAIN) return;
   if (newValue === null || isImported(newValue)) resetElsewhere(key, newValue, oldValue);
-  else if (ownChanges.has(key)) addRecent(otherTexts, key, { text: newValue });
+  else if (ownChanges.has(key)) {
+    addRecent(otherTexts, key, { text: newValue });
+    addRecent(arrivals, key, { to: fingerprint(newValue), own: ownChanges.get(key), time: Date.now() });
+  }
   checkChanges(key);
   tellWatchers(key);
 });

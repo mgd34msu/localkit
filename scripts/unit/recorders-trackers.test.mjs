@@ -34,6 +34,7 @@ async function openTab(name) {
     removeItem: (key) => tab.write(key, null),
   }, { ownKeys: () => [...tab.view.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) });
   tab.write = (key, value) => {
+    const oldValue = tab.view.get(key) ?? null;
     if (value === null) tab.view.delete(key); else tab.view.set(key, value);
     tab.sent++;
     later(() => {
@@ -42,7 +43,7 @@ async function openTab(name) {
         if (other === tab) { tab.sent--; return; }
         // A tab with writes on the way keeps its own value, because that one arrives last.
         if (!other.sent) { if (value === null) other.view.delete(key); else other.view.set(key, value); }
-        for (const listener of other.storage) listener({ key });
+        for (const listener of other.storage) listener({ key, newValue: value, oldValue });
       }, LAG);
     }, LAG);
   };

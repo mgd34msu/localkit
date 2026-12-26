@@ -250,3 +250,19 @@ test('changes in an order that matters, such as adding and deleting, keep it', (
   await all.wait(12000);
   complete(all, wanted, round);
 }));
+
+test('what a tab of version 1.1.0 deletes stays deleted, also when the list looks as it did a moment ago', () => rounds(async (round) => {
+  const all = await browser(2 + round % 2), [one, old] = all.tabs;
+  let channel;
+  old.at(0, () => { channel = new BroadcastChannel('localkit-state'); channel.addEventListener('message', () => {}); });
+  one.at(1, (storage) => storage.changeStored('list', [], add('a')));
+  one.at(2, (storage) => storage.changeStored('list', [], (list) => list.filter((name) => name !== 'a')));
+  one.at(3, (storage) => storage.changeStored('list', [], add('b')));
+  await all.wait(random(120, 3000));
+  assert.deepEqual(all.read(), ['b'], `round ${round}`);
+  old.at(0, () => { localStorage.setItem(KEY, '[]'); channel.postMessage({ key: 'list', profile: 'main' }); });
+  await all.wait(400);
+  const later = burst([one], round % 2, 0);
+  await all.wait(9000);
+  complete(all, later, round);
+}));
