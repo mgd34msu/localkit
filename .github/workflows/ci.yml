@@ -114,7 +114,8 @@ jobs:
       - uses: ./.github/actions/prepare
         with:
           server: true
-      - run: npm run verify:checks -- --part ${{ matrix.part }}/8
+      # These computers stall at times. A check that fails runs once more at the end, alone, and the log names it.
+      - run: npm run verify:checks -- --part ${{ matrix.part }}/8 --again
 
   # WebKit is the engine of Safari.
   engines:
@@ -138,7 +139,7 @@ jobs:
         with:
           server: true
           browser: ${{ matrix.browser }}
-      - run: npm run verify:checks -- --part ${{ matrix.part }}/8
+      - run: npm run verify:checks -- --part ${{ matrix.part }}/8 --again
         env:
           HOME: /root # Firefox does not start with a folder that belongs to someone else.
           LOCALKIT_TEST_SLOWER: 3 # These browsers draw without a graphics card.

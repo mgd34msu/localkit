@@ -75,6 +75,24 @@ export const checks = [
     },
   },
   {
+    name: 'verify:checks --again gives a check that failed a second try and names it',
+    async run({ origin }) {
+      const failing = (times) => ({ inPage: () => (times-- > 0 ? "setTimeout(() => { throw new Error('as if by chance'); });" : '') });
+      const all = ['quoting / docker-run-builder', 'quoting / compose-generator / LK-181'], words = ['LK-180', 'LK-181'];
+      const once = await runner('verify-checks.mjs', origin, [...words, '--again'], () => false, failing(1));
+      assert.match(once.output, /^Failed the first time: quoting \/ docker-run-builder \/ LK-180 [^]*as if by chance[^]*^Passed the second time: quoting \/ docker-run-builder \/ LK-180 .*\n2 of 2 checks passed, 1 of them the second time$/m, once.output);
+      assert.doesNotMatch(once.output, /FAIL/);
+      assert.equal(once.code, 0, once.output);
+      const always = await runner('verify-checks.mjs', origin, [...words, '--again'], () => false, failing(1000));
+      for (const name of all) assert.equal(always.output.split('\n').filter((line) => line.startsWith('Failed the first time: ' + name) || line.startsWith('FAIL ' + name)).length, 2, always.output);
+      assert.match(always.output, /^0 of 2 checks passed$/m, always.output);
+      assert.equal(always.code, 1);
+      const usual = await runner('verify-checks.mjs', origin, words, () => false, failing(1));
+      assert.match(usual.output, /^FAIL quoting \/ docker-run-builder \/ LK-180 [^]*^1 of 2 checks passed$/m, usual.output);
+      assert.equal(usual.code, 1);
+    },
+  },
+  {
     name: 'verify repeats a tool whose browser ended, and goes on with a new browser',
     async run({ origin }) {
       const { code, output } = await runner('verify-tools.mjs', origin, ['word-counter', 'json-minifier', 'crc32-tool'], once);

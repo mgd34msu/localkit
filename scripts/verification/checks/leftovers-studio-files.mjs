@@ -607,6 +607,8 @@ export const checks = [
       await it.tool('brush');
       await it.drag([300, 300], [600, 500]);
       await page.waitForFunction((before) => { const list = document.querySelector('[data-minimap]').getContext('2d').getImageData(112, 104, 1, 1).data; return Math.abs(list[0] - before) > 40; }, gray(first, 112, 104), { timeout: 30000 });
+      // The end of the stroke comes with one of the next pictures of the screen.
+      await page.evaluate(() => new Promise((done) => { let left = 5; const next = () => (left-- ? requestAnimationFrame(next) : done()); next(); }));
       const stroked = await map();
       assert.ok(Array.from({ length: 200 }, (_, i) => Math.abs(gray(stroked, 50 + i, 230) - gray(first, 50 + i, 230))).every((off) => off === 0));
       for (let i = 0; i < 2; i++) await page.locator('[data-layer-vis]').first().click();

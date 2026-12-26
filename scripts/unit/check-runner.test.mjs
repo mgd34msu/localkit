@@ -78,7 +78,7 @@ test('the options of the runners are read', () => {
 });
 
 test('a wrong option ends both runners with exit code 2 and one line', async () => {
-  for (const [script, hint] of [['verify-tools.mjs', '"npm run verify -- --help" lists the options.'], ['verify-checks.mjs', 'There are --jobs N, --part N/M, --slow N and --list.']])
+  for (const [script, hint] of [['verify-tools.mjs', '"npm run verify -- --help" lists the options.'], ['verify-checks.mjs', 'There are --jobs N, --part N/M, --slow N, --again and --list.']])
     assert.deepEqual(await run(script, '--parts', '1/2'), { code: 2, stdout: '', stderr: `Unknown option --parts. ${hint}\n` });
 });
 

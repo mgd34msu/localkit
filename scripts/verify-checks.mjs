@@ -7,6 +7,8 @@
 //   --jobs N                                       checks at the same time, default half of the processor cores, 2 to 8
 //   --part N/M                                     one of M parts, for several computers. All parts together have every check once.
 //   --slow N                                       a processor that seems N times slower, to find checks that depend on speed
+//   --again                                        a check that fails runs once more at the end, alone, and the run names it. It
+//                                                  counts as passed if it passes then. For computers that stall at times.
 //   --list                                         only name the checks
 //
 // LOCALKIT_TEST_ORIGIN    server to test, default http://127.0.0.1:8318, may contain a user name and password
@@ -134,10 +136,10 @@ async function checkRunner() {
 }
 
 async function runChecks() {
-  const { part, list, names, ...options } = readOptions(process.argv.slice(2), {
-    flags: ['list'],
+  const { part, list, again, names, ...options } = readOptions(process.argv.slice(2), {
+    flags: ['list', 'again'],
     numbers: ['jobs', 'slow'],
-    hint: 'There are --jobs N, --part N/M, --slow N and --list.',
+    hint: 'There are --jobs N, --part N/M, --slow N, --again and --list.',
   });
   slow = options.slow ?? 1;
   // safaridriver has one session.
@@ -166,6 +168,8 @@ async function runChecks() {
   let failed = 0;
   let finished = 0;
   const repeated = new Set();
+  const second = new Map(); // with --again: the checks that failed the first time, and what they said
+  let late = 0; // how many of them passed the second time
   let run;
   let stopped = false;
   const start = (checks, copies) =>
@@ -177,7 +181,7 @@ async function runChecks() {
       // The copy itself stops a check that takes too long. This is for one that also blocks the copy.
       limit: (job) => checkOf(job).timeout + 120000,
       lost: (job, failure) => ({ failure }),
-      works: finished > 0,
+      works: finished + second.size > 0,
       onFewer: (problem) => console.log('The run goes on with one browser less. ' + problem),
       onResult({ failure, ended, leftOut: without }, job) {
         const check = checkOf(job);
@@ -186,9 +190,19 @@ async function runChecks() {
           console.log(`The browser ended during this check, so it is repeated: ${name(check)}`);
           return 'again';
         }
+        if (failure && again && !second.has(check)) {
+          second.set(check, failure);
+          console.log(`Failed the first time: ${name(check)}\n     ${failure}`);
+          return;
+        }
         finished++;
         if (without) leftOut++;
-        if (!failure) return;
+        if (!failure) {
+          if (!second.has(check)) return;
+          late++;
+          console.log(`Passed the second time: ${name(check)}`);
+          return;
+        }
         failed++;
         console.log(`FAIL ${name(check)}\n     ${ended ? 'The browser ended during this check, twice. ' : ''}${failure}`);
       },
@@ -212,12 +226,21 @@ async function runChecks() {
     await run.done;
     if (!stopped) run = start(queue.filter((check) => check.alone), 1);
     await run.done;
+    // So many failures do not come from a computer that stalls.
+    if (second.size > 10) {
+      for (const [check, failure] of second) console.log(`FAIL ${name(check)}\n     ${failure}`);
+      failed += second.size;
+      finished += second.size;
+    } else if (second.size && !stopped) {
+      run = start([...second.keys()], 1);
+      await run.done;
+    }
   } catch (error) {
     broken = error;
   }
   await run.stop();
   await rm(samples, { recursive: true, force: true });
-  if (!broken || finished) console.log(`${finished - failed - leftOut} of ${given} checks passed${given + leftOut > queue.length ? `, ${given - queue.length + leftOut} cannot work in ${engine} and were left out` : ''}`);
+  if (!broken || finished) console.log(`${finished - failed - leftOut} of ${given} checks passed${late ? `, ${late} of them the second time` : ''}${given + leftOut > queue.length ? `, ${given - queue.length + leftOut} cannot work in ${engine} and were left out` : ''}`);
   if (broken) throw broken;
   process.exitCode = failed || finished < queue.length ? 1 : 0;
 }

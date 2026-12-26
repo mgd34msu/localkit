@@ -352,6 +352,16 @@ export async function openSession(browser, origin, options = {}) {
   if (engine === 'firefox') browserContext.on('page', pressAgain);
   const page = await whileRunning(browser, browserContext.newPage());
   if (slower !== 1) waitLonger(slower, page, page.mainFrame?.() ?? page, page.locator?.('body') ?? page);
+  // Another address after the # loads nothing. The browser tells the app of it, which then draws the page. In Firefox that can come after goto()
+  // has returned, so the next step waits for one more message of the page.
+  if (!onDevice) {
+    const goto = page.goto.bind(page);
+    page.goto = async (address, given) => {
+      const response = await goto(address, given);
+      if (!response && address !== 'about:blank') await page.evaluate(() => new Promise((resolve) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { port1.close(); resolve(); }; port2.postMessage(0); })).catch(() => {});
+      return response;
+    };
+  }
   const log = [];
   page.on('pageerror', (error) => { if (!isHarmless(error.message, origin)) log.push('pageerror: ' + error.message); });
   page.on('console', (message) => {
