@@ -1,6 +1,93 @@
-Sat Dec 26 15:39:37 UTC 2026
-== part 1: 138 begun
-15:37:53 138 of 455 checks passed, 317 cannot work in webkit and were left out
-15:37:53 exit 0
-15:39:19 frames in 3 s: 173 3.71 9.57 16.25
-15:39:23 frames in 3 s: 179 3.57 9.44 16.17
+0  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+1  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+2  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+3  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+4  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+5  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+6  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+7  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+8  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+9  ["draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,207,370,1,0,0,370,1] -> 370x1","draw ImageBitmap 370x208 [0,0] -> 370x208","draw HTMLCanvasElement 370x208 [0,0,370,208] -> 370x208","saved 370x208 253..253","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,899,1600,1,0,0,1600,1] -> 1600x1","draw ImageBitmap 1600x900 [0,0] -> 1600x900","draw HTMLCanvasElement 16x16 [0,0,1,1] -> 1x1","one pixel 16","draw HTMLCanvasElement 1600x900 [0,-0.06,370,208.13] -> 370x208","saved 370x208 47..208"]
+{
+ "canvas high as usual": {
+  "20": "128..128",
+  "50": "128..128",
+  "100": "128..128",
+  "200": "128..128",
+  "370": "0..255",
+  "400": "128..128",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "canvas high in memory": {
+  "20": "63..192",
+  "50": "62..193",
+  "100": "60..195",
+  "200": "56..199",
+  "370": "47..208",
+  "400": "46..209",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "canvas low as usual": {
+  "20": "128..128",
+  "50": "128..128",
+  "100": "128..128",
+  "200": "128..128",
+  "370": "0..255",
+  "400": "128..128",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "canvas low in memory": {
+  "20": "255..255",
+  "50": "255..255",
+  "100": "255..255",
+  "200": "0..0",
+  "370": "0..255",
+  "400": "255..255",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "bitmap high as usual": {
+  "20": "128..128",
+  "50": "128..128",
+  "100": "128..128",
+  "200": "128..128",
+  "370": "0..255",
+  "400": "128..128",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "bitmap high in memory": {
+  "20": "63..192",
+  "50": "62..193",
+  "100": "60..195",
+  "200": "56..199",
+  "370": "47..208",
+  "400": "46..209",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "bitmap low as usual": {
+  "20": "128..128",
+  "50": "128..128",
+  "100": "128..128",
+  "200": "128..128",
+  "370": "0..255",
+  "400": "128..128",
+  "740": "0..255",
+  "800": "0..255"
+ },
+ "bitmap low in memory": {
+  "20": "255..255",
+  "50": "255..255",
+  "100": "255..255",
+  "200": "0..0",
+  "370": "0..255",
+  "400": "255..255",
+  "740": "0..255",
+  "800": "0..255"
+ }
+}
+Sat Dec 26 15:45:38 UTC 2026
