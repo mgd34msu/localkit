@@ -1,115 +1,64 @@
 
 Node.js v22.24.0
 ENDED
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
-file:///Users/runner/work/localkit/new/app.mjs:16
-  const stamp = Date.now(), watch = setTimeout(async () => { console.log('HANGS', tool, length, step); console.log(JSON.stringify(await s.page.evaluate(() => ({ calls: window.calls.filter((c) => c.pending).map((c) => c.name + ' since ' + Math.round(performance.now() - c.at)), done: window.calls.filter((c) => !c.pending).map((c) => c.name + ' ' + c.took).slice(-40), files: performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.responseEnd)), keys: Object.entries(localStorage).map(([k, v]) => k + '=' + v.slice(0, 120)), now: Math.round(performance.now()), html: document.querySelector('main')?.innerText.slice(0, 200) }))), null, 1)); process.exit(3); }, 15000); let step = 'open'; const p = await s.openTool(tool), [a, z] = tool === 'audio-suite' ? ['[data-record]', '[data-record]'] : ['[data-start]', '[data-stop]'];
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ^
-
-SyntaxError: Unexpected token ')'
-    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
-    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
-    at #translate (node:internal/modules/esm/loader:559:20)
-    at afterLoad (node:internal/modules/esm/loader:612:29)
-    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
-    at #createModuleJob (node:internal/modules/esm/loader:640:36)
-    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
-    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
-    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
-
-Node.js v22.24.0
+HANGS audio-suite 1950 open
+{
+ "calls": [
+  "tx readonly since 14850",
+  "tx readonly since 13890"
+ ],
+ "done": [
+  "idb open localkit-handles ok 30@103",
+  "tx readonly ok 7@110",
+  "arrayBuffer  ok 1@109",
+  "idb open localkit-files ok 2@110",
+  "fetch /assets/search-words-B3ekQLjh.json ok 1@2086",
+  "json  ok 0@2087"
+ ],
+ "files": [
+  "index-BAQM9w8C.js 13",
+  "index-BrrtQLwC.css 13",
+  "altered-50252.js 18",
+  "rolldown-runtime-DUjHZjTj.js 19",
+  "text-CpM0JWx7.js 19",
+  "ready-image-CXULlg6w.js 19",
+  "images-D7qn2ylx.js 19",
+  "pdf-C7bUK8OD.js 19",
+  "files-Df36SzZG.js 19",
+  "png-D6M9Kh96.js 19",
+  "shown-links-B7HFR-38.js 19",
+  "results-BJjuMrq6.js 19",
+  "result-chart-DTEn5TVl.js 19",
+  "diff-BsfKxh9A.js 19",
+  "manifest.webmanifest 28",
+  "widgets-h_3H0ix0.js 80",
+  "film-colors-5XERJZ-N.js 81",
+  "media-B0Ckx0sV.js 81",
+  "gif-DhvVvQZ3.js 81",
+  "pdf-text-De3cX5xT.js 81",
+  "bidi-DM15W2qo.js 81",
+  "drawn-words-CM96iTrw.js 81",
+  "pictures-D7S6l2km.js 81",
+  "pdf-image-Bzf0CYMd.js 81",
+  "picture-colors-Dr-Ao5lw.js 81",
+  "sound-CuMk3dZA.js 81",
+  "color-vision-D-PEt8m0.js 81",
+  "suite-audio-DwcvGdrC.js 108",
+  "number-fields-D7MoDu-9.js 108",
+  "search-words-B3ekQLjh.json 2086"
+ ],
+ "keys": [
+  "localkit-held:main:audio:my4hgjs7p3athd=1798293399847",
+  "localkit-held:main:audio:my4hg1k9z6bx3z=1798293376234",
+  "localkit:history=[\"audio-suite\",\"voice-recorder\",\"webcam-recorder\"]",
+  "localkit:your-files=[{\"id\":\"1798293411513-ww2mkz\",\"name\":\"audio-recording-2026-12-26T13-56-51.m4a\",\"tool\":\"voice-recorder\",\"toolName\":\"Voice",
+  "localkit-held:main:audio:my4hgt5lwm3u7u=1798293411993",
+  "localkit-leaving:main:audio={\"savedAt\":1798293416048,\"title\":\"Recording 1 and 3 more\",\"text\":\"{\\\"savedAt\\\":1798293416048,\\\"projectTitle\\\":\\\"Recordin",
+  "localkit-held:main:audio:my4hgbbmc9mjb0=1798293388882",
+  "localkit-closed:main:audio=1798293416049",
+  "localkit:usage={\"webcam-recorder\":10,\"voice-recorder\":5,\"audio-suite\":5}",
+  "localkit:autosave-audio={\"savedAt\":1798293402836,\"projectTitle\":\"Recording 1 and 2 more\",\"tracks\":[{\"name\":\"Recording 1\",\"trimStart\":0,\"trimEnd\""
+ ],
+ "now": 14964,
+ "html": "Audio Studio\n\nLoading…"
+}
