@@ -77,7 +77,7 @@ export function drawSmooth(ctx, image, ...area) {
   let source = image;
   const use = next => { if (source !== image) source.width = source.height = 0; source = next; from = [0, 0, next.width, next.height]; };
   const seen = across && down;
-  while (seen && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages()) use(halved(source, from, tooLong(from[2], across), tooLong(from[3], down)));
+  for (let next; seen && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages() && (next = halved(source, from, tooLong(from[2], across), tooLong(from[3], down)));) use(next);
   const last = [tooLong(from[2], across, 1.3), tooLong(from[3], down, 1.3)];
   const small = seen && last.includes(true) && !averages() && twiceHalved(source, from, [x, y, width, height], matrix, [across, down], last);
   if (small) {
@@ -109,12 +109,13 @@ function twiceHalved(image, from, area, { a, b, c, d, e, f }, size, [across, dow
   } else ctx.drawImage(image, ...from, 0, 0, ...large);
   const small = halved(canvas, [0, 0, ...large], across, down);
   canvas.width = canvas.height = 0;
-  return { canvas: small, at: straight && at };
+  return small && { canvas: small, at: straight && at };
 }
 const sizeOf = image => [image.videoWidth || image.naturalWidth || image.width, image.videoHeight || image.naturalHeight || image.height];
 // Whether this browser uses every pixel by itself: a white square of 4 × 4 pixels on 16 × 16 gives 16 in one pixel, or 255
-// when only the pixels in the middle count.
-let averaging;
+// when only the pixels in the middle count. Safari passes with a factor of 2, 4, 8 or 16 and skips pixels with others, so it is
+// not asked.
+let averaging = isSafari ? false : undefined;
 function averages() {
   if (averaging !== undefined) return averaging;
   const large = anyCanvas(16, 16), small = anyCanvas(1, 1).getContext('2d'), ctx = large.getContext('2d');
@@ -124,9 +125,10 @@ function averages() {
   small.drawImage(large, 0, 0, 1, 1);
   return averaging = small.getImageData(0, 0, 1, 1).data[0] < 128;
 }
-// A part of a picture in half the width, half the height, or both.
+// A part of a picture in half the width, half the height, or both. Returns null where Safari has no room for it.
 function halved(image, [x, y, width, height], across, down) {
   const canvas = anyCanvas(across ? Math.ceil(width / 2) : width, down ? Math.ceil(height / 2) : height);
+  if (isSafari && !canvasWorks(canvas)) { canvas.width = canvas.height = 0; return null; }
   canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
