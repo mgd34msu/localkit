@@ -334,7 +334,7 @@ function redactedComments(rows, shortLines, unsure) {
     // Text with capitals, small letters and digits and no space is taken as part of a key.
     const blob = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}$/.test(value) && mixed(value);
     wrapped = blob;
-    run = blob && !value.endsWith('=') && !row.text.trimEnd().endsWith('\\') ? value.match(/[A-Za-z0-9+/]+$/)[0] : '';
+    run = blob && !value.endsWith('=') && !row.text.trimEnd().endsWith('\\') ? value.match(/(?<![A-Za-z0-9+/])[A-Za-z0-9+/]+$/)[0] : '';
     if (cut < 0 && blob && longBase64.test(body)) return null;
     // A quote that is opened after a = and not closed goes on in the next comment lines.
     const assigned = '=' + value, open = cut < 0 ? null : [...assigned.matchAll(/=[ \t]*(["'`])/g)].find(match => !assigned.includes(match[1], match.index + match[0].length));

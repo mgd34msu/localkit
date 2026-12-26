@@ -32,7 +32,7 @@ export function runs(line) {
   const { levels, paragraphs } = resolved(line), all = Array.from(levels), found = [];
   // Joiners inside a word have no direction of their own.
   for (let i = 1; i < all.length; i++) if (/^(?:BN|LRE|RLE|LRO|RLO|PDF)$/.test(kindOf(line[i]))) all[i] = all[i - 1];
-  for (let i = line.search(/[\s\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]*$/); i < all.length; i++) all[i] = paragraphs[0].level;
+  for (let i = line.search(/(?<![\s\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069])[\s\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]*$/); i < all.length; i++) all[i] = paragraphs[0].level;
   for (const [i, level] of all.entries()) if (found.at(-1)?.level === level) found.at(-1).to = i + 1; else found.push({ from: i, to: i + 1, level });
   for (let level = Math.max(...all); level > 0; level--) {
     for (let i = 0; i < found.length; i++) {

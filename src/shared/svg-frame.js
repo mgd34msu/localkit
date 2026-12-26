@@ -1,4 +1,5 @@
 // Asks the browser how it lays out the svg element of a file.
+import { pieceReader } from './pieces.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -26,7 +27,8 @@ const ANY = listed('outline-width outline-offset box-shadow filter clip-path bac
 const isStyled = /\b(?:padding|margin|border|outline|box-shadow|filter|clip-path|inset|left|top|right|bottom|transform|translate|scale|rotate|background|mask)/;
 const isRadius = name => name.endsWith('radius');
 // Changes every length in a value of CSS. What is in quotes or in url() is none.
-const lengths = (text, write) => text.replace(/url\((?:"[^"]*"|[^)]*)\)|"[^"]*"|(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)px/g, (all, value) => value === undefined ? all : Number(value) ? write(Number(value)) : '0px');
+const quotedOrLength = pieceReader(closed => String.raw`url\((?:"[^"]*"\)|${closed('[^)]*', '\\)')})|"[^"]*"|(-?(?:(?<!\d)\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)px`);
+const lengths = (text, write) => quotedOrLength.replace(text, (all, value) => value === undefined ? all : Number(value) ? write(Number(value)) : '0px');
 const share = (value, whole) => String(Number((value / whole * 100).toPrecision(9)));
 async function sizeOf(markup) {
   const link = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' })), image = new Image();

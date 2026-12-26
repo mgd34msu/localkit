@@ -43,6 +43,7 @@ const left = [
   ['shared/extract-values.js', '(?:^|[\\n\\r\\t,;', 200, 'the text beside a date'],
   ['shared/extract-values.js', '(?:(?<![\\p{L}\\p', 200, 'the text beside a date'],
   ['shared/hex-colors.js', '^\\/$|[./?].*\\/', 100, 'the last 100 characters'],
+  ['shared/holidays.js', '(?:(?<![\\p{L}\\p{N}])(?:to', 1000, 'longer lines are refused'],
   ['shared/holidays.js', '(?<!\\p{L})()(?', 1000, 'longer lines are refused'],
   ['shared/holidays.js', '(?:[-=~]+>|(?<', 1000, 'longer lines are refused'],
   ['shared/holidays.js', '[,;|+&]|(?<!\\p', 1000, 'longer lines are refused'],
