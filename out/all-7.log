@@ -367,3 +367,40 @@
 15:28:12 begins 70723 running-tools.mjs / LK-319 a Studio keeps the saved work when it is chosen under Send output to, and offers the result
 15:28:13 begins 70722 running-tools.mjs / LK-324 a result for earlier input says so, also when the tool was still working
 15:28:19 begins 70724 running-tools.mjs / notes and unreadable input are shown above a result and stay text
+15:28:24 begins 70724 scanners-ciphers.mjs / LK-232 hides whole addresses with numbers behind them, and ends a phone number in front of a year
+15:28:27 begins 70722 scanners-ciphers.mjs / LK-646 finds the listed secrets and nothing in ordinary text
+15:28:28 begins 70723 scanners-ciphers.mjs / LK-234 reads its own numbers again
+15:28:29 begins 70724 scanners-ciphers.mjs / LK-929 decrypts copied text with empty lines around it over plain HTTP
+15:28:35 begins 70722 search.mjs / a tool that has just the typed text as an expression comes first, and authorization, organization and frames mean what they say
+15:28:36 begins 70723 security.mjs / a single login of curl is found however it is written, and the user of a docker command is none
+15:28:38 begins 70724 security.mjs / a photo whose EXIF part contradicts itself is named and counted as not readable
+15:28:47 begins 70722 server.mjs / LK-020 URL Status Batch gives up after the chosen time
+15:28:50 begins 70723 server.mjs / LK-283 after a new port, a link to the new address stays on the page
+15:28:51 begins 70724 server.mjs / LK-768 the server password box is one line high
+15:28:53 begins 70722 shared-controls.mjs / LK-096 b works in image-editor while the page itself has the focus
+15:28:58 begins 70722 shared-controls.mjs / LK-096 shortcuts stay quiet while the user types, chooses from a list or uses a dialog
+15:28:59 begins 70724 shared-controls.mjs / LK-296 dialogs and menus of data-suite close with Escape and keep the Tab key inside
+15:29:01 begins 70723 shared-controls.mjs / LK-296 the settings dialogs of the Studios close with Escape too
+15:29:02 begins 70722 shared-controls.mjs / LK-135 a file from Your Files stays in social-suite when the last session takes long to come back
+15:29:10 begins 70724 shared-controls.mjs / LK-292 layer names with markup appear as text in the Image Editor
+15:29:15 begins 70724 shared-controls.mjs / LK-334 file inputs of the other Studios and widgets can take the same file again
+15:29:15 begins 70723 shared-controls.mjs / LK-724 TIFF files open with the right colours, or the message says that this kind cannot be opened
+15:29:17 begins 70724 shared-controls.mjs / LK-724 the GIF Editor adds pictures in the order they were chosen, and drops those chosen before another GIF
+15:29:18 begins 70722 shared-controls.mjs / LK-778 every Studio downloads its work, and leaving it frees the files and causes no error
+15:29:24 begins 70724 social-studio.mjs / LK-404 the left and right alignment show the whole headline, inside the safe area at every size
+15:29:25 begins 70723 social-studio.mjs / LK-806 the zoom label and slider show the real scale
+15:29:35 begins 70724 spreadsheets-maps.mjs / LK-072 the Excel export keeps text that starts with =, codes with a colon and long numbers
+15:29:35 begins 70723 spreadsheets-maps.mjs / LK-377 an .xls file is refused and the open workbook stays
+15:29:40 begins 70723 spreadsheets-maps.mjs / LK-153 a building outline survives the default tolerance
+15:29:43 begins 70724 spreadsheets-maps.mjs / LK-515 a third column is not part of the count
+15:29:48 begins 70723 start-size.mjs / 001 a run whose part cannot be loaded says so, and other tools go on
+15:29:57 begins 70723 storage.mjs / LK-008 an encrypted profile with a draft of 190,000 characters can be exported and imported
+15:30:00 begins 70724 storage.mjs / LK-039 importing a backup without files keeps the copies that are in this browser over plain HTTP
+15:30:09 begins 70723 storage.mjs / LK-054 a card that could not be stored is not listed
+15:30:15 begins 70723 storage.mjs / LK-054 words typed just before closing the tab stay in a document of 400,000 characters, with localStorage nearly full, over plain HTTP
+15:30:18 begins 70724 storage.mjs / LK-054 a default tool for a dropped file type is not claimed as set when browser storage is full
+15:30:23 begins 70724 storage.mjs / LK-054 a second tab shows changed favorites, also when the message arrives before the new value
+15:30:27 begins 70723 storage.mjs / LK-331 encrypted profile backups work over plain HTTP and open on localhost and the other way round
+15:30:30 begins 70724 storage.mjs / LK-757 an import that does not fit changes nothing and says why
+15:30:32 begins 70722 storage.mjs / the open Vault closes when an import in another tab has replaced the stored vault
+15:30:34 begins 70724 studio-document.mjs / writes an invoice, undoes a change, exports the PDF and restores the invoice after a reload
