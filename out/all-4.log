@@ -124,3 +124,116 @@
 15:30:17 begins 12479 leftovers-vault.mjs / empty fields, missing titles, single things and a locked vault get their own sentences
 15:30:23 begins 12479 leftovers-vector.mjs / blend modes look the same in isolated groups, in groups with an opacity and in groups that stay as in the file
 15:30:30 begins 12479 leftovers-vector.mjs / long paths and pictures that are used often stay in the file once
+15:30:42 begins 12479 leftovers-vector.mjs / an SVG in Latin-1 shows its letters
+15:30:45 begins 12478 leftovers-video.mjs / a value being typed stays while more clips arrive
+15:30:49 begins 12479 leftovers-video.mjs / why an export or a saved frame failed is said in the line at the top, and a stopped export does not stay there
+15:30:51 begins 12478 leftovers-widgets.mjs / a drawing that cannot be stored is named, is back after another page, and the message goes away
+15:30:57 begins 12478 leftovers-widgets.mjs / a draft that was erased in another tab stays erased
+15:31:03 begins 12478 leftovers-widgets.mjs / a slider moves only the sound that is playing
+15:31:07 begins 12478 limits-android.mjs / every canvas is kept in the memory of the page, unless it asks for something else
+15:31:11 begins 12478 limits-charts.mjs / the chart of Data Studio on a phone tells long names apart, also in its PNG, and is read with the keyboard
+15:31:17 begins 12478 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:31:17 begins 12479 limits-drawings.mjs / what is drawn on the page comes back when the browser has started its graphics process again
+15:31:21 begins 12478 limits-encodings-review.mjs / a secret in lines of 65 characters, and one in a comment, leave nothing in the copy
+15:31:22 begins 12479 limits-encodings.mjs / a playlist and a drawing in an old encoding are read again
+15:31:25 begins 12478 limits-fields.mjs / both handles can be reached with Tab and moved with the arrow keys, on a phone too
+15:31:27 begins 12479 limits-iphone.mjs / on a phone a finger moves a headline that it touches, and scrolls the page beside it
+15:31:27 begins 12478 limits-pdf-letters-review.mjs / text behind pictures is found by Poppler, by pdf.js and by PDF to Text, in the right order
+15:31:29 begins 12479 limits-pdf-letters.mjs / Hebrew and Arabic in PDF Studio are letters in the file and stand where the page shows them
+15:31:32 begins 12478 limits-plain-http.mjs / RSA keys over plain HTTP are ready in seconds, and OpenSSL reads them
+15:31:34 begins 12479 limits-privacy.mjs / hides a local number behind the number of a table
+15:31:37 begins 12479 limits-readers.mjs / an error is an alert when Run was pressed, and is said after a pause while someone types
+15:31:38 begins 12478 limits-readers.mjs / the menus of data-suite are menus with a name, and all they hold are menu items
+15:31:41 begins 12478 limits-readers.mjs / the menus of gif-editor are menus with a name, and all they hold are menu items
+15:31:42 begins 12479 limits-readers.mjs / the message line of a dialog is laid out before it has words, and the line behind the dialog is silent until it closes
+15:31:45 begins 12478 limits-readers.mjs / after the last element is deleted on the list, the list has the focus and says that it is empty
+15:31:48 begins 12479 limits-readers.mjs / the presets for a new project in document-suite keep the focus and say which one is chosen
+15:31:49 begins 12478 limits-safari.mjs / Tab reaches every control in the dialogs of pdf-suite and stays there, also where the browser goes with it only to fields
+15:31:51 begins 12479 limits-safari.mjs / Tab reaches every control in the dialogs of vault-suite and stays there, also where the browser goes with it only to fields
+15:31:56 begins 12479 limits-safari.mjs / a TIFF file without any picture data is named as damaged where the browser would open an empty picture
+15:32:00 begins 12479 limits-vault-review.mjs / a project stays when a tab of 1.1.0 stores its own in its place, closed meanwhile
+15:32:03 begins 12478 limits-vault.mjs / "Keep" also counts when the browser reports late what a tab of 1.1.0 has stored, localhost
+15:32:04 begins 12479 limits-vault.mjs / an entry that was deleted here and that a tab of 1.1.0 stores again after a reload comes with a question, localhost
+15:32:10 begins 12479 linters.mjs / LK-002: a heading with single digits and zero bytes behind it, and codes beside zero bytes, are not read as UTF-16
+15:32:11 begins 12478 main.mjs / a result that is only a chart does not count as a tool that has not run
+15:32:16 begins 12478 main.mjs / a dropped file that cannot be read is named, also when nothing else that was dropped fits
+15:32:18 begins 12479 main.mjs / an element that the Tab key reached is not left under the top bar, also where the browser does not scroll
+15:32:20 begins 12478 main.mjs / percentages have a line each, typed digits stay, and messages name the line
+15:32:22 begins 12479 main.mjs / English lines with Arabic or Hebrew words keep their order, and phone numbers begin with their first digits
+15:32:25 begins 12479 main.mjs / long names with a number are cut under a chart instead of left out
+15:32:28 begins 12479 main.mjs / buttons and links in the lists of the home page, Recent files and the folder rules say what they belong to
+15:32:29 begins 12478 media-tools.mjs / LK-205 LK-914 new chapters replace the old ones, tags and tracks stay
+15:32:32 begins 12479 media-tools.mjs / LK-468 pictures of transport streams come from the requested times, also between two full ones
+15:32:41 begins 12479 media-tools.mjs / LK-614 gray pictures keep their shades in GIF stickers
+15:32:47 begins 12478 media.mjs / LK-206 a clip whose subtitle track has no cues does not remove those of the others: SRT in MKV
+15:33:00 begins 12479 media.mjs / LK-206 clips that store sound and picture in another order
+15:33:08 begins 12478 media.mjs / LK-122 LK-470 the cover picture and further video tracks are kept: subtitle-burner
+15:33:10 begins 12479 media.mjs / Chapter Editor replaces the chapters that a file already has
+15:33:16 begins 12479 media.mjs / title and artist of the first video are kept from every format, also by Video Compare
+15:33:25 begins 12478 media.mjs / LK-120 WebM output of a moving clip with stereo sound: video-joiner
+15:33:37 begins 12478 media.mjs / LK-206 equal clips are still copied without encoding
+15:33:43 begins 12478 media.mjs / LK-470 odd picture sizes: deinterlace-tool
+15:33:44 begins 12479 media.mjs / LK-607 the sample rate stays
+15:33:54 begins 12478 media.mjs / LK-838 a start past the end is refused
+15:34:25 begins 12478 media.mjs / cues of a WebVTT file on neighbouring lines keep their order, and Hebrew text starts on the right
+15:34:34 begins 12479 media.mjs / marks for the direction set the side of a WebVTT cue, and signs written as numbers are drawn
+15:34:49 begins 12479 media.mjs / a first chapter that starts later keeps its time, also in MP4 files
+15:35:20 begins 12478 media.mjs / a note names the fades that were shortened, and only those
+15:35:47 begins 12478 music-games.mjs / LK-265 every gate has its own usual symbol
+15:35:51 begins 12479 music-games.mjs / LK-969 a game can be played from the keyboard without losing the place
+15:35:52 begins 12478 navigation.mjs / LK-304 the names of certificate and key go away once they are sent
+15:35:54 begins 12479 navigation.mjs / LK-749 ext: narrows the list of all tools and the search
+15:35:56 begins 12478 navigation.mjs / LK-761 screen readers are told the chosen result and how many there are at 375 pixels
+15:35:58 begins 12478 navigation.mjs / erased data does not come back from another tab, nor a deleted key from the same one
+15:35:58 begins 12479 navigation.mjs / the renaming of a file ends with any press elsewhere, also a right click, a middle click or a drag
+15:36:06 begins 12478 navigation.mjs / LK-304 a backup passphrase that does not fit is named, and its field gets the focus
+15:36:11 begins 12478 numbers.mjs / LK-110 json-to-csv shows and saves a whole number above 2^53 unchanged
+15:36:13 begins 12479 numbers.mjs / LK-110 env-studio shows and saves a whole number above 2^53 unchanged
+15:36:15 begins 12478 numbers.mjs / LK-112 an empty cell is no outlier and stays in clean.csv
+15:36:15 begins 12479 numbers.mjs / LK-110 jwt-inspect keeps a 64-bit expiry time and says that the token has not expired
+15:36:19 begins 12479 numbers.mjs / LK-147 the sample join keeps the city of the second table
+15:36:19 begins 12478 numbers.mjs / LK-460 a workbook with 150,000 rows
+15:36:23 begins 12479 numbers.mjs / LK-864 a high outlier among four values is found
+15:36:27 begins 12479 odt-rtf-epub.mjs / LK-216 Markdown becomes the text of the book
+15:36:31 begins 12479 offline.mjs / LK-270 with full storage, a file that the server delivers is used without being kept
+15:36:42 begins 12479 offline.mjs / LK-320 LaTeX without the files of Biber names TeX only for a document that needs them
+15:36:46 begins 12478 offline.mjs / tools that ask an address reach the server itself and not the copy for offline use
+15:37:03 begins 12478 older-browsers.mjs / pictures are taken out of a PDF in a browser of early 2024
+15:37:08 begins 12478 pdf-pages.mjs / LK-015 LK-123 pdf-split keeps nothing of the other pages, but the form and bookmarks of its own
+15:37:10 begins 12479 pdf-pages.mjs / LK-124 pdf-page-numbers marks rotated, cropped and shifted pages where the reader sees them
+15:37:12 begins 12478 pdf-pages.mjs / LK-124 a stamp page lies on the visible part of every page
+15:37:15 begins 12479 pdf-pages.mjs / LK-128 filled-in form values are drawn on the new pages, and a note says so
+15:37:25 begins 12478 pdf-pages.mjs / LK-128 pdf-flatten keeps amounts, dates and fonts of a form, and draws only values that the file does not show
+15:37:29 begins 12478 pdf-pages.mjs / LK-128 the name under which a tick is stored makes no difference
+15:37:33 begins 12478 pdf-pages.mjs / LK-015 replaced form values do not stay in the file
+15:37:35 begins 12479 pdf-pages.mjs / LK-080 rotating in PDF Studio adds to the rotation that a page has
+15:37:41 begins 12478 pdf-studio-export.mjs / LK-083 a watermark stands in the middle of the page and fits on it, and the page shows it before the export
+15:37:42 begins 12479 pdf-studio-export.mjs / LK-796 a merge that fails leaves the history as it is
+15:37:47 begins 12479 pdf-studio.mjs / LK-077 ink comes back after a reload and can be cleared as soon as it is drawn
+15:37:52 begins 12478 pdf-studio.mjs / LK-390 ink is as sharp in the file after zooming out as before, and lies where it was drawn
+15:37:56 begins 12479 pdf-studio.mjs / work of version 1.1.0 opens with its ink and pictures, also on a page whose corners are stored in reverse
+15:37:57 begins 12478 pdf-studio.mjs / one page is a page, not pages
+15:38:01 begins 12478 pdf-studio.mjs / a line, a thin highlight or a small text on top of a larger mark can be grabbed from beside it with a finger, and the larger one everywhere else
+15:38:03 begins 12479 pdf-studio.mjs / the page, its ink and the thumbnails have as many pixels as the screen of a phone
+15:38:08 begins 12479 pdf-studio.mjs / files dropped on the page list that cannot be opened are named at the end, and the others are in the document
+15:38:16 begins 12479 pdf-text.mjs / LK-106 says so when a font cannot be loaded, and works again afterwards
+15:38:19 begins 12479 pdf-text.mjs / LK-106 LK-107 prints file trees and line drawing in code blocks
+15:38:19 begins 12478 pdf-text.mjs / LK-144 LK-497 prints every line inside its label, in any script
+15:38:24 begins 12479 pdf-text.mjs / LK-451 keeps the footer off the page number, the watermark on the page and the title off the logo
+15:38:27 begins 12478 pdf-text.mjs / LK-450 leaves out a picture that was cut off instead of stopping the page
+15:38:31 begins 12478 pdf-tools.mjs / LK-125 a watermark that needs more lines does not print them over each other
+15:38:32 begins 12479 pdf-tools.mjs / LK-212 the sheet grows and the marks lie outside the page
+15:38:36 begins 12478 pdf-tools.mjs / LK-478 a wrong or missing password gives the same message in all tools
+15:38:37 begins 12479 pdf-tools.mjs / LK-624 thumbnails keep their shape
+15:38:41 begins 12479 pdf-tools.mjs / LK-923 no worker is left behind
+15:38:49 begins 12479 pdf.mjs / Arabic, Hebrew and Japanese text comes out in reading order with ordinary letters, and the viewer finds it
+15:38:49 begins 12478 pdf.mjs / a PDF without its end opens in every tool, with the same note
+15:39:05 begins 12478 pdf.mjs / a place outside of the page is named with its page, and nothing is given out without the addition
+15:39:08 begins 12479 personal.mjs / hides phone numbers behind words of other languages, in lists and beside other numbers
+15:39:14 begins 12479 personal.mjs / hides the same account numbers as Text Redactor
+15:39:19 begins 12479 phones.mjs / a country code before a spaced hyphen, a cut card and years; marks, ports and a dump stay
+15:39:23 begins 12479 phones.mjs / a number is listed whole in front of postcodes, hours and names, amounts and dates are not
+15:39:27 begins 12479 phones.mjs / a list goes on behind a number that is hidden already, and a name behind a number counts
+15:39:30 begins 12479 playgrounds.mjs / LK-225 a failure in an async function is reported unless something handles it
+15:39:34 begins 12478 playgrounds.mjs / LK-219 the script works on a real page: innerHTML, createElement, styles, events, forms and timers
+15:39:35 begins 12479 playgrounds.mjs / LK-219 localStorage works like that of a browser
