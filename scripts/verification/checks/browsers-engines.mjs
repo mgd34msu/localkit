@@ -20,7 +20,34 @@ const lateCamera = () => {
   };
 };
 
+// A film that the browser refuses twice and then opens, as WebKit on Linux does while the computer is busy.
+const refusedTwice = () => {
+  globalThis.GestureEvent ??= class {};
+  const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src'), { load } = HTMLMediaElement.prototype, waiting = new WeakMap();
+  const next = (video) => {
+    const film = waiting.get(video);
+    if (!film) return false;
+    if (film.refusals++ < 2) set.call(video, URL.createObjectURL(new Blob(['no film']))); else { waiting.delete(video); set.call(video, film.address); }
+    return true;
+  };
+  window.films = 0;
+  Object.defineProperty(HTMLMediaElement.prototype, 'src', { configurable: true, get, set(address) { if (!/^blob:/.test(address)) { set.call(this, address); return; } window.films++; waiting.set(this, { address, refusals: 0 }); next(this); } });
+  HTMLMediaElement.prototype.load = function () { if (!next(this)) load.call(this); };
+};
+
 export const checks = [
+  ...['video-trim-widget', 'video-suite'].map((tool) => ({
+    tool,
+    name: `a film that the browser refuses at the first tries is opened in ${tool}`,
+    async run({ open }) {
+      const page = await (await open({ init: refusedTwice })).openTool(tool);
+      const film = toolCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:r=10:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-f', 'mp4', '-movflags', 'frag_keyframe', '-']);
+      await page.locator('#tool-widget input[type=file]').first().setInputFiles({ name: 'film.mp4', mimeType: 'video/mp4', buffer: film });
+      await page.waitForFunction(() => /^(Loaded|Added)|cannot|could not/i.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 20000 });
+      assert.match(await page.locator('#tool-widget [role=status]').first().textContent(), /^(Loaded|Added)/);
+      assert.ok(await page.evaluate(() => window.films));
+    },
+  })),
   ...['video-trim-widget', 'video-suite'].map((tool) => ({
     tool,
     name: `a picture with the name of a film is refused in ${tool}`,

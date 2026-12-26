@@ -22,6 +22,7 @@ import { showEncodings } from './shared/encoding-choice.js';
 import { areaInFile, areaOnScreen, clipLength, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
+import { openAgain } from './shared/film-again.js';
 import { needsCanvas, prepareFilm } from './shared/film-player.js';
 import { withLength } from './shared/webm-length.js';
 import { filmAddress } from './shared/touch-safari.js';
@@ -432,6 +433,7 @@ export function mountVideoStudio(host) {
   // `start` is the time at which the browser shows the first picture, and `sure` whether it can be remembered.
   const probeVideo = file => new Promise((resolve, reject) => {
     const v = document.createElement('video');
+    openAgain(v);
     v.preload = 'auto';
     v.muted = true;
     let url;
@@ -463,8 +465,6 @@ export function mountVideoStudio(host) {
       done();
     };
     v.onerror = () => { reject(new Error('probe')); done(); };
-    // WebKit on Linux waits without end for the subtitles of some MKV files.
-    v.onstalled = () => setTimeout(() => { if (!v.readyState) v.onerror(); }, 10000);
     playedAs(file).then(blob => { url = URL.createObjectURL(blob); v.src = filmAddress(url); });
   });
   // When the browser shows the first picture of a file. Parts that were cut out of a recording can begin at any time.
@@ -519,6 +519,7 @@ export function mountVideoStudio(host) {
       if (length === undefined) { thumbs.delete(file); return; }
       // Safari draws a video only when it stands in the page and could be seen.
       const v = document.createElement('video'), url = URL.createObjectURL(await playedAs(file));
+      openAgain(v);
       v.setAttribute('aria-hidden', 'true');
       v.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none';
       v.toggleAttribute('data-drawn', needsCanvas(file)); // no place on the page

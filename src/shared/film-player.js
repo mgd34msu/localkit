@@ -1,3 +1,5 @@
+import { openAgain } from './film-again.js';
+
 // WebM films in Safari 27.2. As soon as a <video> with such a film has a place on the page, Safari stops the whole tab for
 // good: its player takes a lock (platformVideoLayer) and then waits for the same lock (videoLayerSize). Without a place on the
 // page the player works. So LocalKit draws its pictures on a canvas there, with buttons of its own where the video had them.
@@ -13,6 +15,7 @@ export const needsCanvas = file => version >= 26 && (/webm|matroska/i.test(file.
 const drawn = new WeakMap(); // video → what ends its canvas
 /** Call it before the video on the page gets the address of `file`. */
 export function prepareFilm(video, file) {
+  openAgain(video);
   drawn.get(video)?.();
   drawn.delete(video);
   video.toggleAttribute('data-drawn', needsCanvas(file));
