@@ -50,7 +50,7 @@ export const checks = [
           await page.evaluate(open);
           await arrived;
           await leave();
-          assert.equal((await failed).failure().errorText, 'net::ERR_ABORTED');
+          assert.match((await failed).failure().errorText, /^(?:net::ERR_ABORTED|cancelled)$/); // WebKit on a Mac says it in its own words.
         }
         assert.deepEqual(log, []);
         // Chromium calls the file of a worker that does not arrive by the same name.

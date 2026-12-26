@@ -190,8 +190,8 @@ function compareSigns({ words, font, room, width, height, shown }) {
     };
     const own = score(sign);
     const [likest, most] = others.map((other) => [other, score(other)]).reduce((a, b) => (b[1] > a[1] ? b : a));
-    // Some fonts draw I and l alike.
-    if (most > own + 0.01) return `sign ${i + 1} looks like "${likest}" and not like "${sign}" (${most.toFixed(3)} and ${own.toFixed(3)})`;
+    // Some fonts draw I and l alike, and those of Apple and Android as two bars whose heights differ by a dot or two.
+    if (most > own + ('Il'.includes(sign) && 'Il'.includes(likest) ? 0.05 : 0.01)) return `sign ${i + 1} looks like "${likest}" and not like "${sign}" (${most.toFixed(3)} and ${own.toFixed(3)})`;
     if (own < (sign === ' ' ? 0.6 : 0.93)) return `sign ${i + 1} does not look like "${sign}" (${own.toFixed(3)})`;
   }
 }

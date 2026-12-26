@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import { gpsJpeg, pixel } from '../metadata-samples.mjs';
+import { onMac } from '../other-browsers.mjs';
 import { pemBlock } from '../scanner-samples.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'security-'));
@@ -171,7 +172,10 @@ export const checks = [
       assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['4', '1', '3']);
       assert.match(content, /The metadata of 3 photos could not be read, so they may still hold a position: pointer\.jpg, zeros\.jpg, short\.jpg/);
       for (const id of ['exif-viewer', 'image-metadata']) {
-        assert.match((await runTool(id, { files: paths[3] })).content, /metadata block that could not be read/, id);
+        // macOS does not open such a photo at all.
+        const short = await runTool(id, { files: paths[3] });
+        if (onMac) assert.equal(short.error, 'short.jpg could not be opened. This JPEG file could not be read. It may be damaged.', id);
+        else assert.match(short.content, /metadata block that could not be read/, id);
         assert.doesNotMatch((await runTool(id, { files: paths[0] })).content, /could not be read/, id);
       }
     },

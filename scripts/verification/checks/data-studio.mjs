@@ -607,12 +607,14 @@ export const checks = [
       await says(page, 'Loaded wide.csv', 60000);
       // The file has 558,694,978 bytes, as in version 1.1.0: more than a text of Chromium holds, and less than one of Firefox or Safari.
       const isEnough = await page.evaluate(() => { try { let text = 'a'.repeat(1024); while (text.length < 2 ** 29) text += text; return true; } catch { return false; } });
+      // Playwright's WebKit on a Mac cannot fetch the address of such a large file, which Safari can.
+      await page.evaluate(() => { const { createObjectURL } = URL; URL.createObjectURL = (file) => { window.exported = file; return createObjectURL.call(URL, file); }; });
       await studio.menu('exp:html');
       await page.waitForFunction(() => /^Export (?:ready|failed)/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 200000 });
       if (!isEnough) assert.match(await studio.status(), /^Export failed\. The file would be longer than the browser allows\./);
       else {
         assert.equal(await studio.status(), 'Export ready: data-studio.html');
-        const [size, end] = await page.evaluate(async () => { const file = await (await fetch(document.querySelector('[data-export-links] a').href)).blob(); return [file.size, await file.slice(-32).text()]; });
+        const [size, end] = await page.evaluate(async () => [window.exported.size, await window.exported.slice(-32).text()]);
         assert.ok(size > 558e6 && size < 559e6, String(size));
         assert.ok(end.endsWith('<td></td></tr></tbody></table>'), end);
       }

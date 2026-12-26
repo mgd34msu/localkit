@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, open as openFile, rm, truncate, utimes, writeFile } fro
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { dicomFile, isoFile, picture, rleFrame } from '../file-samples.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const upload = (name, value = name, mimeType = 'application/octet-stream') => ({ name, mimeType, buffer: Buffer.from(value) });
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADAQMAAACDJEzCAAAAA1BMVEX/AAAZ4gk3AAAAC0lEQVQI12NgAAEAAAYAAWb0yWwAAAAASUVORK5CYII=', 'base64');
@@ -60,6 +61,7 @@ function pixels(png) {
 }
 const words = (...values) => { const out = Buffer.alloc(values.length * 2); values.forEach((value, i) => out.writeUInt16LE(value & 0xffff, i * 2)); return out; };
 const PIXELS = 0x7fe00010;
+const chooses = onMac ? 'Space' : 'Enter'; // the key that opens a file field
 const check = (tool, name, run, options = {}) => ({ tool, name, run: async ({ open }) => { const session = await open(options); await run((values, id = tool) => session.runTool(id, values), session); } });
 
 export const checks = [
@@ -210,7 +212,7 @@ export const checks = [
       window.showDirectoryPicker = async () => root;
     });
     await page.locator('#tool-form [name="files"]').focus();
-    await page.keyboard.press('Enter');
+    await page.keyboard.press(chooses);
     await page.locator('[data-selected="files"] small').waitFor();
     assert.deepEqual((await submit(page)).table, [['mine', 'Only subfolders', '1'], ['mine/void', 'Empty', '0']]);
   }),
@@ -250,16 +252,16 @@ export const checks = [
       window.showDirectoryPicker = async () => list.shift();
     });
     const field = page.locator('#tool-form [name="files"]'), shown = page.locator('[data-selected="files"]');
-    await field.press('Enter');
+    await field.press(chooses);
     await page.waitForFunction(() => window.finished.first);
     assert.match(await shown.innerText(), /Reading the folder/);
-    await field.press('Enter');
+    await field.press(chooses);
     await page.locator('[data-selected="files"]', { hasText: 'second' }).waitFor();
     await page.evaluate(() => window.finished.first());
     await page.waitForTimeout(200);
     assert.match(await shown.innerText(), /^\s*second/);
     // A run waits for the folder that is being read.
-    await field.press('Enter');
+    await field.press(chooses);
     await page.waitForFunction(() => window.finished.third);
     await page.locator('#tool-form #run').click();
     await page.evaluate(() => window.finished.third());

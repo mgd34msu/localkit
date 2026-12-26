@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allControls, appleKey, devices, launchDevice, movesCaret, placeOfKeys } from './devices.mjs';
+import { allControls, appleKey, devices, launchDevice, needsPlace, placeOfKeys } from './devices.mjs';
 
 // 'firefox' or 'webkit' when the checks run there, or one of the devices in devices.mjs
 export const engine = process.env.ENGINE;
@@ -12,6 +12,8 @@ export const onDevice = devices.includes(engine);
 // an address of its own.
 export const onMac = engine === 'webkit' && process.platform === 'darwin';
 export const ownAddress = onDevice || onMac;
+/** The canvas on an iPhone keeps pictures in the colors of its screen, so a value can come back one step higher or lower. */
+export const roundedColors = engine === 'iphone' ? 1 : 0;
 /** Safari plays no MKV files. WebKit on Linux does. */
 export const noMkv = onMac || engine === 'safari' || engine === 'iphone';
 
@@ -107,6 +109,7 @@ export const cannotWork = [
   ['mac', 'social-studio', 'LK-401 every change of a control', closedList],
   ['mac', 'test-programs', 'when the tab of the tools with a form ends', crashes],
   ['mac', 'vector-studio-files', 'LK-817 a shape that is undone', wholePixels],
+  ['mac', 'verifier', 'LK-273 a game that counts double fails, and the calendars', 'The time zone of the browser is always the one of the system there, whatever the variable TZ says.'],
   ['mac', 'verifier', 'LK-700 a server at another address', 'macOS has the address 127.0.0.2 only when an administrator adds it.'],
   ['mac', 'widgets', 'a double click on Take photo', noCamera],
   ['mac', 'widgets', 'a first chapter that starts later', 'The chapters of the check need an MKV file, and Safari plays none.'],
@@ -159,12 +162,13 @@ function pressMacKeys(page) {
     const at = kind === Object.getPrototypeOf(page) ? 1 : 0;
     kind.press = async function (...given) {
       const name = given[at];
-      if (movesCaret(name)) {
+      if (Object.hasOwn(allControls, name) && plainTab) return press.apply(this, given);
+      if (needsPlace(name)) {
         // What has the focus decides. A keyboard knows its page only under this name.
         const target = at ? this.locator(given[0]).first() : this.focus ? this : null, own = at ? this : (this._page ?? this.page());
         await target?.focus();
         given[at] = appleKey(name, await own.evaluate(placeOfKeys));
-      } else if (name.startsWith('Control+') || (Object.hasOwn(allControls, name) && !plainTab)) given[at] = appleKey(name);
+      } else if (name.startsWith('Control+')) given[at] = appleKey(name);
       return press.apply(this, given);
     };
   }

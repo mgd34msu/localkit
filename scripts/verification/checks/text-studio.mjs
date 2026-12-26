@@ -71,7 +71,7 @@ for (const plainHttp of [false, true]) check('012', `Tab indents the selected li
     assert.ok(place & (before ? 2 : 4), `the focus did not leave with ${keys.join(', ')}`);
   }
   assert.equal(await valueOf(page), 'alpha\nbeta\ngamma    ');
-}, { plainHttp });
+}, { plainHttp, plainTab: true });
 
 check('012', 'undo after Tab brings back text that was just typed', async (page) => {
   await editorOf(page).click();
@@ -81,7 +81,7 @@ check('012', 'undo after Tab brings back text that was just typed', async (page)
   await page.keyboard.press('Control+z');
   assert.equal(await valueOf(page), 'hello world, typed text');
   assert.deepEqual(await selectionOf(page), [0, 23]);
-});
+}, { plainTab: true });
 
 check('087', 'Ctrl+Z takes back the last word and not everything typed', async (page) => {
   await editorOf(page).click();

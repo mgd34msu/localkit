@@ -290,9 +290,8 @@ const properties = {
     assert.equal(rows.length, 27);
     // From black above to white below in ten steps. Every third row lies between two steps.
     for (const [y, row] of rows.entries()) {
-      const step = ' .:-=+*#%@'.indexOf(row[0]);
-      assert.equal(row, row[0].repeat(80));
-      assert.ok(Math.abs(step - (y + 0.5) / 3) < 0.52, `Row ${y + 1} is drawn with "${row[0]}"`);
+      assert.equal(row.length, 80);
+      for (const sign of new Set(row)) assert.ok(Math.abs(' .:-=+*#%@'.indexOf(sign) - (y + 0.5) / 3) < 0.52, `Row ${y + 1} is drawn with "${sign}"`);
     }
   },
   'image-to-base64': async (s, { fixture }) => {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchBrowser } from '../browser.mjs';
 import { imageDimensions, readEntries } from '../images.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'image-formats-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -331,6 +332,7 @@ export const checks = [
         const show = async css => { page = await browser.newPage({ viewport: { width: 300, height: 200 } }); await page.setContent(`<!doctype html><style>${css}</style><body style="margin:0"><div style="height:400px">`); return page.evaluate(() => innerWidth - document.documentElement.clientWidth); };
         assert.equal(await show(made.slim), 10);
         assert.equal(await show(made.wide), 30);
+        if (onMac) return; // Playwright's pictures of WebKit leave out the scrollbars there.
         const square = await page.screenshot();
         const color = async (x, y) => [...rgba('-', await page.screenshot({ clip: { x, y, width: 1, height: 1 } }))].slice(0, 3);
         assert.deepEqual(await color(285, 50), [0x62, 0x68, 0xd4]);

@@ -199,7 +199,7 @@ export const checks = [
       await page.evaluate(() => {
         document.querySelector('#tool-widget [data-size]').value = 120;
         const text = document.querySelector('#tool-widget [data-text]');
-        text.value = 'Wide words of text '.repeat(1500);
+        text.value = 'Wide words of text '.repeat(4000); // Safari on a Mac makes pictures of up to 268 megapixels.
         text.dispatchEvent(new Event('input', { bubbles: true }));
       });
       await press(page, '[data-download]');

@@ -30,9 +30,11 @@ export const allControls = { Tab: 'Alt+Tab', 'Shift+Tab': 'Alt+Shift+Tab' };
 const caretKeys = { Home: 'ArrowLeft', End: 'ArrowRight', 'Control+Home': 'ArrowUp', 'Control+End': 'ArrowDown' };
 const withoutShift = (name) => name.replace('Shift+', '');
 export const movesCaret = (name) => Object.hasOwn(caretKeys, withoutShift(name));
+export const needsPlace = (name) => movesCaret(name) || Object.hasOwn(allControls, name);
 /** The key of an Apple system for a key of Windows and Linux. `place` is what placeOfKeys() returns in the page. */
 export function appleKey(name, place = 'text') {
   if (movesCaret(name) && (place === 'text' || (place === 'cell' && !name.startsWith('Control+')))) return `Meta+${name.includes('Shift+') ? 'Shift+' : ''}${caretKeys[withoutShift(name)]}`;
+  if (place === 'cell' && Object.hasOwn(allControls, name)) return name; // The table goes on to the next cell itself.
   return allControls[name] ?? appleKeys[name] ?? name.replace(/^Control\+/, 'Meta+');
 }
 /** Runs in the page. Says whether what has the focus is a text, a cell of Data Studio, or something else. */
@@ -101,9 +103,46 @@ function keepErrors() {
 // A question of the page would stop everything on an iPhone and in Safari. It gets the answer yes.
 function answerQuestions() {
   const add = (kind, text) => window.kept.errors.push([kind, String(text).slice(0, 400)]);
-  window.alert = (text) => { add('dialog alert', text); };
-  window.confirm = (text) => { add('dialog confirm', text); return window.kept.accept !== false; };
-  window.prompt = (text, value = '') => { add('dialog prompt', text); return window.kept.accept === false ? null : value; };
+  // Playwright's own answers on an iPhone, always "no", cannot be replaced by a plain assignment.
+  const answer = (name, value) => Object.defineProperty(window, name, { configurable: true, writable: true, value });
+  answer('alert', (text) => { add('dialog alert', text); });
+  answer('confirm', (text) => { add('dialog confirm', text); return window.kept.accept !== false; });
+  answer('prompt', (text, value = '') => { add('dialog prompt', text); return window.kept.accept === false ? null : value; });
+}
+// On an iPhone, Playwright's mouse consists of events that a script makes, and it leaves out pointerdown and pointerup. Nothing
+// of the browser follows an element that asks for all further events of such a pointer either.
+function addPointers() {
+  if (window.hasPointers) return;
+  window.hasPointers = true;
+  const POINTER = 1, { setPointerCapture, releasePointerCapture, hasPointerCapture } = Element.prototype;
+  let holder = null;
+  const tell = (node, name) => node.dispatchEvent(new PointerEvent(name, { bubbles: true, composed: true, pointerId: POINTER, pointerType: 'mouse', isPrimary: true }));
+  const release = () => { const node = holder; holder = null; if (node?.isConnected) tell(node, 'lostpointercapture'); };
+  Element.prototype.setPointerCapture = function (id) {
+    if (id !== POINTER) return setPointerCapture.call(this, id);
+    if (holder === this) return;
+    release();
+    holder = this;
+    tell(this, 'gotpointercapture');
+  };
+  Element.prototype.releasePointerCapture = function (id) { if (id !== POINTER) releasePointerCapture.call(this, id); else if (holder === this) release(); };
+  Element.prototype.hasPointerCapture = function (id) { return id === POINTER ? holder === this : hasPointerCapture.call(this, id); };
+  const values = ({ clientX, clientY, screenX, screenY, button, buttons, ctrlKey, shiftKey, altKey, metaKey, detail }) => ({ bubbles: true, cancelable: true, composed: true, view: window, clientX, clientY, screenX, screenY, button, buttons, ctrlKey, shiftKey, altKey, metaKey, detail });
+  const pointer = (name, event, node) => node.dispatchEvent(new PointerEvent(name, { ...values(event), detail: 0, pointerId: POINTER, pointerType: 'mouse', isPrimary: true, pressure: event.buttons ? .5 : 0 }));
+  let isStopped = false;
+  for (const [name, own] of [['mousedown', 'pointerdown'], ['mouseup', 'pointerup']]) addEventListener(name, (event) => {
+    if (!event.__pwTrustedSynthetic) return;
+    const goal = pointer(own, event, holder?.isConnected ? holder : event.composedPath()[0]);
+    // A page that has stopped pointerdown hears no mouse events until the button is up again.
+    if (own === 'pointerdown') isStopped = !goal;
+    if (isStopped) { event.stopImmediatePropagation(); event.preventDefault(); }
+    if (own === 'pointerup') { isStopped = false; release(); }
+  }, true);
+  for (const name of ['pointermove', 'mousemove']) addEventListener(name, (event) => {
+    if (!event.__pwTrustedSynthetic || !holder?.isConnected || event.composedPath()[0] === holder) return;
+    event.stopImmediatePropagation();
+    if (name === 'pointermove') pointer(name, event, holder); else if (!isStopped) holder.dispatchEvent(new MouseEvent(name, values(event)));
+  }, true);
 }
 // Drag and drop as the page sees it. Neither a phone nor WebDriver begins one of the system for a mouse.
 function dragByEvents(source, target, start, end) {
@@ -230,7 +269,7 @@ function fillDirectly(node, value) {
 
 class PhoneSession {
   constructor(tab, connect) {
-    Object.assign(this, { tab, connect, scripts: connect === connectAndroid ? [[keepSaved]] : [[keepSaved], [answerQuestions]], listeners: [], routes: [], time: 60000 });
+    Object.assign(this, { tab, connect, scripts: connect === connectAndroid ? [[keepSaved]] : [[keepSaved], [answerQuestions], [addPointers]], listeners: [], routes: [], time: 60000 });
     this.downloads = new Downloads(() => (this.live ? this.live.page.evaluate(() => window.kept?.saved.splice(0)) : []));
     const own = {
       context: () => this.context,
@@ -630,7 +669,7 @@ class SafariPage {
       down: (name) => typed({ type: 'keyDown', value: keyOf(name) }),
       up: (name) => typed({ type: 'keyUp', value: keyOf(name) }),
       press: async (given) => {
-        const combination = appleKey(given, movesCaret(given) ? await this.evaluate(placeOfKeys) : undefined);
+        const combination = appleKey(given, needsPlace(given) ? await this.evaluate(placeOfKeys) : undefined);
         const parts = (combination.endsWith('++') ? [...combination.slice(0, -2).split('+'), '+'] : combination === '+' ? ['+'] : combination.split('+')).map(keyOf);
         return typed(...parts.map((value) => ({ type: 'keyDown', value })), ...parts.toReversed().map((value) => ({ type: 'keyUp', value })));
       },

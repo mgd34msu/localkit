@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { columnIndex } from '../../../src/shared/formulas.js';
+import { onMac } from '../other-browsers.mjs';
 
 export const checks = [];
 const file = (name, text) => ({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
@@ -483,7 +484,7 @@ check('LK-366 cells with several lines are cut like others, with their line brea
   assert.equal(await studio.text('csv') + '\n', several);
   // A part of the text, and the other keys that cut.
   await studio.cell('A2').evaluate(input => { input.focus(); input.setSelectionRange(2, 12); });
-  await page.keyboard.press('Shift+Delete');
+  await page.keyboard.press(onMac ? 'Control+x' : 'Shift+Delete'); // Shift+Delete does not cut there.
   assert.deepEqual([await studio.cell('A2').inputValue(), await studio.barText()], ['th ↵ five', 'th\nfive']);
   await go('B3', 'Home', 'Control+v');
   assert.equal(await studio.text('csv'), 'a,b\n"one\ntwo",x\n"th\nfive",z\nplain,"ree\r\nfoury"');

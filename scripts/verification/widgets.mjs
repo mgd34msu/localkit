@@ -814,7 +814,8 @@ const flows = {
     // A test computer has no voices, so this one only notes what it should say.
     init: () => {
       window.spoken = [];
-      speechSynthesis.speak = (utterance) => {
+      // Safari forgets what is set on `speechSynthesis` itself.
+      Object.getPrototypeOf(speechSynthesis).speak = (utterance) => {
         window.spoken.push([utterance.text, utterance.rate, utterance.pitch]);
         setTimeout(() => utterance.onend?.(), 200);
       };

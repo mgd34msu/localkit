@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { avifSample, heicSample } from '../heif-samples.mjs';
 import { imageDimensions } from '../images.mjs';
+import { onMac } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'image-tools-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -389,7 +390,9 @@ export const checks = [
         const shown = await previewOf(session);
         assert.deepEqual([shown.width, shown.height], sizeOf(bytes));
         const saved = rgba(bytes);
-        if (values.format === 'PNG') assert.equal(largest(saved, shown.data), 0);
+        // WebKit on a Mac writes the color of a pixel that is partly clear one step higher or lower into a PNG.
+        const seen = (data) => data.map((value, i) => i % 4 === 3 || !onMac ? value : Math.round(value * data[i - i % 4 + 3] / 255));
+        if (values.format === 'PNG') assert.ok(largest(seen(saved), seen(shown.data)) <= (onMac ? 2 : 0));
         else { near([...saved.subarray(0, 4)], [255, 255, 255, 255]); near([...shown.data.subarray(0, 4)], [255, 255, 255, 255]); }
       }
     },

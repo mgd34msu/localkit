@@ -286,7 +286,7 @@ delete localStorage.a; localStorage.removeItem('b'); console.log(localStorage.le
   }, { mistakes: true }),
   check('219', 'html-playground', 'mistakes are named with their line wherever they happen, in the words of any browser', async (run, { page }) => {
     const shown = async () => (await page.locator('.text-output').allTextContents()).join();
-    const image = 'src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="', nothing = '<p>x</p>';
+    const image = 'src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"', nothing = '<p>x</p>';
     for (const [name, expected, script, html = nothing] of [
       ['syntax', /^Uncaught SyntaxError: .+ \(line 2\)$/, 'let a = 1;\nlet b = ;\nlet c = 3;'],
       ['listener', /^Uncaught ReferenceError: .*missing.* \(line 2\)$/, "addEventListener('load', () => {\n  missing.x = 1;\n});"],

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { areas, json, near, sameBytes, sameWords } from '../compare.mjs';
 import { BarcodeFormat, decodeCode } from '../downloads.mjs';
 import { imageDimensions, pixelData, pixelOf, readEntries, samePixels } from '../images.mjs';
+import { roundedColors } from '../other-browsers.mjs';
 
 const photo = 'photo.png';
 const luma = ([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b;
@@ -119,7 +120,8 @@ const cutOut = {
       const black = [0, 1, 2].every((channel) => before[i + channel] === 0);
       if (background) assert.equal(after[i + 3], 0, 'The background is still there');
       if (black) {
-        assert.deepEqual([...after.subarray(i, i + 4)], [0, 0, 0, 255]);
+        assert.equal(after[i + 3], 255, 'A part of the drawing is gone');
+        assert.ok([0, 1, 2].every((channel) => after[i + channel] <= roundedColors), `Black has become ${after.subarray(i, i + 3).join(', ')}`);
         kept++;
       }
     }
@@ -788,7 +790,7 @@ export const exact = {
       assert.equal(shown.length, source.length);
       const hidden = [];
       for (let i = 0; i < shown.length; i++) {
-        assert.ok(Math.abs(shown[i] - source[i]) <= 1, 'The picture has visibly changed');
+        assert.ok(Math.abs(shown[i] - source[i]) <= 1 + roundedColors, 'The picture has visibly changed');
         if (i % 4 < 3 && hidden.length < 400) hidden.push(shown[i] & 1);
       }
       // One bit in the lowest bit of each colour value: the length in four bytes, then the text

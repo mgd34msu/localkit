@@ -207,7 +207,7 @@ export const checks = [
       assert.match(text, /R\s+Rectangle/);
       await page.keyboard.press('Escape');
       await menu(page, 'Help', 'shortcuts');
-      assert.match(await status(page), /R Rectangle.*(?:Ctrl\+|⌘)Z Undo/);
+      assert.match(await status(page), /R Rectangle.*(?:Ctrl\+|⌘\+?)Z Undo/);
     },
   },
   {
@@ -1068,7 +1068,7 @@ export const checks = [
       }
       // Safari opens this kind itself, with the right colors.
       const lab = make(['-colorspace', 'Lab']), said = await openPicture('lab.tif', lab);
-      if (/^Loaded 384×256/.test(said)) await rightColors('Lab', execFileSync('magick', ['tif:-', '-colorspace', 'sRGB', 'tif:-'], { input: lab, maxBuffer: 1e8 }), 6);
+      if (/^Loaded 384×256/.test(said)) await rightColors('Lab', execFileSync('magick', ['tif:-', '-colorspace', 'sRGB', 'tif:-'], { input: lab, maxBuffer: 1e8 }), onMac ? 45 : 6); // macOS moves colors that no screen can show nearer to gray.
       else assert.match(said, /This kind of TIFF file cannot be opened here\./);
       const bigTiff = execFileSync('magick', [join(folder, 'chart.png'), 'tiff64:-'], { maxBuffer: 1e8 });
       assert.equal(bigTiff[2], 43);

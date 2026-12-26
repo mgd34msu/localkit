@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { onMac } from '../other-browsers.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'vector-studio-files-'));
 process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
@@ -340,9 +341,14 @@ export const checks = [
         const drawing = document.body.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg')), text = drawing.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'text'));
         for (const [name, value] of Object.entries({ 'font-size': 48, 'font-family': 'sans-serif', 'font-weight': 400 })) text.setAttribute(name, value);
         text.textContent = 'A Y To V A';
-        const width = text.getComputedTextLength();
+        // WebKit on a Mac gives a length without the kerning that it draws. A canvas knows both.
+        const measure = document.createElement('canvas').getContext('2d'), long = () => measure.measureText(text.textContent).width;
+        measure.font = '400 48px sans-serif';
+        const kerned = long();
+        measure.fontKerning = 'none';
+        const width = text.getComputedTextLength(), own = Math.abs(width - long()) < .6 && Math.abs(width - kerned) > .6 ? kerned : width;
         drawing.remove();
-        return width;
+        return own;
       });
       near([Number((await page.locator('[data-selection-readout]').textContent()).match(/ (\d+)×/)[1])], [width], .6);
       await openMarkup(page, svg('<text x="10" y="50" font-size="30" font-family="sans-serif">Thin</text><text x="10" y="100" font-size="30" font-family="sans-serif" font-weight="bold" font-style="italic">Heavy</text>'));

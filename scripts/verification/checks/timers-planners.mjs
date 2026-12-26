@@ -68,9 +68,11 @@ const voices = () => {
   const say = (utterance, type, error) => setTimeout(() => utterance['on' + type]?.({ type, error, utterance }), 30);
   let speaking = null;
   Object.defineProperty(SpeechSynthesisUtterance.prototype, 'voice', { set(value) { this.chosen = value; }, get() { return this.chosen; } });
-  speechSynthesis.getVoices = () => window.voices;
-  speechSynthesis.speak = (utterance) => { speaking = utterance; window.spoken.push({ voice: utterance.voice?.name, lang: utterance.lang }); };
-  speechSynthesis.cancel = () => { if (speaking) say(speaking, 'error', 'interrupted'); speaking = null; };
+  // Safari forgets what is set on `speechSynthesis` itself.
+  const own = Object.getPrototypeOf(speechSynthesis);
+  own.getVoices = () => window.voices;
+  own.speak = (utterance) => { speaking = utterance; window.spoken.push({ voice: utterance.voice?.name, lang: utterance.lang }); };
+  own.cancel = () => { if (speaking) say(speaking, 'error', 'interrupted'); speaking = null; };
   window.finish = (error) => { say(speaking, error ? 'error' : 'end', error); speaking = null; };
 };
 

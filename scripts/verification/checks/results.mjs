@@ -240,14 +240,14 @@ export const checks = [
     tool: 'json-formatter',
     name: 'LK-328 copying, passing on, pinning and downloading use the edited result',
     async run({ open }) {
-      const session = await open({ ...clipboard, init: () => { speechSynthesis.speak = (speech) => { window.spoken = speech.text; }; } }), { page } = session;
+      const session = await open({ ...clipboard, init: () => { Object.getPrototypeOf(speechSynthesis).speak = (speech) => { window.spokenText = speech.text; }; } }), { page } = session;
       await session.runTool('json-formatter', { input: '{"z":9}' });
       const edited = '{\n  "z": 9\n}\nalpha\nbeta';
       await appendLines(page, 'alpha', 'beta');
       assert.equal(await copied(page, () => press(page, 'copy')), edited);
       assert.equal(await copied(page, () => press(page, 'copy-rich')), edited);
       await press(page, 'speak-result');
-      assert.equal(await page.evaluate(() => window.spoken), edited);
+      assert.equal(await page.evaluate(() => window.spokenText), edited);
       const file = await page.locator('a.download-link').evaluate(async (link) => (await fetch(link.href)).text());
       assert.equal(file, edited);
       await press(page, 'pin-result');
