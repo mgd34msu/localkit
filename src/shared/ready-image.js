@@ -10,6 +10,8 @@ export function linksIn(markup) {
   }
   return [...found];
 }
+// Inkscape writes the ends of the lines in a picture as &#10;, and no address has them.
+export const withoutLineEnds = link => link.replace(/&#\w+;/g, '');
 const isDrawing = link => /^data:image\/svg\+xml/i.test(link);
 const loaded = address => new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = reject; image.src = address; });
 // Firefox says that a drawing is loaded before it has what is in the drawings in it, such as a photo in a drawing in this one,
@@ -19,8 +21,8 @@ export function innerPictures(markup) {
   if (!CSS.supports('-moz-appearance', 'none')) return null;
   const drawings = linksIn(markup).filter(isDrawing);
   if (!drawings.length) return null;
-  const load = async (link, isInside) => {
-    const inner = isDrawing(link) ? linksIn(await (await fetch(link)).text()) : [], held = [];
+  const load = async (given, isInside) => {
+    const link = withoutLineEnds(given), inner = isDrawing(link) ? linksIn(await (await fetch(link)).text()) : [], held = [];
     for (const one of inner) held.push(...await load(one, true));
     if (isInside || inner.length) held.push(await loaded(link));
     return held;

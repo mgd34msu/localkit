@@ -7,7 +7,7 @@
 //   const bitmap = await steadyBitmap(blob)      null where the browser does it right, or where the profile is not understood
 //   const markup = await steadyLinks(markup)      the same for the pictures inside of a drawing
 //   const { cmyk, icc, cicp } = await colorsIn(bytes)   what a PNG, JPEG, WebP, AVIF or BMP file says about its colors
-import { linksIn } from './ready-image.js';
+import { linksIn, withoutLineEnds } from './ready-image.js';
 
 const SRGB = [[.4361, .2225, .0139], [.3851, .7169, .0971], [.1431, .0606, .7141]], WHITE = [.9642, 1, .8249], D65 = [.3127, .329];
 const toLinear = x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4, fromLinear = x => x <= .0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - .055;
@@ -295,9 +295,12 @@ export async function steadyBitmap(blob) {
 export async function steadyLinks(markup) {
   if (!markup.includes('data:image/') || !await screenChanges()) return markup;
   for (const link of linksIn(markup)) {
-    if (/^data:image\/svg/i.test(link)) continue;
-    // Inkscape writes the ends of the lines in a picture as &#10;.
-    const bitmap = await fetch(link.replace(/&#\w+;/g, '')).then(found => found.blob()).then(steadyBitmap).catch(() => null);
+    if (/^data:image\/svg/i.test(link)) {
+      const inner = await fetch(withoutLineEnds(link)).then(found => found.text()).catch(() => ''), steady = await steadyLinks(inner), made = 'data:image/svg+xml,' + encodeURIComponent(steady).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16));
+      if (steady !== inner) for (const given of new Set([link, link.replaceAll('&', '&amp;')])) markup = markup.replaceAll(given, made);
+      continue;
+    }
+    const bitmap = await fetch(withoutLineEnds(link)).then(found => found.blob()).then(steadyBitmap).catch(() => null);
     if (!bitmap) continue;
     const canvas = document.createElement('canvas');
     [canvas.width, canvas.height] = [bitmap.width, bitmap.height];

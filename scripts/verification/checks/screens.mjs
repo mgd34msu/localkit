@@ -112,7 +112,9 @@ export const checks = [
       const marked = withPngChunk(toolCommand('magick', ['-size', '40x40', 'xc:#f00', '-type', 'TrueColor', 'png:-']), 'sRGB', Buffer.from([0]));
       for (const [name, bytes] of [['p3.icc', colourProfile(DISPLAY_P3)], ['p3.png', withProfile(plain.png, colourProfile(DISPLAY_P3))], ['p3.jpg', withProfile(plain.jpg, colourProfile(DISPLAY_P3))], ['srgb.jpg', withProfile(plain.jpg, colourProfile(SRGB))],
         ['scan.jpg', withProfile(plain.jpg, scanner)], ['scan.png', withProfile(plain.png, scanner)], ['numbers.png', withPngChunk(plain.png, 'cICP', Buffer.from([9, 14, 0, 1]))], ['plain.bmp', plain.bmp], ['cmyk.jpg', cmyk]]) await writeFile(join(folder, name), bytes);
-      await writeFile(join(folder, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><image width="120" height="80" href="data:image/jpeg;base64,${withProfile(plain.jpg, colourProfile(DISPLAY_P3)).toString('base64').replace(/.{76}/g, '$&&#10;')}"/></svg>`);
+      const drawing = (link) => `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><image width="120" height="80" href="${link}"/></svg>`, photo = drawing(`data:image/jpeg;base64,${withProfile(plain.jpg, colourProfile(DISPLAY_P3)).toString('base64').replace(/.{76}/g, '$&&#10;')}`);
+      await writeFile(join(folder, 'photo.svg'), photo);
+      await writeFile(join(folder, 'inner.svg'), drawing('data:image/svg+xml;base64,' + Buffer.from(drawing('data:image/svg+xml,' + encodeURIComponent(photo))).toString('base64')));
       const sample = (name) => fixtures().then((folder) => join(folder, name));
       const tools = [
         ['gradient-generator', {}],
@@ -124,6 +126,7 @@ export const checks = [
         ['image-resize', { files: join(folder, 'p3.jpg'), width: 60, height: 40, keep: false }],
         ['jpg-to-png', { files: join(folder, 'srgb.jpg') }],
         ['svg-to-png', { files: join(folder, 'photo.svg') }],
+        ['svg-to-png', { files: join(folder, 'inner.svg') }],
         ['images-to-pdf', { files: join(folder, 'p3.png') }],
         // Scanners write tables into their profiles, and newer programs name the colors by numbers. Firefox takes a BMP that says nothing for sRGB, and a CMYK photo is the same on every screen.
         ['jpg-to-png', { files: join(folder, 'scan.jpg') }],
