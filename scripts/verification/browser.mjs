@@ -134,6 +134,8 @@ function serverAccess(origin) {
 export async function readResult(page, { canvases = false, broken = false } = {}) {
   const shown = await page.locator('#result').evaluate(
     async (result, { canvases, broken }) => {
+      // The box shows the first million characters of a longer text.
+      for (let more; (more = result.querySelector('[data-hidden-part] button')); ) more.click();
       if (broken) {
         const values =
           '.stats dd, td, .text-output, .diff-output, .result-note, .tree, .prose-preview, .swatch, .error, .chart-names bdi';

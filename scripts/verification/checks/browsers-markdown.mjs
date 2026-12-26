@@ -80,6 +80,9 @@ export const checks = [
       const xml = (await entries(await download(page)))['word/document.xml'].toString();
       assert.match(xml, /Sea[\s\S]*One [\s\S]*first[\s\S]*second[\s\S]*third[\s\S]*Sky/);
       const links = await run(session, 'markdown-link-extractor', { input: `[a](https://example.org/) [b](${address})` });
+      // The box shows a million characters at a time.
+      const more = links.locator('[data-hidden-part] button');
+      while (await more.count()) await more.evaluate(button => button.click());
       assert.deepEqual(await links.locator('#result .text-output').evaluate(box => [box.textContent.split('\n')[0], box.textContent.length]), ['a\thttps://example.org/', 'a\thttps://example.org/\nb\t'.length + address.length]);
     },
   },
